@@ -761,11 +761,13 @@ async function runDesignPreviewJob<T>(
   parse: (result: unknown) => T,
 ): Promise<T> {
   const cancellable = bridge.supportsEngineCapability?.(DESIGN_PREVIEW_JOBS_CAPABILITY, workspaceId) === true;
+  // A cloud machine draws its own pictures and stops them when its socket closes: nothing of theirs is left on this device to confirm.
+  const elsewhere = isCloudWorkspace(workspaceId);
   const jobId = cancellable ? crypto.randomUUID() : undefined;
   const deadline = Date.now() + jobTimeoutMs;
   let terminal = false;
   let lostConnection = false;
-  const offStatus = bridge.onStatusChange?.((status) => {
+  const offStatus = elsewhere ? undefined : bridge.onStatusChange?.((status) => {
     if (status !== "connected") lostConnection = true;
   });
   let cancellation: Promise<void> | undefined;
@@ -799,7 +801,7 @@ async function runDesignPreviewJob<T>(
   }
   try { await cancellation; }
   catch {
-    if (!terminal) {
+    if (!terminal && !elsewhere) {
       designCaptureScheduler.quarantine();
       throw Object.assign(new DesignCaptureCleanupUnconfirmedError(), "error" in outcome ? { cause: outcome.error } : {});
     }
