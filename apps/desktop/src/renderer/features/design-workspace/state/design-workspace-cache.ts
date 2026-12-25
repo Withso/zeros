@@ -3215,23 +3215,25 @@ export function designFramesChangesSupported(workspaceId: string): boolean {
  * A catalog, whole-directory or other-directory change re-reads the snapshot
  * as a Git refresh did. */
 export function applyDesignFramesChange(workspaceId: string, change: DesignFramesChange): void {
+  // This may publish frames that were waiting, so the snapshot is read after it.
+  designFramePreparation.forget(workspaceId, change.frames);
   const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   if (change.all || change.catalog || !snapshot?.preparation || snapshot.directoryId !== change.directoryId) {
     invalidateDesignWorkspaceSnapshot(workspaceId);
     return;
   }
   const changed = new Set(change.frames);
-  designFramePreparation.forget(workspaceId, change.frames);
   const preparation = snapshot.preparation;
-  if (!preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
+  // Source changed outside Zeros: its lint rows come with the re-preparation.
+  const relint = [...new Set([...(preparation.relint ?? []), ...[...preparation.current, ...snapshot.lint.checkedFiles].filter((file) => changed.has(file))])];
+  if (relint.length === (preparation.relint?.length ?? 0) &&
+    !preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
   // A local edit's receipt owns the next generation of its own frames.
   const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (mutation) {
     mutation.deferredRefresh = true;
     return;
   }
-  // Source changed outside Zeros: its lint rows come with the re-preparation.
-  const relint = [...new Set([...(preparation.relint ?? []), ...preparation.current.filter((file) => changed.has(file))])];
   designWorkspaceSnapshotCache.setData(workspaceId, { ...snapshot, preparation: { ...preparation,
     ...(relint.length ? { relint } : {}),
     current: preparation.current.filter((file) => !changed.has(file)),

@@ -84,6 +84,48 @@ it("prepares a frame again that changes while its first preparation is under way
   expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.frames.map(frame => frame.sourceVersion![0])).toEqual(["b", "c", "b"]);
 });
 
+it("keeps the waiting frames that a change publishes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const before = prepared(200);
+    designWorkspaceSnapshotCache.setData(workspaceId, { ...before, frames: [], preparation: { ...before.preparation!, current: [] } });
+    const answers: Array<() => void> = [];
+    producer.prepare.mockImplementation((_workspace: string, _directory: string, _revision: string, files: string[]) => new Promise((resolve) => {
+      answers.push(() => resolve({ catalogRevision: revision, errors: [], frames: before.frames.filter(frame => files.includes(frame.file)) }));
+    }));
+    const current = () => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.preparation!.current;
+    designFramePreparation.setDemand(token, { workspaceId, files: before.frames.map(frame => frame.file) });
+    for (let batch = 0; batch < 3; batch++) {
+      answers[batch]!();
+      await vi.waitFor(() => expect(answers).toHaveLength(batch + 2));
+    }
+    expect(current()).toHaveLength(32);
+    // The page was busy for longer than the 16 waiting frames may wait.
+    vi.setSystemTime(Date.now() + 600);
+    applyDesignFramesChange(workspaceId, { directoryId: "design_test", sequence: 1, frames: ["frame-1.html"], catalog: false, all: false });
+    expect(current()).toEqual(before.frames.slice(0, 48).map(frame => frame.file).filter(file => file !== "frame-1.html"));
+    designFramePreparation.setDemand(token, null);
+    answers[3]!();
+    await vi.waitFor(() => expect(designFramePreparation.usage().running).toBe(0));
+  } finally { vi.useRealTimers(); }
+});
+
+it("lints a changed frame again that waits for its next preparation", async () => {
+  // After a local edit the other frames are not current for a moment.
+  const before = prepared();
+  const row = (message: string) => ({ ruleId: "unknown-class", severity: "warning" as const, message, file: "frame-1.html", line: 1, column: 1 });
+  designWorkspaceSnapshotCache.setData(workspaceId, { ...before, preparation: { ...before.preparation!, current: ["frame-0.html"] },
+    lint: { ...before.lint, checkedFiles: before.frames.map(frame => frame.file), violations: [row("fixed by the agent")] } });
+  producer.prepare.mockImplementation(async (_workspace: string, _directory: string, _revision: string, files: string[], lintFiles?: string[]) => ({
+    catalogRevision: revision, errors: [], frames: before.frames.filter(frame => files.includes(frame.file)),
+    ...(lintFiles ? { lint: { checkedFiles: lintFiles, violations: [] } } : {}) }));
+  applyDesignFramesChange(workspaceId, { directoryId: "design_test", sequence: 1, frames: ["frame-1.html"], catalog: false, all: false });
+  designFramePreparation.setDemand(token, { workspaceId, files: before.frames.map(frame => frame.file) });
+  await vi.waitFor(() => expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.preparation!.current).toHaveLength(3));
+  expect(producer.prepare).toHaveBeenCalledWith(workspaceId, "design_test", revision, ["frame-1.html", "frame-2.html"], ["frame-1.html"]);
+  expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.lint.violations).toEqual([]);
+});
+
 it("replaces a changed frame's source lint rows with those of its new preparation, keeping its runtime audit and other frames' rows", async () => {
   const before = prepared();
   const row = (file: string, ruleId: string, message: string) => ({ ruleId, severity: "warning" as const, message, file, line: 1, column: 1 });
