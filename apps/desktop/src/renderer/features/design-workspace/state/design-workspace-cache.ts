@@ -903,7 +903,11 @@ export function invalidateDesignWorkspacesForStyleBuild(
     invalidateSettledDesignCache(designWorkspaceSnapshotCache);
     return;
   }
-  for (const workspaceId of workspaceIds) {
+  // A cloud machine names its workspace; with several repositories in it, each
+  // canvas is keyed by its own repository below that name.
+  const canvases = workspaceIds.flatMap((id) => isCloudWorkspace(id)
+    ? [id, ...designWorkspaceSnapshotCache.keys().filter((key) => key.startsWith(`${id}/`))] : [id]);
+  for (const workspaceId of canvases) {
     const localMutation = pendingLocalMutationByWorkspace.get(workspaceId);
     if (localMutation) localMutation.deferredRefresh = true;
     else designWorkspaceSnapshotCache.invalidate(workspaceId);

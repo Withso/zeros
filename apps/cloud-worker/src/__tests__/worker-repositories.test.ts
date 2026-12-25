@@ -3,6 +3,7 @@
 // repository they name (or whose folder they give), and the project folder
 // names each repository's own instruction files.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,9 @@ import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
-import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, FakeRelay, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
+import type { DesignEngineHost } from "../inbound-bridge";
+import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { WorkspaceScope } from "../workspace/scope";
 import { gitCredential } from "../credentials/broker";
@@ -27,7 +30,7 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean } = {}) {
+async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -68,6 +71,7 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
   const workspace = { ...config.workspace, repository: "withso/api", checkoutPath: join(root, "api"), branch: "zeros/app", baseBranch: "main",
     root, repositories: [repository("api"), repository("web")] };
   const relay = Object.assign(new FakeRelay(), {
+    ...(options.design ? { setDesignEngine: options.design } : {}),
     reportSetup: vi.fn(async (_status: unknown) => {}), reportRepositorySetup: vi.fn(async (_repository: string, _status: unknown) => {}),
     ...(!options.unborn ? { reportRepositoryEnvironment: vi.fn(async (_repository: string, _report: unknown) => {}) } : {}) });
   const prepareCheckout = vi.fn(async (repo: typeof config.workspace) => {
@@ -101,6 +105,25 @@ it.skipIf(process.platform !== "linux")("scopes terminal variables to the canoni
     await expect.poll(() => f.relay.bridge("PTY_DATA").some(({ frame }) => frame.type === "PTY_DATA" && frame.sessionId === repository &&
       frame.data.includes(`checked-${repository}`)), { timeout: 8000 }).toBe(true);
   }
+}, 20_000);
+
+it("tells the app's canvases when a Google font of one repository's Design folder arrives", async () => {
+  const setDesignEngine = vi.fn<(host: DesignEngineHost) => void>();
+  const f = await fixture({ design: setDesignEngine });
+  configureDesignFonts({ fetch: (async (url: URL) => new Response(url.hostname === "fonts.googleapis.com"
+    ? "@font-face { font-family: 'Inter'; src: url(https://fonts.gstatic.com/s/inter/v1/latin.woff2) format('woff2'); }" : "font")) as typeof fetch });
+  try {
+    const call = (op: string, params: Record<string, unknown> = {}) => setDesignEngine.mock.calls[0]![0].handle(
+      { type: "DESIGN_ENGINE_REQUEST", id: randomUUID(), op, params: { workspaceId: `${WORKSPACE_KEY}/web`, ...params } },
+      () => true, new AbortController().signal, { id: "connection", authority: "desktop" });
+    const { snapshot } = await call("design.initialize") as { snapshot: { directory: string } };
+    const created = await call("design.frame.create", { title: "Hero" }) as { snapshot: { frames: { file: string }[] } };
+    const canvas = join(f.root, "web", snapshot.directory, "meta/canvas.json");
+    await writeFile(canvas, JSON.stringify({ ...JSON.parse(await readFile(canvas, "utf8")), fonts: [{ family: "Inter", provider: "google" }] }));
+    await call("design.frame", { frame: created.snapshot.frames[0]!.file });
+    await expect.poll(() => f.relay.bridge("DB_CHANGED").map(({ frame }) => frame).filter(frame => frame.type === "DB_CHANGED" && frame.kinds.includes("designStyles")))
+      .toEqual([expect.objectContaining({ kinds: ["designStyles"], workspaceIds: [config.workspace.id] })]);
+  } finally { resetDesignFontsForTests(); }
 }, 20_000);
 
 it("prepares every repository's checkout and sends each Git request to the repository it names or whose folder it gives", async () => {
