@@ -81,6 +81,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'chats.queue': 2,
   /** `candidates`: who the workspace's owner could share it with. */
   'workspace.access': 2,
+  /** `archived`: those as well, and which ones this person may archive or restore (remote-archive.ts). */
+  'workspace.list': 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */

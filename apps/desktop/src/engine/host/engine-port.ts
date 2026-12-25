@@ -7,6 +7,7 @@ import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
+import { HostCheckoutArchive } from "./checkout-archive";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { firstMode, hostModes } from "./session-modes";
@@ -214,6 +215,7 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private readonly signIns: HostSignIns | null;
   private readonly installs: HostInstalls | null;
+  readonly checkouts: HostCheckoutArchive;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -265,6 +267,19 @@ export class RealHostEnginePort implements HostEnginePort {
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
     // and its admin channel token is covered too.
     if (this.sessions && profile) sessions?.tripwire.useRuntime?.(hostProfileLayout(profile).runtimeDir);
+    this.checkouts = new HostCheckoutArchive({
+      root: id => repositories.root(id), refs: repositories.refs, now, reclaim: () => this.reclaimStagedCheckouts(),
+      proven: async ({ nativeWorkspaceId: native, repositoryId }, repair) => {
+        const proof = await this.ownedCheckout(native, repositoryId, repair);
+        return proof && !getWorkspaceMeta(native, BRANCH_INTENT) ? proof.path : null;
+      },
+      pin: ({ nativeWorkspaceId, repositoryId }) => this.pinWorktree(nativeWorkspaceId, repositoryId),
+      unpin: native => setWorkspaceMeta(native, WORKTREE_LINK, ""),
+      keepBranches: async binding => this.branchesOf(await sharedGitDir(repositories.root(binding.repositoryId)!), binding.repositoryId, [binding]),
+      whichBranch: async (repositoryId, name) => JSON.stringify([
+        branchOrigins(await sharedGitDir(repositories.root(repositoryId)!)).created(name), repositories.refs.owner({ repositoryId }, "branch", name) ?? null,
+      ]),
+    });
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -567,6 +582,9 @@ export class RealHostEnginePort implements HostEnginePort {
         assertHostWorkspacePath(ws.path);
         const parent = path.dirname(ws.path);
         if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory() || realpathSync(parent) !== parent) return unproven;
+        // An archived one: what nobody committed is only in its snapshot, which goes with it.
+        if (!options.discardChanges && ws.archiveSnapshot && (await runGitRead(root, ["rev-parse", ws.archiveSnapshot + "^{tree}", (ws.archivedHead ?? "") + "^{tree}"])
+          .then(({ stdout }) => new Set(stdout.trim().split("\n")).size, () => 2)) !== 1) return { state: "dirty" };
       } else {
         proof = this.shapeUnder(nativeWorkspaceId, repositoryId, root);
         if (!proof || !(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return unproven;
@@ -607,7 +625,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try {
       const protectedWorktreePaths = [...listWorkspaceLifecycles()
         .flatMap(journal => [journal.sourcePath, journal.targetPath]).filter((entry): entry is string => !!entry),
-      ...listWorkspaces().map(row => row.path)];
+      ...listWorkspaces().filter(row => row.archivedAt == null).map(row => row.path)];
       await pruneStaleHeavyDirTrash({ root, managedRoots: [root], protectedWorktreePaths, exclusive: true });
       return await settleBackgroundRemovals();
     } catch {
@@ -621,6 +639,12 @@ export class RealHostEnginePort implements HostEnginePort {
   /** Ends what agents of this workspace's chats keep open between turns. */
   async endAgentsIn(nativeWorkspaceId: string): Promise<void> {
     await this.sessions?.endIn(nativeWorkspaceId);
+  }
+
+  /** The devices whose shells run in this workspace's checkout. */
+  terminalControllers(nativeWorkspaceId: string): string[] {
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    return ws ? this.terminals.controllersIn(ws.path) : [];
   }
 
   /** A shell the host started in this workspace's checkout has not exited yet. */

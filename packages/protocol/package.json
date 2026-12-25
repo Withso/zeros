@@ -24,6 +24,7 @@
     "./remote-scripts": "./src/remote-scripts.ts",
     "./remote-repositories": "./src/remote-repositories.ts",
     "./remote-authority": "./src/remote-authority.ts",
+    "./remote-archive": "./src/remote-archive.ts",
     "./remote-directory": "./src/remote-directory.ts",
     "./remote-machines": "./src/remote-machines.ts",
     "./remote-person-level": "./src/remote-person-level.ts",

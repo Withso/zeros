@@ -311,7 +311,7 @@ describe('remote operation registry', () => {
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList', 'git.target',
       ],
-      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean', 'workspace.rename', 'workspace.setStatus'],
+      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean', 'workspace.rename', 'workspace.setStatus', 'workspace.archive', 'workspace.restore'],
       'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate', 'agent.handoverApart'],
       'commit-local': [
         'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.setTarget', 'git.stashSave',
@@ -329,12 +329,12 @@ describe('remote operation registry', () => {
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(106);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(108);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',
       'fs.listDir', 'file.tree', 'file.read', 'file.write', 'workspace.proposeBranchName', 'chats.delete', 'git.pull',
-      'workspace.locate', 'workspace.archive',
+      'workspace.locate',
     ])
       expect(remoteOperationCapability(name)).toBeUndefined();
     expect(Object.isFrozen(REMOTE_OPERATIONS)).toBe(true);

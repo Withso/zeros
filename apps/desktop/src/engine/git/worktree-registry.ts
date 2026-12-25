@@ -141,6 +141,11 @@ async function keepWorktree(cwd: string, common: string, folder: string): Promis
   }
 }
 
+/** Whether a lock that Zeros didn't make keeps Git from letting the worktree at `folder` go. */
+export async function lockedByOthers(cwd: string, folder: string): Promise<boolean> {
+  return ((await worktreeLock(await registryLockKey(cwd, {}), folder)) ?? KEPT_WORKTREE) !== KEPT_WORKTREE;
+}
+
 /** Lock the worktrees at `folders` that aren't yet. Does nothing in Local. */
 export async function keepWorktrees(cwd: string, folders: readonly string[]): Promise<void> {
   if (!hostWorkspacesRoot() || folders.length === 0) return;

@@ -185,6 +185,10 @@ The device then has the `--grant` capabilities in what it brought. `zeros host g
 
 For a foreground Relay host, add `--prepare <address>` (repeatable), `--prepare-folder <folder>` and `--grant` to `zeros host start --relay`.
 
+## Archive a workspace from an app
+
+Whoever made a workspace, and whoever administers the computer, can archive it from an app and restore it later. Its folder goes. The branch, the chats, the files that nobody committed and `.context` (hidden and private files in it up to 1 GB) are kept and come back. Other files that Git ignores, such as installed packages and build output, are not.
+
 ## Retire and remove one workspace on an installed host
 
 Stop the host and wait for it to exit. Run these commands on the host machine with the signed internal launcher. Use the same profile path each time.
