@@ -680,4 +680,19 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     "a drag that another edit overtakes leaves nothing of itself on the canvas",
     true,
   );
+
+  // Dropped in its own place, then clicked while that drop still saves.
+  await page.waitForTimeout(500);
+  const rest = await page.locator('[data-design-element-overlay="home-heading"]').boundingBox();
+  const point = [rest.x + rest.width / 2, rest.y + rest.height / 2];
+  await page.mouse.move(...point);
+  await page.mouse.down();
+  await page.mouse.move(point[0] + 26, point[1] + 5, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.down("Control");
+  await page.mouse.click(...point);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(500);
+  await expect.poll(async () => plain(await styled()) === plain((await written())[0])).toBe(true);
+  check("a click right after a drop leaves none of the drag's styles on the canvas", true);
 }
