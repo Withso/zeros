@@ -323,6 +323,7 @@ import {
   previewDesignNodeStylesTransient,
   previewDesignNodeTextTransient,
   selectDesignFrame,
+  designPressIsLooking,
   selectDesignFrameBodyAtLocation,
   selectDesignNode,
   selectDesignNodeAtLocation,
@@ -2237,32 +2238,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       );
       try {
         if (edit.kind === "existing") {
-          const foundation = await designFoundationCache.load(
-            designFoundationKey(workspaceId, edit.frame, edit.sourceVersion),
-            () =>
-              fetchDesignFoundation(
-                designFoundationKey(
-                  workspaceId,
-                  edit.frame,
-                  edit.sourceVersion,
-                ),
-              ),
-            { maxAgeMs: Number.POSITIVE_INFINITY },
-          );
           const preserveLineBreaks =
             words?.html == null &&
             draft.includes("\n") &&
             !["pre", "pre-wrap", "pre-line", "break-spaces"].includes(
               edit.whiteSpace,
             );
-          const result = await applyDesignTransactionCached(
+          // In line at once, so that what comes right after waits for the words.
+          const result = await applyDesignEditCached(
             workspaceId,
-            edit.frame,
+            { file: edit.frame, sourceVersion: edit.sourceVersion },
             {
               schemaVersion: 1,
               transactionId: `desktop:${crypto.randomUUID()}`,
-              documentId: foundation.summary.documentId,
-              baseRevision: foundation.summary.revision,
               actor: { kind: "human", id: "desktop" },
               intent: `Edit text in ${edit.nodeId}`,
               createdAt: Date.now(),
@@ -2701,7 +2689,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       setInlineTextEdit((current) =>
         current?.id === edit.id ? null : current,
       );
-      if (!inlineTextKeepsSelection(designWorkspaceView(workspaceId), edit)) return true;
+      if (!inlineTextKeepsSelection(designWorkspaceView(workspaceId), edit) || designPressIsLooking(workspaceId)) return true;
       const exactDetails =
         selectedNodeDetails?.oid === edit.nodeId &&
         selectedNodeDetails.sourceVersion === sourceVersion
@@ -4163,7 +4151,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`, actor: { kind: "human", id: "desktop" },
               intent: "Move canvas frame", createdAt: Date.now(),
               operations: [{ operationId: crypto.randomUUID(), type: "frame.set-geometry", frame: frame.file, geometry: { x: latest.x, y: latest.y, width: latest.w, height: latest.h, z: latest.z } }],
-            }, { isCurrent: ownerIsCurrent, movementGuard: { sourceVersion: acknowledgedFrame.sourceVersion, geometry: frameGeometry(acknowledgedFrame) } });
+            }, { isCurrent: ownerIsCurrent, placeOnly: true, movementGuard: { sourceVersion: acknowledgedFrame.sourceVersion, geometry: frameGeometry(acknowledgedFrame) } });
             return result.snapshot?.frames.find((candidate) => candidate.file === frame.file);
           }
           const rootStyles = unboundRootStyles(designFrameResizeRootStyles(

@@ -1380,25 +1380,46 @@ export async function selectDesignNodeAtLocation(input: {
   return selectDesignNode({ ...input, owner, nodeId: details.oid, details });
 }
 
+/** Presses still looking for the layer under them, by workspace. */
+const pressesLooking = new Map<string, number>();
+/** What settles by itself leaves the selection to such a press. */
+export const designPressIsLooking = (workspaceId: string): boolean => pressesLooking.has(workspaceId);
+
 /** Canvas body selection shares the generation used by Layers, frame labels,
  * and outside clicks. A late hit can never reopen a selection they replaced.
  * Entering a frame is synchronous; only explicit nested intent needs a hit. */
 export async function selectDesignFrameBodyAtLocation(
-  input: {
-    workspaceId: string;
-    folder: string;
-    frame: DesignCanvasFrameWire;
-    x: number;
-    y: number;
-    intent: DesignFrameBodyIntent;
-    additive?: boolean;
-    /** A press that may become a drag selects the layer under it and leaves
-     * the selection alone when there is none: the frame is not its target. */
-    layersOnly?: boolean;
-    /** Single-node entry can open its editor before selection persistence. */
-    onLocalSelection?: (details: DesignRuntimeNodeDetails) => void;
-    owner?: DesignPageOwner;
-  },
+  input: DesignFrameBodyPress,
+): Promise<DesignRuntimeNodeDetails | null> {
+  const { workspaceId } = input;
+  pressesLooking.set(workspaceId, (pressesLooking.get(workspaceId) ?? 0) + 1);
+  try {
+    return await selectFrameBodyAt(input);
+  } finally {
+    const left = pressesLooking.get(workspaceId)! - 1;
+    if (left) pressesLooking.set(workspaceId, left);
+    else pressesLooking.delete(workspaceId);
+  }
+}
+
+interface DesignFrameBodyPress {
+  workspaceId: string;
+  folder: string;
+  frame: DesignCanvasFrameWire;
+  x: number;
+  y: number;
+  intent: DesignFrameBodyIntent;
+  additive?: boolean;
+  /** A press that may become a drag selects the layer under it and leaves
+   * the selection alone when there is none: the frame is not its target. */
+  layersOnly?: boolean;
+  /** Single-node entry can open its editor before selection persistence. */
+  onLocalSelection?: (details: DesignRuntimeNodeDetails) => void;
+  owner?: DesignPageOwner;
+}
+
+async function selectFrameBodyAt(
+  input: DesignFrameBodyPress,
   retries = 2,
 ): Promise<DesignRuntimeNodeDetails | null> {
   const { workspaceId, frame } = input;
@@ -1451,20 +1472,25 @@ export async function selectDesignFrameBodyAtLocation(
         : !state?.sourceVersion || state.sourceVersion === frame.sourceVersion)
     );
   };
-  const retryAdoptedClick = () => {
-    if (
-      retries > 0 && selectionPageOwnerIsCurrent(owner) &&
-      selectionGenerationByWorkspace.get(workspaceId) === generation &&
-      designFrameRuntime(workspaceId, frame.file) === runtime &&
-      runtime.sourceVersion &&
-      runtime.sourceVersion !== frame.sourceVersion
-    ) {
-      return selectDesignFrameBodyAtLocation(
-        { ...input, owner, frame: { ...frame, sourceVersion: runtime.sourceVersion } },
-        retries - 1,
-      );
+  const retryAdoptedClick = async (): Promise<DesignRuntimeNodeDetails | null> => {
+    const wanted = () => retries > 0 && selectionPageOwnerIsCurrent(owner) &&
+      selectionGenerationByWorkspace.get(workspaceId) === generation;
+    if (!wanted()) return null;
+    // Typed words load a new document, which can take the old one's place while
+    // the hit is on its way; a style's document is ahead of the save for a
+    // moment. Look again once the two agree.
+    const saved = () => currentDesignSelectionFrame(workspaceId, frame).sourceVersion;
+    let live = designFrameRuntime(workspaceId, frame.file);
+    for (let wait = 0; live?.sourceVersion !== saved() && wait < 2_000; wait += 16) {
+      await new Promise((resolve) => setTimeout(resolve, 16));
+      if (!wanted()) return null;
+      live = designFrameRuntime(workspaceId, frame.file);
     }
-    return Promise.resolve(null);
+    if (!live?.sourceVersion || (live === runtime && live.sourceVersion === frame.sourceVersion)) return null;
+    return selectFrameBodyAt(
+      { ...input, owner, frame: { ...frame, sourceVersion: live.sourceVersion } },
+      retries - 1,
+    );
   };
   if (runtime.sourceVersion && runtime.sourceVersion !== frame.sourceVersion)
     return retryAdoptedClick();
@@ -1557,7 +1583,7 @@ export async function selectDesignFrameBodyAtLocation(
   } catch (error) {
     // An in-place commit may advance the port while this hit response travels
     // back. Retry only that exact live frame; a newer selection always wins.
-    if (runtime.sourceVersion && runtime.sourceVersion !== frame.sourceVersion)
+    if ((runtime.sourceVersion && runtime.sourceVersion !== frame.sourceVersion) || designFrameRuntime(workspaceId, frame.file) !== runtime)
       return retryAdoptedClick();
     throw error;
   }
