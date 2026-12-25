@@ -61,6 +61,7 @@ import {
   type RemoteWorkspaceBinding,
   canonicalRemoteOperationInput,
 } from "@zeros/protocol/remote-host";
+import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HostSpacesSchema } from "@zeros/protocol/remote-host-spaces";
 import { HostUpdateSchema } from "@zeros/protocol/remote-host-update";
 import type { HostUpdate } from "./host-update";
@@ -175,6 +176,7 @@ export interface HostEnginePort {
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
   renameWorkspace?(native: string, title: string): boolean;
+  setWorkspaceStatus?(native: string, status: LocalWorkspaceStatus): boolean;
   renameChat?(native: string, chatId: string, title: string): boolean;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
@@ -3142,13 +3144,18 @@ export class HostAdapter {
       if (!rootChatId) throw new HostFailure("chat-unavailable");
       return { chatId: child.chatId, parentChatId: child.parentChatId, rootChatId };
     }
-    if (operation === "workspace.rename" || operation === "chats.rename") {
+    if (operation === "workspace.rename" || operation === "chats.rename" || operation === "workspace.setStatus") {
       this.assertAccess(session, "read", target, workspaceId);
       const { port } = this.deps;
       if (operation === "workspace.rename") {
         const { title } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.rename"]>;
         if (!port.renameWorkspace?.(native, title)) throw new HostFailure("host-operation-failed");
         return { workspaceId, title };
+      }
+      if (operation === "workspace.setStatus") {
+        const { status } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.setStatus"]>;
+        if (!port.setWorkspaceStatus?.(native, status)) throw new HostFailure("host-operation-failed");
+        return { workspaceId, status };
       }
       const { chatId, title } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.rename"]>;
       if (!port.renameChat?.(native, chatId, title)) throw new HostFailure("chat-not-in-workspace");

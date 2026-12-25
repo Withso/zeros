@@ -79,6 +79,9 @@ it("knows which changes a computer offers, also while it is off, and keeps a new
   rows.renamed(HOST, WS[0]!, "Login");
   expect(titles()).toEqual(["Work 1", "Login"]);
   expect(keep.mock.lastCall![1]).toContainEqual(expect.objectContaining({ workspaceId: WS[0], name: "Login" }));
+  rows.took(HOST, WS[0]!, { status: "done" });
+  expect(rows.view().map(row => row.status)).toEqual(["ready", "done"]);
+  expect(keep.mock.lastCall![1]).toContainEqual(expect.objectContaining({ workspaceId: WS[0], name: "Login", status: "done" }));
   // Its list was on the way when the name changed, and is read once more. What it offers was asked on this connection.
   const before = state.listed;
   let older = (_rows: RemoteWorkspaceView[]) => {};

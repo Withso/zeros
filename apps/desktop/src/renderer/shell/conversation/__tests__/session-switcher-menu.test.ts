@@ -18,7 +18,7 @@ vi.mock("../../../features/agent/sessions-hooks", async original => ({
   ...await original<typeof import("../../../features/agent/sessions-hooks")>(), useAgentSessions: () => ({}), useOptionalAgentSessions: () => null,
 }));
 const remote = vi.hoisted(() => ({ rename: null as string | null }));
-vi.mock("../../../features/remote-hosts/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? remote.rename : null }));
+vi.mock("../../../state/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? remote.rename : null }));
 vi.mock("../../../state/cloud-chat-edits", () => ({ editChat: vi.fn() }));
 import type { Workspace } from "../../../platform/git";
 

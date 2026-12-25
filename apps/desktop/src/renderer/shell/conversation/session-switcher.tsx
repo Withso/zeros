@@ -37,7 +37,7 @@ import { workspaceLabel } from "../workspace-tabs";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
-import { useRemoteChange } from "../../features/remote-hosts/use-remote-change";
+import { useRemoteChange } from "../../state/use-remote-change";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { WORKSPACE_PLACEMENTS, type WorkspacePlacement } from "./workspace-identity";
 import { SessionContextMenu } from "./session-context-menu";

@@ -497,6 +497,7 @@ const OPERATION_RESULTS = {
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
+  "workspace.setStatus": z.strictObject({ workspaceId: uuid, status: z.string() }),
   "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
@@ -2219,7 +2220,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
     }
     case "workspace.rename":
-      return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as { title: string }) });
+    case "workspace.setStatus":
+      return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as object) });
     case "chats.rename":
       return isDeepStrictEqual(result, params);
     case "chats.upsert":

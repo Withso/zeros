@@ -28,7 +28,7 @@ import { HostDirectory } from "../../../../engine/host/host-directory";
 import { HostRepositories } from "../../../../engine/host/repositories";
 import { HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination } from "../../../../engine/transport/__tests__/remote-host-fixtures";
 import { RemoteShareDialog } from "../remote-share-dialog";
-import { useRemoteChange } from "../use-remote-change";
+import { useRemoteChange } from "../../../state/use-remote-change";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { RemoteNotices } from "../../../../../electron/remote-hosts/notices";
@@ -62,9 +62,10 @@ async function computer() {
     return directory = HostDirectory.open(deps)!;
   } });
   onTestFinished(async () => { await h.transport.stop(); h.pairings?.close(); h.db.close(); });
-  const titles = new Map<string, string>(), getWorkspace = h.port.getWorkspace.bind(h.port);
+  const titles = new Map<string, string>(), statuses = new Map<string, string>(), getWorkspace = h.port.getWorkspace.bind(h.port);
   Object.assign(h.port, {
-    getWorkspace: async (native: string) => { const row = await getWorkspace(native); return row && { ...row, title: titles.get(native) ?? null }; },
+    getWorkspace: async (native: string) => { const row = await getWorkspace(native); return row && { ...row, title: titles.get(native) ?? null, status: statuses.get(native) ?? row.status }; },
+    setWorkspaceStatus: (native: string, status: string) => !!statuses.set(native, status),
     renameWorkspace: (native: string, title: string) => !!titles.set(native, title),
     renameChat: (native: string, chatId: string, title: string) => { const chat = h.port.chats.get(chatId); return chat?.native === native && !!Object.assign(chat, { title }); },
   });
@@ -282,6 +283,13 @@ it("changes a name on that computer for whoever may, and shows it in everybody's
   expect(title(laptop)).toBe("Login");
   told();
   await vi.waitFor(() => expect(title(priya)).toBe("Login"));
+  // Where the work stands goes the same way.
+  const status = ({ bridge }: Device) => bridge.rows.view().find(row => row.key === key)?.status;
+  expect(priya.bridge.mayChange(key, "workspace.setStatus")).toBe("yes");
+  await priya.bridge.setWorkspaceStatus(key, "in-review");
+  expect(status(priya)).toBe("in-review");
+  told();
+  await vi.waitFor(() => expect(status(laptop)).toBe("in-review"));
   await priya.bridge.renameChat(chat, "Second");
   expect((await laptop.bridge.chats(key)).map(row => row.title)).toEqual(["Second"]);
   await expect(priya.bridge.renameChat(remoteScopedId({ hostId: HOST, workspaceId }, uuid(602)), "Nobody's")).rejects.toMatchObject({ reason: "chat-not-in-workspace" });
@@ -289,6 +297,9 @@ it("changes a name on that computer for whoever may, and shows it in everybody's
   await rights(PRIYA, ["read", "run-agent"]);
   await may(" yes ");
   await expect(priya.bridge.renameWorkspace(key, "Mine")).rejects.toMatchObject({ reason: "capability-not-granted" });
+  expect(priya.bridge.mayChange(key, "workspace.setStatus")).toBeNull();
+  await expect(priya.bridge.setWorkspaceStatus(key, "done")).rejects.toMatchObject({ reason: "capability-not-granted" });
+  expect(status(laptop)).toBe("in-review");
   expect(title(priya)).toBe("Login");
   await rights(PRIYA, permissions);
   await may("yes yes ");
