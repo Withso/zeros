@@ -1,5 +1,6 @@
 import { HostAdminChannel } from "../admin-channel";
 import { runDeviceCli, runHostCli } from "../cli";
+import { addStartFile } from "../../../cli-name";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import * as fs from "node:fs";
@@ -9,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { REMOTE_GITHUB_STANDING_MS, remoteGithubSigned } from "@zeros/protocol/remote-github";
+import { HostAgentsListSchema } from "@zeros/protocol/remote-host-agents";
 import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 import type { RemoteAccessFrame, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
@@ -1425,11 +1427,11 @@ it("refuses a clone permission without turning off a device's organization proje
 describe("agents on the computer itself", () => {
   const here = { kind: "host" as const, hostId: HOST };
   /** The real list, sign-ins and rules over one made-up Codex and a home of its own. */
-  function withAgents(host: Host, home = tempDir("zeros-agents-"), install?: typeof installHostAgent) {
+  function withAgents(host: Host, home = tempDir("zeros-agents-"), install?: typeof installHostAgent, zeros: { launcher?: string; path?: string } = {}) {
     const file = path.join(home, ".local", "bin", "codex"), ptys: { typed: string[]; exit(): void }[] = [];
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
     fs.writeFileSync(file, "#!/bin/sh\necho codex-cli 0.179.0\n", { mode: 0o755 });
-    const inventory = new HostAgentInventory({ home, homes: () => ({ CODEX_HOME: home }), searchPath: async () => "", managed: () => undefined, signIn: async () => "signed-out",
+    const inventory = new HostAgentInventory({ home, homes: () => ({ CODEX_HOME: home }), searchPath: async () => zeros.path ?? "", managed: () => undefined, signIn: async () => "signed-out",
       search: async name => ({ filename: name === "codex" ? file : null, untrusted: false }),
       policy: async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(name => [name, false])) }) });
     const links: { stop(): void }[] = [];
@@ -1450,7 +1452,7 @@ describe("agents on the computer itself", () => {
     });
     const installs = new HostInstalls(inventory, { install, log: () => {}, now: () => 7 });
     cleanups.push(() => signIns.stop(), () => installs.stop());
-    Object.assign(host.port, { hostAgents: new HostAgents(inventory, signIns, installs), signInEnded: (id: string) => signIns.ended(id) });
+    Object.assign(host.port, { hostAgents: new HostAgents(inventory, signIns, installs, zeros.launcher ?? null), signInEnded: (id: string) => signIns.ended(id) });
     const as = (principal: RemotePrincipal) => ({
       read: (name: string, params: object = {}) => host.services.adapter.read(principal, { principal, destination: here, operation: name, params }) as Promise<any>,
       change: (name: string, params: object) => run(host, principal, name, here as never, params) as Promise<any>,
@@ -1560,6 +1562,25 @@ describe("agents on the computer itself", () => {
     // Rules someone else could have written are no rules: nothing is listed, and nothing starts.
     fs.chmodSync(hostAgentRulesFile(home), 0o666);
     expect(await withAgents(host, home).as(host.people.arun).read("hostAgents.list")).toMatchObject({ ok: false, reason: "failed" });
+  });
+
+  it("says how zeros is started here, to an app that asks", async () => {
+    const windows = process.platform === "win32", host = await administered(), home = tempDir("zeros-agents-");
+    const start = windows ? path.join(home, "AppData", "Local", "Microsoft", "WindowsApps") : path.join(home, ".local", "bin"), launcher = path.join(home, "install", windows ? "zeros.cmd" : "zeros");
+    fs.mkdirSync(start, { recursive: true });
+    const command = async (zeros: Parameters<typeof withAgents>[3], params: object = { command: true, refresh: true }) => {
+      const read = await withAgents(host, home, undefined, zeros).as(host.people.arun).read("hostAgents.list", params);
+      return HostAgentsListSchema.parse(read.result).command;
+    };
+    expect(await command({ launcher, path: start })).toBe(windows ? launcher.replace(/\.cmd$/, "") : "~/install/zeros");
+    expect(addStartFile(launcher, { home, path: start })).toBe(true);
+    expect(await command({ launcher, path: start })).toBe("zeros");
+    // This account's shell finds none by that name.
+    expect(await command({ launcher })).toBe(windows ? launcher.replace(/\.cmd$/, "") : "~/install/zeros");
+    expect(await command({ launcher, path: start }, {})).toBeUndefined();
+    expect(await command({ path: start })).toBeUndefined();
+    // Nobody could paste it as one line. The list still comes.
+    expect(await command({ launcher: path.join(home, "in\nstall", "zeros") })).toBeUndefined();
   });
 
   it("is not for a device limited to repositories without agents, whoever holds it", async () => {

@@ -228,6 +228,12 @@ describe("host agent inventory", () => {
     expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
     expect([inventory.runtime("cursor"), inventory.signInTarget("cursor")]).toEqual([undefined, undefined]);
   });
+
+  it("says that Windows is what it can't run on, before anything somebody could change there", async () => {
+    const { inventory } = harness({}, { platform: "win32", search: async () => ({ filename: null, untrusted: false }) });
+    const rows = Object.fromEntries((await inventory.list()).agents.map(row => [row.provider, row.unavailable]));
+    expect([rows.antigravity, rows.cursor, rows.claude]).toEqual([["unsupported-platform"], ["unsupported-platform"], ["not-installed"]]);
+  });
 });
 
 describe.runIf(posix)("a packaged Cursor", () => {

@@ -75,8 +75,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */
   'git.branches': 2,
   'git.tagList': 2,
-  /** `installs`: whether Zeros can install an agent there, how far it is and how the last one ended. */
-  'hostAgents.list': 2,
+  /** `installs`: whether Zeros can install an agent there, how far it is and how the last one ended. 3: `command`. */
+  'hostAgents.list': 3,
   /** `continues`: a branch of GitHub's that the workspace goes on with. `github`: this person's word for one fetch. */
   'workspace.create': 2,
   /** `intent`, on an enrolled host. */

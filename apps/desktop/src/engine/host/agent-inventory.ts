@@ -216,6 +216,7 @@ export class HostAgentInventory {
   private stale = false;
   /** The PATH the last check searched, which a sign-in runs with. */
   private searched = "";
+  get searchedPath(): string { return this.searched; }
   private checkedHomes?: Record<string, string>;
   private policy: HostAgentPolicy = {};
   private checkedPolicy?: string;
@@ -467,11 +468,10 @@ export class HostAgentInventory {
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
     if (settings === null) unavailable.push("unverified");
-    else if (platformRefused && provider === "cursor") unavailable.push("unsupported-platform");
+    else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!runtime) unavailable.push(found.untrusted && provider !== "cursor" ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
     else if (refused) unavailable.push(refused);
-    else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!supported(version)) unavailable.push("unsupported-version");
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
