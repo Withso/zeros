@@ -302,4 +302,27 @@ describe("title output contract", () => {
   ])("sanitizes %s", (input, expected) => {
     expect(sanitizeChatTitle(input)).toBe(expected);
   });
+
+  it.each([
+    ["the account's limit", () => Response.json({ error: { message: "You exceeded sk-synthetic for Fix the login", code: "insufficient_quota" } }, { status: 429 }), "OpenAI answered 429 (insufficient_quota)"],
+    ["a code that nobody knows", () => Response.json({ error: { code: "Fix the login" } }, { status: 400 }), "OpenAI answered 400"],
+    ["an answer without a form", () => new Response("<html>", { status: 502 }), "OpenAI answered 502"],
+    ["another form", () => Response.json({ status: "incomplete", output: [] }), "OpenAI's answer had another form"],
+    ["an answer that is no title", () => Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Login redirect" }] }] }), "OpenAI's answer was no title (2 words)"],
+    ["a slow answer", () => { throw new DOMException("late", "TimeoutError"); }, "OpenAI took too long"],
+    ["no way there", () => { throw new TypeError("fetch failed for Fix the login"); }, "OpenAI couldn't be reached"],
+  ])("says in the log why there is no title: %s, once and without a word of the message", async (_words, answer, line) => {
+    vi.resetModules();
+    const { generateChatTitle } = await import("./chat-titles.js");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => answer()));
+    for (let asked = 0; asked < 3; asked++) expect(await generateChatTitle("sk-synthetic", "Fix the login redirect")).toBeNull();
+    expect(warn.mock.calls).toEqual([[`[chat-titles] no title: ${line}`]]);
+  });
+
+  it("writes nothing into the log while titles come", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await (await post(app())).json()).toEqual({ title: "Fix login redirect bug" });
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
