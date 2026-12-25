@@ -1,6 +1,6 @@
 // How a person calls an installed `zeros`: by its name where zeros setup could put a start file into their PATH, and by its
 // full path otherwise. Sentences just say `zeros`, and the program's output names the form that works here.
-import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { builtPlace } from "./cli-place";
@@ -36,7 +36,11 @@ function startText(launcher: string, home: string): string | null {
 /** On Windows the folder that each account has in its PATH from the start. */
 const startFile = (home: string) => windows ? join(home, "AppData", "Local", "Microsoft", "WindowsApps", "zeros.cmd") : join(home, ".local", "bin", "zeros");
 function ours(file: string, launcher: string, home: string): boolean {
-  try { return lstatSync(file).isFile() && readFileSync(file, "utf8") === startText(launcher, home); } catch { return false; }
+  try {
+    // A link is somebody's own. Windows has neither of the two.
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try { return readFileSync(fd, "utf8") === startText(launcher, home); } finally { closeSync(fd); }
+  } catch { return false; }
 }
 const folders = (path: string) => path.split(delimiter).filter(Boolean);
 const same = (a: string, b: string) => windows ? join(a, ".").toLowerCase() === join(b, ".").toLowerCase() : a === b;

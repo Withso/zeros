@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -51,6 +51,17 @@ describe.skipIf(process.platform === "win32")("the name of an installed zeros", 
     removeStartFile(launcher, home);
     expect(readFileSync(file, "utf8")).toMatch(/# mine\n$/);
     expect(commandHere(launcher, { home, path })).toBe("~/.local-zeros-alpha/install/zeros");
+
+    rmSync(file);
+    addStartFile(launcher, { home, path });
+    renameSync(file, join(home, "moved"));
+    symlinkSync(join(home, "moved"), file);
+    removeStartFile(launcher, home);
+    expect(existsSync(file)).toBe(true);
+    rmSync(file);
+    execFileSync("mkfifo", [file]);
+    removeStartFile(launcher, home);
+    expect([existsSync(file), commandHere(launcher, { home, path })]).toEqual([true, "~/.local-zeros-alpha/install/zeros"]);
   });
 
   it("can be pasted from a folder with a space or a quote too", async () => {
