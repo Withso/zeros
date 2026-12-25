@@ -179,6 +179,13 @@ describe("alerts for work on another computer", () => {
   });
 });
 
+it("says once in the app's log why it ended all connections, and nothing without any", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const { service } = await connected(), said = () => warn.mock.calls.flat();
+  service.setEnabled(OWNER, false); service.setEnabled(OWNER, true); service.contentsEnded(OWNER.contents);
+  expect(said()).toEqual(["[remote-hosts] connection ended here computer=all reason=turned-off"]);
+});
+
 describe("work that an agent there wants to hand to another computer", () => {
   const TOWER = uuid(55), ME = uuid(34);
   const there: HandoverComputer = { computer: TOWER, name: "tower", online: true, takesWork: "asks", repositories: [], agents: [] };

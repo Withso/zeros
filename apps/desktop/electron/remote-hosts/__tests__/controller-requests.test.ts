@@ -10,7 +10,7 @@ import { CredentialTripwire } from "../../../src/engine/host/credential-tripwire
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acquireExclusiveLock } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { createWorkspaceStorage } from "../workspace-storage";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
@@ -266,6 +266,18 @@ describe("a reply settles only what was asked", () => {
       expect(await session.operate("PTY_RESIZE", destination, { terminalId, cols: 80, rows: 24 })).toMatchObject({ ok: false, reason: "uncertain" });
     }
     expect(session.closed).toBe(true);
+  });
+
+  it("names the operation in the app's log when its answer ends the connection, and nothing when the person ends it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier), said = () => warn.mock.calls.flat();
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c), { workspaceId } = await workspace(session);
+    s.replaceNext("read", () => ({ ok: true, result: { words: "private" } }));
+    expect(await session.read("workspace.get", workspaceDestination(workspaceId))).toEqual({ ok: false, reason: "invalid-response" });
+    expect([session.closed, said()]).toEqual([true, [`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=bad-answer detail=workspace.get`]]);
+    warn.mockClear(); const next = await connected(c); c.controller.disconnect(HOST); await next.ended;
+    expect(said()).toEqual([]);
   });
 
   it("rejects setup output in a status-only answer", async () => {

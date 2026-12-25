@@ -10,6 +10,7 @@ import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type Dev
 import { LOCAL_LABEL, selectedSsh } from "./paired-hosts";
 import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
+import { logHungUp, type HungUp } from "./connection-log";
 import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -905,7 +906,7 @@ export class RemoteHostsService {
     if (!enabled) {
       if (!this.owner) return { enabled: false };
       if (!this.owns(caller)) return { enabled: false, reason: "not-authorized" };
-      this.invalidate(true);
+      this.invalidate(true, "turned-off");
       return { enabled: false };
     }
     const identity = this.deps.identity();
@@ -922,7 +923,7 @@ export class RemoteHostsService {
         return { enabled: true };
       }
       if (this.deps.authorizer.decided?.(identity) === false) return { enabled: true, reason: "entitlement-unknown" };
-      this.invalidate(true);
+      this.invalidate(true, "not-entitled");
       return { enabled: false, reason: "not-entitled" };
     }
     if (!caller.appWindow || identity === null) return { enabled: false, reason: "not-authorized" };
@@ -937,7 +938,7 @@ export class RemoteHostsService {
         this.keepLocal();
         return { enabled: true, reason: "entitlement-unknown" };
       }
-      if (unknown) this.invalidate(false);
+      if (unknown) this.invalidate(false, "not-entitled");
       return { enabled: false, reason: unknown ? "entitlement-unknown" : "not-entitled" };
     }
     this.admit(caller, identity, false);
@@ -949,7 +950,7 @@ export class RemoteHostsService {
 
   private admit(caller: RemoteHostsCaller, identity: RemoteHostsIdentity, localOnly: boolean): void {
     // An older document of the app window, or an older account, is replaced, never shared.
-    if (this.owner) this.invalidate(false);
+    if (this.owner) this.invalidate(false, "window-ended");
     this.owner = { contents: caller.contents, document: caller.document, account: identity.account, session: identity.session };
     this.localOnly = localOnly;
     this.history.start();
@@ -1143,17 +1144,17 @@ export class RemoteHostsService {
 
   /** The owner's window started a new document or is gone. */
   contentsEnded(contents: number): void {
-    if (this.owner?.contents === contents) this.invalidate(false);
+    if (this.owner?.contents === contents) this.invalidate(false, "window-ended");
   }
 
   /** Main's active account or session changed: an owner that is no longer the one main holds ends. */
   accountChanged(): void {
-    if (this.owner && !this.ownerCurrent()) this.invalidate(true);
+    if (this.owner && !this.ownerCurrent()) this.invalidate(true, "account-changed");
   }
 
   /** The account's authorization changed and main read it again: an owner no longer entitled loses the feature. */
   reauthorize(): void {
-    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true, "not-entitled");
   }
 
   /**
@@ -1186,7 +1187,7 @@ export class RemoteHostsService {
     if (!suspension || suspension.token !== token) return;
     this.suspension = null;
     try {
-      if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+      if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true, "not-entitled");
       else {
         this.publish();
         this.deliverHeldPairings();
@@ -1215,7 +1216,7 @@ export class RemoteHostsService {
    */
   sessionRetired(retired: RemoteHostsIdentity): void {
     this.retiring.delete(identityKey(retired));
-    if (sameIdentity(this.owner, retired)) this.invalidate(true);
+    if (sameIdentity(this.owner, retired)) this.invalidate(true, "account-changed");
     else this.accountChanged();
   }
 
@@ -1242,7 +1243,7 @@ export class RemoteHostsService {
     const identity = this.deps.identity();
     if (!identity) return;
     this.retiring.add(identityKey(identity));
-    if (sameIdentity(this.owner, identity)) this.invalidate(true);
+    if (sameIdentity(this.owner, identity)) this.invalidate(true, "account-changed");
   }
 
   /**
@@ -1259,8 +1260,9 @@ export class RemoteHostsService {
    * now, so an immediate re-enable starts fresh under a new generation.
    * Pairings, keys, pins and uncertain-send notices are the controller's and stay.
    */
-  private invalidate(tell: boolean): void {
+  private invalidate(tell: boolean, why: Extract<HungUp, "turned-off" | "not-entitled" | "window-ended" | "account-changed">): void {
     const owner = this.owner;
+    if (this.sessions.size) logHungUp(null, why);
     this.generation += 1;
     this.owner = null;
     const suspension = this.suspension;

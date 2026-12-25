@@ -2,7 +2,7 @@ import { RemoteHostsService } from "../service";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { rmSync } from "node:fs";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostController, type ConnectOptions, type ControllerRelay, type RemoteControllerDeps } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
@@ -582,4 +582,16 @@ it("hears a computer's question to this app over Relay, answers it and keeps the
   expect(await session.read("handout.answer", here, answer)).toEqual({ ok: true, result: { taken: true } });
   expect(answered).toEqual([answer]);
   expect(session.closed).toBe(false);
+});
+
+it("ends the line for a kind that it doesn't know, and names it in the app's log", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const c = await setup();
+  c.h.adapter.openHandouts = (_session, send) => ({ read() { (send as (frame: object) => void)({ type: "later", words: "private" }); return { ok: true, result: { asks: [] } }; }, close() {} });
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true); expect(c.select("relay")).toBe(true);
+  const session = await c.connect();
+  void session.read("handout.open", { kind: "host", hostId: HOST }, {});
+  await session.ended;
+  expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=relay-frame detail=later`]);
 });
