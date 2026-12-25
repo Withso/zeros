@@ -14,7 +14,7 @@ const workspaceRow = z.object({ ...workspace, name: z.string(), state: z.string(
 const sessionRow = z.object({ ...session, workspaceId: id.nullable(), name: z.string(), agent: z.string().nullable(), link: z.string().nullable() });
 const status = z.object({ ...session, state: z.enum(["idle", "working", "needs_answer", "error", "archived"]), revision: z.string(), stream: z.string().max(128), note: z.string().optional() });
 const delivery = z.enum(["auto", "steer", "new_turn", "steer_or_queue"]).optional();
-const receipt = z.object({ ...session, messageId: id, delivery: z.enum(["starting", "pending", "queued", "steering", "delivered", "new_turn", "unknown"]) });
+const receipt = z.object({ ...session, messageId: id, delivery: z.enum(["starting", "pending", "queued", "steering", "delivered", "new_turn", "unknown"]), note: z.string().optional() });
 const message = z.object({
   messageId: id, role: z.enum(["user", "agent", "notice"]), text: z.string(), truncated: z.boolean(),
   createdAt: z.number(), senderSessionId: id.nullable(),
@@ -95,6 +95,8 @@ export const ELSEWHERE_WAIT_MS = 10 * 60_000;
 export const ELSEWHERE_PAUSE_MS = 1_000;
 /** The `note` of work that has arrived there and hasn't begun. Its session reads as `working`. */
 export const ELSEWHERE_QUEUED = "It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so.";
+/** The `note` of work that has just begun there. Nothing else in that answer says how it goes on. */
+export const ELSEWHERE_BEGUN = "It works there now. Its answer doesn't come by itself: wait with session.wait and this sessionId, then read it with message.list.";
 /** The `note` of a stop that left the work to a person, and of one that found nothing to stop. */
 export const ELSEWHERE_GOES_ON = "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so.";
 export const ELSEWHERE_ENDED = "That work had already ended. Read the chat for its answer.";
@@ -110,6 +112,12 @@ export const elsewhereWaited = (status: WorkspaceStatus) => ({ ...status, timedO
     : status.state === "working" ? { note: status.note ?? "It still works. Wait again, or tell the person that it goes on without you." } : {}) });
 /** By its ID. This Mac names a session in Cloud `cloud:…`. */
 const isElsewhere = (sessionId: unknown) => !!parseRemoteScopedId(sessionId) || typeof sessionId === "string" && sessionId.startsWith("cloud:");
+/** What an agent hears once its work or its message is there. Where the place says something itself, that stays. */
+const begunElsewhere = (action: WorkspaceAction | ElsewhereAction, result: unknown): unknown => {
+  const there = action.operation === "session.create" ? "computer" in action.input : action.operation === "message.send" && isElsewhere(action.input.sessionId);
+  if (!there || !result || typeof result !== "object") return result;
+  return { note: "delivery" in result && result.delivery === "queued" ? ELSEWHERE_QUEUED : ELSEWHERE_BEGUN, ...result };
+};
 export type ElsewhereAction = { [K in keyof typeof elsewhereOperations]: {
   operation: K; input: z.output<(typeof elsewhereOperations)[K]["input"]>; requestId: string;
 } }[keyof typeof elsewhereOperations];
@@ -279,7 +287,7 @@ export async function executeWorkspaceTool(host: WorkspaceBackend, raw: unknown,
     const result = elsewhere ? await host.elsewhere!(elsewhere, signal) : await perform(host, action as WorkspaceAction, signal);
     signal?.throwIfAborted();
     return { ...base, ok: true as const, operation: action.operation, presentation: spec.presentation,
-      ...(request.requestId ? { requestId: request.requestId } : {}), data: spec.output.parse(result) };
+      ...(request.requestId ? { requestId: request.requestId } : {}), data: spec.output.parse(begunElsewhere(action, result)) };
   } catch (error) {
     if (parsed.success && !(error instanceof WorkspaceToolError) && !signal?.aborted) host.fault?.(parsed.data.operation, error);
     const failure = error instanceof WorkspaceToolError ? error : writing
