@@ -46,6 +46,16 @@ describe("remote tool updates", () => {
     expect(remoteToolUpdate(tool({ toolCallId: "x".repeat(129) }), posix)).toBeNull();
   });
 
+  it("names the file of a read that the provider gives only in the tool's input, and nothing else of that input", () => {
+    const read = (rawInput: unknown, more: object = {}) => (remoteToolUpdate(tool({ kind: "read", rawInput, ...more }), posix) as { locations?: unknown }).locations;
+    expect(read({ file_path: "/home/ada/work/repo/src/a.ts", offset: 40, command: "cat src/a.ts" })).toEqual([{ path: "src/a.ts" }]);
+    expect(read({ path: "/home/ada/.config/x" })).toEqual([{ path: "~/.config/x" }]);
+    expect(read({ file_path: "/etc/passwd" })).toBeUndefined();
+    expect(read({ file_path: 7 })).toBeUndefined();
+    expect(read({ file_path: "/home/ada/work/repo/a.ts" }, { locations: [{ path: "b.ts", line: 3 }] })).toEqual([{ path: "b.ts", line: 3 }]);
+    expect(read({ file_path: "/home/ada/work/repo/a.ts" }, { kind: "execute" })).toBeUndefined();
+  });
+
   it("names a diff too large to send, counts what it leaves out, and drops output that can't fit", () => {
     const big = "x".repeat(REMOTE_AGENT_TEXT_LIMITS.diff + 1);
     const update = remoteToolUpdate(tool({
