@@ -150,6 +150,18 @@ describe("Claude on a remote host", () => {
     }
   });
 
+  it("leaves a plan in Claude's own folder to Claude's rule while it plans, and in no other mode", async () => {
+    status = { available: false, reason: "no sandbox" };
+    const config = path.join(root, "claude-config"), { options, state } = await session(true, { CLAUDE_CONFIG_DIR: config }), hook = options().hooks!.PreToolUse!.find(({ matcher }) => matcher === undefined)!.hooks[0]!;
+    const write = (mode: string, file_path: string) => {
+      (state as { permissionMode: string }).permissionMode = mode;
+      return hook({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path, content: "# Plan" }, tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+    };
+    expect(await write("plan", path.join(config, "plans", "a.md"))).toEqual({});
+    for (const [mode, file] of [["default", path.join(config, "plans", "a.md")], ["plan", path.join(config, "a.md")], ["plan", path.join(checkout, "plans", "a.md")]] as const)
+      expect(await write(mode, file), `${mode} ${file}`).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+  });
+
   it("lets Claude's own rules decide without the sandbox while the host says so for this session", async () => {
     status = { available: false, reason: "no sandbox" };
     const mine = new Set<string>();
