@@ -18,6 +18,12 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     return [style.height, style.left, style.top].map((value) => value || "-").join("/");
   });
   const shown = () => frame.locator("body").evaluate(values);
+  const parent = (id) => layer(id).evaluate((node) => node.parentElement.dataset.oid);
+  // The canvas loads the next document behind the shown one, then exchanges the two. A question that falls into
+  // that finds its frame gone: it isn't answered, and `expect.poll` asks again.
+  const again = (ask) => () => ask().catch((error) => {
+    if (!/Frame was detached/.test(String(error))) throw error;
+  });
   const saved = () => page.evaluate((read) =>
     new Function(`return ${read}`)()(new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html").body), values.toString());
   const selected = () => page.evaluate((id) =>
@@ -27,11 +33,11 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   const both = async (height, left, top) => {
     const wanted = PAIR.map(() => [height, left, top].join("/"));
     await expect.poll(saved).toEqual(wanted);
-    await expect.poll(shown).toEqual(wanted);
-    for (const id of await selected()) await expect.poll(async () => {
+    await expect.poll(again(shown)).toEqual(wanted);
+    for (const id of await selected()) await expect.poll(again(async () => {
       const [around, inside] = await Promise.all([outline(id).boundingBox(), layer(id).boundingBox()]);
       return Math.max(...["x", "y", "width", "height"].map((side) => Math.abs(around[side] - inside[side])));
-    }).toBeLessThan(1.5);
+    })).toBeLessThan(1.5);
     return true;
   };
   const height = () => page.locator('[data-design-style-property="height"] input:visible').first();
@@ -53,12 +59,12 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     await expect(height()).toHaveValue(/80/);
     // The canvas makes room for the card that opened.
     let before = "";
-    await expect.poll(async () => {
+    await expect.poll(again(async () => {
       const now = JSON.stringify(await layer("home-heading").boundingBox());
       const still = now === before;
       before = now;
       return still;
-    }, { intervals: [120] }).toBe(true);
+    }), { intervals: [120] }).toBe(true);
   };
   /** Command keeps the drag from snapping, so its way is exact. */
   let pointer;
@@ -129,7 +135,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
 
   await open("&newDesignTab&panelClosed");
   await drag(48, 24, { release: false });
-  await expect.poll(async () => (await shown())[0]).toBe("80px/80px/40px");
+  await expect.poll(again(async () => (await shown())[0])).toBe("80px/80px/40px");
   await page.evaluate(async (id) => {
     const { applyDesignEditCached, designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
     const home = designWorkspaceSnapshotCache.peekSnapshot(id).data.frames.find(({ file }) => file === "home.html");
@@ -144,7 +150,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await height().press("Enter");
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("Shift+A");
-  await expect.poll(() => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid)).toMatch(/^flow-/);
+  await expect.poll(again(() => parent("home-heading"))).toMatch(/^flow-/);
   check("Shift+A right after typing wraps the layers", await both("90px", "auto", "auto") && await toasts() === 0 && /^flow-/.test((await selected()).join()));
 
   const layers = () => page.evaluate(() => window.__zerosHarnessHomeSource().split("data-oid=").length);
@@ -190,7 +196,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await open("&newDesignTab&panelClosed", 300);
   await page.keyboard.press("Shift+A");
   await clickOther();
-  const wrapped = () => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid);
+  const wrapped = again(() => parent("home-heading"));
   await expect.poll(wrapped).toMatch(/^flow-/);
   await expect.poll(async () => (await selected()).join()).toBe("home-copy");
   check("Shift+A goes on when another layer is clicked before it is saved", await toasts() === 0);

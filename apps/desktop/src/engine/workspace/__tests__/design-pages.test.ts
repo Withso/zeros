@@ -476,7 +476,10 @@ describe("page operations through WorkspaceService", () => {
       for (let round = 0; round < 5; round++) {
         const replies = await Promise.all([rename(`Four ${round}`), rename(`Five ${round}`), call("design.history.undo"),
           call("design.history.undo"), call("design.history.redo"), call("design.history.undo")]);
+        // Calls sent together may reach the lane in any order: a Redo ahead of every Undo has nothing to do.
+        const [redo] = replies.splice(4, 1);
         for (const reply of replies) expect(prepared(reply)).toEqual([frame.file]);
+        expect([[], [frame.file]]).toContainEqual(prepared(redo!));
       }
     });
   });

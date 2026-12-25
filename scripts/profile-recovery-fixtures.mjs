@@ -250,9 +250,15 @@ export function start(program, args, env, killAt, pipe) {
     if (lines.some(line => line.includes(text))) found(true);
     createInterface({ input: child.stdout }).on("line", line => { lines.push(line); if (line.includes(text)) found(true); });
   });
-  child.stderr.resume();
+  const said = [];
+  createInterface({ input: child.stderr }).on("line", line => { said.push(line); if (said.length > 8) said.shift(); });
   const exit = once(child, "close").then(([code, signal]) => { children.delete(child); return signal ?? code; });
-  return { child, exit, lines, seen };
+  return { child, exit, lines, seen, said };
+}
+/** Waits until `proc` serves. One that ended says how, in its own last words. */
+async function serving(proc, text, name) {
+  const code = await bounded(Promise.race([proc.seen(text).then(() => undefined), proc.exit]), name + " deadline");
+  check(code === undefined, `the ${name} did not start: it ended with ${code}\n${[...proc.lines.slice(-4), ...proc.said].join("\n")}`);
 }
 export async function killed(program, args, env, killAt) {
   const proc = start(program, args, env, killAt);
@@ -295,7 +301,7 @@ export async function localProfile(name, options) {
 /** Serves with `program`, reads the profile through the bridge as a desktop does, and runs `work` before it stops. */
 export async function serveLocal(profile, program, work = () => {}, { crash = false, lost = false, extra = [] } = {}) {
   const owner = start(program, profile.args("start"), profile.env);
-  check(await bounded(Promise.race([owner.seen("Local profile service ready"), owner.exit.then(() => false)]), "engine deadline"), "the engine did not start");
+  await serving(owner, "Local profile service ready", "engine");
   const desktop = start(program, profile.args("attach"), profile.env, undefined, true);
   // A case that kills the engine can end this process before it reads the answer below.
   desktop.child.stdin.on("error", () => {});
@@ -403,7 +409,7 @@ export const stored = host => hostArgs(host, "start", "--stored-unlock");
 
 export async function serveHostProfile(host, program, { crash = false, lost = false, work = () => {} } = {}) {
   const proc = start(program, stored(host), host.env);
-  check(await bounded(Promise.race([proc.seen("Zeros host is running"), proc.exit.then(() => false)]), "host deadline"), "the host did not start");
+  await serving(proc, "Zeros host is running", "host");
   const status = start(program, hostArgs(host, "status", "--json"), host.env);
   await status.seen('"running":true');
   check(await status.exit === 0 && JSON.parse(status.lines[0]).hostId === host.identity.hostId, "host identity changed");

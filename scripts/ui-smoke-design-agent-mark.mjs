@@ -156,7 +156,8 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   };
   await view({ zoom: 0.35, panX: 3000, panY: 120 });
   await command("Follow the agent");
-  await expect.poll(async () => (await ghost.boundingBox()).x).toBeGreaterThan(0);
+  // It starts far out on the right, so only "in view" says that following is on.
+  await expect.poll(async () => (await ghost.boundingBox()).x).toBeLessThan(page.viewportSize().width);
   await command("Stop following the agent");
   check("the view follows the agent only when asked to in ⌘K", true);
   const keys = () => page.locator("[data-design-canvas-viewport]").evaluate((canvas) => document.activeElement === canvas);

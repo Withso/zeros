@@ -36,7 +36,7 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
     // A genuine cold read with nothing remembered stays truthful.
     await expect(loading).toBeVisible();
 
-    const sample = await page.evaluate(async ({ chatId, store, performanceModule }) => {
+    const sample = await page.evaluate(async ({ chatId, store, performanceModule, limitMs }) => {
       const { useSessionsStore } = await import(store);
       const { localTranscriptPerformance } = await import(performanceModule);
       const messages = Array.from({ length: 200 }, (_, index) => ({ id: `${chatId}-${index}`, kind: "text",
@@ -46,19 +46,22 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
       useSessionsStore.getState().patchSession(chatId, { messages, transcriptState: "loading",
         transcriptPresentation: { source: "cache" }, transcriptDirty: false });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // A turn away from the reading position is filled once the browser reports it near, now and then a frame later.
+      const transcriptRoots = () => [...document.querySelectorAll(".zeros-agent-messages")];
+      const painted = () => transcriptRoots().some(node => node.textContent.includes(`${chatId} transcript row 199`));
+      while (!painted() && performance.now() - started < limitMs) await new Promise(resolve => requestAnimationFrame(resolve));
       const anchor = document.querySelector(`[data-checkpoint-id="${chatId}-60"]`);
       const root = anchor?.closest(".zeros-agent-body")?.querySelector(".zeros-agent-messages");
-      const transcriptRoots = [...document.querySelectorAll(".zeros-agent-messages")];
       return { durationMs: performance.now() - started,
         authority: useSessionsStore.getState().sessions[chatId].transcriptState,
-        painted: transcriptRoots.some(node => node.textContent.includes(`${chatId} transcript row 199`)),
-        renderedTurnCounts: transcriptRoots.map(node => node.querySelectorAll(".zeros-agent-turn").length),
+        painted: painted(),
+        renderedTurnCounts: transcriptRoots().map(node => node.querySelectorAll(".zeros-agent-turn").length),
         row199NodeCount: document.querySelectorAll(`[data-checkpoint-id="${chatId}-199"]`).length,
         storeMessageCount: useSessionsStore.getState().sessions[chatId].messages.length,
         windowVersion: localTranscriptPerformance.windowVersion(chatId),
         paintSource: root?.dataset.localTranscriptPaint ?? null,
         loading: !!document.querySelector('[aria-label="Loading conversation"]') };
-    }, { chatId, store: STORE, performanceModule: PERFORMANCE });
+    }, { chatId, store: STORE, performanceModule: PERFORMANCE, limitMs: DEV_PAINT_REGRESSION_GUARD_MS });
     const transcriptRoot = page.locator(".zeros-agent-messages").filter({
       has: page.locator(`[data-checkpoint-id="${chatId}-60"]`),
     });
