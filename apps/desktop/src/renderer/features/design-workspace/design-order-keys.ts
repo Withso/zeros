@@ -135,6 +135,16 @@ function nearestAcross(
     .reduce<DesignRuntimeNodeDetails | undefined>((best, other) => best && away(best) <= away(other) ? best : other, undefined);
 }
 
+/** Where each layer goes, one after the other, to end up in this order: before
+ * the next one that has its place by then. */
+export function designPlacesInTurn(order: readonly string[], turn: readonly string[]): { nodeId: string; beforeId: string | null }[] {
+  const waiting = new Set(turn);
+  return turn.map((nodeId) => {
+    waiting.delete(nodeId);
+    return { nodeId, beforeId: order.slice(order.indexOf(nodeId) + 1).find((id) => !waiting.has(id)) ?? null };
+  });
+}
+
 export interface DesignOrderKeys {
   /** A held key waits for the step before it, so that nothing moves on once
    * it is let go. */
@@ -159,6 +169,9 @@ export function startDesignOrderKeys(input: {
   const keys: DesignOrderKey[] = [];
   let frame = input.frame, runtime = designFrameRuntime(workspaceId, frame.file);
   let targets: DesignRuntimeNodeDetails[] = [], first = "";
+  /** The layers in the order they first moved. The frame undoes them the other
+   * way round, so they are saved in this order too. */
+  const moved = new Set<string>();
   let ended = false, stopped = false, shown = false;
   const measure = async () => { targets = await runtime!.getLayoutTargets(undefined, nodeIds[0]); };
   const order = () => {
@@ -188,6 +201,7 @@ export function startDesignOrderKeys(input: {
       const moves = designOrderMoves(nodeIds, targets, keys.shift()!);
       if (!moves.length) continue;
       shown = true;
+      for (const { nodeId } of moves) moved.add(nodeId);
       for (const move of moves) if (Object.keys(move.styles).length) styles.set(move.nodeId, { ...styles.get(move.nodeId), ...move.styles });
       const geometries = await runtime!.previewLayout({
         updates: moves.flatMap(({ nodeId }) => styles.has(nodeId) ? [{ nodeId, styles: styles.get(nodeId)! }] : []),
@@ -224,9 +238,8 @@ export function startDesignOrderKeys(input: {
       assertCurrent();
       const ids = order(), parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
       if (!parentId || (ids.join() === first && !styles.size)) return null;
-      // The last one first, so that each finds the layer after it in place.
-      const operations = ids.filter((id) => nodeIds.includes(id)).reverse().flatMap((nodeId): DesignOperation[] => [
-        { operationId: crypto.randomUUID(), type: "node.move", nodeId, parentId, beforeId: ids[ids.indexOf(nodeId) + 1] ?? null },
+      const operations = designPlacesInTurn(ids, [...moved]).flatMap(({ nodeId, beforeId }): DesignOperation[] => [
+        { operationId: crypto.randomUUID(), type: "node.move", nodeId, parentId, beforeId },
         ...(styles.has(nodeId) ? [{ operationId: crypto.randomUUID(), type: "node.set-styles" as const, nodeId, styles: styles.get(nodeId)!,
           scope: "auto" as const, responsiveContext: "base" as const, stateContext: "default" as const }] : []),
       ]);
