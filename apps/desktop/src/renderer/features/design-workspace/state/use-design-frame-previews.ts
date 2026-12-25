@@ -159,7 +159,7 @@ export const designFramePreviews = new DesignFramePreviews({
         sourcePreviewUsage.batched++;
         return reply;
       } catch (error) {
-        if (signal?.aborted || (recall?.aborted && error === recall.reason)) throw error;
+        if (signal?.aborted || (recall?.signal.aborted && error === recall.signal.reason)) throw error;
         sourcePreviewUsage.fallbacks++;
         sourcePreviewUsage.lastFallback = (error instanceof Error ? error.message : String(error)).slice(0, 120);
         if (!sourcePreviewUsage.firstBatchFailure) {

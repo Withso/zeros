@@ -23,6 +23,7 @@ import {
   type DesignPreviewLevel,
   type DesignPreviewOwner,
 } from "../state/design-frame-previews";
+import type { DesignPreviewRecall } from "../state/design-thumbnail-batches";
 
 const local: DesignPreviewOwner = { scope: "local", workspaceId: "workspace-1", directoryId: "design_main" };
 const version = (n: number) => n.toString(16).padStart(24, "0");
@@ -51,7 +52,7 @@ function memoryStore(options: { readDelay?: () => Promise<void> } = {}) {
 function harness(options: {
   store?: DesignPreviewStore | null;
   canProduce?: (owner: DesignPreviewOwner) => boolean;
-  render?: (owner: DesignPreviewOwner, input: { file: string; sourceVersion: string; theme: string | null; maxDimension: number }, recall?: AbortSignal) => Promise<DesignPreviewReply>;
+  render?: (owner: DesignPreviewOwner, input: { file: string; sourceVersion: string; theme: string | null; maxDimension: number }, recall?: DesignPreviewRecall) => Promise<DesignPreviewReply>;
   encode?: (png: Blob, level: DesignPreviewLevel) => Promise<Blob>;
   visible?: () => boolean;
   memoryBytes?: number;
@@ -549,7 +550,7 @@ it("takes back pictures that wait when the camera shows frames without one, and 
     concurrency: () => 4,
     render: (_owner, input, recall) => new Promise((resolve, reject) => {
       // Like a request that waits for its batch: "sent" ones can't be taken back.
-      if (!input.file.startsWith("sent")) recall!.addEventListener("abort", () => { waiting.delete(input.file); reject(recall!.reason); });
+      if (!input.file.startsWith("sent")) recall!.signal.addEventListener("abort", () => { waiting.delete(input.file); reject(recall!.signal.reason); });
       waiting.set(input.file, () => resolve({ sourceVersion: input.sourceVersion, theme: input.theme, mimeType: "image/png", width: 128, height: 80, data: PNG }));
     }),
   });
@@ -570,6 +571,21 @@ it("takes back pictures that wait when the camera shows frames without one, and 
   expect(h.renders.map(render => render.file)).toEqual(["sent0.html", "sent1.html", "a.html", "b.html", "x.html", "b.html", "c.html"]);
   expect(h.previews.pictured(local, "dark", [...files, "x.html"].map(file => ({ file, sourceVersion: version(1) }))).size).toBe(6);
   expect(h.previews.usage().producing).toBe(0);
+});
+
+it("tells the batch when a frame it took back is wanted again", async () => {
+  const recalls = new Map<string, DesignPreviewRecall>();
+  const h = harness({ concurrency: () => 3, render: (_owner, input, recall) => { recalls.set(input.file, recall!); return new Promise(() => {}); } });
+  const show = async (near: string[]) => {
+    const frame = (file: string) => near.includes(file) ? [file, 1] as [string, number] : [file, 1, "overview", false, false] as [string, number, "overview", boolean, boolean];
+    h.previews.setDemand(h.token, demand(local, ["a.html", "b.html", "c.html", "x.html", "y.html"].map(frame)));
+    await h.settle();
+    return ["a.html", "b.html"].map(file => ({ taken: recalls.get(file)!.signal.aborted, stands: recalls.get(file)!.stands() }));
+  };
+  h.previews.setDemand(h.token, demand(local, ["a.html", "b.html", "c.html"].map(file => [file, 1] as [string, number])));
+  await h.settle();
+  expect(await show(["b.html", "x.html"])).toEqual([{ taken: true, stands: true }, { taken: false, stands: false }]);
+  expect(await show(["a.html", "y.html"])).toEqual([{ taken: true, stands: false }, { taken: true, stands: true }]);
 });
 
 it("bounds large pictures by their own level limit while small ones fill the batch", async () => {

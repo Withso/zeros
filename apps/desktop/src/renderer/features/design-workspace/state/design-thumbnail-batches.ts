@@ -26,6 +26,13 @@ export type DesignThumbnailBatchRender = (
   signal: AbortSignal,
 ) => Promise<DesignThumbnailBatchReply>;
 
+/** Takes a request back while nothing draws it. */
+export interface DesignPreviewRecall {
+  readonly signal: AbortSignal;
+  /** False once the frame is wanted again. */
+  stands(): boolean;
+}
+
 /** Asks for one frame before it fails over to the next picture route. */
 const MAX_DEFERRALS = 4;
 
@@ -34,7 +41,7 @@ interface Entry {
   readonly signal?: AbortSignal;
   readonly resolve: (reply: DesignPreviewReply) => void;
   readonly reject: (error: unknown) => void;
-  readonly recall?: AbortSignal;
+  readonly recall?: DesignPreviewRecall;
   settled: boolean;
   deferrals: number;
   release(): void;
@@ -59,7 +66,7 @@ interface Flight {
  * many batches at the engine as it runs at once (one composes while another
  * captures) while the next fills. A caller that cancels is answered at once; a batch whose callers
  * have all cancelled is aborted; a frame appears once per batch. A caller can also take its
- * request back (`recall`): that counts until the engine captures the batch. */
+ * request back (`recall`): that counts until its batch is the oldest at the engine. */
 export class DesignThumbnailBatches {
   /** Waiting batches in arrival order. */
   private readonly waiting: Batch[] = [];
@@ -78,9 +85,9 @@ export class DesignThumbnailBatches {
 
   private get maxItems() { return Math.max(1, this.options.maxItems ?? 64); }
 
-  request(group: DesignThumbnailGroup, frame: DesignThumbnailFrame, signal?: AbortSignal, recall?: AbortSignal): Promise<DesignPreviewReply> {
+  request(group: DesignThumbnailGroup, frame: DesignThumbnailFrame, signal?: AbortSignal, recall?: DesignPreviewRecall): Promise<DesignPreviewReply> {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Design thumbnail request cancelled."));
-    if (recall?.aborted) return Promise.reject(recall.reason);
+    if (recall?.signal.aborted) return Promise.reject(recall.signal.reason);
     const key = JSON.stringify([group.workspaceId, group.directoryId, group.theme, group.colorScheme, group.maxDimension]);
     return new Promise<DesignPreviewReply>((resolve, reject) => {
       const entry: Entry = {
@@ -89,13 +96,13 @@ export class DesignThumbnailBatches {
         reject: (error) => { if (!entry.settled) { entry.settled = true; entry.release(); reject(error); } },
         release: () => {
           signal?.removeEventListener("abort", aborted);
-          recall?.removeEventListener("abort", recalled);
+          recall?.signal.removeEventListener("abort", recalled);
         },
       };
       const aborted = () => entry.reject(signal!.reason ?? new Error("Design thumbnail request cancelled."));
       const recalled = () => this.takeBack(entry);
       signal?.addEventListener("abort", aborted, { once: true });
-      recall?.addEventListener("abort", recalled, { once: true });
+      recall?.signal.addEventListener("abort", recalled, { once: true });
       let batch: Batch | undefined;
       for (let index = this.waiting.length - 1; index >= 0 && !batch; index--)
         if (this.waiting[index]!.key === key) batch = this.waiting[index];
@@ -119,17 +126,19 @@ export class DesignThumbnailBatches {
   private takeBack(entry: Entry): void {
     const waiting = this.waiting.find((batch) => batch.entries.includes(entry));
     if (waiting) {
-      entry.reject(entry.recall!.reason);
+      entry.reject(entry.recall!.signal.reason);
+      waiting.entries.splice(waiting.entries.indexOf(entry), 1);
       // An emptied batch gives up its place in the line.
       if (!this.open(waiting)) this.waiting.splice(this.waiting.indexOf(waiting), 1);
       return;
     }
     // The engine captures one batch after the other. The oldest one may be
-    // nearly done; a later one only stands in line, before what is wanted now.
+    // nearly done; a later one stands in line before what is wanted now, or
+    // has just begun while the oldest is stored.
     const flight = [...this.flushing].find((other) => other.entries.includes(entry));
-    if (!flight || !flight.entries.every((other) => other.settled || other.recall?.aborted)) return;
+    if (!flight || !flight.entries.every((other) => other.settled || (other.recall?.signal.aborted && other.recall.stands()))) return;
     if ([...this.flushing].find((other) => other.workspaceId === flight.workspaceId) === flight) return;
-    for (const other of flight.entries) other.reject(other.recall?.reason);
+    for (const other of flight.entries) other.reject(other.recall?.signal.reason);
     flight.controller.abort(new Error("Design thumbnail batch taken back."));
   }
 
