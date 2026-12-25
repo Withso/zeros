@@ -14,10 +14,10 @@ export type RegisteredHost = Pick<PairedHost, "hostId" | "profileId" | "hostKey"
 /** The pairing's own key signs for this account and computer. Null once the pairing ended or its key can't be read. */
 export type ProveDevice = (input: { accountId: string; machineId: string; at: number }) => Promise<string | null>;
 /** One request as the session main holds now. It rejects when signed out or when Zeros can't be reached. */
-export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ status: number; code?: string; data: unknown }>;
+export type MachineRequest = (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ status: number; code?: string; data: unknown }>;
 
 /** By computer, as Zeros lists them for one person. */
-export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]> }
+export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]>; names: Record<string, string> }
 
 export interface DeviceRegistrationDeps {
   request: MachineRequest;
@@ -127,6 +127,7 @@ export class DeviceRegistrations {
       gone: hosts.filter(host => !rowOf(host)).map(host => host.hostId),
       confirmed: hosts.filter(host => rowOf(host)?.devices?.includes(host.controllerKey)).map(host => host.hostId),
       projects: Object.fromEntries(hosts.flatMap(host => { const projects = rowOf(host)?.projects; return projects ? [[host.hostId, projects]] : []; })),
+      names: Object.fromEntries(hosts.flatMap(host => { const name = rowOf(host)?.name; return name ? [[host.hostId, name]] : []; })),
     };
   }
 

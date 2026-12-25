@@ -1,8 +1,8 @@
 // A real host process for crash tests: it serves a profile exactly as
 // `zeros host start` does, and kills itself with SIGKILL at one named point of
-// a workspace create. Each point is a TEMP trigger on the connection the
-// engine itself writes through, so the process dies between two durable
-// writes with everything before them committed and nothing after them.
+// a workspace create, an archive or a restore. Each point is a TEMP trigger on
+// the connection the engine itself writes through, so the process dies between
+// two durable writes with everything before them committed and nothing after them.
 import { hostServeSteps, serveHost } from "../../serve";
 
 const [root, point] = process.argv.slice(2);
@@ -16,6 +16,22 @@ const ENGINE_POINTS: Record<string, string> = {
   "worktree-created": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.phase = 'worktree-created'",
   // Everything is applied; the engine has not published the workspace.
   "work-applied": "BEFORE DELETE ON workspace_lifecycle_journal WHEN OLD.phase = 'work-applied'",
+
+  // Everything there has ended; the engine has not begun.
+  "archive-noted": "BEFORE INSERT ON workspace_lifecycle_journal WHEN NEW.operation = 'archive'",
+  // The files are saved; nothing has gone.
+  "archive-prepared": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'archive' AND OLD.phase = 'prepared'",
+  // The folder is gone; the journal doesn't say so yet.
+  "archive-moved": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'archive' AND OLD.phase = 'archive-script-finished'",
+  // The journal says so; the workspace isn't archived yet.
+  "archive-removed": "BEFORE DELETE ON workspace_lifecycle_journal WHEN OLD.operation = 'archive'",
+  "restore-noted": "BEFORE INSERT ON workspace_lifecycle_journal WHEN NEW.operation = 'restore'",
+  // The folder is back; the journal doesn't say so yet.
+  "restore-prepared": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore' AND OLD.phase = 'prepared'",
+  "restore-worktree-created": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore' AND OLD.phase = 'worktree-created'",
+  "restore-work-applied": "BEFORE DELETE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore'",
+  // The engine is through; the host's own note still stands.
+  "last-note": "BEFORE UPDATE ON workspace_meta WHEN NEW.key = 'host.archive.v1' AND NEW.value = ''",
 };
 const HOST_POINTS: Record<string, string> = {
   // The engine published the workspace; the host has not bound it.

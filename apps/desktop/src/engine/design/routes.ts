@@ -6,7 +6,8 @@ import {
   designRelocationSchema,
 } from "@zeros/protocol/design-relocation";
 import { DESIGN_CATALOG_BATCH_ENTRIES, designCatalogReadSchema, designNavigationReadSchema, designPreparedFrameSchema, designFramesLintSchema, designFramesPrepareSchema, designPageHashesSchema, type DesignCatalogRead, type DesignCatalogReply, type DesignPageHashes } from "@zeros/protocol/design-catalog";
-import { lintDesignFramesAtVersions, prepareDesignNavigationFrames } from "./document";
+import { confirmDesignFrames, lintDesignFramesAtVersions, prepareDesignNavigationFrames } from "./document";
+import { designFramesConfirmSchema } from "@zeros/design-runtime/frame-confirm";
 import type { DesignCatalogAdmission } from "./catalog";
 import { encodeDesignFramePath, isDesignComponentVariantName } from "@zeros/protocol/design-path";
 import { DESIGN_MAX_FRAMES_PER_PAGE, designPageCreateInputSchema, designPageDeleteInputSchema, designPageIdSchema, designPageRenameInputSchema } from "@zeros/protocol/design-pages";
@@ -203,6 +204,8 @@ export interface DesignReadWorkspace {
 export interface DesignWorkspaceRouteHost {
   readDesignNavigation(workspaceId: string, remote: boolean, hostLocalResources: boolean, options?: { pageHashes?: boolean }): Promise<unknown>;
   previewJobs: DesignPreviewJobs;
+  /** A smaller limit for the picture data of one design.thumbnails.render reply. */
+  thumbnailReplyBytes?: number;
   readDesignCatalog(input: DesignCatalogRead, remote: boolean, admission: DesignCatalogAdmission): Promise<DesignCatalogReply>;
   resolveDesignWorkspace(workspaceId: string, remote: boolean): Workspace;
   resolveReadCwd(workspaceId: string, remote: boolean): string;
@@ -249,6 +252,7 @@ const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.navigation.read",
   "design.frames.prepare",
   "design.frames.lint",
+  "design.frames.confirm",
   "design.catalog.read",
   "design.capture",
   "design.preview",
@@ -389,6 +393,12 @@ export async function handleDesignWorkspaceRoute(
       return host.withDesignReadWorkspace(input.workspaceId, remote, ({ root }) =>
         lintDesignFramesAtVersions(root, input.directoryId, input.frames));
     }
+    case "design.frames.confirm": {
+      if (remote || !hostLocalResources) throw new Error("Design preparation requires a Local workspace.");
+      const input = designFramesConfirmSchema.parse(params);
+      return host.withDesignReadWorkspace(input.workspaceId, remote, ({ root }) =>
+        confirmDesignFrames(root, input.directoryId, input.catalogRevision, input.frames));
+    }
     case "design.catalog.read": {
       if (!options.catalogAdmission) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Design catalog requires a live connection." });
       const input = designCatalogReadSchema.parse(params);
@@ -419,7 +429,7 @@ export async function handleDesignWorkspaceRoute(
       }
       const input = designThumbnailsRenderSchema.parse(params);
       const run = (signal?: AbortSignal) =>
-        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal }));
+        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal, replyBytes: host.thumbnailReplyBytes }));
       if (!input.jobId) return run();
       if (!options.previewAdmission)
         throw new Error("Design thumbnail cancellation requires a live Local connection.");

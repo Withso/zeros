@@ -532,14 +532,16 @@ export interface DesignScrubStep {
 
 const DESIGN_DECIMAL_SCRUB_PROPERTIES = new Set(["line-height", "letter-spacing"]);
 
-/** Scrubbing and arrow keys land on whole numbers. Only line height and letter
- * spacing keep decimals: a unitless or em value there lives below one. */
+/** Scrubbing and arrow keys land on whole numbers. Decimals stay for line
+ * height and letter spacing, where a unitless or em value lives below one, and
+ * for rem and em: a whole one is a text size, far more than a step. */
 export function designScrubStep(
   property: string | undefined,
   unit: string,
+  whole = false,
 ): DesignScrubStep {
-  if (!property || !DESIGN_DECIMAL_SCRUB_PROPERTIES.has(property)) {
-    return { step: 1, fine: null };
+  if (whole || !property || !DESIGN_DECIMAL_SCRUB_PROPERTIES.has(property)) {
+    return unit === "rem" || unit === "em" ? { step: 0.1, fine: 0.01 } : { step: 1, fine: null };
   }
   if (unit !== "" && unit !== "em" && unit !== "rem") return { step: 1, fine: 0.1 };
   return property === "letter-spacing"
@@ -1085,10 +1087,9 @@ export function designMixedScrubValues(
       skipped.push(layer.nodeId);
       continue;
     }
-    const scrub = options.whole ? { step: 1, fine: null } : designScrubStep(property, parsed.unit);
+    const scrub = designScrubStep(property, parsed.unit, options.whole);
     const step = options.fine && scrub.fine !== null ? scrub.fine : scrub.step;
     let number = snapDesignNumberToStep(parsed.number + steps * step, step);
-    if (options.whole) number = Math.round(number);
     if (number < 0 && DESIGN_NON_NEGATIVE_PROPERTIES.has(cssStyleProperty(property))) number = 0;
     values[layer.nodeId] = `${formatDesignNumber(number)}${parsed.unit}`;
   }

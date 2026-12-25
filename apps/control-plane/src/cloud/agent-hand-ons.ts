@@ -20,7 +20,7 @@ export type AgentHandOn = { count: number; personAt: string; chain: AgentChain |
 export type AgentSender = { userId: string; workspaceId?: string | undefined; contextId?: string | undefined; chatId?: string | null | undefined };
 
 /** As a session's status has it. */
-const working = (workspace: string, chat: string) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats q USING(workspace_id,chat_id)
+export const working = (workspace: string, chat: string) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats q USING(workspace_id,chat_id)
   WHERE p.workspace_id=${workspace} AND p.chat_id=${chat} AND p.epoch=q.epoch AND p.state IN ('queued','inboxed','dispatching','accepted'))`;
 
 /**

@@ -236,7 +236,7 @@ describe("host payloads are checked whole", () => {
     await pairWithHarness(h, c, { web: ["read", "run-agent"] });
     let session = await connected(c);
     expect(await session.read("agents.list", undefined, { refresh: true })).toEqual({ ok: true, result: list });
-    expect(listAgents).toHaveBeenCalledWith({ refresh: true });
+    expect(listAgents).toHaveBeenCalledWith({ refresh: true }, { free: false, last: expect.any(Function) });
     expect(await session.read("agents.list", workspaceDestination(uuid(9)))).toEqual({ ok: false, reason: "invalid-request" });
     expect(await session.read("agents.list", undefined, { refresh: "yes" })).toEqual({ ok: false, reason: "invalid-params" });
     expect(listAgents).toHaveBeenCalledTimes(1);

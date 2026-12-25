@@ -122,7 +122,11 @@ export const AgentHandoverQuestionSchema = z.strictObject({
   leftMs: z.int().positive().max(L.answerWithinMs),
   /** Why the computer didn't take the last answer from one of the keys the app named, or null. */
   refused: z.enum(AGENT_HANDOVER_ANSWER_REFUSALS).nullable(),
+  /** The chat in Cloud goes on by itself once the work is over. Only for an app that asks with AGENT_HANDOVER_RESULTS_QUERY:
+   * one from before reads no more than the fields above, and a server from before takes no notice of it. */
+  comesBack: z.literal(true).optional(),
 });
+export const AGENT_HANDOVER_RESULTS_QUERY = "results=1";
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),

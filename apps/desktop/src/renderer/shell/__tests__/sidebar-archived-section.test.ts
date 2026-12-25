@@ -11,12 +11,21 @@ vi.mock("../../state/use-projects", () => ({
   useArchivedWorkspaces: () => archive.value,
   useProjects: () => ({ projects: [PROJECT] }),
 }));
-vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => () => {} }));
+vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => there.here }));
 vi.mock("../../state/use-warm-workspace-history", () => ({ useWarmWorkspaceHistory: () => () => {} }));
-vi.mock("../../state/archive-actions", () => ({ restoreWorkspaceWithFeedback: vi.fn() }));
+const there = vi.hoisted(() => ({ restore: vi.fn(), open: vi.fn(async () => true), info: vi.fn(), here: vi.fn() }));
+vi.mock("../../state/archive-actions", () => ({ restoreWorkspaceWithFeedback: there.restore }));
+vi.mock("../../features/remote-hosts/open-remote-workspace", async original => ({ ...await original<object>(), openRemoteWorkspace: there.open }));
+vi.mock("../../shared/ui/primitives/elements", async original => {
+  const real = await original<typeof import("../../shared/ui/primitives/elements")>();
+  return { ...real, toast: Object.assign(() => {}, real.toast, { info: there.info }) };
+});
 import { SidebarArchivedSection, sidebarArchivedRows } from "../sidebar-archived-section";
 import { beginWorkspaceArchive, usePendingWorkspacesStore } from "../../state/pending-workspaces";
+import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
 import type { Workspace } from "../../platform/git";
+import { TooltipProvider } from "../../shared/ui/primitives";
+import type { MachineWorkspace } from "../sidebar-machine-workspace";
 
 type SidebarArchivedSectionProps = Parameters<typeof SidebarArchivedSection>[0];
 type SidebarOrganization = NonNullable<SidebarArchivedSectionProps["organization"]>;
@@ -207,5 +216,69 @@ describe("the sidebar's Archived list", () => {
     expect(document.activeElement?.closest("[data-sidebar-archived]")?.getAttribute("data-sidebar-archived")).toBe("w30");
     act(() => root.unmount());
     host.remove();
+  });
+
+  describe("with workspaces of other computers", () => {
+    const machine = { hostId: "11111111-1111-4111-8111-111111111111", pairing: "first", name: "Studio", connected: true };
+    const elsewhere = (last: string, archivedAt: number, change: Partial<MachineWorkspace> = {}): MachineWorkspace => {
+      const target = { hostId: machine.hostId, workspaceId: `22222222-2222-4222-8222-22222222222${last}` }, workspace = { ...remoteWorkspaceRow(target, { title: `There ${last}`, branch: "zeros/fix" }), archivedAt };
+      return { key: workspace.path, pairing: "first", label: workspace.title!, branch: "zeros/fix", updatedAt: null, mayShare: false, github: null, repository: { key: "h:web", name: "web" }, archivedAt, machine, projectId: null, workspace, ...change };
+    };
+    let root: ReturnType<typeof createRoot>;
+    const show = (rows: MachineWorkspace[], props: Partial<SidebarArchivedSectionProps> = {}) => {
+      const host = document.body.appendChild(document.createElement("div"));
+      root = createRoot(host);
+      const draw = (rows: MachineWorkspace[]) => act(() => root.render(createElement(TooltipProvider, { children: createElement(SidebarArchivedSection, {
+        variant: "section", organization: LOCAL_PERSONAL, personalCloudApplicability: "confirmed", collapsed: false, compact: true, onToggle: () => {}, elsewhere: rows, ...props,
+      }) })));
+      draw(rows);
+      return { draw, host, buttons: (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) };
+    };
+    beforeEach(() => { vi.clearAllMocks(); return () => { act(() => root.unmount()); document.body.innerHTML = ""; }; });
+
+    it("lists them among the others by time, with the computer's name", () => {
+      archive.value.workspaces = [row("w", 5)];
+      const names = (compact: boolean) => { const s = show([elsewhere("1", 9), elsewhere("2", 1)], { compact, showProjectName: true }); return [s.host, [...s.host.querySelectorAll("[data-sidebar-archived-name]")].map(name => name.textContent)] as const; };
+      const [host, compact] = names(true);
+      expect(compact).toEqual(["There 1", "Title w", "There 2"]);
+      expect(host.innerHTML).toContain('aria-label="Archived, 3"');
+      expect(host.querySelectorAll('button[aria-label="There 1, archived, Studio"]')).toHaveLength(1);
+      act(() => root.unmount());
+      const [full] = names(false);
+      expect(full.querySelector('[data-sidebar-archived$="1"]')?.textContent).toContain("Studio");
+      expect(full.querySelector('[data-sidebar-archived$="1"] [data-sidebar-project-name]')?.textContent).toBe("web");
+    });
+
+    it("brings one back with a click, and opens it there", () => {
+      const one = elsewhere("1", 9), s = show([one]);
+      act(() => s.buttons("There 1, archived, Studio")!.click());
+      expect([there.restore.mock.calls.map(([workspace]) => workspace), there.here.mock.calls]).toEqual([[one.workspace], []]);
+      // Once more while it is on its way back asks for nothing.
+      act(() => s.buttons("Unarchive There 1")!.click());
+      expect(there.restore).toHaveBeenCalledOnce();
+      const { onRestored, onSettled } = there.restore.mock.calls[0]![1];
+      act(() => { onRestored({ workspace: one.workspace }); onSettled(); });
+      expect([there.open.mock.calls, there.here.mock.calls]).toEqual([[[one.key]], []]);
+      act(() => s.buttons("Unarchive There 1")!.click());
+      expect(there.restore).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps those of a computer that isn't connected, and says so instead of asking it", () => {
+      const s = show([elsewhere("1", 9, { machine: { ...machine, connected: false } })]);
+      expect(s.host.textContent).toContain("Offline");
+      expect(s.buttons("Unarchive There 1")!.getAttribute("aria-disabled")).toBe("true");
+      act(() => s.buttons("There 1, archived, Studio")!.click());
+      expect([there.restore.mock.calls, there.info.mock.calls]).toEqual([[], [["Connect to that computer first."]]]);
+    });
+
+    it("has one row for one whose archive is still running", () => {
+      const one = elsewhere("1", 9);
+      beginWorkspaceArchive(one.workspace.id, one.workspace);
+      const s = show([one]);
+      expect(s.host.querySelectorAll("[data-sidebar-archived]")).toHaveLength(1);
+      // Without its computer nothing here can bring it back.
+      s.draw([]);
+      expect(s.host.querySelectorAll("[data-sidebar-archived]")).toHaveLength(0);
+    });
   });
 });

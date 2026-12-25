@@ -21,7 +21,7 @@ export type FixtureEvent =
   | { kind: "edit"; sessionId: string; turnId: string; requestId: string; path: string; content: string }
   | { kind: "done"; sessionId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
 
-export type FixtureAnswer = { decision: "allow" | "deny" } | { text: string } | { answers: readonly object[] } | { unanswerable: true };
+export type FixtureAnswer = { decision: "allow" | "deny" } | { optionId: string } | { text: string } | { answers: readonly object[] } | { unanswerable: true };
 
 export const DEFAULT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
   { kind: "text", text: "Looking at the workspace." },

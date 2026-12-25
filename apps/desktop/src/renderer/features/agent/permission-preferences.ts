@@ -83,7 +83,9 @@ export function getPermissionPreference(
 
 /** Resolve memory against the family's current vocabulary. Unknown extension
  * agents retain their opaque exact id; known families reject a retired or
- * corrupt id and safely return to their product Auto default. */
+ * corrupt id and safely return to their product Auto default. Plan isn't
+ * remembered (rememberPermissionMode): one kept by an earlier version is
+ * passed over. */
 export function resolvePermissionConfiguration(
   agentId: string | null | undefined,
 ): PermissionConfiguration {
@@ -91,6 +93,7 @@ export function resolvePermissionConfiguration(
   const available = permissionMenuItems(agentId ?? null, null);
   const validSaved =
     saved &&
+    permissionForAgentMode(saved, agentId ?? null) !== "plan" &&
     (available.length === 0 || available.some((item) => item.modeId === saved))
       ? saved
       : null;

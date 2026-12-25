@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 
@@ -11,14 +11,14 @@ import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
 import { inviteMachine } from "../machine-invite";
 
 /** An organization's computer whose administrator approved a device. `offers`: what each look at its list says of the full terminal. */
-function computer(offers: (look: number) => boolean | undefined | Error) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-invite-"))), said: string[] = [], asked: string[] = [], allowed: string[] = [];
+function computer(offers: (look: number) => boolean | undefined | Error, called: string | null = "org-host", kind: string | null = "organization") {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-invite-"))), said: string[] = [], asked: string[] = [], allowed: string[] = [], line: { name?: string } = {};
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const profileId = randomUUID(), hostId = randomUUID(), bootId = randomUUID(), invitationId = randomUUID(), pairingId = randomUUID(), controllerId = randomUUID(), machineId = randomUUID();
   let looks = 0;
   admin.call.mockImplementation(async (_root: string, { op, ...rest }: { op: string; controllerId?: string }) => {
     if (op === "status") return { ok: true, status: { profileId, hostId, bootId, services: { relay: true } } };
-    if (op === "enrollment.show") return { ok: true, enrollment: { machineId, kind: "organization", directoryExpired: false } };
+    if (op === "enrollment.show") return { ok: true, enrollment: kind && { machineId, kind, directoryExpired: false } };
     if (op === "relay.invite") return { ok: true, invitation: { mode: "pair", profileId, hostId, invitationId } };
     if (op === "relay.review") return { ok: true, offer: { invitationId, pairingId, state: "connected", confirmed: true, name: "Priya's Mac" } };
     if (op === "relay.approve") return { ok: true, paired: { controllerId } };
@@ -28,8 +28,8 @@ function computer(offers: (look: number) => boolean | undefined | Error) {
     if (offer instanceof Error) throw offer;
     return { ok: true, grants: [{ controllerId, repositories: {}, ...(offer !== undefined && { offersFullTerminal: offer }) }] };
   });
-  return { said, asked, allowed, controllerId, looks: () => looks, run: (answers: string[]) =>
-    inviteMachine(["--profile", root], { out: () => {}, err: line => said.push(line), prompt: async question => { asked.push(question); return answers.shift() ?? ""; } }) };
+  return { said, asked, allowed, controllerId, looks: () => looks, line, run: (answers: string[]) =>
+    inviteMachine(["--profile", root], { out: text => { line.name = (JSON.parse(text) as { name: string }).name; }, called: async id => id === machineId ? called ?? undefined : undefined, err: line => said.push(line), prompt: async question => { asked.push(question); return answers.shift() ?? ""; } }) };
 }
 
 it("asks for the full terminal once the list names the device, and only somebody whose level has one", async () => {
@@ -41,6 +41,14 @@ it("asks for the full terminal once the list names the device, and only somebody
   expect(await no.run(["ABC123"])).toBe(0);
   expect([no.asked.length, no.allowed]).toEqual([1, []]);
   expect(no.said.at(-1)).toBe("Device approved.");
+});
+
+it("offers the name that the computer has in Zeros, and else the system's", async () => {
+  for (const [called, kind, name] of [["org-host", "organization", "org-host"], [null, "organization", hostname()], ["org-host", null, hostname()]] as const) {
+    const world = computer(() => false, called, kind);
+    await world.run([]);
+    expect(world.line.name).toBe(name.slice(0, 64));
+  }
 });
 
 it.each(["Ctrl+C", "a computer that no longer answers"])("never says that an approved device was not added: %s", async how => {

@@ -2,11 +2,18 @@ import XCTest
 
 extension XCUIAccessibilityAuditIssue {
     /// iOS 27's audit fails words on glass for their contrast, also light grey (235) on dark grey (51), which is 10:1.
-    /// There the element's own picture decides: its most common grey is the glass, its lightest the words.
+    /// There the element's own picture decides.
     @MainActor var readsWellOnGlass: Bool {
         guard #available(iOS 27, *), auditType == .contrast, let element,
               [.button, .staticText].contains(element.elementType) else { return false }
-        guard let picture = element.screenshot().image.cgImage else { return false }
+        return element.readsWellOnGlass
+    }
+}
+
+extension XCUIElement {
+    /// Its lightest grey, the words, against its most common one, the glass: at least 4.5 to 1.
+    @MainActor var readsWellOnGlass: Bool {
+        guard let picture = screenshot().image.cgImage else { return false }
         let width = picture.width, height = picture.height
         var greys = [UInt8](repeating: 0, count: width * height)
         greys.withUnsafeMutableBytes { bytes in

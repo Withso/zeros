@@ -129,7 +129,7 @@ private fun Results(
                 Text(
                     stringResource(R.string.home_recent),
                     Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 36.dp)
                         .wrapContentHeight()
                         .padding(horizontal = 16.dp)
                         .semantics { heading() },
@@ -149,11 +149,10 @@ private fun RepositoryChips(
     onChoose: (String?) -> Unit,
 ) {
     Row(
-        // Each chip is as high as a finger needs, so 4 of the space below it is its own.
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .padding(horizontal = 16.dp)
             .selectableGroup(),
         Arrangement.spacedBy(8.dp),
     ) {
@@ -189,11 +188,11 @@ internal fun SearchField(
     modifier: Modifier = Modifier,
 ) {
     val manager = LocalFocusManager.current
-    ZerosFieldBox(modifier.padding(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 8.dp)) {
+    ZerosFieldBox(modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
         Icon(
             painterResource(DesignR.drawable.ic_search),
             contentDescription = null,
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp).size(22.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 12.dp).size(20.dp),
             tint = ZerosColors.fg2,
         )
         ZerosTextField(

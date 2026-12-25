@@ -36,6 +36,7 @@ kotlin {
 dependencies {
     api(platform(libs.compose.bom))
     api(libs.compose.material3)
+    implementation(libs.activity.compose)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.kotlin.test.junit5)

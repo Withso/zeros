@@ -74,6 +74,8 @@ certificate, both as PEM. Only the job that signs sees it, on a machine where ne
   app and the fingerprints of Google Play's signing keys (`androidAppLinks`): a new key goes there before the first build
   that is signed with it.
 - Only the server's answer that this version no longer works shows the update card. A normal update never interrupts.
+- Back leads one step up, through `ZerosBack` or `ZerosMenu`, which show where it leads while a finger swipes. A plain
+  `BackHandler` shows nothing until it is too late to turn round.
 - The app is dark only. A light look has not been designed for the phone.
 
 ## Differences from iPhone

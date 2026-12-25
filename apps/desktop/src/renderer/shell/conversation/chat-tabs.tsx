@@ -100,6 +100,9 @@ import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { NewChatMenu } from "./new-chat-menu";
 import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import { NOT_CONNECTED } from "../../features/remote-hosts/remote-chat-words";
+import { useRemoteChange } from "../../state/use-remote-change";
+import { isNewRemoteChat } from "../../state/remote-new-chats";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { remoteChatIsUnnamed } from "../../state/remote-workspace-catalog";
 import {
@@ -480,9 +483,11 @@ function TabRow({
 }: TabRowProps) {
   const dispatch = useWorkspaceDispatch();
   const cloudLink = !!linkWorkspace && isCloudWorkspace(linkWorkspace.path);
-  // Another computer keeps its chats' names, and takes none from here yet.
-  const canRename = !readOnly && !isRemoteDestinationValue(chat.folder);
-  const canCopyLink = linkWorkspace && !chat.archived &&
+  // Another computer keeps its chats' names.
+  const remoteRename = useRemoteChange(chat.id, "chats.rename");
+  const canRename = !readOnly && (!isRemoteDestinationValue(chat.folder) || remoteRename !== null);
+  // The computer doesn't know a chat there before its first message.
+  const canCopyLink = linkWorkspace && !chat.archived && !isNewRemoteChat(chat.id) &&
     (cloudLink
       ? isCloudChatOfWorkspace(linkWorkspace, chat.id)
       : folderIsWithinRoot(chat.folder, linkWorkspace.path));
@@ -750,7 +755,7 @@ function TabRow({
       </ContextMenuTrigger>
       <ContextMenuContent>
         {canRename && (
-          <ContextMenuItem onSelect={beginRename}>
+          <ContextMenuItem disabledReason={remoteRename === "not-connected" ? NOT_CONNECTED : null} onSelect={beginRename}>
             <Pencil />
             <span>Rename</span>
           </ContextMenuItem>

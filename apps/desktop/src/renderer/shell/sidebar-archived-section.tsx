@@ -21,12 +21,17 @@ import { useWarmWorkspaceHistory } from "../state/use-warm-workspace-history";
 import { SidebarArchivedWorkspaceRow } from "./sidebar-archived-row";
 import { workspaceLabel } from "./workspace-tabs";
 import { SidebarGroupHeader } from "./sidebar-group-header";
+import type { MachineWorkspace } from "./sidebar-machine-workspace";
+import { openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { NOT_CONNECTED } from "../features/remote-hosts/remote-chat-words";
+import { toast } from "../shared/ui/primitives/elements";
 import { Button } from "../shared/ui/primitives/button";
 import { cn } from "../shared/ui/cn";
 
 /** The section opens on the newest 20; Show more adds 10 at a time. */
 export const ARCHIVED_FIRST_PAGE = 20;
 export const ARCHIVED_PAGE = 10;
+const NONE_ELSEWHERE: readonly MachineWorkspace[] = [];
 
 /** Confirmed archives and archives still in flight, newest first. A confirmed
  * row replaces its in-flight one. */
@@ -43,6 +48,7 @@ export function SidebarArchivedSection({
   variant,
   organization,
   personalCloudApplicability,
+  elsewhere = NONE_ELSEWHERE,
   collapsed,
   compact,
   showProjectName = false,
@@ -52,6 +58,8 @@ export function SidebarArchivedSection({
   variant: "section" | "group";
   organization: Parameters<typeof filterRowsForOrganization>[1];
   personalCloudApplicability: PersonalCloudApplicability;
+  /** Those on other computers, with the ones whose archive is still running. Nothing of them can be read, so a click unarchives. */
+  elsewhere?: readonly MachineWorkspace[];
   collapsed: boolean;
   compact: boolean;
   showProjectName?: boolean;
@@ -83,11 +91,12 @@ export function SidebarArchivedSection({
   }, [focusRow]);
   const rows = useMemo(
     () => sidebarArchivedRows(
-      filterRowsForOrganization(workspaces, organization),
-      filterRowsForOrganization(archiving, organization),
+      [...filterRowsForOrganization(workspaces, organization), ...elsewhere.map((row) => row.workspace)],
+      filterRowsForOrganization(archiving.filter((row) => row.placement !== "remote"), organization),
     ),
-    [archiving, organization, workspaces],
+    [archiving, elsewhere, organization, workspaces],
   );
+  const there = useMemo(() => new Map(elsewhere.map((row) => [row.workspace.id, row])), [elsewhere]);
   // Group › Status drops empty groups; Archived is one of them. The section
   // stays, since the user turned View › Show archived on to see it.
   if (variant === "group" && resolved && rows.length === 0) return null;
@@ -96,6 +105,11 @@ export function SidebarArchivedSection({
   const more = Math.min(ARCHIVED_PAGE, rows.length - shown.length);
   const unarchive = (workspace: Workspace) => {
     if (restoring.has(workspace.id)) return;
+    const row = there.get(workspace.id);
+    if (row && !row.machine.connected) {
+      toast.info(NOT_CONNECTED);
+      return;
+    }
     setRestoring((prev) => new Set(prev).add(workspace.id));
     void restoreWorkspaceWithFeedback(workspace, {
       label: workspaceLabel(workspace),
@@ -104,7 +118,7 @@ export function SidebarArchivedSection({
         next.delete(workspace.id);
         return next;
       }),
-      onRestored: (result) => openWorkspace(result.workspace),
+      onRestored: (result) => row ? void openRemoteWorkspace(row.key) : openWorkspace(result.workspace),
     });
   };
   return (
@@ -120,22 +134,27 @@ export function SidebarArchivedSection({
         {...(variant === "section" ? { "data-sidebar-section": "archived" } : { "data-sidebar-group": "group:archived" })}
       />
       <div ref={listRef} id={listId} role="group" aria-label="Archived workspaces" className="flex flex-col gap-0.5 empty:hidden">
-        {!collapsed && shown.map((workspace) => (
-          <SidebarArchivedWorkspaceRow
-            key={workspace.id}
-            workspace={workspace}
-            project={projects.find((project) => project.repoSlug === workspace.repoSlug) ??
-              findProjectForFolder(workspace.repoRoot, projects)}
-            active={!!activeFolder && folderIsWithinRoot(activeFolder, workspace.path)}
-            grouped={variant === "group"}
-            compact={compact}
-            showProjectName={showProjectName}
-            restoring={restoring.has(workspace.id)}
-            onOpen={openWorkspace}
-            onWarm={warmHistory}
-            onUnarchive={unarchive}
-          />
-        ))}
+        {!collapsed && shown.map((workspace) => {
+          const row = there.get(workspace.id);
+          return (
+            <SidebarArchivedWorkspaceRow
+              key={workspace.id}
+              workspace={workspace}
+              machine={row?.machine}
+              project={(row ? projects.find((project) => project.id === row.projectId) : projects.find((project) => project.repoSlug === workspace.repoSlug) ??
+                findProjectForFolder(workspace.repoRoot, projects)) ?? null}
+              repositoryName={row?.repository.name}
+              active={!!activeFolder && folderIsWithinRoot(activeFolder, workspace.path)}
+              grouped={variant === "group"}
+              compact={compact}
+              showProjectName={showProjectName}
+              restoring={restoring.has(workspace.id)}
+              onOpen={row ? unarchive : openWorkspace}
+              onWarm={warmHistory}
+              onUnarchive={unarchive}
+            />
+          );
+        })}
         {!collapsed && more > 0 && (
           <Button
             type="button"

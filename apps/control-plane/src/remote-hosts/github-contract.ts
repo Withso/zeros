@@ -16,24 +16,29 @@ const b64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${
 export const REMOTE_GITHUB_CONTEXTS = Object.freeze({
   intent: 'zeros.remote.github.v1/intent',
   request: 'zeros.remote.github.v1/request',
+  standing: 'zeros.remote.github.v1/standing',
+  use: 'zeros.remote.github.v1/use',
 });
 /** How far a device's clock may be off, and so how long a host can hold an unused intent. */
 export const REMOTE_GITHUB_INTENT_AGE_MS = 5 * 60_000;
 /** The control plane revokes the token by then, whether or not the host used it. */
 export const REMOTE_GITHUB_TOKEN_MS = 10 * 60_000;
+/** How long a standing permission counts from when it was signed. An app that is open signs the next one before that. */
+export const REMOTE_GITHUB_STANDING_MS = 30 * 24 * 60 * 60_000;
 
 /** `owner/name` as GitHub writes it. `owner/.github` is one. */
 export const RemoteGithubProjectSchema = z.string().max(140)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/).refine(value => !/\.(?:git)?$/i.test(value));
 
-/** The branch a host publishes a workspace on. */
-export const RemotePublishedBranchSchema = z.string().regex(/^zeros\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
 /** Characters nobody can see, or that show text in another order than it is written. Whoever signs reads every one. */
 const unseen = /(?![\n\r\t\u200c\u200d])[\p{Cc}\p{Cf}]|[\u2028\u2029]/u;
+const branch = z.string().min(1).max(255).regex(/^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\.lock$|[/.]$))[^\s~^:?*[\\\p{Cc}]+$/u);
+/** A branch of GitHub's: on a person's own computer a workspace is published under its branch's own name. */
+export const RemoteGithubBranchSchema = branch.refine(value => !unseen.test(value));
 /** What a pull request says on GitHub, in that person's name. */
 export const RemotePullRequestSchema = z.strictObject({
-  head: RemotePublishedBranchSchema,
-  base: z.string().min(1).max(255).regex(/^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\.lock$|[/.]$))[^\s~^:?*[\\\p{Cc}]+$/u),
+  head: RemoteGithubBranchSchema,
+  base: branch,
   title: z.string().max(256).refine(value => value.trim() === value && value.length > 0 && !/\p{Cc}/u.test(value) && !unseen.test(value), 'Use one line of text'),
   body: z.string().max(8_000).refine(value => !unseen.test(value)), draft: z.boolean(),
 });
@@ -107,10 +112,43 @@ export const RemoteGithubReplySchema = z.discriminatedUnion('state', [
 export type RemoteGithubReply = z.infer<typeof RemoteGithubReplySchema>;
 
 /**
+ * A person's word for one repository on one computer of their own: that computer may use GitHub there as them, for
+ * `git` and `gh`, without a press each time. Their device signs it, and it counts while Zeros lists that device for the
+ * computer, for REMOTE_GITHUB_STANDING_MS at most. Another repository needs another one.
+ */
+export const RemoteGithubStandingSchema = z.strictObject({
+  format: z.literal(1), hostId: uuid, profileId: uuid, project: RemoteGithubProjectSchema, at: z.int().nonnegative(),
+});
+export type RemoteGithubStanding = z.infer<typeof RemoteGithubStandingSchema>;
+
+/** Sent as `RemoteSignedText`, signed by the host's key: one access under such a permission. Each `operationId` is answered once. */
+export const RemoteGithubUseSchema = z.strictObject({
+  format: z.literal(1), hostId: uuid, profileId: uuid, operationId: uuid, at: z.int().nonnegative(), standing: RemoteSignedIntentSchema,
+});
+export type RemoteGithubUse = z.infer<typeof RemoteGithubUseSchema>;
+
+/**
+ * `ended`: the permission counts no longer, or that device isn't listed there any more; the person's app signs another.
+ * `switched-off`: they switched GitHub off for all their computers. An outage is an HTTP error, as above.
+ */
+export const RemoteGithubUseReplySchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('token'), token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/),
+    expiresInMs: z.int().positive().max(REMOTE_GITHUB_TOKEN_MS),
+  }),
+  z.strictObject({ state: z.literal('refused'), reason: z.enum(['ended', 'switched-off', 'github-app-required', 'repository-refused', 'device-clock-wrong', 'computer-clock-wrong']) }),
+]);
+export type RemoteGithubUseReply = z.infer<typeof RemoteGithubUseReplySchema>;
+
+/** Whether the signed-in person lets their own computers use GitHub. */
+export const RemoteGithubSwitchSchema = z.strictObject({ enabled: z.boolean() });
+export type RemoteGithubSwitch = z.infer<typeof RemoteGithubSwitchSchema>;
+
+/**
  * What a signed-in person asks Zeros about the pull request of one workspace's branch, on a computer they may use now.
  * Zeros looks on GitHub as them. The host takes no part and hears nothing.
  */
-export const RemotePullRequestLookSchema = z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, head: RemotePublishedBranchSchema });
+export const RemotePullRequestLookSchema = z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, head: RemoteGithubBranchSchema });
 export type RemotePullRequestLook = z.infer<typeof RemotePullRequestLookSchema>;
 /** The open one, or else the newest. Never its title or text. */
 export const RemotePullRequestStateSchema = z.strictObject({

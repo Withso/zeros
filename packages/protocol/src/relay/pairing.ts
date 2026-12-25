@@ -245,13 +245,13 @@ export class Pairings {
           current.approved
         )
           throw new Error("stale-attempt");
-        const kind = verifyDecision(
+        const { type } = verifyDecision(
           current.key!,
           attempt.transcript,
-          attempt.pairingId,
+          attempt,
           frame,
         );
-        if (kind === "confirm") {
+        if (type === "confirm") {
           attempt.confirmed = true;
           return;
         }

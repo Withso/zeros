@@ -4,11 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { workspaceOperations } from "@zeros/protocol/workspace-tools";
-import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver } from "@zeros/protocol/agent-handover-result";
+import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "../use-agent-session";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
-import { handoverRow } from "../renderers/handover-presentation";
+import { handoverRow, workOver } from "../renderers/handover-presentation";
+import { WorkOverRows } from "../renderers/handover-row";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 
 const HOST = "11111111-1111-4111-8111-111111111111", CHAT = "33333333-3333-4333-8333-333333333333";
@@ -71,6 +73,8 @@ describe("an agent's work for another computer in the chat that sent it", () => 
       expect(says(call({ operation, input: { sessionId: there } }, "completed", ok({})))).toBe(words);
     }
     expect(says(call({ operation: "computer.list", input: {} }, "completed", ok({ items: [] })))).toBe("Computers listed");
+    // It can last ten minutes.
+    expect(says(call({ operation: "session.wait", input: { sessionId: there } }, "in_progress"))).toBe("Waiting for Server");
   });
 
   it.each([
@@ -121,6 +125,16 @@ describe("an agent's work for another computer in the chat that sent it", () => 
     expect([says(call(stop, "in_progress")), ...["stopped", "already-ended", "goes-on-for-a-person"].map(ended), says(call(stop, "completed", no("UNAVAILABLE", "No answer came.")))])
       .toEqual(["Stopping work in Cloud", "Stopped work in Cloud", "Work in Cloud had already ended", "Work in Cloud goes on · You wrote there", "Work in Cloud not stopped"]);
   });
+
+  it("says what became of a stop, there and in Cloud", () => {
+    const cloud = cloudScopedId({ organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+    for (const [sessionId, where] of [[there, "on Server"], [cloud, "in Cloud"]] as const) {
+      const stop = { operation: "session.cancel", input: { sessionId } }, said = (outcome: string) => says(call(stop, "completed", ok({ sessionId, outcome })));
+      expect([says(call(stop, "in_progress")), said("stopped"), said("already-ended"), said("goes-on-for-a-person"), says(call(stop, "failed", no("UNAVAILABLE", "No answer came.")))]).toEqual([
+        `Stopping work ${where}`, `Stopped work ${where}`, `Work ${where} had already ended`, `Work ${where} goes on · You wrote there`, `Work ${where} not stopped`]);
+      expect(handoverRow(call(stop, "completed", ok({ sessionId, outcome: "stopped" })))).toMatchObject({ chatId: sessionId });
+    }
+  });
 });
 
 describe("the same in a chat on a connected computer, whose rows never hold the call", () => {
@@ -137,6 +151,11 @@ describe("the same in a chat on a connected computer, whose rows never hold the 
     }
     expect(html(row(done))).toMatch(/Handed work to Server.*data-local-link-label[^>]*>Benchmarks</s);
     expect(html(row(done))).not.toMatch(/CallWorkspaceTool/);
+    // The same for work in Cloud, whose chats name their organization.
+    const cloud = cloudScopedId({ organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+    const begun = row(reply("session.create", { data: { sessionId: cloud, workspaceId: "w", name: "Benchmarks", agent: "claude", link: null } }, "cloud"));
+    expect([says(begun), handoverRow(begun), says(row(reply("session.cancel", { data: { sessionId: cloud, outcome: "stopped" } }, "cloud"))), says(row(reply("session.create", refused("The user didn't agree to this work on Cloud. Do it here, or say what is open and end your turn."), "cloud")))])
+      .toMatchObject(["Handed work to Cloud", { computer: "cloud", chatId: cloud }, "Stopped work in Cloud", "Work not handed to Cloud · You said no"]);
   });
 
   it.each<[string, object, string]>([
@@ -169,5 +188,26 @@ describe("the same in a chat on a connected computer, whose rows never hold the 
     expect([says(noted as never), handoverRow(noted as never)?.chatId]).toEqual(["Waited for Server", there]);
     for (const title of ["mcp__other__CallWorkspaceTool", "CallWorkspaceTool", "zeros_other"]) expect(handoverRow(row(long, "completed", title))).toBeNull();
     expect(handoverRow(call({}, "completed", long, TITLES[0], { operation: "session.create" }))).toBeNull();
+  });
+});
+
+describe("work elsewhere that is over", () => {
+  const cloud = cloudScopedId({ organizationId: HOST, workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+  const strange = remoteScopedId({ hostId: CHAT, workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+  const rows = (work: Parameters<typeof WorkOverRows>[0]["work"]) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(WorkOverRows, { work }) }));
+  const plain = (html: string) => html.replaceAll(/<[^>]*>/g, "|").replaceAll(/\|+/g, "|");
+
+  it("is read from Zeros' own message, never from one that somebody sent", () => {
+    const work = [{ sessionId: there, ended: "completed" as const }], retryText = agentHandoverOver(work);
+    const message = (change: Partial<AgentTextMessage>) => ({ kind: "text", id: "m", role: "user", text: AGENT_HANDOVER_OVER_LABEL, retryText, autoAction: AGENT_HANDOVER_OVER_ACTION, createdAt: 1, ...change }) as AgentTextMessage;
+    expect(workOver(message({}))).toEqual(work);
+    expect(workOver(message({ text: retryText, retryText: undefined }))).toEqual(work);
+    for (const other of [message({ autoAction: undefined }), message({ autoAction: "create-pr" }), message({ role: "agent" }), message({ retryText: "Something else" }), null]) expect(workOver(other)).toBeNull();
+  });
+
+  it("has a line for each chat, with a pill only where it leads somewhere", () => {
+    const html = rows([{ sessionId: there, ended: "completed", title: "Benchmarks" }, { sessionId: cloud, ended: "failed" }, { sessionId: strange, ended: "completed", title: "Compare builds" }, { sessionId: "gone", ended: "completed" }]);
+    expect(plain(html)).toBe("|Chat finished|Benchmarks|on Server · completed|Chat finished|Chat|in Cloud · failed|Chat finished|Compare builds|on another computer · completed|Chat finished|on another computer · completed|");
+    expect(html.match(/data-local-link-pill/g)).toHaveLength(2);
   });
 });

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import { metaForEvent } from "../../../features/agent/renderers/event-meta";
 import { groupMessagesIntoTurns } from "../../../features/agent/turn-grouping";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { setRemoteRouter } from "../remote-router";
@@ -297,6 +298,23 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
+it("says how a turn ended and how long it took, and ends what Stop cut off", async () => {
+  const host = setup(), summary = (rows: object[]) => (rows[0] as { turnSummary?: object }).turnSummary;
+  host.record(1, prompt("go")); host.say(1, tool("a", "pending")); host.say(1, tool("b", "pending")); host.say(1, tool("b", "completed"));
+  expect(summary(await host.show())).toBeUndefined();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.map(row => row.status)).toEqual([undefined, "failed", "completed"]);
+    expect(summary(rows)).toMatchObject({ status: "cancelled", stopReason: "cancelled", startedAt: rows[0]!.createdAt, endedAt: expect.any(Number) });
+  }
+  // A step in the background goes on after an ordinary end.
+  host.record(2, prompt("again")); host.say(2, tool("c", "pending")); host.say(2, done);
+  host.record(3, prompt("and again")); host.say(3, tool("d", "pending")); host.say(3, { kind: "done", stopReason: "interrupted" });
+  const rows = await host.afresh();
+  expect(rows.slice(3).map(row => [row.status, summary([row])])).toEqual([[undefined, expect.objectContaining({ status: "completed", stopReason: "end_turn" })], ["pending", undefined],
+    [undefined, expect.objectContaining({ status: "failed", stopReason: null })], ["failed", undefined]]);
+});
+
 it("reads the history when a turn ended without saying so", async () => {
   const host = setup();
   host.message(1, "first", "running");
@@ -390,6 +408,17 @@ it("shows an answer under its question, live and when opened again", async () =>
   expect(turns(await host.afresh())).toEqual(expected);
 });
 
+it("names the file an agent read as Local does, live and when opened again", async () => {
+  const host = setup();
+  await host.show();
+  host.message(1, "Look at the build", "running");
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read ./src/a.ts", kind: "read", status: "completed", locations: [{ path: "src/a.ts" }] } });
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t2", title: "Read two files", kind: "read", status: "completed", locations: [{ path: "a.ts" }, { path: "b.ts" }] } });
+  const files = (rows: unknown[]) => (rows as AgentMessage[]).flatMap(row => row.kind === "tool" ? [metaForEvent(row).filePath] : []);
+  expect(files(await host.show())).toEqual(["src/a.ts", undefined]);
+  expect(files(await host.afresh())).toEqual(["src/a.ts", undefined]);
+});
+
 it("keeps a message sent into a running turn in that turn, on every page", async () => {
   const host = setup();
   await host.show();
@@ -454,3 +483,18 @@ it.each<[string, Partial<RemoteHostView>]>([["no longer connects by itself", {}]
       expect(host.bridge.content(HOST)).toBeNull();
     }
   });
+
+it("shows a finished plan as Local does, and keeps it once the person has decided", async () => {
+  const host = setup(), plan = (status: string, text: string, title?: string) => ({ kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "p", ...(title && { title }), kind: "switch_mode", status, content: [{ type: "text", text }] } });
+  host.record(1, prompt("go"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode", status: "pending" } });
+  host.say(1, plan("pending", "# Plan\n\nAdd a line", "ExitPlanMode"));
+  host.say(1, plan("completed", "User has approved your plan.", "ExitPlanMode"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "q", title: "Creating plan", kind: "other", status: "completed", content: [{ type: "text", text: "Cursor's plan" }] } });
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "r", title: "Run", kind: "execute", status: "in_progress", content: [{ type: "text", text: "no plan" }] } });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(-2)).toMatchObject([{ rawInput: { plan: "Cursor's plan" } }, { content: [{ content: { text: "no plan" } }] }]);
+    expect(rows.at(-1)).not.toHaveProperty("rawInput.plan");
+    expect(rows.at(-3)).toMatchObject({ kind: "tool", toolKind: "switch_mode", title: "ExitPlanMode", status: "completed", rawInput: { plan: "# Plan\n\nAdd a line" } });
+  }
+});

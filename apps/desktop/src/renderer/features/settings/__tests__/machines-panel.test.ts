@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
@@ -31,6 +31,8 @@ vi.mock("../internal-features", async original => ({
   ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
 }));
 vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
+const approvals = vi.hoisted(() => vi.fn((_shown: { machines: { name: string }[]; onPage?: boolean }) => null));
+vi.mock("../kept-approvals", () => ({ KeptApprovals: approvals }));
 vi.mock("../machine-people-page", () => ({ MachinePeoplePage: ({ machine }: { machine: { name: string } }) => `People of ${machine.name}` }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
 
@@ -181,6 +183,47 @@ it.each(["refused", "cancelled", "wrong-code"])("says in the dialog that the com
   expect([said.mock.calls.length, pair.mock.calls.length]).toEqual([0, 1]);
   await act(async () => { field.value = "x"; field.dispatchEvent(new Event("input", { bubbles: true })); });
   expect(field.placeholder).toBe("Paste the invitation");
+});
+
+describe("what a computer that was just added may use on GitHub", () => {
+  /** Types the code over there. `answer` is what main says of the new computer's repositories. */
+  async function added(answer: () => Promise<string[]>) {
+    state.devices.mockImplementation(async (_command, args) => (args as { action?: string } | undefined)?.action === "added" ? answer() : []);
+    mount();
+    await click("Add machine");
+    await paste(JSON.stringify(named));
+    await act(async () => send({ step: "approved", host: { hostId: invitation.hostId } }));
+    return () => state.devices.mock.calls.flatMap(([command, args]) => command === "remote_hosts_github" ? [args] : []);
+  }
+
+  it("names each repository once its list is there, and that counts from then on", async () => {
+    let come!: (projects: string[]) => void;
+    const asked = await added(() => new Promise(resolve => { come = resolve; }));
+    expect(dialog()?.textContent).toContain("7K4\u00a0PQ2");
+    expect(dialog()?.textContent).toContain("Waiting for " + named.name + "…");
+    expect(asked()).toEqual([{ action: "added", hostId: invitation.hostId }]);
+    await act(async () => come(["me/web", "me/api"]));
+    expect(dialog()?.querySelector("h2")?.textContent).toBe(named.name + " is added");
+    expect([...dialog()!.querySelectorAll("li")].map(item => item.textContent)).toEqual(["Uses me/web on GitHub as you", "Uses me/api on GitHub as you"]);
+    expect(asked()).toEqual([{ action: "added", hostId: invitation.hostId }, { action: "shown", hostId: invitation.hostId }]);
+    await click("Done");
+    expect(dialog()).toBeNull();
+    expect(asked()).toHaveLength(2);
+  });
+
+  it("counts nothing once the dialog was closed before that", async () => {
+    let come!: (projects: string[]) => void;
+    const asked = await added(() => new Promise(resolve => { come = resolve; }));
+    await click("Cancel");
+    await act(async () => come(["me/web"]));
+    expect([dialog(), asked()]).toEqual([null, [{ action: "added", hostId: invitation.hostId }]]);
+  });
+
+  it.each([["without one", async () => []], ["without an answer", async () => { throw new Error("away"); }]])("closes as before %s", async (_name, answer) => {
+    const asked = await added(answer);
+    await settle();
+    expect([dialog(), asked()]).toEqual([null, [{ action: "added", hostId: invitation.hostId }]]);
+  });
 });
 
 it("calls a computer what it is called in Zeros, whatever its invitation says", async () => {
@@ -625,10 +668,14 @@ it("opens the page of the person's own computers and of those they administer, a
   state.listMachines.mockResolvedValue([listed("office", 0, { hostId: office.hostId, kind: "organization", organizationId: office.organizationId }), listed("colleague", 0, { hostId: colleague.hostId, kind: "organization", organizationId: office.organizationId, administer: false }), listed("elsewhere", 0)]);
   const { opened, draw } = mountWithPage();
   await settle();
+  // Whoever can't open a computer's page finds in the list what their agents there may do without asking.
+  const approvalsOf = () => { const [{ machines, onPage }] = approvals.mock.lastCall!; return [onPage ?? false, machines.map(row => row.name)]; };
+  expect(approvalsOf()).toEqual([false, ["colleague", "unknown"]]);
   for (const name of ["colleague", "unknown", "elsewhere"]) await openRow(name);
   expect(opened).toEqual([]);
   await openRow("studio-linux");
   expect(document.body.textContent).toMatch(/^Agents of studio-linux, own: true, aAccessForget/);
+  expect(approvalsOf()).toEqual([true, ["studio-linux"]]);
   draw(null);
   await openRow("office");
   expect(document.body.textContent).toMatch(/^Agents of office, own: false, bPeople of officeAccessForget/);
