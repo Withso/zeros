@@ -34,6 +34,7 @@ async function world() {
       }, emit));
       port.offerHanding = offered => { handing = offered; };
       port.chatChoice = () => ({ ...chat, modelId: null });
+      Object.defineProperty(port, "forgetSession", { value: () => true });
       const start = port.startTurn.bind(port);
       port.startTurn = async input => { modes.push(input.choice?.modeId); exact.push(input.exactModel); kept.push(!!input.approvals); return start(input); };
       return port;
@@ -71,7 +72,7 @@ async function world() {
   };
   const prompt = (text: string, chat = chatId) => w.must(w.operate("person", "AGENT_PROMPT", workspaceId, { chatId: chat, prompt: text }));
   const stop = ({ turnId }: Turn, chat: string = chatId) => w.must(w.operate("person", "AGENT_CANCEL", workspaceId, { chatId: chat, turnId }));
-  const over = async (ended: HandoutEnd["ended"] = "completed", device?: RemotePrincipal) => { there.set(sent.at(-1)!, ended); (await app(device)).close(); };
+  const over = async (ended: HandoutEnd["ended"] = "completed", device?: RemotePrincipal, work: string | string[] = sent.at(-1)!) => { for (const id of [work].flat()) there.set(id, ended); (await app(device)).close(); };
   /** Another device of the same person. */
   const second = async (): Promise<RemotePrincipal> => {
     const key = generateDeviceKey().signer;
@@ -208,5 +209,92 @@ describe("work that came here and waits for work of its own", () => {
     const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1);
     await w.handOn(first); await w.ends(first, "I sent it on."); await w.over(); await w.turn(2);
     expect(await w.adapter().stopHandover(work.handoverId)).toMatchObject({ stop: "ended" }); await w.settled(); expect([work.standing()[0], w.adapter().hasTurnIn(w.nativeId())]).toEqual(["stopped", false]); line.close();
+  }, 60_000);
+});
+
+describe("work that a message handed on before a person took it back", () => {
+  /** Two messages of the person, each of whose turns handed work on. */
+  async function handedOn() {
+    const w = await world(), line = await w.app(), sessions: string[] = [];
+    for (const [at, text] of ["Go", "And this"].entries()) {
+      await w.prompt(text);
+      const turn = await w.turn(at + 1);
+      sessions.push(await w.handOn(turn));
+      await w.ends(turn, "I sent it.");
+    }
+    line.close();
+    const seqs = () => w.db().prepare("SELECT seq FROM host_transcript WHERE chat_id = ? AND kind = 'user' ORDER BY seq").pluck().all(w.chatId) as number[];
+    /** From the person's message with this number on. */
+    const from = (at: number) => ({ from: seqs()[at]!, lastPrompt: seqs().at(-1)! });
+    const back = (at: number) => w.must<{ state: string; rewindId: string }>(w.operate("person", "chats.rewind", w.workspaceId, { chatId: w.chatId, at: from(at) }));
+    const follows = () => w.db().prepare("SELECT follow FROM host_sent_work ORDER BY rowid").pluck().all();
+    return { ...w, sessions, from, back, follows };
+  }
+
+  itDirectHost("starts nothing any more once its message was changed, and that of an earlier one still does", async () => {
+    const w = await handedOn();
+    await w.must(w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "Something else", rewinds: w.from(1) }));
+    expect(w.follows()).toEqual(["open", "closed"]);
+    await w.ends(await w.turn(3), "Done.");
+    await w.over();
+    expect(w.turns).toHaveLength(3);
+    await w.over("completed", undefined, w.sent[0]);
+    expect((await w.turn(4)).prompt).toBe(over(w.sessions[0]!));
+  }, 90_000);
+
+  itDirectHost("doesn't wait again after Undo, and goes on over there", async () => {
+    const w = await handedOn(), { rewindId } = await w.back(0);
+    expect(w.follows()).toEqual(["closed", "closed"]);
+    expect(await w.must(w.operate("person", "chats.undoRewind", w.workspaceId, { chatId: w.chatId, rewindId }))).toEqual({ state: "undone" });
+    await w.over();
+    await w.over("completed", undefined, w.sent[0]);
+    expect([w.turns.length, w.follows()]).toEqual([2, ["closed", "closed"]]);
+  }, 90_000);
+
+  /** The computer is full, so what would start waits in the chat's queue until `free`. */
+  function busy(w: Awaited<ReturnType<typeof handedOn>>) {
+    const adapter = w.adapter() as unknown as { room(): boolean; prompts: { recheck(): void } }, full = vi.spyOn(adapter, "room").mockReturnValue(false);
+    const waiting = async () => (await w.must<{ waiting: { text: string }[] }>(w.read("person", "chats.queue", w.workspaceId, { chatId: w.chatId }))).waiting.length;
+    return { waiting, free: async () => { full.mockRestore(); adapter.prompts.recheck(); await w.settled(); } };
+  }
+
+  itDirectHost("starts nothing with a result that already waits for its turn on a busy computer", async () => {
+    const w = await handedOn(), { waiting, free } = busy(w);
+    await w.over();
+    expect(await waiting()).toBe(1);
+    await w.back(1);
+    await free();
+    expect([await waiting(), w.turns.length, w.follows()]).toEqual([0, 2, ["open", "closed"]]);
+    await w.over("completed", undefined, w.sent[0]);
+    expect((await w.turn(3)).prompt).toBe(over(w.sessions[0]!));
+  }, 90_000);
+
+  itDirectHost("still tells of an earlier message's work when both waited in one", async () => {
+    const w = await handedOn(), { waiting, free } = busy(w);
+    await w.over("completed", undefined, w.sent);
+    expect([await waiting(), w.follows()]).toEqual([1, ["closed", "closed"]]);
+    await w.back(1);
+    await free();
+    expect([await waiting(), w.follows()]).toEqual([0, ["over", "closed"]]);
+    // As always, once an app of the person is open: the agent couldn't read the answer without one.
+    (await w.app()).close();
+    expect((await w.turn(3)).prompt).toBe(over(w.sessions[0]!));
+    await w.ends(w.turns[2]!, "It went well.");
+    await w.over("completed", undefined, w.sent);
+    expect(w.turns).toHaveLength(3);
+  }, 90_000);
+
+  itDirectHost("keeps a result that waits for an earlier message's work", async () => {
+    const w = await handedOn(), { free } = busy(w);
+    await w.over("completed", undefined, w.sent[0]);
+    await w.back(1);
+    await free();
+    expect((await w.turn(3)).prompt).toBe(over(w.sessions[0]!));
+  }, 90_000);
+
+  itDirectHost("changes nothing when going back isn't possible", async () => {
+    const w = await handedOn();
+    expect(await w.must(w.operate("person", "chats.rewind", w.workspaceId, { chatId: w.chatId, at: { ...w.from(1), from: w.from(0).from + 1 } }))).toEqual({ state: "gone" });
+    expect(w.follows()).toEqual(["open", "open"]);
   }, 60_000);
 });

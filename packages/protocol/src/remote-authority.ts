@@ -70,8 +70,10 @@ export const RemoteWorkspaceReassignParamsSchema = z.strictObject({
 export const RemotePromptResultSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('started'), turnId: uuid }),
   z.strictObject({ state: z.literal('queued'), ahead: z.int().nonnegative().max(32) }),
-  /** Only with `replaces`: that message no longer waits, so nothing was sent. */
+  /** Only with `replaces`: that message no longer waits. Or with `rewinds`: the chat isn't as the app knew it. Nothing was sent. */
   z.strictObject({ state: z.literal('gone') }),
+  /** Only with `rewinds`: the agent has to be stopped first. Nothing was sent. */
+  z.strictObject({ state: z.literal('working') }),
 ]);
 /** Another person's steer joins the queue. `turn-ended`: nothing was sent. `interrupted`: it may have been read. */
 export const RemoteSteerResultSchema = z.discriminatedUnion('state', [

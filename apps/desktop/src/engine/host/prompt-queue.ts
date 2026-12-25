@@ -175,14 +175,14 @@ export class HostPromptQueue {
     if (!by) for (const [operationId, message] of this.overtaken) if (message.chatId === chatId) this.overtaken.delete(operationId);
   }
 
-  /** `record` is saved together with the message, or not at all. `agent`: from an agent elsewhere, so what a pause holds back stays held. */
-  send(message: HostPrompt, record?: () => void, agent = false) {
+  /** `record` is saved together with the message, or not at all. `agent`: from an agent elsewhere, so what a pause holds back stays held. `front`: before what waits. */
+  send(message: HostPrompt, record?: () => void, agent = false, front = false) {
     if (this.closed) throw new Error("Host stopped");
     this.observe();
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
     const stopped = this.arriving.get(sender.operationId)?.stopped;
-    const first = !agent && !stopped && chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
+    const first = front || (!agent && !stopped && chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender));
     const key = promptQueueKey(chat);
     const head = first ? message : chat.waiting[0] ?? message;
     if (chat.waiting.length >= 32 && (chat.active || this.preparing.has(key) || !this.ready(head) || this.hooks.allowed(head) !== true)) return null;

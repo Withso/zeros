@@ -114,6 +114,7 @@ export const scenarioRegistry = [
   fresh("chat-redraws", "chat-redraws", "runChatRedrawsSmoke", 2000, 1000),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
   fresh("remote-chat-dock", "remote-chat-dock", "runRemoteChatDockSmoke", 900, 640),
+  fresh("remote-going-back", "remote-going-back", "runRemoteGoingBackSmoke", 900, 800),
   fresh("remote-return", "remote-return", "runRemoteReturnSmoke", 1440, 900),
   fresh("review-checks", "review-checks", "runReviewChecksSmoke", 900, 600),
   fresh("claude-runtime-ui", "claude-runtime-ui", "runClaudeRuntimeUiSmoke", 1280, 950),

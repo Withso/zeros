@@ -53,8 +53,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** Rebase as well as merge, cherry-pick and revert. */
   'git.abort': 2,
   /** `modeId` and `modelId`, so a waiting message keeps the ones it was sent with. 3: `effort` and `speed` too.
-   * 4: `replaces`, one's own waiting message, whose place it takes. */
-  AGENT_PROMPT: 4,
+   * 4: `replaces`, one's own waiting message, whose place it takes. 5: `rewinds`, where the chat goes on from. */
+  AGENT_PROMPT: 5,
   /** `replaces`: the message was waiting, and leaves the queue once the turn has it. */
   AGENT_STEER: 2,
   /** `effort` and `speed`. */

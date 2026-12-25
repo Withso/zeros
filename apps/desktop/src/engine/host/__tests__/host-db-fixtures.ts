@@ -46,6 +46,8 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   const moded = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 33").get();
   if (moded && db.prepare("SELECT 1 FROM host_person_modes").get()) throw new Error("A schema 7 host cannot preserve the modes that people chose.");
   const kept = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 34").get();
+  const rewound = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 38").get();
+  if (rewound && db.prepare("SELECT 1 FROM host_chat_rewinds").get()) throw new Error("A schema 7 host cannot preserve what people took back.");
   if (kept && db.prepare("SELECT 1 FROM host_kept_approvals").get()) throw new Error("A schema 7 host cannot preserve what people allowed for longer.");
   const told = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 37").get();
   if (told && db.prepare("SELECT 1 FROM host_results_told").get()) throw new Error("A schema 7 host cannot preserve what a chat was told of its work elsewhere.");
@@ -56,6 +58,7 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
     BEGIN IMMEDIATE;
     ${standing ? "DROP TABLE host_github_standing;" : ""}
     ${told ? "DROP TABLE host_results_told;" : ""}
+    ${rewound ? "DROP TABLE host_chat_rewinds;" : ""}
     ${kept ? "DROP TRIGGER host_kept_approvals_consent; DROP TRIGGER host_kept_approvals_workspace; DROP TRIGGER host_kept_approvals_repository; DROP TABLE host_kept_approvals;" : ""}
     ${moded ? "DROP TABLE host_person_modes;" : ""}
     ${sent ? "DROP TABLE host_sent_work;" : ""}

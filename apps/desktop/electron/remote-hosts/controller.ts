@@ -85,6 +85,7 @@ import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/pr
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
+import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -429,7 +430,8 @@ const AgentSessionEntrySchema = z.discriminatedUnion("kind", [
 const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =>
   ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
 const transcriptWindow = windowOf(TranscriptEntrySchema);
-const agentSessionWindow = windowOf(AgentSessionEntrySchema);
+/** `rewound`: only to a session that announced `chat-rewinds`. */
+const agentSessionWindow = { ...windowOf(AgentSessionEntrySchema), rewound: RemoteRewoundSchema.optional() };
 const BoundWindowSchema = z.strictObject({
   ...agentSessionWindow,
   binding: z.strictObject({ workspaceId: uuid, repositoryId: workspaceRow.repository.shape.repositoryId, generation: z.int().positive() }),
@@ -459,7 +461,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -483,7 +485,7 @@ const ResumeResultSchema = z.object({
   cursor: RemoteEventCursorSchema,
   replayed: count,
 }).strict();
-const snapshotOf = (window: typeof agentSessionWindow) => z.object({
+const snapshotOf = (window: typeof transcriptWindow | typeof agentSessionWindow) => z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   workspaces: z.array(SnapshotWorkspaceSchema),
@@ -514,6 +516,8 @@ const OPERATION_RESULTS = {
   "workspace.archive": RemoteWorkspaceArchiveResultSchema,
   "workspace.restore": RemoteWorkspaceRestoreResultSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
+  "chats.rewind": RemoteRewindResultSchema,
+  "chats.undoRewind": RemoteUndoRewindResultSchema,
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),

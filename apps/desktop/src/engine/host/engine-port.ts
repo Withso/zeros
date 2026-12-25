@@ -195,6 +195,7 @@ export class RealHostEnginePort implements HostEnginePort {
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly chatAgent?: HostEnginePort["chatAgent"];
+  readonly forgetSession?: HostEnginePort["forgetSession"];
   readonly setChatMode?: HostEnginePort["setChatMode"];
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }) => Promise<"saved" | "invalid" | "not-available">;
   private github: HostGithubCommands | null = null;
@@ -265,6 +266,10 @@ export class RealHostEnginePort implements HostEnginePort {
       this.chatAgent = (chatId, controllerId, native) => {
         const provider = getChat(chatId)?.agentId;
         return isHostSessionProvider(provider) ? chooser.agentState(chatId, provider, controllerId, native) : null;
+      };
+      this.forgetSession = chatId => {
+        const chat = getChat(chatId);
+        return !chat?.folder || !isHostSessionProvider(chat.agentId) || chooser.forget(chatId, chat.agentId, chat.folder);
       };
       this.setChatMode = async (native, chatId, modeId, rights) => {
         const provider = await this.sessionChatProvider(native, chatId);
@@ -938,7 +943,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, exactModel: input.exactModel, controllerId: input.scope?.controllerId,
-      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals,
+      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals, said: input.said,
     });
   }
 

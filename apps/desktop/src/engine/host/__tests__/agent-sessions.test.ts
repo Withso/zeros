@@ -3,7 +3,7 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AgentSessionConfigOption, PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
+import type { AgentSessionConfigOption, ContentBlock, PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
@@ -40,6 +40,8 @@ class FakeGateway implements HostSessionGateway {
   calls: string[] = [];
   permissionAnswers: Array<[string, unknown]> = [];
   questionAnswers: Array<[string, unknown, string | undefined]> = [];
+  /** What each turn gave its agent. */
+  readonly given = new Map<string, string[]>();
   private prompts = new Map<string, { resolve: (reason: StopReason) => void; reject: (error: Error) => void }>();
   /** Whether a cancel makes the provider stop. */
   stopsOnCancel = true;
@@ -84,8 +86,9 @@ class FakeGateway implements HostSessionGateway {
   async currentAgentInitialize() {
     return this.advertised ? { protocolVersion: 1, _meta: { models: this.advertised } } as never : null;
   }
-  prompt(_agentId: string, sessionId: string, _prompt: unknown, turnId?: string) {
+  prompt(_agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string) {
     this.calls.push(`prompt:${sessionId}:${turnId}`);
+    this.given.set(turnId!, prompt.map(block => block.type === "text" ? block.text : block.type));
     return new Promise<{ stopReason: StopReason }>((resolve, reject) =>
       this.prompts.set(sessionId, { resolve: stopReason => resolve({ stopReason }), reject }));
   }
@@ -1091,6 +1094,54 @@ describe("host sessions resumed from a chat's binding", () => {
     const again = await turn(h);
     expect(again.sessionId).toBe(resumed.sessionId);
     expect(h.texts(again.turnId)).toEqual([]);
+  });
+
+  describe("the chat so far", () => {
+    const said = (...texts: string[]) => () => ({ older: false, messages: texts.map((text, at) => ({ id: `${at}`, kind: "text" as const, role: at % 2 ? "agent" as const : "user" as const, text, createdAt: at })) });
+    const run = async (h: ReturnType<typeof harness>, patch: Parameters<typeof h.start>[0]) => {
+      const { turnId } = h.start(patch);
+      await vi.waitFor(() => expect(h.gateway.given.has(turnId)).toBe(true));
+      h.gateway.finish(h.gateway.sessions.at(-1)!.sessionId);
+      await h.done(turnId);
+      return h.gateway.given.get(turnId)!;
+    };
+
+    it("goes to a new session before the message, and to none that knows it", async () => {
+      const bindings = bindingStore(), h = harness({ bindings }), asked = vi.fn(said("Look at the login", "It is broken"));
+      expect(await run(h, { prompt: "Hello" })).toEqual(["Hello"]);
+      expect(await run(h, { prompt: "Fix it", said: asked })).toEqual(["Fix it"]);
+      expect(asked).not.toHaveBeenCalled();
+      bindings.set("chat-2", "claude", binding("gone"));
+      h.gateway.failLoad = new Error("no conversation");
+      const given = await run(h, { chatId: "chat-2", prompt: "Fix it", said: asked });
+      expect(given).toEqual([expect.stringContaining("<user>Look at the login</user>\n<assistant>It is broken</assistant>"), "Fix it"]);
+      expect(await run(h, { chatId: "chat-3", prompt: "Fix it", said: () => { throw new Error("no record"); } })).toEqual(["Fix it"]);
+      expect(h.log.at(-1)).toBe("Host chat not given to its new session: Error");
+    });
+
+    it("is given without a login of this computer that somebody wrote there", async () => {
+      const tripwire = new CredentialTripwire();
+      tripwire.add("made up", "planted-login-value-123456");
+      const h = harness({ tripwire: Object.assign(tripwire, { refresh() {} }) as never });
+      const [before] = await run(h, { prompt: "Now", said: said("Use planted-login-value-123456", "I did", "Thanks") });
+      expect(before).toContain("<user>Thanks</user>"); expect(before).not.toContain("planted-login");
+    });
+
+    it("replaces the session of a chat that goes on from an earlier point, unless the agent works", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      h.gateway.newBinding = sessionId => binding(`native-${sessionId}`);
+      const forget = () => h.sessions.forget("chat-1", "claude", "/checkout");
+      const { turnId } = h.start(), first = await h.session();
+      h.gateway.update(first, { sessionUpdate: "usage_update", used: 90, size: 100 } as SessionUpdate);
+      expect([forget(), bindings.rows.size]).toEqual([false, 1]);
+      h.gateway.finish(first); await h.done(turnId);
+      await vi.waitFor(() => expect(forget()).toBe(true));
+      expect([bindings.rows.size, h.gateway.calls.at(-1), h.sessions.agentState("chat-1", "claude", "device", "ws-1").context]).toEqual([0, `end:${first}`, null]);
+      expect(await run(h, { prompt: "Again", said: said("Look at the login") })).toEqual([expect.stringContaining("Look at the login"), "Again"]);
+      expect(h.gateway.calls.some(call => call.startsWith("load:"))).toBe(false);
+      bindings.clear = () => { throw new Error("disk full"); };
+      expect(forget).toThrow("disk full");
+    });
   });
 
   it("starts new for a binding of another provider or checkout", async () => {

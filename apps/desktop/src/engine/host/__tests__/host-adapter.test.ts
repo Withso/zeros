@@ -34,6 +34,7 @@ import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { HostAutomationChoices } from "../automation";
+import { HostRewinds } from "../rewinds";
 import { HostHandovers } from "../handovers";
 import type { HostPromptChoice } from "../agent-sessions";
 import { WorkspaceLimitReached } from "../host-directory";
@@ -211,6 +212,7 @@ class FakePort implements HostEnginePort {
     return true;
   }
   steerTurn = vi.fn(async () => "steered" as const);
+  forgetSession = vi.fn((_chatId: string) => true);
   async cancelTurn(input: { chatId: string; turnId: string }) {
     await this.step("cancelTurn");
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
@@ -256,7 +258,7 @@ function setup(
     promptStore: queue ? new SqlitePromptStore(db) : undefined, handovers: queue ? new HostHandovers(db) : undefined, automation: queue ? new HostAutomationChoices(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
-    digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
+    digest: sha256, now: () => clock.now, transcript, rewinds: queue ? new HostRewinds(db, new SqliteTranscriptSenders(db), () => NOW) : undefined, fixtureEdits: edits,
     diagnostic: entry => diagnostics.push(entry),
   });
   if (queue) adapter.recoverPrompts();
@@ -293,8 +295,8 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
-      "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename", "chats.rewind",
+      "chats.summariesForFolder", "chats.titleSeeds", "chats.undoRewind", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
       "git.discard", "git.discardHunk", "git.fetch", "git.hasChanges", "git.listAllBranches", "git.log", "git.merge", "git.push", "git.rebase",
@@ -4355,6 +4357,115 @@ describe("shared host turns", () => {
     for (const [operation, more] of [["AGENT_PROMPT", {}], ["AGENT_STEER", { turnId: host.turnId }]] as const)
       expect(await host.run(request(operation, host.destination, { chatId: host.chatId, prompt: "Mine", replaces: handed.input.operationId, ...more }, me))).toMatchObject({ ok: false });
     expect((await queueOf(host)).waiting.map(row => row.text)).toEqual(["From an agent"]);
+  });
+
+  describe("going on from an earlier message", () => {
+    /** The first turn has ended. */
+    async function rested() {
+      const host = await sharedChat();
+      host.finish(); await flush();
+      const page = async (rewinds = true, session = me) => {
+        const read = await host.adapter.read(session, { principal: session, operation: "messages.window", destination: host.destination, params: { chatId: host.chatId } }, false, undefined, rewinds);
+        if (!read.ok) throw new Error(read.reason);
+        return read.result as { entries: { seq: number; kind: string; text?: string }[]; rewound?: { ranges: { from: number; to: number }[]; undo?: { rewindId: string } } };
+      };
+      const said = async (rewinds = true) => (await page(rewinds)).entries.flatMap(entry => entry.kind === "user" ? [entry.text] : []);
+      const last = async () => (await page()).entries.filter(entry => entry.kind === "user").at(-1)!.seq;
+      const edit = (prompt: string, at: { from: number; lastPrompt: number }, session = me) => request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt, rewinds: at }, session);
+      const reset = (at: { from: number; lastPrompt: number }, session = me) => request("chats.rewind", host.destination, { chatId: host.chatId, at }, session);
+      const undo = (rewindId: string, session = me) => request("chats.undoRewind", host.destination, { chatId: host.chatId, rewindId }, session);
+      const rewound = () => host.events.flatMap(({ event }) => event.kind === "rewound" ? [event] : []);
+      const turn = async (session: RemotePrincipal, prompt: string) => { await host.run(host.send(session, prompt)); await flush(); host.finish(host.start.mock.calls.at(-1)![0].turnId); await flush(); };
+      return { ...host, page, said, last, edit, reset, undo, rewound, turn };
+    }
+
+    it("puts other words in the place of a sent message, in one step with the new turn, and its agent hears only those", async () => {
+      const host = await rested();
+      await host.turn(me, "second");
+      const from = await host.last(), order: string[] = [];
+      host.port.forgetSession.mockImplementation(() => { order.push("forgotten"); return true; });
+      host.port.beforeStart = async () => { order.push((await host.said()).join()); };
+      const edited = host.edit("better", { from, lastPrompt: from });
+      expect(await host.run(edited)).toMatchObject({ ok: true, result: { state: "started" } });
+      await flush();
+      expect(order).toEqual(["forgotten", "first"]);
+      expect(host.prompts()).toEqual(["first", "second", "better"]);
+      expect((host.start.mock.calls.at(-1)![0] as unknown as { said(): { messages: { text: string }[] } }).said().messages.filter(message => ["first", "second", "better"].includes(message.text)).map(message => message.text)).toEqual(["first"]);
+      const to = (await host.page()).entries.find(entry => entry.text === "better")!.seq - 1;
+      expect([await host.said(), (await host.page()).rewound]).toEqual([["first", "better"], { ranges: [{ from, to }] }]);
+      expect(host.rewound()).toEqual([{ kind: "rewound", workspaceId: host.workspaceId, chatId: host.chatId, from, to, undone: false }]);
+      // An app from before still reads everything, and isn't told of what it doesn't know.
+      expect([await host.said(false), "rewound" in await host.page(false)]).toEqual([["first", "second", "better"], false]);
+      // The same operation again is the same message.
+      await host.run(edited); await flush();
+      expect(host.prompts()).toHaveLength(3);
+    });
+
+    it("goes before what waits, also in a chat that somebody else stopped", async () => {
+      const host = await sharedChat();
+      await host.run(host.send(other, "Later")); await host.stop(other, host.turnId); await flush();
+      expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
+      expect(await host.run(request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "better", rewinds: { from: 1, lastPrompt: 1 } }, me))).toMatchObject({ ok: true, result: { state: "started" } });
+      await flush();
+      expect([host.prompts(), (await queueOf(host)).waiting.map(row => row.text)]).toEqual([["first", "better"], ["Later"]]);
+    });
+
+    it("takes back a turn, and its person brings it back while nobody wrote since", async () => {
+      const host = await rested(), result = await host.run(host.reset({ from: 1, lastPrompt: 1 }));
+      const { rewindId, to } = (result as { result: { rewindId: string; to: number } }).result;
+      expect(result).toEqual({ ok: true, result: { state: "rewound", rewindId, from: 1, to } });
+      expect(await host.page()).toMatchObject({ entries: [], rewound: { ranges: [{ from: 1, to }], undo: { rewindId } } });
+      const snapshot = async (rewinds: boolean) => { const prepared = await host.adapter.prepareSnapshot(me, rewinds); return (prepared as { capture(): { result: { transcripts: { entries: unknown[]; rewound?: unknown }[] } } }).capture().result.transcripts[0]!; };
+      expect([(await snapshot(true)).entries, (await snapshot(true)).rewound !== undefined, (await snapshot(false)).entries.length > 0, (await snapshot(false)).rewound]).toEqual([[], true, true, undefined]);
+      expect(await host.run(host.undo(rewindId, other))).toMatchObject({ ok: false });
+      expect(await host.run(host.undo(rewindId, second))).toEqual({ ok: true, result: { state: "undone" } });
+      expect([await host.said(), host.rewound().map(event => event.undone), host.port.forgetSession.mock.calls.length]).toEqual([["first"], [false, true], 2]);
+      const again = (await host.run(host.reset({ from: 1, lastPrompt: 1 })) as { result: { rewindId: string } }).result.rewindId;
+      await host.turn(teammate, "New");
+      expect(await host.run(host.undo(again))).toEqual({ ok: true, result: { state: "gone" } });
+      expect(await host.said()).toEqual(["New"]);
+    });
+
+    it("changes nothing where somebody wrote since, the agent works, or the message is somebody else's", async () => {
+      const host = await rested(), first = { from: 1, lastPrompt: 1 };
+      await host.turn(teammate, "Hers");
+      const hers = await host.last(), all = { from: 1, lastPrompt: hers };
+      for (const ask of [host.edit("x", first), host.reset(first)]) expect(await host.run(ask)).toEqual({ ok: true, result: { state: "gone" } });
+      for (const ask of [host.edit("x", all), host.reset(all), host.edit("x", { from: hers, lastPrompt: hers })]) expect(await host.run(ask)).toMatchObject({ ok: false, error: { code: "turn-not-owned" } });
+      await host.run(host.send(me, "Now")); await flush();
+      const mine = await host.last(), running = host.start.mock.calls.at(-1)![0].turnId;
+      for (const ask of [host.edit("x", { from: mine, lastPrompt: mine }), host.reset({ from: mine, lastPrompt: mine })]) expect(await host.run(ask)).toEqual({ ok: true, result: { state: "working" } });
+      expect([host.port.forgetSession.mock.calls.length, host.rewound(), await host.said()]).toEqual([0, [], ["first", "Hers", "Now"]]);
+      host.finish(running); await flush();
+      // One that is about to start isn't in the record yet.
+      let start!: () => void;
+      host.port.beforeStart = () => new Promise<void>(resolve => { start = resolve; });
+      await host.run(host.send(me, "Next")); await flush();
+      expect(await host.run(host.reset({ from: mine, lastPrompt: mine }))).toEqual({ ok: true, result: { state: "working" } });
+      host.port.beforeStart = undefined; start(); await flush(); host.finish(host.start.mock.calls.at(-1)![0].turnId); await flush();
+      expect(await host.run(host.reset({ from: 1, lastPrompt: await host.last() }, other))).toMatchObject({ ok: true, result: { state: "rewound" } });
+      expect((await host.page()).rewound?.ranges).toEqual([{ from: 1, to: expect.any(Number), by: { accountId: ownerId, controllerId: OTHER, name: null } }]);
+    });
+
+    it("takes nothing back where the agent's session can't be let go, or the message can't be kept", async () => {
+      const host = await rested(), at = { from: 1, lastPrompt: 1 };
+      host.port.forgetSession.mockReturnValueOnce(false);
+      expect(await host.run(host.reset(at))).toEqual({ ok: true, result: { state: "working" } });
+      host.port.forgetSession.mockImplementationOnce(() => { throw new Error("/Users/me: disk full"); });
+      expect(await host.run(host.edit("x", at))).toMatchObject({ ok: false });
+      host.db.exec("CREATE TRIGGER full BEFORE INSERT ON host_prompt_queue BEGIN SELECT RAISE(ABORT, 'full'); END;");
+      expect(await host.run(host.edit("x", at))).toMatchObject({ ok: false });
+      expect([await host.said(), host.rewound(), host.prompts()]).toEqual([["first"], [], ["first"]]);
+    });
+
+    it("is offered where the computer keeps the record, and needs the right to run agents", async () => {
+      const host = await rested(), state = (operation: string) => host.adapter.operationCatalog().operations.find(row => row.operation === operation);
+      expect(state("chats.rewind")).toMatchObject({ state: "available" });
+      expect(setup().adapter.operationCatalog().operations.find(row => row.operation === "chats.rewind")).toMatchObject({ state: "unavailable" });
+      host.grants[ME] = grantFor(ME, { web: ["read"] }, { epoch: me.grantEpoch });
+      expect(await host.run(host.reset({ from: 1, lastPrompt: 1 }))).toMatchObject({ ok: false });
+      expect(host.rewound()).toEqual([]);
+    });
   });
 
   it("gives the whole of a waiting message to its own sender only", async () => {

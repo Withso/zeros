@@ -102,6 +102,10 @@ export class HostSentWork {
       if (!changes) throw new Error("This end was told already");
     }
   }
+  /** That message never reached the agent. All of it is over as before, except for what these messages' turns sent. */
+  untold(operationId: string, sentIn: readonly string[]): boolean {
+    return this.db.prepare("UPDATE host_sent_work SET follow = 'over', told_in = NULL WHERE told_in = ? AND sent_in NOT IN (SELECT value FROM json_each(?))").run(operationId, JSON.stringify(sentIn)).changes > 0;
+  }
   cutOff(operationId: string, why: HandoverCutOff): void {
     this.db.prepare("UPDATE host_results_told SET cut_off = coalesce(cut_off, ?) WHERE operation_id = ?").run(why, operationId);
   }

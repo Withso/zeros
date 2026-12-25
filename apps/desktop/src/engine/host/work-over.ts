@@ -66,6 +66,11 @@ export class HostWorkOver {
     this.end(this.deps.sent.followed(["open", "over", "held"], chatId).filter(row => !sentIn || sentIn.includes(row.sentIn)));
   }
 
+  /** This result left the queue before the chat's agent had it. What else it told of than the work of these turns is told anew. */
+  untold(chatId: string, operationId: string, sentIn: readonly string[]): void {
+    if (this.deps.sent.untold(operationId, sentIn)) void this.rests(chatId).catch(() => {});
+  }
+
   /** A person wrote in this chat, so its agents may go on by themselves again. */
   wrote(chatId: string): void { this.deps.sent.release(chatId); }
 
