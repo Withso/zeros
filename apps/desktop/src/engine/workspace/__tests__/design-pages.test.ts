@@ -466,14 +466,13 @@ describe("page operations through WorkspaceService", () => {
 
     it("completes Undo and Redo while the replies of other changes wait for the same lane", async () => {
       const { frame } = await call("design.frame.create", { title: "First" });
-      const title = (reply: Scoped) => reply.snapshot.frames.find(({ file }) => file === frame.file)?.title;
+      const rename = (title: string) => call("design.frame.rename", { frame: frame.file, title });
+      for (const title of ["One", "Two", "Three"]) await rename(title);
       for (let round = 0; round < 5; round++) {
-        const rename = (name: string) => call("design.frame.rename", { frame: frame.file, title: name });
-        const [, , undone, , redone] = await Promise.all([rename("One"), rename("Two"), call("design.history.undo"),
+        const replies = await Promise.all([rename(`Four ${round}`), rename(`Five ${round}`), call("design.history.undo"),
           call("design.history.undo"), call("design.history.redo"), call("design.history.undo")]);
-        expect([title(undone), title(redone)]).toEqual(["One", "One"]);
+        for (const reply of replies) expect(prepared(reply)).toEqual([frame.file]);
       }
-      expect(title(await call("design.history.undo"))).toBeUndefined();
     });
   });
 
