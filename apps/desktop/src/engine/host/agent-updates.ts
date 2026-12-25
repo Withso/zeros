@@ -86,8 +86,9 @@ export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots, op
   if (kind.success) fields.kind = kind.data;
   const status = RemoteToolStatusSchema.safeParse(update.status);
   if (status.success) fields.status = status.data;
-  if (Array.isArray(update.locations)) {
-    const locations = update.locations.flatMap(location => {
+  const named = update.locations?.length ? update.locations : fields.kind === "read" ? readFile(update.rawInput) : null;
+  if (Array.isArray(named)) {
+    const locations = named.flatMap(location => {
       const path = typeof location?.path === "string" ? remotePath(location.path, roots) : null;
       if (!path) return [];
       return [Number.isSafeInteger(location.line) && location.line! > 0 ? { path, line: location.line! } : { path }];
@@ -125,6 +126,13 @@ export function clipped(text: string, max: number): string {
   if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);
   if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
   return head + marker(text.length - head.length - tail.length) + tail;
+}
+
+/** The file of a read, which most providers name only in the tool's input. */
+function readFile(input: unknown): { path: string; line?: number }[] {
+  const { file_path, path, filePath, target_file } = (input ?? {}) as Record<string, unknown>;
+  const file = [file_path, path, filePath, target_file].find(value => typeof value === "string" && value);
+  return typeof file === "string" ? [{ path: file }] : [];
 }
 
 const contentSize = (item: ToolContent) => item.type === "text" ? item.text.length : (item.oldText?.length ?? 0) + item.newText.length;
