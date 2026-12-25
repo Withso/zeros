@@ -16,6 +16,7 @@ vi.mock("../inline-login-terminal", () => ({ InlineLoginTerminal: (props: { onEx
 
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { MachineAgents } from "../machine-agents";
+import { askedForMachineAgent, askForMachineAgent } from "../settings-navigation";
 import { installOutcomeText, machineAgentView, signInOutcomeText } from "../machine-agents-model";
 
 const machine = { hostId: "h", pairing: "p", name: "Studio", connected: true };
@@ -24,6 +25,7 @@ const agent = (provider: HostAgentRow["provider"], change: Partial<HostAgentRow>
   signIn: "signed-in", allowed: true, unavailable: [], offered: true, ways: [provider === "codex" ? "link" : "terminal"], ...change,
 });
 const out: Partial<HostAgentRow> = { signIn: "signed-out", unavailable: ["signed-out"] };
+const none: Partial<HostAgentRow> = { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"], installable: "2.1.353" };
 let rows: HostAgentRow[];
 const list = () => ({ checkedAt: 1, agents: structuredClone(rows) });
 
@@ -81,13 +83,18 @@ it.each<[string, Partial<HostAgentRow>, object]>([
   ["changed", { unavailable: ["changed"] }, { line: "Other people can change this program", offers: "sign-in", off: "Install it on that computer where only its owner can change it." }],
   ["unchecked", { signIn: "unverified", unavailable: ["unverified"] }, { line: "Couldn’t check this agent", offers: "retry" }],
   ["turned off, whatever else is true", { ...out, allowed: false, unavailable: ["signed-out", "not-allowed"] }, { line: "Not allowed here", offers: "allow" }],
-  ["not installed, where Zeros can", { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"], installable: "2.1.353" }, { line: "Not installed", offers: "install" }],
+  ["not installed, where Zeros can", { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"], installable: "2.1.353" }, { line: "Not installed", offers: "sign-in", brings: true }],
   ["being installed, before there is anything to count", { installed: null, runtime: null, unavailable: ["not-installed"], installable: "2.1.353", installing: { percent: null } }, { line: "Installing…", offers: "cancel-install" }],
   ["being installed", { installed: null, runtime: null, unavailable: ["not-installed"], installable: "2.1.353", installing: { percent: 42 } }, { line: "Installing… 42%", offers: "cancel-install" }],
-  ["the owner's own and too old", { runtime: { source: "installed", version: "1.0.0", supported: false }, unavailable: ["unsupported-version"], installable: "2.1.353" }, { line: "Version 1.0.0 is too old", offers: "install" }],
-  ["the owner's own and too new", { runtime: { source: "installed", version: "2.10.0", supported: false }, unavailable: ["unsupported-version"], installable: "2.4.4" }, { line: "Version 2.10.0 is too new", offers: "install" }],
+  ["the owner's own and too old", { runtime: { source: "installed", version: "1.0.0", supported: false }, unavailable: ["unsupported-version"], installable: "2.1.353" }, { line: "Version 1.0.0 is too old", offers: "sign-in", brings: true }],
+  ["the owner's own and too new", { runtime: { source: "installed", version: "2.10.0", supported: false }, unavailable: ["unsupported-version"], installable: "2.4.4" }, { line: "Version 2.10.0 is too new", offers: "sign-in", brings: true }],
   ["Zeros' own and no longer usable", { runtime: { source: "managed", version: "2.0.0", supported: false }, unavailable: ["unsupported-version"], installable: "2.1.353" }, { line: "Version 2.0.0 is too old", offers: "update" }],
-  ["in a place others may change, where Zeros can install its own", { unavailable: ["untrusted-location"], installable: "2.1.353" }, { line: "Other people can change this program", offers: "install" }],
+  ["in a place others may change, where Zeros can install its own", { unavailable: ["untrusted-location"], installable: "2.1.353" }, { line: "Other people can change this program", offers: "sign-in", brings: true }],
+  ["Zeros' own and changed by somebody", { runtime: { source: "managed", version: "2.1.353", supported: true }, unavailable: ["changed"], installable: "2.1.353" }, { line: "Other people can change this program", offers: "install" }],
+  ["there without a program, since the disk was full", { ...none, lastInstall: { outcome: "no-space", at: 1 } }, { line: "Not enough space there", offers: "retry-install" }],
+  ["there without a program, since the download failed", { ...none, lastInstall: { outcome: "download-failed", at: 1 } }, { line: "The download failed", offers: "retry-install" }],
+  ["there without a program, since it didn't start", { ...none, lastInstall: { outcome: "not-started", at: 1 } }, { line: "It didn’t start there", offers: "retry-install" }],
+  ["there, though a later version didn't start", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", lastInstall: { outcome: "not-started", at: 1 } }, { line: "Signed in · 2.1.353", offers: "menu" }],
   ["Zeros' own with a newer one", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", newer: "2.1.357" }, { line: "Signed in · 2.1.353", offers: "menu", newer: "2.1.357" }],
   ["being updated", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", newer: "2.1.357", installing: { percent: 7 } }, { line: "Updating… 7%", offers: "cancel-install" }],
   ["turned off while it is installed", { allowed: false, installable: "2.1.353", installing: { percent: 7 } }, { line: "Not allowed here", offers: "allow" }],
@@ -333,25 +340,105 @@ it("ends a sign-in when the page is left, and starts none by itself on the way b
   expect([dialog(), hostAgents.startLink.mock.calls.length]).toEqual([null, 1]);
 });
 
-const missing: Partial<HostAgentRow> = { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"], installable: "2.1.353" };
+const missing = { ...none, ways: [] };
 
-it("installs an agent, shows how far it is, and says so once it is there", async () => {
+it("signs in where no program is yet: it is installed first, and shows how far it is", async () => {
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { ...missing, installing: { percent: null } }); });
   const { parent } = await show();
-  await click(named("Install: Claude"));
+  await click(named("Sign in: Claude"));
   expect(hostAgents.install).toHaveBeenCalledExactlyOnceWith("h", "claude");
   expect(parent.textContent).toContain("Installing…Cancel");
+  expect(dialog()).toBeNull();
   rows[0]!.installing = { percent: 42 };
   await settle(1_000);
   expect(parent.textContent).toContain("Installing… 42%");
   rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
   await settle(1_000);
   expect(parent.textContent).toContain("ClaudeNot signed in · 2.1.353");
-  expect(page.said.mock.calls).toEqual([["success", "Installed Claude on Studio."]]);
+  expect(page.signIn).toHaveBeenCalledExactlyOnceWith("h", "claude", expect.any(Function));
+  expect(dialog()?.textContent).toContain("Sign in to Claude on Studio");
+  expect(page.said).not.toHaveBeenCalled();
   const { length } = hostAgents.list.mock.calls;
   await settle(9_000);
   expect(hostAgents.list.mock.calls.length).toBe(length);
+});
+
+it("says that it is there when somebody is signed in already", async () => {
+  rows[0] = agent("claude", missing);
+  hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } }); });
+  await show();
+  await click(named("Sign in: Claude"));
+  expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
+});
+
+it("says how it ended where nobody can sign in from here", async () => {
+  rows[0] = agent("claude", missing);
+  hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { ...out, ways: [], installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } }); });
+  await show();
+  await click(named("Sign in: Claude"));
+  expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
+});
+
+it("shows the row of the agent that a chat led to, once", async () => {
+  const shown: (string | null | undefined)[] = [], surface = { active: false };
+  Element.prototype.scrollIntoView = function () { shown.push(this.querySelector("button")?.getAttribute("aria-label")); };
+  askForMachineAgent({ hostId: "another", provider: "codex" });
+  const { draw } = await show({}, true, surface), focused = () => document.activeElement?.getAttribute("aria-label");
+  surface.active = true;
+  await draw({});
+  expect([shown, askedForMachineAgent()?.hostId]).toEqual([[], "another"]);
+  surface.active = false;
+  await draw({});
+  await act(async () => askForMachineAgent({ hostId: "h", provider: "codex" }));
+  // The page isn't open yet.
+  expect(shown).toEqual([]);
+  surface.active = true;
+  await draw({});
+  expect([shown, focused(), askedForMachineAgent()]).toEqual([["Sign in: Codex"], "Sign in: Codex", null]);
+  // It's already open.
+  await act(async () => askForMachineAgent({ hostId: "h", provider: "opencode" }));
+  expect(focused()).toBe("More actions for OpenCode");
+  await settle(9_000);
+  expect(shown).toHaveLength(2);
+  // One that this computer doesn't offer.
+  await act(async () => askForMachineAgent({ hostId: "h", provider: "cursor" }));
+  expect([shown.length, askedForMachineAgent()]).toEqual([2, null]);
+});
+
+it("opens no sign-in once the page was left while its program came", async () => {
+  rows[0] = agent("claude", missing);
+  hostAgents.install.mockImplementation(async () => { rows[0]!.installing = { percent: 1 }; });
+  const surface = { active: true }, { draw } = await show({}, true, surface);
+  await click(named("Sign in: Claude"));
+  surface.active = false;
+  await draw({});
+  rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
+  await settle(2_000);
+  surface.active = true;
+  await draw({});
+  expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
+});
+
+it("says why it isn't there, and tries again with the sign-in after it", async () => {
+  rows[0] = agent("claude", missing);
+  hostAgents.install.mockImplementationOnce(async () => { rows[0] = agent("claude", { ...missing, lastInstall: { outcome: "no-space", at: 9 } }); });
+  const { parent } = await show();
+  await click(named("Sign in: Claude"));
+  expect([dialog(), page.said.mock.calls]).toEqual([null, [["error", "Not enough space on Studio."]]]);
+  expect(parent.textContent).toContain("ClaudeNot enough space thereRetry");
+  hostAgents.install.mockImplementationOnce(async () => { rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 10 } }); });
+  await click(named("Retry: Claude"));
+  expect(dialog()?.textContent).toContain("Sign in to Claude on Studio");
+});
+
+it("only installs on an organization's computer, where nobody signs in from here", async () => {
+  rows[0] = agent("claude", missing);
+  hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } }); });
+  await show({}, false);
+  await click(named("Install: Claude"));
+  expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
+  expect(named("Sign in: Claude")?.dataset.reason).toBe("Sign in on that computer.");
 });
 
 it("says how the second of two installations ended, though a list from before its press arrived in between", async () => {
@@ -359,11 +446,11 @@ it("says how the second of two installations ended, though a list from before it
   let answer!: () => void;
   hostAgents.install.mockImplementation(() => new Promise<void>(resolve => { answer = () => { rows[1]!.installing = { percent: 0 }; resolve(); }; }));
   await show();
-  await click(named("Install: Codex"));
+  await click(named("Sign in: Codex"));
   await settle(1_000);
   answer();
   await settle(1_000);
-  rows[1] = agent("codex", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
+  rows[1] = agent("codex", { installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
   await settle(1_000);
   expect(page.said.mock.calls).toEqual([["success", "Installed Codex on Studio."]]);
 });
@@ -372,7 +459,7 @@ it("takes nothing another device installs later for its own, once its press was 
   rows[0] = agent("claude", missing);
   hostAgents.install.mockRejectedValue(new RemoteRefusedError("host-operation-failed"));
   await show();
-  await click(named("Install: Claude"));
+  await click(named("Sign in: Claude"));
   expect(page.said).toHaveBeenCalledOnce();
   rows[0] = agent("claude", { ...missing, installing: { percent: 50 } });
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -383,14 +470,14 @@ it("takes nothing another device installs later for its own, once its press was 
 });
 
 it("says nothing about one that was cancelled, or that another device or the computer itself started", async () => {
-  rows[0] = agent("claude", { ...missing, lastInstall: { outcome: "failed", at: 5 } });
+  rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0]!.installing = { percent: 1 }; });
   hostAgents.cancelInstall.mockImplementation(async () => { delete rows[0]!.installing; });
   const { parent } = await show();
-  await click(named("Install: Claude"));
+  await click(named("Sign in: Claude"));
   await click(named("Cancel: Claude"));
   expect(hostAgents.cancelInstall).toHaveBeenCalledExactlyOnceWith("h", "claude");
-  expect(parent.textContent).toContain("ClaudeNot installedInstall");
+  expect(parent.textContent).toContain("ClaudeNot installedSign in");
   rows[0]!.installing = { percent: 50 };
   await settle(30_000);
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -419,7 +506,7 @@ it("lets nobody install while the computer is offline", async () => {
   rows[0] = agent("claude", missing);
   const { draw } = await show();
   await draw({ connected: false });
-  expect(named("Install: Claude")?.dataset.reason).toBe("Connect to that computer first.");
-  await click(named("Install: Claude"));
+  expect(named("Sign in: Claude")?.dataset.reason).toBe("Connect to that computer first.");
+  await click(named("Sign in: Claude"));
   expect(hostAgents.install).not.toHaveBeenCalled();
 });

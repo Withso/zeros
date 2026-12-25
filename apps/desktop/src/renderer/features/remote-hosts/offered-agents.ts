@@ -51,6 +51,9 @@ export function waitsForAgent(row: RemoteAgentRow, host: string): string | undef
   return agentReason(row) === NOT_SIGNED_IN ? `Starts when ${name} is signed in on ${host}.` : undefined;
 }
 
+/** Whether somebody has to do something about it there. Otherwise it starts by itself. */
+export const agentNeedsHelp = (row: RemoteAgentRow): boolean => row.coming ? !!row.coming.failed : agentReason(row) === NOT_SIGNED_IN;
+
 /** None of them can start there: what would change it, and who can do that. `manages`: this person may install one there and sign it in. */
 export function noAgentReady(agents: readonly RemoteAgentRow[], name: string, manages: boolean): string {
   const reasons = agents.map(agentReason), signIn = reasons.includes(NOT_SIGNED_IN);

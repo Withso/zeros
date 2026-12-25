@@ -24,7 +24,7 @@ import { useAdministeredMachines, useOwnMachines } from "./machine-people-store"
 import { PAUSED_BY_ZEROS } from "../remote-hosts/remote-chat-words";
 import { OfflineChats } from "./offline-chats";
 import { PairedMachines } from "./paired-machines";
-import { askedForMachine, askForMachine, subscribeAskedMachine } from "./settings-navigation";
+import { askedForMachine, askForMachine, askForMachineAgent, subscribeAskedMachine } from "./settings-navigation";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 type ListedMachine = ComponentProps<typeof MachinePeoplePage>["machine"];
@@ -266,7 +266,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
     onOpenMachine?.({ machine: askedFor ?? null, hostId: askedRow.hostId, name: machineName(askedRow.name) });
     askForMachine(null);
   }, [askedRow, askedFor, mayOpenAsked, onOpenMachine]);
-  useEffect(() => surfaceActive ? () => askForMachine(null) : undefined, [surfaceActive]);
+  useEffect(() => surfaceActive ? () => { askForMachineAgent(null); askForMachine(null); } : undefined, [surfaceActive]);
   const addition = (row: RemoteMachine) => { const mine = row.takenOff && own.find(({ hostId }) => hostId === row.hostId); return mine ? () => setAdding(mine) : undefined; };
   const removal = (row: RemoteMachine) => { const mine = own.find(({ hostId }) => hostId === row.hostId); return mine && (() => setRemoving({ machine: mine, paired: row })); };
   const endings = <>
