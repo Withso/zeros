@@ -325,6 +325,93 @@ it("holds frame chrome scale through small steps of a live camera gesture and se
   } finally { await page.close(); }
 });
 
+it("follows a zoom with the edges of compact frames alone and settles everything in them at rest", async () => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await page.addStyleTag({ content: ":root { --design-selection-stroke: black }" });
+    // One frame shows a problem at screen size, so its contents read the camera.
+    await page.locator('[data-design-frame="f5"]').evaluate(frame =>
+      frame.lastElementChild!.insertAdjacentHTML("beforeend", "<div data-design-frame-problem-surface></div>"));
+    await camera({ zoom: 0.1 });
+    const state = (zoom: number) => page.evaluate(zoom => {
+      const frames = [...document.querySelectorAll<HTMLElement>("[data-design-frame]")]
+        .filter(frame => !frame.hasAttribute("data-design-frame-chrome-outside"));
+      // The one length of a hairline that is not zero is its spread.
+      const edges = frames.map(frame => zoom * Math.max(...getComputedStyle(frame).boxShadow.match(/[\d.]+(?=px)/g)!.map(Number)));
+      const inside = (frame: HTMLElement) => Number(getComputedStyle(frame.lastElementChild!).getPropertyValue("--design-canvas-zoom"));
+      return { frames: frames.length, thinnest: Math.min(...edges), thickest: Math.max(...edges),
+        compact: frames.every(frame => frame.hasAttribute("data-design-frame-compact-controls")),
+        // A frame that was out of view at rest keeps the neutral 1 as well.
+        inside: [...new Set(frames.filter(frame => frame.dataset.designFrame !== "f5").map(inside))].filter(scale => scale !== 1),
+        problem: inside(document.querySelector('[data-design-frame="f5"]')!),
+        inherited: getComputedStyle(frames[0]!.lastElementChild!).getPropertyValue("--design-frame-edge-scale") };
+    }, zoom);
+    const rest = await state(0.1);
+    expect(rest).toMatchObject({ compact: true, inside: [0.1], problem: 0.1, inherited: "1" });
+    expect(rest.frames).toBeGreaterThan(60);
+    expect(rest.thinnest).toBeCloseTo(1);
+    expect(rest.thickest).toBeCloseTo(1);
+    // Small steps leave every edge as it is.
+    await move({ zoom: 0.104 });
+    expect(await state(0.104)).toMatchObject({ inside: [0.1], problem: 0.1 });
+    for (const zoom of [0.12, 0.14, 0.17, 0.2, 0.17, 0.13, 0.1, 0.08]) {
+      await move({ zoom });
+      const now = await state(zoom);
+      expect(now).toMatchObject({ compact: true, inside: [0.1] });
+      expect(now.thinnest).toBeGreaterThan(0.7);
+      expect(now.thickest).toBeLessThan(1.3);
+      expect(Math.abs(zoom / now.problem - 1)).toBeLessThan(0.3);
+    }
+    await camera({ zoom: 0.08 });
+    const settled = await state(0.08);
+    expect(settled).toMatchObject({ inside: [0.08], problem: 0.08 });
+    expect(settled.thinnest).toBeCloseTo(1);
+    expect(settled.thickest).toBeCloseTo(1);
+  } finally { await page.close(); }
+});
+
+it.each([
+  ["something new inside", (frame: Element) => { frame.append(document.createElement("div")); }],
+  ["a drop to receive", (frame: Element) => { frame.setAttribute("data-design-nest-target", ""); }],
+])("gives a small frame its camera when it gets %s in the middle of a zoom", async (_, change) => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await camera({ zoom: 0.03 });
+    for (const zoom of [0.04, 0.055, 0.075]) await move({ zoom });
+    const frame = page.locator('[data-design-frame="f21"]');
+    const inside = () => frame.evaluate(frame => Number(getComputedStyle(frame.lastElementChild!).getPropertyValue("--design-canvas-zoom")));
+    expect(await inside()).toBe(0.03);
+    await frame.evaluate(change);
+    await move({ zoom: 0.075, panX: 4 });
+    expect(await inside()).toBe(0.075);
+    await move({ zoom: 0.11, panX: 4 });
+    expect(await inside()).toBe(0.11);
+  } finally { await page.close(); }
+});
+
+it("gives a frame its camera again in the same step that brings its controls back", async () => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await camera({ zoom: 0.05 });
+    const read = () => page.locator('[data-design-frame="f21"]').evaluate(frame => ({
+      compact: frame.hasAttribute("data-design-frame-compact-controls"),
+      edge: +(new DOMMatrix(getComputedStyle(frame.parentElement!).transform).a *
+        Number(getComputedStyle(frame).getPropertyValue("--design-frame-edge-scale"))).toFixed(1),
+      inside: Number(getComputedStyle(frame.lastElementChild!).getPropertyValue("--design-canvas-zoom")),
+    }));
+    await move({ zoom: 0.08 });
+    expect(await read()).toEqual({ compact: true, inside: 0.05, edge: 1 });
+    // Wide enough for its name.
+    await move({ zoom: 0.4 });
+    expect(await read()).toEqual({ compact: false, inside: 0.4, edge: 1 });
+    // Its edge moved alone in between, its contents are only a small step away.
+    await move({ zoom: 0.09 });
+    expect(await read()).toEqual({ compact: true, inside: 0.4, edge: 1 });
+    await move({ zoom: 0.41 });
+    expect(await read()).toEqual({ compact: false, inside: 0.41, edge: 1 });
+  } finally { await page.close(); }
+});
+
 it("keeps automatic frame names visible at their exact screen size through a camera gesture without re-laying them out each step", async () => {
   // Hiding names during a gesture made every label blink out while zooming.
   // An exact layout scale per step re-laid out every visible name, enough
@@ -521,5 +608,209 @@ it("does not rewrite frame chrome state when a pan leaves visibility unchanged",
         outside: [...world.querySelectorAll("[data-design-frame]")].map(frame => frame.hasAttribute("data-design-frame-chrome-outside")) };
     });
     expect(result).toEqual({ frameWrites: 0, outside: [false, true] });
+  } finally { await page.close(); }
+});
+
+/** 20 columns of 400 × 200 frames on a 500 × 300 grid: at zoom 0.1 the canvas
+ * holds 10 × 10 of them. The gaps are what keeps Chromium from merging them. */
+async function openOverview(count = 200, deviceScaleFactor = 1) {
+  const page = await browser.newPage({ deviceScaleFactor });
+  await page.setContent(`<style>body{margin:0;background:black}</style><div id="viewport" data-design-canvas-viewport style="position:relative;width:500px;height:300px;overflow:clip">
+    <canvas width="500" height="300" style="position:absolute;inset:0;will-change:transform"></canvas>
+    <div style="position:absolute;inset:0;isolation:isolate"><div id="world" data-design-canvas-world style="position:absolute;inset:0;transform-origin:0 0">
+      ${Array.from({ length: count }, (_, index) => `<article data-design-frame="f${index}" data-design-frame-controls="automatic" class="zd-design-frame zd-design-stroke"
+        style="position:absolute;left:${index % 20 * 500}px;top:${Math.floor(index / 20) * 300}px;width:400px;height:200px;z-index:${index};background:white">
+        <div data-design-frame-chrome style="position:absolute;bottom:100%"><button>${index}</button></div>
+        <div data-design-frame-pixels-ready style="position:absolute;inset:40px;background:${["tomato", "teal", "gold", "navy", "orchid"][index % 5]}"></div></article>`).join("")}
+    </div></div></div>`);
+  await page.addStyleTag({ content: css }); await page.addScriptTag({ content: source });
+  await page.evaluate(() => {
+    const timers = new Map<number, () => void>(); let last = 0;
+    Object.assign(window, {
+      setTimeout: (run: () => void) => (timers.set(++last, run), last),
+      clearTimeout: (id: number) => timers.delete(id),
+      rest: () => { for (const [id, run] of [...timers]) { timers.delete(id); run(); } },
+    });
+    (window as any).stopChrome = (window as any).camera.observeDesignCanvasChrome(document.querySelector("#world"));
+  });
+  type View = { zoom: number; panX?: number; panY?: number };
+  /** One camera step, with no time after it. */
+  const move = (view: View, gesture = true) => page.evaluate(({ view, gesture }) => {
+    const world = document.querySelector<HTMLDivElement>("#world")!;
+    (window as any).camera.paintDesignCanvasCamera(world, { panX: 0, panY: 0, ...view }, gesture, { width: 495, height: 295 });
+    return { shared: world.hasAttribute("data-design-canvas-shared-layer"), transform: world.style.transform };
+  }, { view, gesture });
+  /** Lets every pending wait of the camera end. */
+  const rest = () => page.evaluate(() => {
+    (window as any).rest();
+    const world = document.querySelector<HTMLDivElement>("#world")!;
+    return { shared: world.hasAttribute("data-design-canvas-shared-layer"), transform: world.style.transform };
+  });
+  const camera = async (view: View) => { await move(view, false); return rest(); };
+  const session = await page.context().newCDPSession(page);
+  let layers = 0;
+  session.on("LayerTree.layerTreeDidChange", (event: { layers?: { drawsContent: boolean }[] }) => {
+    if (event.layers) layers = event.layers.filter(layer => layer.drawsContent).length;
+  });
+  await session.send("LayerTree.enable");
+  const drawnLayers = async () => {
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.screenshot();
+    return layers;
+  };
+  return { page, move, rest, camera, drawnLayers };
+}
+
+it("draws a crowded overview from one shared compositor layer and gives every frame its own again when fewer are in view", async () => {
+  const { page, camera, drawnLayers } = await openOverview();
+  try {
+    expect(await camera({ zoom: 0.2 })).toEqual({ shared: false, transform: "translate(0px, 0px) scale(0.2)" });
+    expect(await drawnLayers()).toBeGreaterThan(20);
+    expect((await camera({ zoom: 0.1 })).shared).toBe(true);
+    // 100 frames in view, on a handful of layers instead of 100.
+    expect(await drawnLayers()).toBeLessThan(8);
+    // A frame on the move or playing keeps finished pixels of its own.
+    const calm = await drawnLayers();
+    await page.locator('[data-design-frame="f0"]').evaluate(frame => frame.setAttribute("data-design-frame-gesture", "move"));
+    expect(await drawnLayers()).toBeGreaterThan(calm);
+    await page.locator('[data-design-frame="f0"]').evaluate(frame => frame.removeAttribute("data-design-frame-gesture"));
+    expect((await camera({ zoom: 0.2 })).shared).toBe(false);
+    expect(await drawnLayers()).toBeGreaterThan(20);
+  } finally { await page.close(); }
+});
+
+it.each([[0.1, 1], [0.0973, 1], [0.0296766, 1], [0.0973, 2]])("shows the same sharp pixels from the shared layer as drawn straight into the page at zoom %s and density %s", async (zoom, density) => {
+  const { page, camera, drawnLayers } = await openOverview(200, density);
+  try {
+    // A see-through frame over its neighbor and designs that mix with what lies under them.
+    await page.evaluate(() => {
+      const frame = (index: number) => document.querySelector<HTMLElement>(`[data-design-frame="f${index}"]`)!;
+      Object.assign(frame(1).style, { background: "transparent", left: "250px" });
+      (frame(2).lastElementChild as HTMLElement).style.mixBlendMode = "multiply";
+      Object.assign((frame(3).lastElementChild as HTMLElement).style, { background: "transparent", backdropFilter: "invert(1)" });
+    });
+    await camera({ zoom, panX: 7.3, panY: 12.8 });
+    expect(await drawnLayers()).toBeLessThan(16);
+    const shared = (await page.screenshot()).toString("base64");
+    await page.locator("#world").evaluate(world => {
+      world.removeAttribute("data-design-canvas-shared-layer");
+      (world as HTMLElement).style.transform = (world as HTMLElement).style.transform.replace("translate3d", "translate").replace(", 0px)", ")");
+      document.querySelector("canvas")!.remove();
+    });
+    const direct = (await page.screenshot()).toString("base64");
+    const furthest = await page.evaluate(async shots => {
+      const [a, b] = await Promise.all(shots.map(async shot => {
+        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob());
+        const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, image.width, image.height).data;
+      }));
+      return a!.reduce((most, value, index) => Math.max(most, Math.abs(value - b![index]!)), 0);
+    }, [shared, direct]);
+    // A blurred edge differs by 60 of 255 and more, rounding by a few.
+    expect(furthest).toBeLessThan(8);
+  } finally { await page.close(); }
+});
+
+it("switches to and from the shared layer with two limits", async () => {
+  const { page, camera } = await openOverview();
+  try {
+    // 10 columns with 6, 7, 6 and 4 rows of frames in view.
+    expect((await camera({ zoom: 0.1, panY: 120 })).shared).toBe(false);
+    expect((await camera({ zoom: 0.1, panY: 90 })).shared).toBe(true);
+    expect((await camera({ zoom: 0.1, panY: 120 })).shared).toBe(true);
+    expect((await camera({ zoom: 0.1, panY: 180 })).shared).toBe(false);
+  } finally { await page.close(); }
+});
+
+it("never switches layers while the canvas moves or a pointer is held, only after a rest", async () => {
+  const { page, move, rest, camera } = await openOverview();
+  try {
+    expect((await camera({ zoom: 0.2 })).shared).toBe(false);
+    // A pan and a zoom into the crowd both keep the layers they began with.
+    expect((await move({ zoom: 0.1 })).shared).toBe(false);
+    expect((await move({ zoom: 0.1, panY: -20 })).shared).toBe(false);
+    expect((await rest()).shared).toBe(false);
+    // The movement ends, the next push begins before the canvas has rested.
+    expect((await move({ zoom: 0.1, panY: -20 }, false)).shared).toBe(false);
+    expect((await move({ zoom: 0.09, panY: -20 })).shared).toBe(false);
+    expect((await rest()).shared).toBe(false);
+    expect((await move({ zoom: 0.1 }, false)).shared).toBe(false);
+    expect(await rest()).toMatchObject({ shared: true, transform: expect.stringContaining("translate3d") });
+    // The way back is the same.
+    expect((await move({ zoom: 0.2 })).shared).toBe(true);
+    expect((await rest()).shared).toBe(true);
+    expect((await move({ zoom: 0.2 }, false)).shared).toBe(true);
+    await page.mouse.move(250, 150); await page.mouse.down();
+    expect((await rest()).shared).toBe(true);
+    await page.mouse.up();
+    expect(await rest()).toEqual({ shared: false, transform: "translate(0px, 0px) scale(0.2)" });
+    // A movement that comes back before its rest ends leaves nothing to switch.
+    await move({ zoom: 0.1 }, false);
+    await move({ zoom: 0.2 }, false);
+    expect((await rest()).shared).toBe(false);
+  } finally { await page.close(); }
+});
+
+it("rests the shared layer on whole device pixels and keeps the exact camera while zooming and on ordinary pages", async () => {
+  const { page, move, camera } = await openOverview();
+  try {
+    /** The layer starts 2,097,152 canvas pixels before the origin. */
+    const place = async (step: typeof camera, view: Parameters<typeof camera>[0]) => {
+      const [, x, y] = /^translate3d\((.+)px, (.+)px, 0px\)/.exec((await step(view)).transform)!.map(Number);
+      const offPixel = [x!, y!].map(pan => { const corner = pan - 2_097_152 * view.zoom; return Math.abs(corner - Math.round(corner)); });
+      return { x: x!, y: y!, offPixel: Math.max(...offPixel) };
+    };
+    await camera({ zoom: 0.1 });
+    expect((await move({ zoom: 0.101, panX: 3.4, panY: -2.6 })).transform).toBe("translate3d(3.4px, -2.6px, 0px) scale(0.101)");
+    const rest = await place(camera, { zoom: 0.101, panX: 3.4, panY: -2.6 });
+    expect(rest.offPixel).toBeLessThan(1e-4);
+    expect(Math.abs(rest.x - 3.4)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(rest.y + 2.6)).toBeLessThanOrEqual(0.5);
+    const pan = await place(move, { zoom: 0.101, panX: 5.6, panY: -2.6 });
+    expect(pan.offPixel).toBeLessThan(1e-4);
+    expect(pan.x - rest.x).toBeCloseTo(2, 4);
+    expect(pan.y).toBe(rest.y);
+    expect((await camera({ zoom: 0.2, panX: 3.4, panY: -2.6 })).transform).toBe("translate(3.4px, -2.6px) scale(0.2)");
+  } finally { await page.close(); }
+});
+
+it("holds the name under a resting pointer while a crowded overview moves and opens the frame it ends on", async () => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await camera({ zoom: 0.1 });
+    await page.mouse.move(20, 10);
+    const pointed = () => page.locator("[data-design-frame-pointer]").evaluateAll(frames => frames.map(frame => (frame as HTMLElement).dataset.designFrame));
+    expect(await pointed()).toEqual(["f0"]);
+    await move({ zoom: 0.1, panX: -50 });
+    expect(await pointed()).toEqual(["f0"]);
+    await camera({ zoom: 0.1, panX: -100 });
+    expect(await pointed()).toEqual(["f2"]);
+    // A press in the middle of a movement still finds what lies under it.
+    await move({ zoom: 0.1, panX: -150 });
+    await page.mouse.down();
+    expect(await pointed()).toEqual(["f3"]);
+    await page.mouse.up();
+  } finally { await page.close(); }
+});
+
+it("rescales a crowded overview's frame edges in turns while zooming and all of them exactly at rest", async () => {
+  const { page, move, camera } = await openOverview(100);
+  try {
+    const scales = () => page.locator("[data-design-frame]").evaluateAll(frames => frames.map(frame =>
+      1 / Number((frame as HTMLElement).style.getPropertyValue("--design-frame-edge-scale"))));
+    await camera({ zoom: 0.045 });
+    let before = await scales();
+    for (const scale of before) expect(scale).toBeCloseTo(0.045, 8);
+    for (let zoom = 0.045; zoom > 0.02; zoom *= 0.98) {
+      await move({ zoom });
+      const now = await scales();
+      expect(now.filter((scale, index) => scale !== before[index]).length).toBeLessThanOrEqual(26);
+      // No edge drifts far from its screen pixel meanwhile.
+      expect(Math.max(...now.map(scale => Math.abs(zoom / scale - 1)))).toBeLessThan(0.3);
+      before = now;
+    }
+    await camera({ zoom: 0.02 });
+    for (const scale of await scales()) expect(scale).toBeCloseTo(0.02, 8);
   } finally { await page.close(); }
 });
