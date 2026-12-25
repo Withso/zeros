@@ -19,7 +19,7 @@ import type { CloudV2PromptSignals } from "./prompt-signals.js";
 const HOLD_MS = 25_000, PROJECTS = 200;
 const StateSchema = z.enum(["idle", "working", "needs_answer", "error"]);
 type ChatState = { state: z.infer<typeof StateSchema>; revision: string };
-export type HandoverPlace = { id: string; name: string; personal: boolean; agents: CloudV2Agent[]; projects: { projectId: string; name: string }[] };
+export type HandoverPlace = { id: string; name: string; personal: boolean; agents: CloudV2Agent[]; projects: { projectId: string; name: string; always: boolean }[] };
 const notHere = () => new HttpError(404, "not_found", "That work isn't here.");
 
 /** Whoever asks is asked for again each time, in the transaction that reads. Reading stays open while connections are paused. */
@@ -81,7 +81,7 @@ export class CloudAgentHandoverReads {
     return withSystemTx(this.deps.pool, async tx => {
       await allowed(tx, user);
       const { rows } = await tx.query<Omit<HandoverPlace, "agents">>(`SELECT o.id, o.name, o.is_personal AS personal,
-          coalesce((SELECT jsonb_agg(jsonb_build_object('projectId',o.id||'/'||p.id,'name',p.name) ORDER BY lower(p.name),p.id) FROM (
+          coalesce((SELECT jsonb_agg(jsonb_build_object('projectId',o.id||'/'||p.id,'name',p.name,'always',$2::uuid IS NULL AND EXISTS(SELECT 1 FROM cloud_agent_always a WHERE a.user_id=$1 AND a.project_id=p.id)) ORDER BY lower(p.name),p.id) FROM (
             SELECT id,name FROM cloud_projects WHERE org_id=o.id AND $3 AND (level='organization' OR owner_user_id=$1 AND o.cloud_personal_projects_allowed)
               AND EXISTS (SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id) ORDER BY lower(name),id LIMIT ${PROJECTS}) p),'[]'::jsonb) AS projects
         FROM organization_members m JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)

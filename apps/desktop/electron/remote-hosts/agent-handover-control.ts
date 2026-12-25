@@ -164,7 +164,7 @@ export class AgentHandoverControl {
    * this app only carries, and only those that it may know of. */
   async computers(carried?: Carried): Promise<HandoverComputer[]> {
     const wanted = this.deps.entitled() && (!carried || carried.cloud);
-    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? this.deps.cloud.row(carried?.cloud?.organization ?? null, CLOUD_ROW_MS)
+    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? this.deps.cloud.row(carried ? { organization: carried.cloud!.organization } : { own: true }, CLOUD_ROW_MS)
       .catch((): HandoverComputer => ({ computer: CLOUD, name: "Cloud", online: true, takesWork: "no", repositories: [], agents: [], note: NO_ANSWER })) : null]);
     return cloud ? [...computers, cloud] : computers;
   }
@@ -201,18 +201,18 @@ export class AgentHandoverControl {
     if (agreed && always) {
       await (await handoverAlways(this.deps.hosts, handover, "app"))?.save();
     }
-    const sent = await this.deliver(handover, agreed);
+    const sent = await this.deliver(handover, agreed, undefined, always);
     const allowed = sent.state === "ask" ? await handoverAlways(this.deps.hosts, handover, "app") : null;
     return allowed ? { ...sent, always: allowed.name } as HandoverSent : sent;
   }
 
-  async deliver(handover: AgentHandover, agreed: boolean, by?: Omit<Carried, "may">): Promise<HandoverSent> {
+  async deliver(handover: AgentHandover, agreed: boolean, by?: Omit<Carried, "may">, always = false): Promise<HandoverSent> {
     const carried = by && { own: by.own };
     const { to } = handover, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
     if (goal.at === "cloud") {
-      if (!by) return this.cloud.deliver(handover, agreed);
+      if (!by) return this.cloud.deliver(handover, agreed, { own: true, always });
       // Whoever asks from an organization's computer may reach that one's places alone.
-      return by.cloud && this.deps.entitled() ? this.deps.cloud.deliver(handover, agreed, by.cloud.organization) : failed("This account can't hand work to Cloud yet.");
+      return by.cloud && this.deps.entitled() ? this.deps.cloud.deliver(handover, agreed, { organization: by.cloud.organization }) : failed("This account can't hand work to Cloud yet.");
     }
     const host = goal.at === "computer" ? this.deps.hosts.list().find(row => row.hostId === goal.computerId) : undefined;
     if (!host) return failed("That computer isn't in the list. Read computer.list again.");
