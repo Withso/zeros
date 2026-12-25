@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
+import type { QuestionRequest, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { HostAgentEvent } from "../adapter";
 import { HostAgentSessions, type HostChatChoices, type HostSessionEvents, type HostSessionGateway } from "../agent-sessions";
@@ -14,8 +14,9 @@ import { resolveClaudeCli } from "../../agents/adapters/claude-sdk/binary-resolv
 /**
  * Opt-in: ZEROS_TEST_CLAUDE_SDK=1 runs a host chat's plan through the real
  * Claude adapter and the pinned Claude Code, against a loopback model with no
- * login: what Claude itself does once a person on a controller approves its
- * plan, and that the edit after it still asks.
+ * login: that its two questions at once reach the person and their answers
+ * reach Claude, what it does once a person on a controller approves its plan,
+ * and that the edit after it still asks.
  */
 const run = process.env.ZEROS_TEST_CLAUDE_SDK === "1" && process.platform !== "win32";
 
@@ -74,7 +75,7 @@ afterAll(() => {
 });
 
 describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
-  it("carries out an approved plan in Default: the edit after it asks, and a denied edit changes nothing", async () => {
+  it("asks while it plans, then carries out the approved plan in Default: the edit after it asks, and a denied edit changes nothing", async () => {
     const cli = resolveClaudeCli().path;
     if (!cli) throw new Error("The pinned Claude Code runtime is not installed.");
     const home = path.join(root, "home");
@@ -82,7 +83,9 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude"));
     const env = { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), ANTHROPIC_BASE_URL: modelUrl, ANTHROPIC_API_KEY: "offline",
       DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", PATH: process.env.PATH ?? "/usr/bin:/bin" };
+    const question = { header: "Tone", multiSelect: false, options: [{ label: "Formal", description: "For customers" }, { label: "Casual", description: "For us" }] };
     script = [
+      { name: "AskUserQuestion", input: { questions: [{ question: "Which tone?", ...question }, { question: "Which parts?", ...question, multiSelect: true, options: [{ label: "Head", description: "First" }, { label: "Body", description: "Rest" }] }] } },
       { name: "Write", input: { content: "1. Change README.md." } },
       { name: "ExitPlanMode", input: {} },
       { name: "Edit", input: { file_path: path.join(checkout, "README.md"), old_string: "before", new_string: "after" } },
@@ -101,7 +104,11 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
           timeline.push(`ask:${request.toolCall.title}`);
           events.onPermissionRequest(agent, id, request);
         },
-        onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
+        onQuestionRequest: (agent: string, id: string, request: QuestionRequest) => {
+          timeline.push(`question:${request.questions.length}`);
+          events.onQuestionRequest(agent, id, request);
+        },
+        onAgentStderr: () => {}, onAgentExit: () => {},
       } as never,
     });
     // The Local gateway's part, reduced to this one adapter: what a host's sessions call.
@@ -122,7 +129,7 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
       setModel: (_agent, sessionId, value) => adapter.setModel({ sessionId, model: value }),
       currentAgentInitialize: () => adapter.initialize(),
       answerPermission: (permissionId, response) => { adapter.respondToPermission({ permissionId, response }); return true; },
-      answerQuestion: () => true,
+      answerQuestion: (questionId, response) => { adapter.respondToQuestion({ questionId, response }); return true; },
       dispose: () => adapter.dispose(),
     };
     const saved: Record<string, { modeId: string | null; modelId: string | null }> = { "chat-1": { modeId: "plan", modelId: null } };
@@ -136,6 +143,7 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
       () => ({ provider: "claude", source: "installed", executable: cli, sha256: "0".repeat(64), version: "2.1.341" }),
       event => {
         published.push(event);
+        if (event.kind === "question") sessions.answer(event.providerRequestId, "question", { answers: [{ choices: [1] }, { choices: [0, 1] }] });
         // The person on the controller approves the plan and denies the edit.
         if (event.kind === "permission")
           queueMicrotask(() => sessions.answer(event.providerRequestId, "permission", { decision: event.title.startsWith("ExitPlanMode") ? "allow" : "deny" }));
@@ -153,8 +161,14 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
       vi.unstubAllEnvs();
     }
     console.log(`Claude plan exit on a host: ${timeline.join(" ")}`);
-    // Both prompts reached the person: the plan, and the edit after it.
-    expect(timeline.filter(entry => entry.startsWith("ask:"))).toEqual(["ask:ExitPlanMode", "ask:Edit"]);
+    // All of them reached the person: both questions as one, then the plan, and the edit after it.
+    expect(timeline.filter(entry => /^(question|ask):/.test(entry))).toEqual(["question:2", "ask:ExitPlanMode", "ask:Edit"]);
+    expect(published.find(event => event.kind === "question")).toMatchObject({ questions: [
+      { prompt: "Which tone?", choices: [{ label: "Formal", description: "For customers" }, { label: "Casual" }], several: false, other: true },
+      { prompt: "Which parts?", choices: [{ label: "Head" }, { label: "Body" }], several: true, other: true },
+    ] });
+    expect(results[0]).toContain("Which tone? \u2192 Casual");
+    expect(results[0]).toContain("Which parts? \u2192 Head, Body");
     expect(readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("before\n");
     // Claude left the plan for Default itself, or the host put it there, before the edit; never a mode that doesn't ask.
     const edit = timeline.indexOf("ask:Edit");

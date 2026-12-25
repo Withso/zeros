@@ -20,8 +20,8 @@ export class SessionCommands {
     this.compacted = false;
   }
 
-  /** Whether whoever sent its last turn may still run it: what that turn left running has no other right to go on. */
-  allowed(): boolean { return !this.last || this.last.authorize(); }
+  /** Whether whoever sent its last turn may still run it: what that turn left running has no other right to go on. `before`: until its first turn. */
+  allowed(before = () => true): boolean { return this.last ? this.last.authorize() : before(); }
 
   // Provider updates replace the entire list, including tasks that outlive their turn.
   // A reused id cannot prove which incarnation the caller saw.

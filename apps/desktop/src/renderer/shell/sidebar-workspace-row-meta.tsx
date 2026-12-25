@@ -296,7 +296,12 @@ function useWidth<T extends HTMLElement>() {
   return [ref, width] as const;
 }
 
-export function SidebarPlacementIcon({ cloud, cloudStatus }: { cloud: boolean; cloudStatus: string | null }) {
+/** Why another computer's row says no time. Null while it is connected. */
+export const machineAway = (machine?: { connected: boolean; paused?: true }) =>
+  !machine || machine.connected ? null : machine.paused ? PAUSED_BY_ZEROS : "Offline";
+
+export function SidebarPlacementIcon({ cloud, cloudStatus, machine }: { cloud: boolean; cloudStatus: string | null; machine?: boolean }) {
+  if (machine) return <Server strokeWidth={1.5} className="size-3 shrink-0" aria-label="Another computer" role="img" />;
   if (!cloud) return <Laptop strokeWidth={1.5} className="size-3 shrink-0" aria-label="This Mac" role="img" />;
   const state = cloudMarkState(cloudStatus);
   if (state === "starting") return <ZerosSpinner size={12} label="Cloud workspace, starting" />;
@@ -334,9 +339,9 @@ export function SidebarWorkspaceRowMeta({
 }) {
   const [ref, width] = useWidth<HTMLSpanElement>();
   const groups = prMarkGroups(pulls);
-  const offline = machine?.connected === false;
+  const offline = machineAway(machine);
   const age = useSidebarRowAge(updatedAt ?? 0, active && !offline && updatedAt !== null);
-  const time = offline ? machine.paused ? PAUSED_BY_ZEROS : "Offline" : updatedAt === null ? "" : age;
+  const time = offline ?? (updatedAt === null ? "" : age);
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);

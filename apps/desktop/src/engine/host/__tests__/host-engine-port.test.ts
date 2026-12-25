@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1875,6 +1875,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     const state = {
       events: null as HostSessionEvents | null,
       opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>; loaded?: ProviderBinding }>,
+      /** Each session's variables with the mark by which the host finds what it leaves running. */
+      marked: [] as Record<string, string>[],
       binding: undefined as ProviderBinding | undefined,
       answers: [] as unknown[],
       cancels: 0,
@@ -1885,14 +1887,19 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       /** The options each session reports when it opens, as an ACP provider's do. */
       configOptions: undefined as AgentSessionConfigOption[] | undefined,
     };
+    const unmarked = (all: Record<string, string>) => {
+      expect(all.ZEROS_AGENT_SESSION).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{32}$/);
+      state.marked.push(all);
+      return Object.fromEntries(Object.entries(all).filter(([name]) => !/^(ZEROS_AGENT_|ZDOTDIR$|BASH_ENV$)/.test(name)));
+    };
     const gateway: HostSessionGateway = {
       async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
-        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env });
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env) });
         return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}),
           ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       async loadSession(agentId, binding, { cwd, workspaceId, cliBinary, env }) {
-        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env, loaded: binding });
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env), loaded: binding });
         return { executionId: `session-${state.opened.length}`, providerBinding: binding, ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
@@ -2028,7 +2035,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
 
   it("ends what a finished turn left open once its device may no longer run it, and nobody else's", async () => {
     const { running, fake } = await served(world());
-    const ended: string[] = [];
+    const ended: string[] = [], commands: Array<{ over?: true }> = [];
     fake.gateway.endSession = async (_agentId, sessionId) => { ended.push(sessionId); };
     try {
       const chat = async () => {
@@ -2043,6 +2050,10 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
         await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
         fake.state.events!.onSessionUpdate("claude", { sessionId, update: { sessionUpdate: "background_tasks_update", waiting: true,
           tasks: [{ taskId: "job", name: "tests", startedAt: 1, updatedAt: 1 }] } });
+        // Out of the agent's own processes, as a shell command that it leaves in the background.
+        const env = fake.state.marked[before]!, command: { over?: true } = {};
+        spawn(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", ["-c", "sleep 300; :"], { env: { ...process.env, ...env }, detached: true, stdio: "ignore" }).once("exit", () => { command.over = true; });
+        commands.push(command);
         fake.state.finish.get(sessionId)!("end_turn");
         await device.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
         return { controllerId: issued.controllerId, sessionId, close: () => device.client.close() };
@@ -2051,12 +2062,15 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(ended).toEqual([]);
       running.services.admin.revokeController(stolen.controllerId);
       await vi.waitFor(() => expect(ended).toEqual([stolen.sessionId]));
+      await vi.waitFor(() => expect(commands).toEqual([{ over: true }, {}]), 10_000);
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(ended).toEqual([stolen.sessionId]);
+      expect(commands).toEqual([{ over: true }, {}]);
       await Promise.all([stolen.close(), kept.close()]);
     } finally {
       await running.stop();
     }
+    await vi.waitFor(() => expect(commands).toEqual([{ over: true }, { over: true }]));
   });
 
   it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {

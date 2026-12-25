@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CursorBackgroundShells, readProcesses, type ProcessRow } from "../background-shells";
+import { readProcesses, type ProcessRow } from "../../shared/processes";
+import { CursorBackgroundShells } from "../background-shells";
 import { cursorProjectSlug } from "../subagent-transcript";
 
 const CURSOR = 100, OTHER = 200;

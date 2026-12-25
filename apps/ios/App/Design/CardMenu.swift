@@ -113,6 +113,8 @@ private struct CardSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
         content
             .clipShape(shape)
+            // Clipping cuts only the picture: rows of a long card, which run on under the safe area, would still take taps.
+            .contentShape(shape)
             .background {
                 ZStack {
                     // The shadow around the card only, or it would darken the glass from below.
