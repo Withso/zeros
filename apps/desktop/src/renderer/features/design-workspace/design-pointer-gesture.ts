@@ -98,3 +98,27 @@ export function beginDesignPointerGesture({
   target.addEventListener("lostpointercapture", pointerCancel);
   return cancel;
 }
+
+/** A press on something that can't be dragged: a click, or once the pointer
+ * leaves its place an end that says so. */
+export function beginDesignClickGesture({ event, onClick, onEnd }: {
+  event: Pick<React.PointerEvent<HTMLElement>, "currentTarget" | "pointerId" | "clientX" | "clientY">;
+  onClick: () => void;
+  onEnd: (moved: boolean) => void;
+}): () => void {
+  const { clientX, clientY } = event;
+  let moved = false;
+  const stop = beginDesignPointerGesture({
+    target: event.currentTarget,
+    pointerId: event.pointerId,
+    cursor: "default",
+    onMove: (pointer) => {
+      if (Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 3) return;
+      moved = true;
+      stop();
+    },
+    onFinish: () => { if (!moved) onClick(); },
+    onCancel: () => onEnd(moved),
+  });
+  return stop;
+}

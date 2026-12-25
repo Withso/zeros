@@ -71,6 +71,10 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await canvas.press("+");
   await expect.poll(async () => (await view()).zoom).toBe(1);
   check("commands run on the canvas, and + and − zoom", true);
+  await go("zoom to 50");
+  await expect.poll(async () => (await view()).zoom).toBe(0.5);
+  await go("zoom to 100");
+  await expect.poll(async () => (await view()).zoom).toBe(1);
   await go("full style");
   await expect.poll(async () => (await view()).panel).toBe(true);
   await go("full style");
@@ -86,6 +90,23 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await ask("plans");
   await expect(rows().filter({ hasText: /^Plans$/ })).toHaveCount(1);
   check("Rename types on the frame's name, gives the keys back, and the new name is found", true);
+  await close();
+
+  await go("lets talk");
+  await expect.poll(async () => (await view()).node).toBe("pricing-custom-price");
+  await ask("flip horizontal");
+  await expect(rows().first()).toContainText("Flip horizontal");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => page.frameLocator('[data-design-frame="pricing.html"] iframe[data-design-document-buffer="displayed"]')
+    .locator('[data-oid="pricing-custom-price"]').evaluate((element) => getComputedStyle(element).transform + getComputedStyle(element).scale)).toMatch(/-1/);
+  check("what the panel arranges can be asked for too, also while it is closed", !(await view()).panel);
+  await page.evaluate(async () => {
+    const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+    await selectDesignTargets({ workspaceId: "ws_design_harness", folder: "/fixture", targets: [{ frame: "home.html" }, { frame: "pricing.html" }] });
+  });
+  await ask("rotate");
+  await expect(dialog.getByText("No results found.")).toBeVisible();
+  check("but not for one of several frames only", true);
   await close();
 
   await page.evaluate(() => {
@@ -133,4 +154,19 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await go("page 2");
   await expect.poll(async () => (await view(PAGES)).page).not.toBe(first);
   check("another page is one ⌘K away", true);
+  await go("rename page");
+  const title = page.getByRole("textbox", { name: "Page title" });
+  await expect(title).toBeFocused();
+  await title.fill("Drafts");
+  await title.press("Enter");
+  await expect(page.getByRole("button", { name: "Page: Drafts" })).toBeVisible();
+  await go("delete page");
+  await expect.poll(async () => (await view(PAGES)).page).toBe(first);
+  await ask("delete page");
+  await expect(rows()).toHaveCount(0);
+  check("so are a page's name and its end, but the last page stays", true);
+  await close();
+  await go("switch design");
+  await expect(page.getByRole("menu")).toBeVisible();
+  check("and the list of Design folders", true);
 }

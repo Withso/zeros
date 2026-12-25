@@ -10,12 +10,16 @@ import { designComponentCandidate } from "./design-component-candidate";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
+import { saveDesignPicture } from "./design-picture";
 import type { DesignCodeTarget } from "./design-show-code";
 import { forgetDesignAgentChanges, setDesignAgentFollowing, useDesignAgentChangeStore, useDesignAgentDraftStore, useDesignAgentFollowStore } from "./state/design-agent-drafts";
 import { designWarningsShown, toggleDesignWarnings } from "./state/design-cards";
 import { designSelectableLayerTree } from "./state/design-component-bindings";
 import { designLayerDisplayName } from "./state/design-component-parts";
+import { designFramePlayback } from "./state/design-frame-playback";
 import { designFrameViews, designPresentedFrame, type DesignFrameView } from "./state/design-frame-view";
+import { designSelectionHiding } from "./state/design-hide";
+import { offeredDesignCommands } from "./state/design-offered-commands";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { selectDesignTargets } from "./state/design-selection";
 import { provideDesignPalette, type DesignPalette, type DesignPaletteEntry, type DesignPaletteIcon } from "./state/design-palette-source";
@@ -30,8 +34,9 @@ interface DesignCommand {
   shortcut: string;
   press: DesignKeys;
   /** What it needs: something, a layer, layers that stand free in one parent,
-   * one text or one frame selected. */
-  needs?: "selection" | "layer" | "free" | "text" | "frame";
+   * those or frames, layers with an eye in Layers, one text or one frame
+   * selected. */
+  needs?: "selection" | "layer" | "free" | "stack" | "hide" | "text" | "frame";
   first?: true;
   keywords?: readonly string[];
 }
@@ -47,6 +52,9 @@ const COMMANDS: readonly DesignCommand[] = [
   { id: "auto-layout", label: "Add auto layout", shortcut: "⇧A", press: { key: "A", shift: true }, needs: "layer", keywords: ["flex", "row", "column", "stack"] },
   { id: "group", label: "Group", shortcut: "⌘G", press: { key: "g", meta: true }, needs: "free" },
   { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "free", keywords: ["wrap", "group"] },
+  { id: "front", label: "Bring to the front", shortcut: "]", press: { key: "]" }, needs: "stack", keywords: ["above", "top", "order"] },
+  { id: "back", label: "Send to the back", shortcut: "[", press: { key: "[" }, needs: "stack", keywords: ["below", "behind", "order"] },
+  { id: "hide", label: "Hide", shortcut: "⇧H", press: { key: "H", shift: true }, needs: "hide", keywords: ["show", "visible", "invisible", "eye"] },
   { id: "ungroup", label: "Ungroup", shortcut: "⇧⌘G", press: { key: "G", meta: true, shift: true }, needs: "layer" },
   { id: "bold", label: "Bold", shortcut: "⌘B", press: { key: "b", meta: true }, needs: "text", keywords: ["weight", "font"] },
   { id: "enter", label: "Select what is inside", shortcut: "↵", press: { key: "Enter" }, needs: "selection", keywords: ["child", "children"] },
@@ -180,10 +188,13 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
 
   const targets = view.selectedTargets, target = targets[0], targetFrame = target && byFile.get(target.frame);
   const node = target?.nodeId ? runtime?.[target.frame]?.detailsByNode[target.nodeId] : undefined;
+  const hiding = designSelectionHiding(workspaceId);
   const has = {
     selection: targets.length > 0,
     layer: Boolean(target?.nodeId),
     free: designSelectionStandsFree(workspaceId),
+    stack: targets.length > 0 && (targets.every(({ nodeId }) => !nodeId) || designSelectionStandsFree(workspaceId)),
+    hide: hiding !== null,
     frame: targets.length === 1 && Boolean(target && !target.nodeId),
     text: targets.length === 1 && Boolean(node && designRuntimeLayerLabel(node) === "Text"),
   };
@@ -191,57 +202,74 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
     : target?.nodeId ? node && targetFrame ? designLayerDisplayName(targetFrame, node, mainTitle) : "Selected layer"
       : targetFrame ? designFrameDisplayName(targetFrame) : "";
 
+  /** The palette had the keyboard. What stays on the canvas gives it back. */
+  const onCanvas = (run: () => void) => () => {
+    viewport.current?.focus({ preventScroll: true });
+    run();
+  };
   const entries: DesignPaletteEntry[] = COMMANDS.filter(({ needs }) => !needs || has[needs]).map((command) => ({
-    id: `design:${command.id}`, group: command.needs && selected ? selected : "This page", label: command.label, shortcut: command.shortcut,
+    id: `design:${command.id}`, group: command.needs && selected ? selected : "This page",
+    label: command.id === "hide" && hiding?.hidden ? "Show" : command.label, shortcut: command.shortcut,
     keywords: command.keywords, icon: "command", first: command.first === true,
     run: () => { if (viewport.current) pressDesignKeys(viewport.current, command.press); },
   }));
   if (main) entries.splice(entries.findIndex((entry) => entry.id === "design:delete"), 0,
     { id: "design:main", group: selected, label: main.label, icon: "component", first: true, keywords: ["component", "main"],
-      run: main.open });
+      run: onCanvas(main.open) });
   if (showCode && targets.length === 1) entries.push({ id: "design:code", group: selected, label: "Show the code", icon: "command", first: false,
     keywords: ["file", "source", "html", "css", "line"], run: () => showCode({ frame: target!.frame, nodeId: target!.nodeId }) });
+  const playback = designFramePlayback(workspaceId), plays = playback?.playing?.file ?? (has.frame && targetFrame?.kind !== "text" ? target!.frame : null);
+  if (plays && playback && !playback.disabled) entries.push({ id: "design:play", group: playback.playing ? "This page" : selected, label: playback.playing ? "Stop playing" : "Play the frame",
+    icon: "command", first: false, keywords: ["preview", "run", "try", "scripts", "motion"], run: onCanvas(() => playback.toggle(plays)) });
+  if (targets.length === 1 && targetFrame?.sourceVersion) {
+    const picture = { file: targetFrame.file, sourceVersion: targetFrame.sourceVersion };
+    // Its own root stands for the whole frame.
+    const nodeId = target!.nodeId && target!.nodeId !== runtime?.[target!.frame]?.snapshot?.frame.oid ? target!.nodeId : null;
+    entries.push({ id: "design:picture", group: selected, label: "Save as PNG", icon: "command", first: false, keywords: ["export", "picture", "image", "download", "share"],
+      run: onCanvas(() => void saveDesignPicture({ workspaceId, folder, frame: picture, nodeId, scale: 2, name: nodeId ? `${targetFrame.title} ${selected}` : targetFrame.title })) });
+  }
   const candidate = askAgent && designComponentCandidate(workspaceId);
   if (candidate) entries.push({ id: "design:component", group: selected, label: "Make component", icon: "command", first: false,
     keywords: ["create", "reuse", "variant"], run: () => askAgent(designCreateComponentBrief(candidate)) });
   if (openDesignSystem) entries.push({ id: "design:system", group: "This page", label: "Design system", icon: "command", first: false,
     keywords: ["tokens", "fonts", "components", "colors"], run: openDesignSystem });
+  for (const percent of [50, 200]) entries.push({ id: `design:zoom-${percent}`, group: "This page", label: `Zoom to ${percent}%`, icon: "command", first: false,
+    keywords: ["half", "double", "size"], run: onCanvas(() => zoomActions.current?.zoomTo(percent / 100)) });
+  for (const { id, label, keywords, selection, run } of offeredDesignCommands()) entries.push({
+    id: `design:${id}`, group: selection && selected ? selected : "This page", label, icon: "command", first: false, keywords, run: onCanvas(run) });
   const onPage = new Set((pages.find(({ id }) => id === view.activePageId)?.frameFiles) ?? byFile.keys());
   const warnings = (snapshot?.lint?.violations ?? []).filter(({ file }) => onPage.has(file)), warningsShown = designWarningsShown(workspaceId);
   if (warnings.length || warningsShown) entries.push({ id: "design:warnings", group: "This page", label: warningsShown ? "Hide the warnings" : "Show the warnings",
     detail: String(warnings.length), icon: "command", first: false, keywords: ["errors", "problems", "check", "lint", "review", "fix"],
-    run: () => { viewport.current?.focus({ preventScroll: true }); toggleDesignWarnings(workspaceId); } });
+    run: onCanvas(() => toggleDesignWarnings(workspaceId)) });
   const following = useDesignAgentFollowStore.getState().following[workspaceId] === true;
   if (following || Object.keys(useDesignAgentDraftStore.getState().byWorkspace[workspaceId] ?? {}).length) entries.push({
     id: "design:follow", group: "This page", label: following ? "Stop following the agent" : "Follow the agent", icon: "command", first: false,
-    keywords: ["watch", "camera", "show"], run: () => setDesignAgentFollowing(workspaceId, !following) });
+    keywords: ["watch", "camera", "show"], run: onCanvas(() => setDesignAgentFollowing(workspaceId, !following)) });
   if (useDesignAgentChangeStore.getState().byWorkspace[workspaceId]?.length) entries.push({
     id: "design:seen", group: "This page", label: "Mark the agent's changes as seen", icon: "command", first: false,
-    keywords: ["changed", "clear", "read"], run: () => forgetDesignAgentChanges(workspaceId) });
+    keywords: ["changed", "clear", "read"], run: onCanvas(() => forgetDesignAgentChanges(workspaceId)) });
   // One group each: what is selected, then its page.
   entries.sort((a, b) => Number(a.group !== selected) - Number(b.group !== selected));
 
   const place = { workspaceId, folder, zoomActions };
-  const go = (way: () => Promise<void>) => {
-    viewport.current?.focus({ preventScroll: true });
-    void way().catch(() => {});
-  };
+  const go = (way: () => Promise<void>) => onCanvas(() => void way().catch(() => {}));
 
   for (const page of pages) if (page.id !== view.activePageId) entries.push({
     id: `design-page:${encodeURIComponent(page.id)}`, group: "Pages", label: page.title, icon: "page", first: false,
-    run: () => zoomActions.current?.revealFrames?.({ files: [], pageId: page.id }),
+    run: onCanvas(() => zoomActions.current?.revealFrames?.({ files: [], pageId: page.id })),
   });
   for (const frame of frames) {
     const page = pageOf.get(frame.file);
     entries.push({
       id: `design-frame:${encodeURIComponent(frame.file)}`, group: "Frames", label: designFrameDisplayName(frame), first: false,
       detail: pages.length > 1 ? page?.title : undefined, icon: "component" in frame && frame.component ? "component" : frame.kind === "text" ? "text" : "frame",
-      run: () => go(() => showDesignFrame(place, frame.file)),
+      run: go(() => showDesignFrame(place, frame.file)),
     });
   }
   for (const { frame, id, name, words, icon } of designNamedLayers(frames, (file) => runtime?.[file]?.snapshot, mainTitle)) entries.push({
     id: `design-layer:${encodeURIComponent(frame.file)}:${encodeURIComponent(id)}`, group: "Layers", label: name, detail: designFrameDisplayName(frame), icon, first: false, wordsOnly: true, keywords: words ? [words] : undefined,
-    run: () => go(() => showDesignLayer(place, frame.file, id)),
+    run: go(() => showDesignLayer(place, frame.file, id)),
   });
   const focus = document.activeElement;
   return { entries, focused: !focus || focus === document.body || !!viewport.current?.closest("[data-design-workspace-surface]")?.contains(focus),

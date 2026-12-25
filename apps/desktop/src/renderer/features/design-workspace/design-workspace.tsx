@@ -14,7 +14,7 @@ import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
-import type { DesignSelectionTarget } from "./design-selected-targets";
+import { designSelectionSpansFrames, designSeveralFrames, type DesignSelectionTarget } from "./design-selected-targets";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
 import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";
@@ -68,10 +68,13 @@ import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignShowCodeContext, useDesignShowCode } from "./design-show-code";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
+import { DesignAcrossInspector } from "./design-across-inspector";
+import { DesignFramesInspector } from "./design-frames-inspector";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
 import { DesignStyleCardPlace } from "./design-style-card-place";
 import { DesignWarningsCard } from "./design-warnings-card";
+import { DesignWordsCard } from "./design-words-card";
 import { bringDesignPanelsBack, designOnlyCanvas, setDesignOnlyCanvas, toggleDesignFullPanel, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
@@ -116,8 +119,8 @@ export function DesignWorkspaceColumn({
   const surfaceActive = useDocumentActive(tabActive);
   const deletingFrameFilesRef = useRef(new Set<string>());
   const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
-    frame: DesignCanvasFrameWire;
-    usage: DesignFrameComponentUsage;
+    frames: readonly Pick<DesignCanvasFrameWire, "file">[];
+    usage: readonly DesignFrameComponentUsage[];
     owner: ReturnType<typeof captureDesignPageOwner>;
   } | null>(null);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
@@ -358,10 +361,11 @@ export function DesignWorkspaceColumn({
     },
     [setCanvasBackground, workspaceId, pageOwner],
   );
-  const deleteFrame = useCallback(
-    async (candidate: DesignCanvasFrameWire, confirmed?: boolean) => {
+  /** Deletes a frame, or says who still uses it. */
+  const deleteOneFrame = useCallback(
+    async (candidate: Pick<DesignCanvasFrameWire, "file">, confirmed: boolean): Promise<DesignFrameComponentUsage | null> => {
       if (!workspaceId || deletingFrameFilesRef.current.has(candidate.file)) {
-        return;
+        return null;
       }
       deletingFrameFilesRef.current.add(candidate.file);
       const owner = captureDesignPageOwner(workspaceId);
@@ -369,13 +373,10 @@ export function DesignWorkspaceColumn({
         // The engine keeps a main component other frames still place and
         // reports its usage, so only that delete waits for a confirmation.
         const next = await deleteDesignFrameCached(workspaceId, candidate.file, confirmed ? undefined : { ifUnused: true });
-        if ("inUse" in next) {
-          if (isCurrentDesignPageOwner(owner)) setFrameDeleteConfirmation({ frame: candidate, usage: next.inUse, owner });
-          return;
-        }
+        if ("inUse" in next) return next.inUse;
         // Selection publishes locally before its durable bridge write. Do not
         // make that bookkeeping delay—or misreport—a completed deletion.
-        if (!isCurrentDesignPageOwner(owner)) return;
+        if (!isCurrentDesignPageOwner(owner)) return null;
         const targets = designWorkspaceView(workspaceId).selectedTargets.filter(target => target.frame !== candidate.file);
         if (targets.length) {
           void selectDesignTargets({ workspaceId, folder: folder ?? "", targets, frames: next.frames, owner, explicit: false }).catch(() => {});
@@ -389,9 +390,21 @@ export function DesignWorkspaceColumn({
       } finally {
         deletingFrameFilesRef.current.delete(candidate.file);
       }
+      return null;
     },
     [workspaceId, folder],
   );
+  const deleteFrames = useCallback(async (...candidates: Pick<DesignCanvasFrameWire, "file">[]) => {
+    if (!workspaceId) return;
+    const owner = captureDesignPageOwner(workspaceId), frames: Pick<DesignCanvasFrameWire, "file">[] = [], usage: DesignFrameComponentUsage[] = [];
+    for (const candidate of candidates) {
+      const inUse = await deleteOneFrame(candidate, false);
+      if (!inUse) continue;
+      frames.push(candidate);
+      usage.push(inUse);
+    }
+    if (frames.length && isCurrentDesignPageOwner(owner)) setFrameDeleteConfirmation({ frames, usage, owner });
+  }, [deleteOneFrame, workspaceId]);
 
   // A frame revalidating its source keeps its last confirmed generation in the
   // inspector instead of dropping to an empty panel; edits stay engine-checked.
@@ -407,6 +420,17 @@ export function DesignWorkspaceColumn({
     },
     [selectedFrameFile, pageSnapshot, presentedHistory?.geometry],
   );
+  // Several frames have a small panel of their own, about their place and size.
+  const presentedTargets = presentedSelection ? presentedSelection.selectedTargets : selectedTargets;
+  const severalFrames = useMemo(() => {
+    const files = newDesignTab ? designSeveralFrames(presentedTargets) : null, views = designFrameViews(pageSnapshot);
+    const frames = files?.flatMap((file) => {
+      const frame = views.find((view) => view.file === file), geometry = presentedHistory?.geometry?.frames.get(file);
+      return !frame ? [] : geometry ? { ...frame, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h, z: geometry.z } : frame;
+    });
+    return frames && frames.length > 1 ? frames : null;
+  }, [newDesignTab, presentedTargets, pageSnapshot, presentedHistory?.geometry]);
+  const acrossFrames = newDesignTab && designSelectionSpansFrames(presentedTargets);
   const selectedDetails = useDesignRuntimeStore((state) => {
     if (!workspaceId || !selectedFrame) return null;
     const runtimeFrame =
@@ -665,7 +689,13 @@ export function DesignWorkspaceColumn({
           />
         ),
         inspector: (
-          <div className="contents" data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
+          <>
+          {severalFrames && workspaceId ? (
+            <DesignFramesInspector workspaceId={workspaceId} frames={severalFrames} disabled={!surfaceActive} form={styleCardShown ? "card" : "panel"} />
+          ) : acrossFrames && workspaceId ? (
+            <DesignAcrossInspector workspaceId={workspaceId} targets={presentedTargets} frames={designFrameViews(pageSnapshot)} active={surfaceActive} form={styleCardShown ? "card" : "panel"} />
+          ) : null}
+          <div className={severalFrames || acrossFrames ? "hidden" : "contents"} data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
           <DesignInspector
             workspaceId={workspaceId}
             pages={pageSnapshot?.pages}
@@ -690,6 +720,7 @@ export function DesignWorkspaceColumn({
             onLayersShownChange={newDesignTab ? undefined : setLayersExpanded}
           />
           </div>
+          </>
         ),
       }}
       cards={cardSurface && (
@@ -701,6 +732,7 @@ export function DesignWorkspaceColumn({
             )}
           </DesignLayersCard>
           <DesignStyleCardPlace {...cardSurface} />
+          <DesignWordsCard {...cardSurface} />
           {folder ? (
             <DesignWarningsCard {...cardSurface} folder={folder} directory={loadedDirectory ?? ""} frames={designFrameViews(pageSnapshot)}
               violations={pageSnapshot?.lint?.violations ?? NO_VIOLATIONS} onAskAgent={askAgent} />
@@ -726,7 +758,9 @@ export function DesignWorkspaceColumn({
           onDelete={() => {
             const pending = frameDeleteConfirmation;
             setFrameDeleteConfirmation(null);
-            if (pending && isCurrentDesignPageOwner(pending.owner)) void deleteFrame(pending.frame, true);
+            if (pending && isCurrentDesignPageOwner(pending.owner)) void (async () => {
+              for (const frame of pending.frames) await deleteOneFrame(frame, true);
+            })();
           }}
         />
       }
@@ -741,7 +775,7 @@ export function DesignWorkspaceColumn({
         active={surfaceActive && !designSystemOpen}
         allowPassiveSelection={allowPassiveSelection}
         canvasBackground={canvasBackground}
-        onDeleteFrame={deleteFrame}
+        onDeleteFrame={deleteFrames}
         zoomActionsRef={zoomActionsRef}
         headerActions={headerActions}
         onOpenFile={onOpenFile}

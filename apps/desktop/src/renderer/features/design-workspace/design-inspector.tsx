@@ -18,7 +18,6 @@ import {
   Spline,
   StylePanel,
   Type,
-  X,
   NewDesignIconsContext,
 } from "./design-icons";
 import React, {
@@ -45,7 +44,6 @@ import {
   designFrameRuntime,
   waitForDesignFrameRuntime,
 } from "../../platform/bridge/design-frame-runtime";
-import { exportDesignPng } from "../../platform/design";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { openDesignFramePreview } from "../../platform/bridge/design-context-bridge";
 import { shellOpenUrl } from "../../platform/app";
@@ -80,6 +78,7 @@ import {
   isNativeHistoryTarget,
   registerDesignHistoryCommand,
 } from "./state/design-history-commands";
+import { useDesignWordsStore } from "./state/design-words";
 import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
@@ -95,6 +94,7 @@ import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
 import { useDesignFramePlayback } from "./state/design-frame-playback";
+import { saveDesignPicture } from "./design-picture";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
 import {
@@ -233,7 +233,6 @@ import { designLayoutToolsKey, emphasizeDesignLayoutTools } from "./state/design
 import { DesignGesturePreview } from "./state/design-gesture-preview";
 import {
   beginDesignHistorySelection,
-  captureDesignRuntimeScreenshot,
   clearDesignNodeStylePreviewTransient,
   previewDesignNodeGeometry,
   selectDesignNode,
@@ -254,6 +253,7 @@ import {
   hasPendingDesignRootSizing,
   trackDesignRootSizing,
   applyDesignHistoryCached,
+  designHistoryGroupStep,
   designWorkspaceSnapshotCache,
   saveDesigns,
   updateDesignFrameGeometryCached,
@@ -279,7 +279,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignPanelClose, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -446,7 +446,9 @@ export function designStyleTargetNodeId({
     (details && details.oid === layoutRootId ? details.oid : null);
 }
 
+/** Where the keys go after a value: the text whose words it styles, else the canvas. */
 function inspectorCanvasViewport(from: Element): HTMLElement | null {
+  if (from.closest('[data-design-card="words"]')) return useDesignWordsStore.getState().edit?.field.element ?? null;
   return (from.closest("[data-design-workspace-surface]") ?? document.querySelector("[data-design-workspace-surface]:not([inert])"))
     ?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
 }
@@ -599,7 +601,9 @@ export function InspectorEditField({
     const resolved = styleProperty
       ? normalizeDesignStyleFieldInput(styleProperty, next, baseline)
       : resolveDesignNumericExpression(next, baseline);
-    return whole ? roundDesignLayoutValue(resolved) : resolved;
+    const rounded = whole ? roundDesignLayoutValue(resolved) : resolved;
+    // A frame's place and size are saved as plain numbers of pixels.
+    return whole && !styleProperty ? rounded.replace(/(?<=\d)px$/i, "") : rounded;
   };
   const resolveDraft = (next: string, baseline: string) => withinRange(typedValue(next, baseline));
   /** Why a typed value is not taken, in the words the field message shows. */
@@ -609,15 +613,17 @@ export function InspectorEditField({
     const maths = evaluateDesignNumericExpression(next, baseline);
     if (maths && "refused" in maths)
       return maths.refused === "mixed-units" ? "Use CSS for mixed units." : `Cannot divide by zero.${kept}`;
-    if (!styleProperty) return null;
     const typed = typedValue(next, baseline);
+    if (!styleProperty) return whole && typed.trim() !== "" && !Number.isFinite(Number(typed)) ? `${label} takes a number here.${kept}` : null;
     const refused = designStyleFieldRefusal(styleProperty, typed);
-    const unit = measured ? parseDesignStyleNumericParts(typed)?.unit : "";
+    const parts = measured ? parseDesignStyleNumericParts(typed) : null, unit = parts?.unit;
     const lost = unit && unit !== (styleProperty === "rotate" ? "deg" : "px");
-    if (refused === null && !lost) return null;
+    // "auto" or calc(…): nothing that could be measured.
+    const wordy = measured && !parts && typed.trim() !== "";
+    if (refused === null && !lost && !wordy) return null;
     const field = messageField();
     const name = field ? readDesignCardField(field, styleProperty).label : label;
-    if (refused === null) return `${name} takes ${styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
+    if (refused === null) return `${name} takes ${wordy ? "a number" : styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
     return refused === "negative" ? `${name} cannot be negative.${kept}` : `${name} does not take ${next.trim()}.${kept}`;
   };
   /** Steps a Mixed field's scrub or arrows have moved its layers. */
@@ -1223,7 +1229,10 @@ export function InspectorEditField({
               }
               const viewport = inspectorCanvasViewport(input);
               input.blur();
-              window.requestAnimationFrame(() => viewport?.focus({ preventScroll: true }));
+              // Not from a field that took the keys in the meantime.
+              window.requestAnimationFrame(() => {
+                if (document.activeElement === document.body) viewport?.focus({ preventScroll: true });
+              });
             }
           }}
         />
@@ -1308,7 +1317,12 @@ export function InspectorEditField({
             >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="end" data-design-popover="" className="min-w-20">
+            <SelectContent align="end" data-design-popover="" className="min-w-20" onCloseAutoFocus={(event) => {
+              if (!inCard) return;
+              // Back to the number, whose menu may be gone by now.
+              event.preventDefault();
+              inputRef.current?.focus({ preventScroll: true });
+            }}>
               {unitOptions.map((unit) => (
                 <SelectItem key={unit} value={unit}>
                   {unit}
@@ -2112,17 +2126,18 @@ export const DesignInspector = React.memo(function DesignInspector({
       );
       // Admit history before later edits; the workspace mutation lane orders
       // its bridge write with inspector and direct canvas mutations.
-      beginDesignHistorySelection(workspaceId);
+      const asked = beginDesignHistorySelection(workspaceId);
       void applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)
         .then((result) => {
           if (!result || !isCurrentDesignPageOwner(owner)) return;
           // A frame-level step restores its own frame selection below; an
           // in-document step brings back the node selection of the state it
           // returns to.
-          settleDesignHistorySelection(workspaceId, result.historySelection === undefined ? result.historyFrame ?? null : null);
+          const together = designHistoryGroupStep(workspaceId, direction, result)?.selection;
+          settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null, asked);
           void restoreDesignPageHistorySelection(workspaceId, owner, result, direction, (itemId, page) => {
             setDesignCanvasItemSelection(designCanvasItemOwner(workspaceId, owner.directoryId, page.id), itemId);
-          }).catch((selectionError: unknown) => {
+          }, together).catch((selectionError: unknown) => {
             toast.error("Couldn’t save the restored frame selection", {
               description: errorMessage(selectionError),
             });
@@ -2258,31 +2273,9 @@ export const DesignInspector = React.memo(function DesignInspector({
     // itself (or its authored root) exports the whole frame.
     const exportNodeId =
       selectedNodeId && selectedNodeId !== layoutRootId ? selectedNodeId : null;
-    try {
-      const screenshot = await captureDesignRuntimeScreenshot(
-        workspaceId,
-        folder,
-        frame.file,
-        frame.sourceVersion,
-        exportNodeId,
-        exportScale,
-      );
-      if (!screenshot) {
-        throw new Error("The selected frame is not ready to export yet.");
-      }
-      await exportDesignPng(
-        screenshot.dataUrl,
-        exportNodeId && elementDetails
-          ? `${frame.title} ${designRuntimeLayerLabel(elementDetails)}`
-          : frame.title,
-      );
-    } catch (exportError) {
-      toast.error("Couldn’t export the design", {
-        description: errorMessage(exportError),
-      });
-    } finally {
-      setFrameAction(null);
-    }
+    await saveDesignPicture({ workspaceId, folder, frame, nodeId: exportNodeId, scale: exportScale,
+      name: exportNodeId && elementDetails ? `${frame.title} ${designRuntimeLayerLabel(elementDetails)}` : frame.title });
+    setFrameAction(null);
   };
 
   const styleNodeIds = useMemo(
@@ -4047,13 +4040,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-        {panelForm ? (
-          <Tooltip label="Close" shortcut="⇧S">
-            <IconButton size="compact" label="Close the full panel" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false })}>
-              <X />
-            </IconButton>
-          </Tooltip>
-        ) : null}
+        {panelForm ? <DesignPanelClose workspaceId={workspaceId} /> : null}
       </DesignSelectionHeader>
       {/* The frame's findings: one quiet row, not a chip beside the name. The
        * small card leaves them to the full panel and ⌘K. */}
