@@ -8,7 +8,7 @@ import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { DesignComponentPartWriteError, isDesignComponentPartNodeId } from "./design-component-parts";
 import { useDesignRuntimeStore } from "./design-runtime-store";
 import { selectDesignFrame, selectDesignNodes } from "./design-selection";
-import { applyDesignEditCached, designWorkspaceSnapshotCache } from "./design-workspace-cache";
+import { applyDesignEditCached, designHistoryRunning, designWorkspaceSnapshotCache, holdDesignHistory } from "./design-workspace-cache";
 import { captureDesignPageOwner, designWorkspaceView, isCurrentDesignPageOwner, useDesignWorkspaceUiStore } from "./design-workspace-ui";
 
 interface NodeCommandLane {
@@ -97,9 +97,7 @@ export function designPendingDeletionCurrent(pending: DesignPendingDeletion): bo
     selection.selectionEvent === pending.selectionEvent && selectedSources(workspaceId) === pending.selected;
 }
 
-/** Keyboard actions resolve semantic identity at the input boundary. React's
- * last painted frame may still be the source of a just-completed transfer. */
-export async function applyDesignNodeAction(input: {
+interface DesignNodeActionInput {
   workspaceId: string;
   folder: string;
   action: "duplicate" | "delete";
@@ -109,7 +107,24 @@ export async function applyDesignNodeAction(input: {
   expect?: DesignPendingDeletion;
   /** Layers of a frame, whatever is selected. The selection stays as it is. */
   layers?: { frame: string; nodeIds: readonly string[] };
-}): Promise<{ copies: readonly string[]; edit: DesignGroupedEdit } | null> {
+}
+interface DesignNodeActionDone { copies: readonly string[]; edit: DesignGroupedEdit }
+
+/** An Undo that still runs can take back the very layer that is selected, and
+ * brings a selection of its own. So Duplicate and Delete come after it, and
+ * the next Undo after them. */
+export async function applyDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
+  const { workspaceId } = input, undoing = input.layers ? undefined : designHistoryRunning(workspaceId);
+  if (!undoing) return runDesignNodeAction(input);
+  const owner = captureDesignPageOwner(workspaceId);
+  const done = undoing.then(() => isCurrentDesignPageOwner(owner) ? runDesignNodeAction(input) : null);
+  holdDesignHistory(workspaceId, done);
+  return done;
+}
+
+/** Keyboard actions resolve semantic identity at the input boundary. React's
+ * last painted frame may still be the source of a just-completed transfer. */
+async function runDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
   const { workspaceId, folder, action } = input;
   if (input.expect && !designPendingDeletionFor(input.expect, workspaceId)) return null;
   const view = designWorkspaceView(workspaceId), { layers } = input;
