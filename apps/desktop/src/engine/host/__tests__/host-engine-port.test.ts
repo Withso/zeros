@@ -711,8 +711,8 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
   it("does not adopt the branch of another registered worktree moved onto the checkout path", async () => {
     const b = await bound();
     const original = getWorkspaceById(b.native)!.branch;
-    git(b.w.repo, "worktree", "move", b.checkout, b.moved);
-    git(b.w.repo, "worktree", "move", b.sibling, b.checkout);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.checkout, b.moved);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.sibling, b.checkout);
     git(b.checkout, "switch", "-qc", "other-worktree");
     const restarted = new RealHostEnginePort(b.w.repositories, () => {});
     expect(await restarted.diff(b.native, "a", LIMITS)).toBeNull();

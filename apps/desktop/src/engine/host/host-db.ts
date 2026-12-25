@@ -1315,6 +1315,21 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_handovers ADD COLUMN goal TEXT CHECK (goal IS NULL OR json_valid(goal));
     `,
   },
+  {
+    version: 32,
+    name: "GitHub for git and gh in a person's name",
+    sql: `
+      -- A person's word for one repository, as their device signed it. Zeros' server decides at each use whether it still counts.
+      CREATE TABLE host_github_standing (
+        project    TEXT PRIMARY KEY COLLATE NOCASE,
+        device_key TEXT NOT NULL CHECK (length(device_key) = 43),
+        payload    TEXT NOT NULL CHECK (json_valid(payload)),
+        signature  TEXT NOT NULL,
+        signed_at  INTEGER NOT NULL,
+        answer     TEXT
+      );
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

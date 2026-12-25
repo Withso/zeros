@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
@@ -156,4 +156,12 @@ it("paces both ends at the split share, reads a used daily allowance as quota-da
   const next = await open((await authority.issueFor(grant, () => true)).session);
   expect(next.link.closed).toBe(false);
   shares.mockRestore();
+});
+
+it("says in the app's log that it ended a line on which too much waited", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const { cert, authority, open, pin } = await fixture(), { pass } = await authority.invite(cert), line = await open(pass);
+  for (let i = 0; i <= 2048; i++) line.send({ type: "nothing", i });
+  await line.link.ended;
+  expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${pin.hostId.slice(0, 8)} reason=relay-carrier detail=too-much-waiting`]);
 });

@@ -9,8 +9,11 @@ import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParam
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostGithubAccess } from "./github-access";
+import type { HostGithubCommands } from "./github-commands";
+import type { HostGithubStanding } from "./github-standing";
 import type { PublishBinding } from "./publish-branch";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { writesCommit } from "./git-author";
 import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
@@ -148,6 +151,8 @@ export interface HostEnginePort {
     observe(listener: (chatId: string, event: "stop" | "send" | "end") => void): () => void;
   };
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
+  /** From here on the agents and full terminals that start for the computer's own person have these `git` and `gh`. Absent: it starts none. */
+  useGithub?(commands: HostGithubCommands | null): void;
   scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
   terminalIsolation?(forSpace: boolean): TerminalIsolation;
@@ -234,6 +239,8 @@ export interface HostEnginePort {
    */
   startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
+  /** At the start: locks the workspaces' worktrees that aren't yet, so that Git keeps them. */
+  keepCheckouts?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
   busyForUpdate?(): boolean;
@@ -437,6 +444,8 @@ export interface HostAdapterDeps {
   access?: HostAccessDirectory;
   scripts?: HostScripts;
   github?: HostGithubAccess;
+  /** For `git` and `gh` on a person's own computer. */
+  standing?: HostGithubStanding;
   promptStore?: HostPromptStore;
   handovers?: HostHandovers;
   /** What agents here ask of their person's open apps, to hand work to another computer. */
@@ -983,6 +992,7 @@ export class HostAdapter {
     if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
+    if (Object.hasOwn(HOST_GITHUB_CHANGES, request.operation) && !this.offersGithub()) return refuse("not-available");
     if (request.operation === "hostAutomation.set" && (!offersHandovers(this.deps) || !this.deps.automation)) return refuse("not-available");
     if (isHandover(request.operation)) {
       if (!offersHandovers(this.deps) || !authority) return refuse("not-available");
@@ -2022,6 +2032,15 @@ export class HostAdapter {
         const repository = shown.automation.projects.find(row => row.projectId === place?.projectId && row.revision === place.revision) ?? null;
         return { ok: true, result: HostAutomationSchema.parse({ ...shown.automation, ...(repositoryId !== undefined && { repository }) }) };
       }
+      if (operation === "hostGithub.show") {
+        if (!this.offersGithub()) return refuse("not-available");
+        const own = this.pushable(session), listed = this.deps.standing!.list();
+        if (!own.length) return refuse("capability-not-granted");
+        return { ok: true, result: HOST_GITHUB_READS[operation].result.parse({ repositories: own.slice(0, 500).map(({ repositoryId, project }) => {
+          const { until = null, answer = null } = listed.find(row => row.project.toLowerCase() === project.toLowerCase()) ?? {};
+          return { repositoryId, project, until, answer };
+        }) }) };
+      }
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.update ? { ok: true, result: HostUpdateSchema.parse(this.deps.update.show()) } : refuse("not-available");
@@ -2320,7 +2339,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       names: !!port.renameChat, agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2390,6 +2409,34 @@ export class HostAdapter {
     automation.save(accountId, session.controllerId, setting, this.now());
     if (setting.agents === "disabled") this.endHandovers("disabled", accountId);
     return { saved: true };
+  }
+
+  /** `git` and `gh` with GitHub through Zeros: on a person's own computer only. */
+  private offersGithub(): boolean {
+    return !!this.deps.standing && !!this.deps.github && this.deps.access?.machine?.kind === "personal";
+  }
+
+  /** The repositories with a name on GitHub that this device may push to. */
+  private pushable(session: RemotePrincipal): { repositoryId: string; project: string }[] {
+    const { github, grant } = this.deps;
+    if (!this.offersGithub() || !this.answers(session).ok) return [];
+    return remoteRepositoriesWith(grant(session.controllerId), session, ["push-publish"], this.now()).flatMap(repositoryId => {
+      const project = this.permits(session, repositoryId, "push-publish") && github?.project(repositoryId);
+      return project ? [{ repositoryId, project }] : [];
+    });
+  }
+
+  private changeGithub(session: RemotePrincipal, operation: keyof typeof HOST_GITHUB_CHANGES, params: unknown): { until: number } | { ended: true } {
+    const { standing } = this.deps, own = this.pushable(session);
+    if (!standing || !own.length) throw new AccessChanged("capability-not-granted");
+    if (operation === "hostGithub.end") {
+      standing.end();
+      return { ended: true };
+    }
+    const signed = (params as z.infer<(typeof HOST_GITHUB_CHANGES)["hostGithub.allow"]["params"]>).standing;
+    const kept = standing.allow(session.controllerId, signed, own.map(row => row.project));
+    if (!kept) throw new HostFailure("host-operation-failed");
+    return kept;
   }
 
   /** Work that another of the person's computers sent here, through their app: for exactly that computer and person, by its number. */
@@ -2993,6 +3040,7 @@ export class HostAdapter {
       return done;
     }
     if (operation === "hostAutomation.set") return this.chooseAutomation(session, (params as z.infer<(typeof HOST_AUTOMATION_CHANGES)[typeof operation]["params"]>).setting);
+    if (operation === "hostGithub.allow" || operation === "hostGithub.end") return this.changeGithub(session, operation, params);
     if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) return this.changeAgents(session, operation as HostAgentChange, params);
     if (isRemoteHostPermission(capability)) throw new HostFailure("host-operation-failed");
     this.assertAccess(session, capability, target, workspaceId);
