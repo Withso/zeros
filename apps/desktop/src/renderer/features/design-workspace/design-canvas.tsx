@@ -340,6 +340,7 @@ import {
   appendDesignNodeHtmlCached,
   applyDesignEditCached,
   runDesignMeasuredCommand,
+  designHistoryRunning,
   prepareDesignMovementFrame,
   applyDesignTransactionCached,
   createDesignFrameAndRefresh,
@@ -2469,7 +2470,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (left && !designLayerPathIds(left, edit.nodeId).length) {
           setInlineTextEdit((current) => current?.id === edit.id ? null : current);
           toast.error("This text is no longer in the frame", { action: { label: "Copy your words", onClick: () => copyToClipboard(
-            edit.kind === "existing" && edit.marked && !edit.marked.plain ? new DOMParser().parseFromString(draft, "text/html").body.textContent ?? "" : draft) } });
+            edit.kind === "existing" && edit.marked && !edit.marked.plain ? new DOMParser().parseFromString(draft.replace(/<br\b[^>]*>/gi, "\n"), "text/html").body.textContent ?? "" : draft) } });
           return;
         }
         setInlineTextEdit((current) =>
@@ -2504,7 +2505,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           void prepareDesignMovementFrame(workspaceId, frame).then((saved) => editMarkedTextRef.current(saved, details.oid, () => {}), () => {});
           return;
         }
-        details = { ...details, text: inlineTextDraftRef.current };
+        // Unless an undo is taking them back.
+        if (!workspaceId || !designHistoryRunning(workspaceId)) details = { ...details, text: inlineTextDraftRef.current };
       }
       // Words of any text can get a style while it is typed in.
       marked ??= newDesignTab && (details.text?.length ?? 0) <= DESIGN_MARKED_TEXT_MAX_LENGTH
@@ -2669,8 +2671,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (runtime === edit.runtime) return;
       const words = inlineTextWordsRef.current;
       inlineTextPreviewRef.current.styled = null;
+      if (!words || !next.marked?.plain) suppressInlineTextGlyphs(next);
       if (words) previewInlineTextDraft(next, inlineTextDraftRef.current, words);
-      else suppressInlineTextGlyphs(next);
     });
     return () => controller.abort();
   }, [frameViews, inlineTextEdit, previewInlineTextDraft, suppressInlineTextGlyphs, workspaceId]);

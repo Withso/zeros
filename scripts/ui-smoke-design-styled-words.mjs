@@ -219,12 +219,15 @@ export async function runDesignStyledWordsSmoke({ page, check }) {
   await expect(field).toHaveText(`${PLAIN} More`);
   await press("Escape");
   await press("Enter");
+  await press("Delete");
   await page.keyboard.type(" yet");
   await expect(field).toBeFocused();
   await expect(field).toHaveText(`${PLAIN} More yet`);
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(" today<", " tonight<")));
+  await expect(layer("home-heading")).toContainText(" tonight");
+  await expect(layer("home-copy")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   await press("Escape");
   await expect(field).toHaveCount(0);
   await expect(layer("home-copy")).toHaveText(`${PLAIN} More yet`);
-  await expect(layer("home-heading")).toContainText(" today");
   check("letters typed before the field of a text with styled words stands go into it", (await html()).includes("decisive</"), await html());
 }

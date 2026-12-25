@@ -417,6 +417,17 @@ export async function runDesignTypingOnSmoke({ page, check }) {
     await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   }
   check("an undo right after typing takes the words off the canvas too", true);
+  await open("&newDesignTab&panelClosed&engineDelayMs=300");
+  await select("action");
+  await type(" new");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await type(" two");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action two");
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("new"))).toBe(false);
+  check("words taken back stay away when typing goes on during the undo", true);
   await select("action");
   await type(" five");
   await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(">Heading<", ">Agent<")));
