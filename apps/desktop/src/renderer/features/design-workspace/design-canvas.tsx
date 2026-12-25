@@ -5703,7 +5703,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const cancel = startDesignLayoutDrag({
             held: designHeldStateHold(workspaceId)?.nodeId === details.oid,
             activated: () => releaseDesignNodeStateOn(workspaceId, frame.file, details.oid),
-            saving: (save) => savedEditingSession?.retain(save),
+            saving: (save, settled) => {
+              savedEditingSession?.retain(save);
+              // An arrow key pressed right after waits until the layer has its
+              // place, and moves it on from there.
+              const placed: Promise<void> = settled.finally(() => {
+                if (nudgeCommitRef.current === placed) nudgeCommitRef.current = null;
+                setNudgeCommitVersion((version) => version + 1);
+              });
+              nudgeCommitRef.current = placed;
+            },
             copied: (copyFrame, nodeId) => {
               if (folder) void selectDesignNode({ workspaceId, folder, frame: copyFrame, nodeId }).catch(() => {});
             },
