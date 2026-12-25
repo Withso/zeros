@@ -12,7 +12,6 @@ import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
-import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
@@ -120,8 +119,7 @@ const commands = {
 } as unknown as RemoteHostCommands;
 
 /** The app's own start, so that the page knows its computers as the app does. */
-acceptOrganizationSnapshot({ user: { id: id(100), email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
-setInternalFeatureEnabled("remoteWorkspaces", true);
+acceptOrganizationSnapshot({ user: { id: id(100), email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
 const bridge = activeRemoteHostBridge()!;
 const announce = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });

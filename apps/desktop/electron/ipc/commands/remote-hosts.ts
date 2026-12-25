@@ -49,7 +49,7 @@ import {
  * and whether it is the app window's top frame) and the service admits only
  * the owner it entitled. Arguments are checked strictly, against the same
  * operation and read schemas the host admits, before anything else happens.
- * Entitlement comes from the account's `/v1/me` staff role, read once per
+ * Whether the account may use computers comes from its `/v1/me`, read once per
  * account session in main. Only a build that controller-build.ts turned on supplies a controller.
  */
 export const REMOTE_HOSTS_EVENT = "remote-hosts";
@@ -84,8 +84,8 @@ function signedInIdentity(): RemoteHostsIdentity | null {
   return user ? { account: user.accountId, session: user.sessionId } : null;
 }
 
-/** The `/v1/me` staff role for main's active session, read once per account session. */
-async function lookupAccount(): Promise<{ accountId: string; staffRole: string | null }> {
+/** What `/v1/me` says for main's active session, read once per account session. */
+async function lookupAccount(): Promise<{ accountId: string; remoteMachines: boolean }> {
   const token = await getValidAccessTokenForMain();
   if (!token) throw new Error("signed out");
   return resolveWorkOSDesktopAccount(token, controlPlaneFetch);
@@ -379,7 +379,8 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const current = identity();
   const navigation = navigations.get(caller.contents) ?? 0;
   // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
-  if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current);
+  // The window asks because Zeros told it yes, so a no from before is asked again.
+  if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current, true);
   const after = callerOf(event);
   if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
     return { enabled: false, reason: "not-authorized" };

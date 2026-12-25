@@ -151,7 +151,7 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
     await dock.getByRole("button", exact("Send message")).click({ timeout });
   };
   const approve = async (done: string, wait = 40_000) => {
-    await card.getByRole("button", { name: /Approve once/ }).click({ timeout: wait });
+    await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click({ timeout: wait });
     await visibleOnce(page, done);
   };
   stage("remote");
