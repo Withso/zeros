@@ -7128,7 +7128,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     view.frameSelected,
     view.selectedFrame,
     view.selectedNodeId,
+    view.selectedTargets.length,
     workspaceId,
+    zoomActionsRef,
     zoomAt,
   ]);
 
