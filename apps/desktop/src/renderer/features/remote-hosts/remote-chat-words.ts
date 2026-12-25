@@ -66,7 +66,9 @@ const ARCHIVE_REFUSALS: Record<string, string> = {
   "unknown-workspace": "That workspace isn’t there any more.",
 };
 /** `host-changed`: it answered, but this device was let go of meanwhile. */
-const unanswered = (reason: string) => reason === "uncertain" || reason === "host-changed";
+const unanswered = (reason: string) => reason === "uncertain" || reason === "outcome-unknown" || reason === "host-changed";
+/** The workspace is archived there, or may be, though the archive didn't come back as done. */
+export const mayBeArchived = (reason: string) => unanswered(reason) || reason === "archive-unfinished";
 export const archiveRefusal = (reason: string) => unanswered(reason) ? "No answer came back. The workspace may have been archived." : ARCHIVE_REFUSALS[reason] ?? refusalText(reason);
 export const restoreRefusal = (reason: string) => unanswered(reason) ? "No answer came back. The workspace may be back already." : ARCHIVE_REFUSALS[reason] ?? refusalText(reason);
 
