@@ -352,7 +352,7 @@ export class AgentHandoverControl {
     // What waits after a Stop hasn't ended either: it goes on once the person writes there.
     const waiting = !sent.waiting.length || (broken && sent.paused) ? undefined : needs || running ? "behind" as const : "first" as const;
     const end = !needs && !running && !waiting && work ? await this.endOf(hostId, work) : null, busy = running || !!waiting || end === "goes-on";
-    const state = needs ? "needs_answer" as const : busy ? "working" as const : broken || end === "failed" ? "error" as const : "idle" as const;
+    const state = needs ? "needs_answer" as const : busy ? "working" as const : (end ? end === "failed" : broken) ? "error" as const : "idle" as const;
     const stopped = !needs && !busy && (end ? end === "nothing" : last?.stopReason === "cancelled");
     return { state, ...(waiting && { waiting }), ...(stopped && { stopped }), endedAt: needs || busy ? null : last?.recordedAt ?? null, revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
   }

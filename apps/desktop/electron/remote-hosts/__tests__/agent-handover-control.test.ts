@@ -367,6 +367,9 @@ describe("the way from the engine to another computer", () => {
     state = "failed"; expect(await read()).toEqual(["error", undefined]);
     // This work was done, and the person stopped a turn of their own after it.
     stopReason = "cancelled"; state = "done"; expect(await read()).toEqual(["idle", undefined]);
+    // Or that turn failed.
+    stopReason = "failed"; expect(await read()).toEqual(["idle", undefined]);
+    stopReason = "cancelled";
     state = undefined; expect(await read()).toEqual(["idle", true]); expect(await read({})).toEqual(["idle", true]);
     stopReason = "end_turn"; expect(await read()).toEqual(["idle", undefined]);
   });
