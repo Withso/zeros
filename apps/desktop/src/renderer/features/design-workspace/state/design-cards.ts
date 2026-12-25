@@ -13,7 +13,12 @@ export interface DesignCardState { readonly frame: string | null }
 
 type OpenCards = Partial<Record<DesignCardKind, DesignCardState>>;
 
-const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>> }>(() => ({ byWorkspace: {} }));
+const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>>; aroundOpen: boolean }>(() => ({ byWorkspace: {}, aroundOpen: true }));
+
+/** The rows of the layer around, at the end of every style card. Folded once,
+ * they stay folded on the next card too. */
+export const useDesignCardAroundOpen = (): boolean => useDesignCardStore((state) => state.aroundOpen);
+export const setDesignCardAroundOpen = (aroundOpen: boolean): void => useDesignCardStore.setState({ aroundOpen });
 
 /** Open cards that are out of view together with their frame. */
 const outOfView = new WeakSet<DesignCardState>();

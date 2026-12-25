@@ -42,6 +42,7 @@ import {
   InspectorIconButton,
   InspectorSelect,
   type InspectorGlyphName,
+  type InspectorOption,
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
@@ -62,6 +63,7 @@ import {
   designAutoLayoutFlow,
   designGridTrackCount,
   designSizingMode,
+  type DesignAutoLayoutFlow,
 } from "./design-auto-layout-values";
 import { designStylePropertyAffectsLayout, readDesignComputedStyle } from "./design-style-values";
 import { designLayerHasMargin } from "./design-style-advanced";
@@ -123,8 +125,13 @@ function customSizingWord(value: string): string {
   return unit && unit.length <= 3 ? unit : "CSS";
 }
 
-/** What the small card calls a flow, as the plan of the new tab does. */
-const CARD_FLOW_NAMES = { none: "Free", column: "Column", row: "Row", grid: "Grid" } as const;
+/** The flows as the small card names them. */
+export const DESIGN_CARD_FLOWS: readonly InspectorOption<DesignAutoLayoutFlow>[] = [
+  { value: "none", label: "Free" },
+  { value: "column", label: "Column" },
+  { value: "row", label: "Row" },
+  { value: "grid", label: "Grid" },
+];
 
 const FLOWS = [
   ["none", "None", FlowNone],
@@ -197,6 +204,42 @@ function TrackCount({
       />
     </div>
   );
+}
+
+/** The gap of a layout as rows of the small card: one number, or one for the
+ * columns and one for the rows where a grid or a wrapped row has both. */
+export function DesignCardGap({ details, disabled, renderField, onCommit }: {
+  details: DesignRuntimeNodeDetails;
+  disabled: boolean;
+  renderField: Props["renderField"];
+  onCommit: Props["onCommit"];
+}) {
+  const value = (property: string) => {
+    const read = readDesignComputedStyle(details.styles, property);
+    return !read || read === "normal" ? "0px" : read;
+  };
+  const { auto, column, grid } = designAutoLayoutAlignment(details);
+  if (grid || !["", "nowrap"].includes(readDesignComputedStyle(details.styles, "flex-wrap")))
+    return (
+      <DesignCardRow label="Gap">
+        {([["Column gap", "column-gap", "gap"], ["Row gap", "row-gap", "gap-y"]] as const).map(([label, property, icon]) => (
+          <React.Fragment key={property}>
+            {renderField(label, property, value(property), { whole: true, compact: true, icon })}
+          </React.Fragment>
+        ))}
+      </DesignCardRow>
+    );
+  if (auto)
+    return (
+      <DesignCardRow label="Gap">
+        <Tooltip label="Use a fixed gap">
+          <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label="Gap: Auto"
+            onClick={() => onCommit({ "justify-content": "flex-start" })}>Auto</Button>
+        </Tooltip>
+      </DesignCardRow>
+    );
+  const main = column ? "row-gap" : "column-gap";
+  return renderField("Gap", main, value(main), { whole: true, compact: true, row: true });
 }
 
 export function DesignAutoLayoutControls({
@@ -619,26 +662,14 @@ export function DesignAutoLayoutControls({
               value={flowMixed ? "" : flow}
               placeholder="Mixed"
               disabled={disabled}
-              options={FLOWS.map(([key]) => ({ value: key, label: CARD_FLOW_NAMES[key] }))}
+              options={DESIGN_CARD_FLOWS}
               onChange={(next) => onAction({ type: "auto-layout", flow: next })}
             />
           </DesignCardRow>
         ) : null}
         {only === "card" && autoLayout ? (
           <>
-            {crossGap ? (
-              <DesignCardRow label="Gap">
-                {inBox("Column gap", "column-gap", "gap")}
-                {inBox("Row gap", "row-gap", "gap-y")}
-              </DesignCardRow>
-            ) : alignment.auto ? (
-              <DesignCardRow label="Gap">
-                <Tooltip label="Use a fixed gap">
-                  <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label="Gap: Auto"
-                    onClick={() => setSpacing("flex-start")}>Auto</Button>
-                </Tooltip>
-              </DesignCardRow>
-            ) : ownRow("Gap", mainGapProperty)}
+            <DesignCardGap details={details} disabled={disabled} renderField={renderField} onCommit={onCommit} />
             {paddingEven ? ownRow("Padding", "padding-top", paddings.slice(1)) : (
               <DesignCardRow label="Padding">
                 {inBox("Horizontal", "padding-left", "padding-x", ["padding-right"], horizontalMixed)}
