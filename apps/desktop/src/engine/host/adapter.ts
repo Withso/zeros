@@ -293,6 +293,8 @@ export interface HostEnginePort {
   busyForUpdate?(): boolean;
   /** Whether agents left something running that an update by itself waits for. */
   leftRunning?(): Promise<boolean>;
+  /** The same now, without the days after which an update at night goes ahead. */
+  leftSomething?(): Promise<boolean>;
   /**
    * Opens a terminal running the provider's own login, while `authorized`
    * holds. "busy" while another controller signs in to that provider;
@@ -541,7 +543,7 @@ export interface HostAdapterDeps {
   /** Whether an open app of somebody who `may` answer shows several questions at once; null while none is open. */
   showsQuestions?: (may: (session: RemotePrincipal) => boolean) => boolean | null;
   /** Zeros' own updates, where an updater manages this installation. */
-  update?: Pick<HostUpdate, "show" | "start" | "cancel">;
+  update?: Pick<HostUpdate, "show" | "start" | "cancel" | "follow">;
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
@@ -622,6 +624,9 @@ type Turn = {
   editAtStart: boolean;
   approvals?: TurnApprovals;
 };
+
+/** How long nothing may have run before an update that nobody pressed for. */
+const UPDATE_QUIET_MS = 5 * 60_000;
 
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
 type Pending = RemotePendingAnswer & {
@@ -712,6 +717,7 @@ export class HostAdapter {
   private detachOwner?: () => void;
   private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
+  private turnEndedAt = -Infinity;
   private readonly pending = new Map<string, Pending>();
   private readonly starting = new Map<string, Array<() => void>>();
   /** Creates this run started and has not finished; reconciliation leaves them alone. */
@@ -1752,6 +1758,12 @@ export class HostAdapter {
   }
 
   async leftRunning(): Promise<boolean> { return await this.deps.port.leftRunning?.() ?? false; }
+
+  /** A moment in the middle of a day for an update that nobody pressed for. Right after an answer the next message often comes. */
+  async quietForUpdate(): Promise<boolean> {
+    const quiet = () => this.idleForUpdate() && Math.abs(this.now() - this.turnEndedAt) >= UPDATE_QUIET_MS;
+    return quiet() && !await this.deps.port.leftSomething?.() && quiet();
+  }
 
   get outstandingEdits(): number {
     return this.editing.size;
@@ -3352,7 +3364,7 @@ export class HostAdapter {
       }
     }
     for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
-    this.turns.delete(turnId);
+    if (this.turns.delete(turnId)) this.turnEndedAt = this.now();
   }
 
   private trustedBinding(workspaceId: string, archived = false): RemoteWorkspaceBinding | undefined {
@@ -3391,7 +3403,7 @@ export class HostAdapter {
     }
     if (operation === "hostUpdate.start" || operation === "hostUpdate.cancel") {
       if (!this.managesAgents(session)) throw new AccessChanged("capability-not-granted");
-      const done = operation === "hostUpdate.start" ? this.deps.update?.start() : this.deps.update?.cancel();
+      const done = operation === "hostUpdate.start" ? (params as { byItself?: true }).byItself ? this.deps.update?.follow() : this.deps.update?.start() : this.deps.update?.cancel();
       if (!done) throw new HostFailure("host-operation-failed");
       return done;
     }

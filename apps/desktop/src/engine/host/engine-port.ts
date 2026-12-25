@@ -964,6 +964,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
+  async leftSomething(): Promise<boolean> { return await this.sessions?.leftSomething() ?? false; }
 
   async keepCheckouts(): Promise<void> {
     const made = listWorkspaces().filter(row => row.archivedAt == null);
