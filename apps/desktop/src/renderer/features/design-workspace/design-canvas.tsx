@@ -259,7 +259,7 @@ import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 import { useDesignWorkspaceDisclosure } from "./state/design-layer-disclosure";
-import { bringDesignPanelsBack, setDesignOnlyCanvas, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
+import { bringDesignPanelsBack, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import {
   clearDesignLivePreview,
   designLivePreviewValue,

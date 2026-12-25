@@ -18,7 +18,7 @@ import type { InspectorGlyphName } from "../design-layout-values";
 const { NewDesignIconsContext: _context, DesignGlyph: _glyph, ...drawn } = icons;
 const inTab = (child: ReactNode) => renderToStaticMarkup(createElement(DesignIconSet, null, child));
 const draw = (Icon: unknown, props = {}) => inTab(createElement(Icon as ComponentType<object>, props));
-const NEW_TAB_ONLY = new Set(["Adjust", "Agent", "Layers"]);
+const NEW_TAB_ONLY = new Set(["Adjust", "Agent", "Layers", "Duplicate"]);
 
 describe("the Design tab's icons", () => {
   beforeEach(() => { internal.on = false; });
