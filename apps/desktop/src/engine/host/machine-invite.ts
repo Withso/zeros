@@ -27,6 +27,8 @@ type IO = {
 export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
 const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
 const directoryExpired = "This computer hasn't reached Zeros for too long. Reconnect it and try again.";
+/** Nobody came in time, or whoever waited here stopped it. */
+export const PAIRING_ENDED = "Pairing cancelled or expired.";
 /** A host that has only just started has its first answer from Zeros a few seconds later. */
 const FIRST_ANSWER_MS = 15_000, SAY_SO_MS = 2_000;
 const lastChoice = "invite-choices.json";
@@ -268,9 +270,9 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
         err(`For repositories you add later, run zeros host devices projects ${controllerId} --all-personal --profile ${root}`);
       return 0;
     }
-    return fail("Pairing cancelled or expired.");
+    return fail(PAIRING_ENDED);
   } catch {
-    return fail(stop.signal.aborted ? "Pairing cancelled or expired." : "Check that the Relay host is online and try again.");
+    return fail(stop.signal.aborted ? PAIRING_ENDED : "Check that the Relay host is online and try again.");
   } finally {
     clearTimeout(timer);
     process.off("SIGINT", cancel);
