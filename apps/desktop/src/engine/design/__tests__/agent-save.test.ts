@@ -31,8 +31,14 @@ let conversation: DesignAgentConversation;
 const home = () => readFileSync(path.join(root, "Design/landing/home.html"), "utf8");
 const about = () => readFileSync(path.join(root, "Design/landing/about.html"), "utf8");
 const person = (op: string, params: Record<string, unknown> = {}) => service.handle(op, { workspaceId: "local-main", ...params }, { hostLocalResources: false });
-const change = (edits: unknown[], where = place) => changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ edits, picture: false }), where, conversation);
-const create = (create: unknown[], edits?: unknown[]) => changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ create, edits, picture: false }), place, conversation);
+/** What the answer says of the write. */
+const send = async (input: object, where = place) => {
+  const { answer: { findings: _findings, more: _more, pictures: _pictures, unfinished: _unfinished, ...written } } =
+    await changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ picture: false, ...input }), where, conversation);
+  return written;
+};
+const change = (edits: unknown[], where = place) => send({ edits }, where);
+const create = (create: unknown[], edits?: unknown[]) => send({ create, edits });
 const refused = (answer: Promise<unknown>) => answer.then(() => { throw new Error("It landed."); }, (error: DesignAgentToolError) => ({ code: error.code, message: error.message, ...error.more }));
 const refusal = (edits: unknown[]) => refused(change(edits));
 const read = (file: string) => readFileSync(path.join(root, "Design", file), "utf8");
@@ -436,7 +442,7 @@ it("changes and removes notes, as steps of their own or together with frames", a
   expect(home()).toBe(HOME);
 });
 
-const undo = (id: string, where = place) => changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ undo: id }), where, conversation);
+const undo = (id: string, where = place) => send({ undo: id }, where);
 
 it("takes back what one change did, keeps what others did since, and does it again", async () => {
   await look("Design/landing/home.html");
@@ -483,8 +489,8 @@ it("takes new, moved and removed frames back, with their pages and places", asyn
   await look("Design/landing/home.html");
   await look("Design/landing/about.html");
   const before = [order(), home(), about()];
-  const answer = await changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ create: [{ target: "Design/parts/badge.html", html: "<b>New</b>", component: "badge" }], edits: [
-    { target: "Design/landing/home.html", remove: true }, { target: "Design/landing/about.html", move: { to: "Design/landing/home.html" }, name: "First" }, { target: "Design/landing/about.html#row", text: "Agent" }] }), place, conversation);
+  const answer = await create([{ target: "Design/parts/badge.html", html: "<b>New</b>", component: "badge" }], [
+    { target: "Design/landing/home.html", remove: true }, { target: "Design/landing/about.html", move: { to: "Design/landing/home.html" }, name: "First" }, { target: "Design/landing/about.html#row", text: "Agent" }]);
   const after = [order(), home(), read("parts/badge.html")];
   const back = await undo(answer.change);
   expect(back.touched).toEqual([

@@ -5,7 +5,9 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { DesignFrameDraft, type DesignFrameEdit } from "@zeros/design-runtime/agent-change";
 import { designFrameLayers } from "@zeros/design-runtime/agent-look";
 import { designMeasuredBoxes } from "@zeros/design-runtime/agent-measure";
-import { DESIGN_TOOL_ERRORS, DESIGN_TOOL_LIMITS, formatDesignAddress, type DesignToolErrorCode, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
+import { DESIGN_TOOL_ERRORS, DESIGN_TOOL_LIMITS, formatDesignAddress, type designChangeAnswerSchema, type DesignToolErrorCode, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
+import type { z } from "zod";
+import { showDesignAgentChange } from "./agent-answer";
 import { changeDesignAgentFrame, changeDesignAgentItem, createDesignAgentFrame, designAgentItem, type DesignAgentOrigin, type DesignAgentWork } from "./agent-canvas";
 import { designAgentFrameRow, designAgentItemRow, drawDesignAgentFrame, inDesignAgentFolder, readDesignAgentFrame } from "./agent-frame";
 import { lookAtDesign, lookAtDesignFrames } from "./agent-look";
@@ -30,6 +32,7 @@ type Change = DesignToolInput<"design_change">;
 type Create = NonNullable<Change["create"]>[number];
 type Edit = NonNullable<Change["edits"]>[number];
 type Skipped = DesignAgentAnswer["skipped"][number];
+type Landed = Pick<DesignAgentDone, "change" | "answer">;
 
 /** One entry of the input, by its place in it. */
 interface Item {
@@ -48,9 +51,16 @@ interface EditItem extends Item {
 /** Edits hold up everything else in this process, so they take turns with it. */
 const TURN_MS = 20;
 
-/** What `design_change` does with frames, their layers and what else stands on
- * the canvas. All of it is one write and one step in the person's Undo. */
-export async function changeDesign(input: Change, place: DesignAgentPlace, conversation: DesignAgentConversation, signal?: AbortSignal): Promise<DesignAgentAnswer> {
+/** What `design_change` answers, and its pictures as base64. */
+export async function changeDesign(input: Change, place: DesignAgentPlace, conversation: DesignAgentConversation, signal?: AbortSignal): Promise<{ answer: z.infer<typeof designChangeAnswerSchema>; pngs: string[] }> {
+  const { change, answer, repeated } = await land(input, place, conversation, signal);
+  const { answer: view, pngs } = await showDesignAgentChange(change, input.picture, signal);
+  return { answer: { ...answer, ...(repeated ? { repeated } : {}), ...view }, pngs };
+}
+
+/** Changes frames, their layers and what else stands on the canvas. All of it
+ * is one write and one step in the person's Undo. */
+async function land(input: Change, place: DesignAgentPlace, conversation: DesignAgentConversation, signal?: AbortSignal): Promise<Landed & { repeated?: true }> {
   const memory = place.memory ?? new DesignAgentMemory();
   place = { ...place, memory };
   const folders = await designAgentFolders(place);
@@ -60,7 +70,7 @@ export async function changeDesign(input: Change, place: DesignAgentPlace, conve
   const there = ({ folder }: DesignAgentChange) => folders.find(({ checkout: { root }, directory }) => root === folder.checkout.root && directory === folder.directory);
   const { last } = memory;
   const lastFolder = last?.input === sent && there(last.change);
-  if (last && lastFolder && await alone(lastFolder, () => isDesignChangeLeft(last.change))) return { ...last.answer, repeated: true };
+  if (last && lastFolder && await alone(lastFolder, () => isDesignChangeLeft(last.change))) return { ...last, repeated: true };
   if (input.undo !== undefined) {
     const change = memory.change(input.undo), folder = change && there(change);
     if (!change || !folder) throw new DesignAgentToolError("not_found", undefined, "This conversation has no such change, or not any more. Change the design with edits instead.");
@@ -104,11 +114,11 @@ export async function changeDesign(input: Change, place: DesignAgentPlace, conve
     if (create.other?.id !== undefined && !(create.create.box?.width && create.create.box.height)) create.size = await drawnSize(create.other, signal);
   return done(folder, () => write(folder, items, skipped, conversation, memory));
 
-  async function done(folder: DesignAgentFolder, run: () => Promise<Pick<DesignAgentDone, "change" | "answer">>): Promise<DesignAgentAnswer> {
+  async function done(folder: DesignAgentFolder, run: () => Promise<Landed>): Promise<Landed> {
     try {
-      const { change, answer } = await alone(folder, run);
-      memory.did({ change, answer, input: sent });
-      return answer;
+      const landed = await alone(folder, run);
+      memory.did({ ...landed, input: sent });
+      return landed;
     } finally {
       memory.trim();
     }

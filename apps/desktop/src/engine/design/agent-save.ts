@@ -19,7 +19,8 @@ import { captureDesignCatalogPoint, type DesignCatalogRestorePoint } from "./pag
 import { designFramePage } from "./pages";
 import { captureCatalogDesignHistory, catalogDesignHistoryEntry, MAX_DESIGN_HISTORY_BYTES, transferDesignHistoryBytes, type WorkspaceDesignHistoryEntry } from "./workspace-history";
 
-export type DesignAgentAnswer = Pick<z.infer<typeof designChangeAnswerSchema>, "change" | "turn" | "touched" | "skipped" | "repeated">;
+/** What an answer says of the write itself. */
+export type DesignAgentAnswer = Pick<z.infer<typeof designChangeAnswerSchema>, "change" | "turn" | "touched" | "skipped">;
 
 /** The conversation a change belongs to. */
 export interface DesignAgentConversation {

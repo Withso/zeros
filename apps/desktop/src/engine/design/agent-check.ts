@@ -15,12 +15,13 @@ import { readBoundedDesignFrameSource } from "./document-storage";
 
 type Check = DesignToolInput<"design_check">;
 type Finding = z.infer<typeof designFindingSchema>;
+export type { Finding as DesignAgentFinding };
 type Audit = NonNullable<DesignMeasurement["audit"]>;
 
 /** How long one check draws frames. Sources alone are checked however many there are. */
 const DRAWING_MS = 8_000;
 /** What only a drawn frame shows. */
-const DRAWN = "Contrast, overflow and spacing";
+export const DRAWN_CHECKS = "Contrast, overflow and spacing";
 /** Rules that wait behind the others: how it looks first, how it is written next, a matter of taste last. */
 const LATER = ["contrast", "overflow", "component-class", "frame-class", "literal-token-value", "repeated-inline-style", "repeated-markup", "spacing-scale"];
 /** Zeros gives every layer its id by itself. */
@@ -56,7 +57,7 @@ export async function checkDesign({ target: asked, theme }: Check, place: Design
     }
   }
   const { frames, left, why } = drawing;
-  return designCheckAnswer(findings, left ? `${DRAWN} are not checked in ${left} of ${frames} ${frames === 1 ? "frame" : "frames"}: ${why}` : undefined);
+  return designCheckAnswer(findings, left ? `${DRAWN_CHECKS} are not checked in ${left} of ${frames} ${frames === 1 ? "frame" : "frames"}: ${why}` : undefined);
 }
 
 async function folderFindings(folder: DesignAgentFolder, content: DesignAgentFolderContent, address: string, layer: string | undefined, theme: string | undefined,
@@ -111,8 +112,8 @@ async function drawnAudits(folder: DesignAgentFolder, files: readonly string[], 
     }
     try {
       const { page } = await composeDesignAgentFrame(folder, file, await readDesignAgentFrame(folder, file), canvas, { theme });
-      const audit = await drawnAudit(page, signal);
-      if (audit) { drawn.set(file, audit); continue; }
+      const drawnPage = await drawDesignPage(page, undefined, signal);
+      if (drawnPage) { drawn.set(file, drawnPage.audit); continue; }
       drawing.why ||= "this computer has no browser.";
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -131,18 +132,17 @@ async function drawnAudits(folder: DesignAgentFolder, files: readonly string[], 
 const audits = new Map<string, Audit>();
 const KEPT_AUDITS = 1_000;
 
-async function drawnAudit(page: { revision: string; html: string; width: number; height: number }, signal?: AbortSignal): Promise<Audit | null> {
+/** Null when this computer has no browser. */
+export async function drawDesignPage(page: { revision: string; html: string; width: number; height: number }, picture?: { maxSize: number }, signal?: AbortSignal): Promise<{ audit: Audit; picture?: DesignMeasurement["picture"] } | null> {
   const key = createHash("sha256").update(`${page.width}x${page.height}\n${page.html}`).digest("base64");
-  let audit = audits.get(key);
-  if (!audit) {
-    const measurement = await measureDesignFrame({ ...page, audit: true }, signal);
-    if (!measurement) return null;
-    audit = measurement.audit ?? [];
-  }
+  const known = audits.get(key);
+  const drawn = known && !picture ? undefined : await measureDesignFrame({ ...page, ...(picture ? { picture } : {}), ...(known ? {} : { audit: true }) }, signal);
+  if (drawn === null) return null;
+  const audit = known ?? drawn?.audit ?? [];
   audits.delete(key);
   audits.set(key, audit);
   if (audits.size > KEPT_AUDITS) audits.delete(audits.keys().next().value!);
-  return audit;
+  return { audit, picture: drawn?.picture };
 }
 
 /** One frame's problems by the address of the layer they are in, or only those
@@ -203,7 +203,7 @@ export function designCheckAnswer(findings: readonly Finding[], note?: string): 
   return { errors, warnings: same.length - errors, findings: listed, more: same.length - listed.length, ...(note ? { note } : {}) };
 }
 
-function groups<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+export function groups<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
   const found = new Map<string, T[]>();
   for (const item of items) {
     const name = key(item), group = found.get(name);
