@@ -104,6 +104,14 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await fits("home-heading");
   await fits("home-action");
   check("several layers go together", true);
+  const together = await version("home-heading");
+  await page.keyboard.press("Control+z");
+  await expect.poll(order).toBe("heading,action,copy");
+  await saved("home-heading", together);
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(order).toBe("copy,heading,action");
+  await expect.poll(() => version("home-heading")).toBe(together);
+  check("and undo and redo put all of them in their place", true);
   await shot("2-two");
 
   await select("home-copy");
