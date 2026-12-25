@@ -188,7 +188,9 @@ export function startDesignLayoutDrag(input: {
   let dirty = false;
   let sample = 0;
   let lastKey = "";
-  const previewedIds = new Set<string>();
+  /** Every style the drag has shown so far, by layer: a later sample leaves
+   * out what an earlier one set, and passes by the parents it went over. */
+  const previewed = new Map<string, Set<string>>();
   let inFlight: Promise<void> | null = null;
   let animation: number | null = null;
   const line = document.createElement("div");
@@ -291,7 +293,11 @@ export function startDesignLayoutDrag(input: {
       parent.styles.position === "static"
     )
       updates.unshift({ nodeId: parent.oid, styles: { position: "relative" } });
-    for (const update of updates) previewedIds.add(update.nodeId);
+    for (const { nodeId, styles } of updates) {
+      const shown = previewed.get(nodeId) ?? new Set<string>();
+      for (const property of Object.keys(styles)) shown.add(property);
+      previewed.set(nodeId, shown);
+    }
     publishDesignGestureLivePreview(
       workspaceId,
       frame.file,
@@ -489,20 +495,46 @@ export function startDesignLayoutDrag(input: {
     line.remove();
     input.finished();
   };
+  const clearPreviewed = async (saved: readonly DesignOperation[] = []) => {
+    const adopted = (nodeId: string, property: string) =>
+      saved.some((operation) => operation.type === "node.set-styles" && operation.nodeId === nodeId && property in operation.styles);
+    await Promise.all(
+      [...previewed]
+        .filter(([nodeId, properties]) => [...properties].some((property) => !adopted(nodeId, property)))
+        .map(([nodeId]) =>
+          clearDesignNodeStylePreviewTransient({
+            workspaceId,
+            frame: frame.file,
+            sourceVersion,
+            nodeId,
+          }).catch(() => {}),
+        ),
+    );
+  };
+  /** A later drag of this frame previews only once this work is over, so what
+   * is left of this one can always go, whatever has been pressed since. */
+  const hold = (work: Promise<unknown>) => {
+    const held: Promise<void> = work
+      .then(() => {})
+      .finally(() => {
+        if (pendingSaves.get(saveKey) === held) pendingSaves.delete(saveKey);
+      });
+    pendingSaves.set(saveKey, held);
+    return held;
+  };
   const restore = async () => {
     await copyPreview?.catch(() => {});
     await inFlight?.catch(() => {});
-    if (
-      dragOwners.get(article) !== ownership ||
-      designFrameRuntime(workspaceId, frame.file) !== runtime
-    ) {
+    if (designFrameRuntime(workspaceId, frame.file) !== runtime) {
       presentation?.remove();
       return;
     }
+    // The outline belongs to the newest press.
+    const paints = () => dragOwners.get(article) === ownership;
     // Another edit was saved first. The document lives on with what the drag
     // painted, so all of it still goes and the outline follows the layer.
     const overtaken = runtime.sourceVersion !== sourceVersion && ownsPointer();
-    if (previewedIds.size === 0 && !suppressed) {
+    if (previewed.size === 0 && !suppressed) {
       if (duplicateNodeId) await runtime.clearPreviewStructure?.(transactionId).catch(() => {});
       const restored = await runtime
         .getLayoutTargets(undefined, details.oid)
@@ -510,7 +542,7 @@ export function startDesignLayoutDrag(input: {
       const current = restored.find(
         (candidate) => candidate.oid === details.oid,
       );
-      if (current && (overtaken || isCurrent()))
+      if (current && paints() && (overtaken || isCurrent()))
         input.paint(
           current,
           restored.find(
@@ -528,23 +560,14 @@ export function startDesignLayoutDrag(input: {
         suppressNodeId: null,
       })
       .catch(() => {});
-    await Promise.all(
-      [...previewedIds].map((nodeId) =>
-        clearDesignNodeStylePreviewTransient({
-          workspaceId,
-          frame: frame.file,
-          sourceVersion,
-          nodeId,
-        }).catch(() => {}),
-      ),
-    );
+    await clearPreviewed();
     if (duplicateNodeId) await runtime.clearPreviewStructure?.(transactionId).catch(() => {});
     if (overtaken) {
       const [left] = await runtime
         .previewLayout({ updates: [], nodeIds: [details.oid], children: false })
         .catch(() => []);
       if (left && ownsPointer()) input.paint(left);
-    } else if (isCurrent())
+    } else if (paints() && isCurrent())
       input.paint(
         originalDetails,
         targets?.find((target) => target.oid === details.layout?.parentId),
@@ -556,7 +579,7 @@ export function startDesignLayoutDrag(input: {
     cancelled = true;
     stopped = true;
     cleanup();
-    void restore().finally(resumeBackground);
+    void hold(Promise.all([previousSave, restore()])).finally(resumeBackground);
   };
   const finish = () => {
     if (released || stopped) return;
@@ -633,6 +656,7 @@ export function startDesignLayoutDrag(input: {
           },
           isCurrent,
         );
+        await clearPreviewed();
         presentation?.remove();
         return;
       }
@@ -702,30 +726,16 @@ export function startDesignLayoutDrag(input: {
         if (confirmed && ownsPointer() && isCurrentDesignPageOwner(pageOwner)) input.copied?.(confirmed, duplicateNodeId);
       }
       // The commit adopts only the styles it saved; the canvas still previews
-      // the rest, which the layer computes without them.
-      if (
-        Object.keys(drop.styles).some((property) => !(property in sourceStyles)) &&
-        dragOwners.get(article) === ownership
-      )
-        await clearDesignNodeStylePreviewTransient({
-          workspaceId,
-          frame: frame.file,
-          sourceVersion,
-          nodeId: details.oid,
-        }).catch(() => {});
+      // the rest, which its layers compute without them. A press that came
+      // since then leaves them to this: its drag previews after this save.
+      await clearPreviewed(operations);
       presentation?.remove();
     })();
-    pendingSaves.set(saveKey, save);
-    const settled = save
-      .catch(async (error) => {
-        stopped = true;
-        await restore();
-        input.failed(error);
-      })
-      .finally(() => {
-        if (pendingSaves.get(saveKey) === save) pendingSaves.delete(saveKey);
-        resumeBackground();
-      });
+    const settled = hold(save.catch(async (error) => {
+      stopped = true;
+      await restore();
+      input.failed(error);
+    })).finally(resumeBackground);
     input.saving?.(save, settled);
   };
   event.preventDefault();

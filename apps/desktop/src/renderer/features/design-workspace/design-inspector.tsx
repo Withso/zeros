@@ -519,12 +519,15 @@ export function InspectorEditField({
   /** The value shown when this field took focus. */
   const focusValueRef = useRef(String(value));
   const skipCommitRef = useRef(false);
-  const historyStep = useDesignHistoryStep();
+  const adoptAfterStepRef = useRef<() => void>(() => {});
+  const historyStep = useDesignHistoryStep(() => adoptAfterStepRef.current());
   const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
   /** The keyboard, or an open menu, is at the unit rather than the number. */
   const [unitHeld, setUnitHeld] = useState(false);
   const commitIntentRef = useRef(0);
+  /** Values of this field that are still being saved. */
+  const committingRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
   const mixedScrubRef = useRef(false);
   const scrubRef = useRef<{
@@ -627,6 +630,17 @@ export function InspectorEditField({
     if (text && field) overlays.showFieldMessage(field, text, "info");
   };
   const mixed = Boolean(mixedSteps) && String(value) === "" && draft === "";
+
+  // A save and its undo can arrive as one: the value then never changes for
+  // React, and the field would keep what was typed. A draft that is not taken
+  // yet stays.
+  adoptAfterStepRef.current = () => {
+    if (scrubRef.current || pendingCommitRef.current !== null || draftRef.current !== baselineRef.current) return;
+    const next = String(value);
+    baselineRef.current = next;
+    if (document.activeElement === inputRef.current) focusValueRef.current = next;
+    setPresentedDraft(next);
+  };
 
   // Finish an unfocused incoming value in this commit. A passive state update
   // can land after the next focus/select-all and overwrite that user's draft.
@@ -795,6 +809,7 @@ export function InspectorEditField({
     // replies. Advance the local baseline now so that intent is registered once.
     baselineRef.current = resolvedDraft;
     const intent = ++commitIntentRef.current;
+    committingRef.current++;
     try {
       await onCommit(resolvedDraft);
     } catch (fieldError) {
@@ -807,6 +822,8 @@ export function InspectorEditField({
       toast.error(`Couldn’t update ${label.toLowerCase()}`, {
         description: errorMessage(fieldError),
       });
+    } finally {
+      committingRef.current--;
     }
   };
   commitRef.current = commit;
@@ -1078,7 +1095,9 @@ export function InspectorEditField({
             // A small box: a click on it is there to replace the value.
             if (inCard) event.currentTarget.select();
             historyStep.drop();
-            baselineRef.current = String(value);
+            // While one of its own values is being saved, that one is the
+            // baseline: typing the older one again is a change too.
+            if (!committingRef.current) baselineRef.current = String(value);
             focusValueRef.current = String(value);
           }}
           onChange={(event) => {
