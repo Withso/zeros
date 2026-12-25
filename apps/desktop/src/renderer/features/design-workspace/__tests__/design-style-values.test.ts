@@ -329,6 +329,8 @@ describe("scrubbing lands on the field's step", () => {
     expect(designScrubStep("padding-top", "rem")).toEqual({ step: 0.1, fine: 0.01 });
     expect(designScrubStep("font-size", "em")).toEqual({ step: 0.1, fine: 0.01 });
     expect(scrubDesignSteppedValue("5.5rem", 0.1, 0.1)).toBe("5.6rem");
+    expect(designScrubStep("border-radius", "rem", true)).toEqual({ step: 0.1, fine: 0.01 });
+    expect(designScrubStep("border-radius", "px", true)).toEqual({ step: 1, fine: null });
   });
 
   it("keeps decimals for line height and letter spacing only", () => {

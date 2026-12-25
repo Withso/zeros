@@ -156,4 +156,13 @@ export async function runDesignPendingHistoryInspectorSmoke({ page, check }) {
   await page.waitForFunction(() => !window.__zerosHarnessDesignSurface.measurement.editing("ws_design_harness"));
   await expect.poll(paintedRadius).toBe("0px");
   await expect(radius).toHaveValue("0");
+
+  await radius.fill("1rem");
+  await radius.press("Enter");
+  await expect.poll(paintedRadius).toBe("16px");
+  await radius.focus();
+  await radius.press("ArrowUp");
+  await radius.press("Enter");
+  await expect.poll(paintedRadius).toBe("17.6px");
+  check("an arrow key moves Radius by a tenth of a rem", true);
 }
