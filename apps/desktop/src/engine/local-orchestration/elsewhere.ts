@@ -1,6 +1,6 @@
 import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_COMES, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
@@ -43,7 +43,8 @@ export class LocalElsewhere {
     const row = { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
     this.results?.started(from.chatId, requestId, sessionId);
-    return begun.state === "queued" && computer !== CLOUD && await this.settled(from.chatId, sessionId, signal) === "first" ? { ...row, note: ELSEWHERE_QUEUED } : row;
+    const waits = begun.state === "queued" && computer !== CLOUD && await this.settled(from.chatId, sessionId, signal) === "first";
+    return { ...row, ...this.note(waits) };
   }
 
   async send(from: Sender, sessionId: string, text: string, requestId: string, may: () => void, signal?: AbortSignal) {
@@ -52,7 +53,14 @@ export class LocalElsewhere {
     const row = { sessionId, messageId: handoverId(from.chatId, requestId), delivery: begun.state === "queued" && at.hostId !== CLOUD ? "queued" as const : begun.state === "running" ? "delivered" as const : "starting" as const };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
     this.results?.started(from.chatId, requestId, sessionId);
-    return row.delivery === "queued" && !await this.settled(from.chatId, sessionId, signal) ? { ...row, delivery: "delivered" as const } : row;
+    const waits = row.delivery === "queued" ? await this.settled(from.chatId, sessionId, signal) : undefined;
+    return { ...row, ...(row.delivery === "queued" && !waits && { delivery: "delivered" as const }), ...(this.results && this.note(waits === "first")) };
+  }
+
+  /** `waits`: nothing has begun yet. */
+  private note(waits: boolean): { note?: string } {
+    const said = [...(waits ? [ELSEWHERE_QUEUED] : []), ...(this.results ? [ELSEWHERE_COMES] : [])];
+    return said.length ? { note: said.join(" ") } : {};
   }
 
   /** Everything stands in that queue for a moment, also where nothing comes before it. The work is there either way, so nothing here fails. */
