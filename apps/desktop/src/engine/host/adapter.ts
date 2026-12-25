@@ -3720,7 +3720,8 @@ export class HostAdapter {
         }
         const back = rewinds && this.rewind(message, rewinds, sender, this.ownsWorkspace(session, workspaceId, sender));
         if (typeof back === "string") return { state: back };
-        const over = this.tellingOver.get(operationId), accepted = this.prompts.send(message, () => { if (back) back.take(); (over ?? wrote)(); }, !!over, !!back);
+        const told = this.tellingOver.get(operationId), over = typeof told === "function" ? told : undefined;
+        const accepted = this.prompts.send(message, () => { if (back) back.take(); (over ?? wrote)(); }, !!over, !!back);
         if (!accepted) throw new HostFailure("queue-full");
         if (back) back.taken(false);
         return accepted;
