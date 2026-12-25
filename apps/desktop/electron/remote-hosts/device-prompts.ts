@@ -15,6 +15,9 @@ export type DevicePromptAction =
   /** Lets go of one that may have run, or that came back. */
   | { do: "dismiss"; operationId: string };
 
+/** What is written in the chat's message box and not sent. An empty text removes it. */
+export type DeviceDraftAction = { do: "draft" } | { do: "keep-draft"; text: string };
+
 export interface DevicePromptsView {
   prompts: DevicePrompt[];
   /** Refused or dropped by the host. Only the text is left. */

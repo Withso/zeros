@@ -17,7 +17,7 @@ import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSyn
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
-import { publishedBranch, workspaceBranch } from "./published-branch";
+import { publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -1132,6 +1132,11 @@ export class RealHostEnginePort implements HostEnginePort {
   async publishedBranch(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<string | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     return proof ? (await publishedBranch(proof.path, workspaceId, project)).name : null;
+  }
+
+  async publishedTracking(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<{ ahead: number; behind: number } | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof ? publishedTracking(proof.path, await publishedBranch(proof.path, workspaceId, project)) : null;
   }
 
   async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {

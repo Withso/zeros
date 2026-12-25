@@ -179,6 +179,8 @@ export interface HostEnginePort {
   endPublish?(id: string, outcome: PublishOutcome): boolean;
   /** The name on GitHub of the branch in this checkout. `project`: where a person's own computer publishes it, under its own name. */
   publishedBranch?(native: string, repository: string, workspaceId: string, project: string | null): Promise<string | null>;
+  /** How far that branch and the checkout are apart, as Git here knows it. Null: nothing was pushed or fetched yet. */
+  publishedTracking?(native: string, repository: string, workspaceId: string, project: string | null): Promise<{ ahead: number; behind: number } | null>;
   publishFacts?(native: string, repository: string): Promise<PublishFacts | null>;
   commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor, listed?: GitAuthor): Promise<PublishCommit | null>;
   /** False on a host without terminals, or without the providers' own logins. */
@@ -2325,8 +2327,14 @@ export class HostAdapter {
       if (!this.deps.port.readCheckout) return refuse("not-available");
       const request = { operation, params } as CheckoutRead;
       let value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId), session.controllerId, this.seesNewFiles(session, binding));
-      if (value && request.operation === "git.target" && request.params.published)
-        value = { ...value, published: await this.deps.port.publishedBranch?.(binding.nativeWorkspaceId, binding.repositoryId, binding.workspaceId, this.publishes(binding.repositoryId)) ?? undefined };
+      if (value && request.operation === "git.target") {
+        const { published, tracking } = request.params, project = this.publishes(binding.repositoryId);
+        const at = [binding.nativeWorkspaceId, binding.repositoryId, binding.workspaceId, project] as const;
+        value = {
+          ...value, ...(published && { published: await this.deps.port.publishedBranch?.(...at) ?? undefined }),
+          ...(tracking && { tracking: await this.deps.port.publishedTracking?.(...at) ?? null, agentsPush: !!project && !!this.deps.standing?.projects().includes(project) }),
+        };
+      }
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       const result = checkoutReadResults[request.operation].safeParse(value);

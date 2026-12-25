@@ -177,10 +177,19 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   draftRef.current = () => {
     const typed = composer.serialize();
     if (!queues || !typed || editingRef.current) return;
-    if (typed.isEmpty) queues.drafts.delete(chatId);
-    else queues.drafts.set(chatId, typed.displayText);
+    queues.drafts.set(chatId, typed.isEmpty ? "" : typed.displayText);
   };
   useEffect(() => draftRef.current(), [queues, composer.editor]);
+  const showEarlier = useLatestCallback(() => {
+    const draft = queues?.drafts.get(chatId);
+    if (draft && !editingRef.current && draft !== composer.serialize()?.displayText) composer.setContent(content(draft));
+  });
+  useEffect(() => {
+    let shown = true;
+    // What was left in the box when the app was last quit.
+    void queues?.drafts.load(chatId).then(() => { if (shown) showEarlier(); }, NOTHING);
+    return () => { shown = false; };
+  }, [chatId, composer.editor, queues, showEarlier]);
 
   const busy = useRef(false);
   const submit = async () => {

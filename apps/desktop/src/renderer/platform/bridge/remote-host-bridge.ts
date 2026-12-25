@@ -40,6 +40,7 @@ import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteHostAgents } from "./remote-host-agents";
+import type { RemoteDraftAction } from "./remote-chat-drafts";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
@@ -172,7 +173,7 @@ export interface RemoteHostCommands {
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<CallResult>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   /** This device's own messages for a chat. Connected or not. */
-  prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
+  prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction | RemoteDraftAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
   handout(askId: string, yes: boolean, always?: boolean): Promise<CallResult>;
@@ -546,8 +547,8 @@ export class RemoteHostBridge implements RemoteRouter {
     connected: hostId => this.connectedHost(hostId),
     prompts: async (chatKey, action) => {
       const { target, chatId } = chatTarget(chatKey), { epoch } = this;
-      // Main keeps prompts for a workspace it has opened.
-      if (this.hosts.get(target.hostId)?.connected) await this.connection(target).scope();
+      // Main keeps prompts for a workspace it has opened. A draft needs none.
+      if (action.do !== "draft" && action.do !== "keep-draft" && this.hosts.get(target.hostId)?.connected) await this.connection(target).scope();
       const answer = await this.deps.commands.prompts({ ...target, chatId }, action);
       if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
       return answer.result;
@@ -877,6 +878,7 @@ export class RemoteHostBridge implements RemoteRouter {
       this.epoch += 1;
       this.handouts = [];
       this.handoutsElsewhere = [];
+      this.queues.drafts.clear();
     }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);

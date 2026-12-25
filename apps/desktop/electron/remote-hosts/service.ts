@@ -7,7 +7,7 @@ import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspa
 import { openHostReader } from "./workspace-reader";
 import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
-import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
+import { DevicePrompts, type DeviceDraftAction, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { LOCAL_LABEL, selectedSsh } from "./paired-hosts";
 import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
@@ -517,10 +517,26 @@ export class RemoteHostsService {
   }
 
   /** What this device keeps for one chat. Needs no connection, except to take back what already waits on the host. */
-  async devicePrompts(caller: RemoteHostsCaller, chat: DevicePromptChat, action: DevicePromptAction): Promise<RemoteCallResult> {
+  async devicePrompts(caller: RemoteHostsCaller, chat: DevicePromptChat, action: DevicePromptAction | DeviceDraftAction): Promise<RemoteCallResult> {
+    if (action.do === "draft" || action.do === "keep-draft") return this.refusal(caller) ?? this.deviceDraft(chat, action);
     const reply = this.refusal(caller) ?? await this.prompts.act(chat, action);
     if (reply.ok && action.do === "save") this.githubUsed(chat.hostId, this.current()?.repositoryOf(chat.hostId, chat.workspaceId));
     return reply;
+  }
+
+  /** The person's own words, kept for them alone: their computer needn't have answered, nor know the chat. */
+  private async deviceDraft({ hostId, workspaceId, chatId }: DevicePromptChat, action: DeviceDraftAction): Promise<RemoteCallResult> {
+    const { generation } = this, account = this.owner?.account, live = () => this.generation === generation && this.ownerCurrent() && !this.suspension;
+    const host = this.current()?.paired().find(entry => entry.hostId === hostId), queue = this.current()?.openPromptQueue();
+    if (!account || !host || !queue) return refuse("not-connected");
+    const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
+    try {
+      if (action.do === "keep-draft") await queue.keepDraft(chat, action.text || null, live);
+      const text = action.do === "draft" ? await queue.draft(chat) : null;
+      return live() ? { ok: true, result: { text } } : refuse("host-changed");
+    } catch (error) {
+      return refuse(!live() ? "host-changed" : error instanceof WorkspaceStorageError && error.code === "locked" ? "storage-locked" : "unavailable");
+    }
   }
 
   /** Whether chats are kept on this device to read without a connection. Off also removes them. */
