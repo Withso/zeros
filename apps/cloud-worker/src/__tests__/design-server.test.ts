@@ -152,6 +152,25 @@ describe("the desktop Design engine on a VM checkout", () => {
       expect(updated.drawBatch).toHaveBeenCalledTimes(1);
     });
 
+    it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
+      const host = browser(), request = await page();
+      const filler = Buffer.alloc(600_000);
+      host.drawBatch.mockImplementation(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(item => {
+        const { id, bytes } = picture(item);
+        return { id, bytes: Buffer.concat([bytes.subarray(0, 33), filler, bytes.subarray(33)]) };
+      }) }));
+      await start(host);
+      let frames = request.frames;
+      for (let left = 3; left > 0; left--) {
+        const reply = await engine.handle("design.thumbnails.render", { ...request, frames }, admission) as DesignThumbnailsReply;
+        expect(reply.pictures).toHaveLength(1);
+        expect(reply.deferred).toHaveLength(left - 1);
+        frames = reply.deferred;
+      }
+      // Pictures left out of a reply are answered from the store.
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
     it("runs and cancels a job of a desktop whose clock is minutes away", async () => {
       const host = browser(), request = await page();
       await start(host);

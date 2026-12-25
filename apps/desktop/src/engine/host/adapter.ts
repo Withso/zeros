@@ -172,6 +172,9 @@ export interface HostEnginePort {
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
+  /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
+  renameWorkspace?(native: string, title: string): boolean;
+  renameChat?(native: string, chatId: string, title: string): boolean;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
@@ -593,7 +596,7 @@ const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
 const MAC_OPERATIONS = new Set<string>([
   "workspace.list", "workspace.get", "workspace.access", "chats.list", "chats.queue", "chats.history", "chats.historyChanges",
   "chats.upsert", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE",
-  "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
+  "chats.rename", "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
 ]);
 
 /** The engine may or may not have kept what it started; only the host administrator can tell. */
@@ -2302,7 +2305,7 @@ export class HostAdapter {
     const has: Record<HostFeature, boolean> = {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
-      agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
+      names: !!port.renameChat, agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
@@ -3123,6 +3126,18 @@ export class HostAdapter {
       const rootChatId = await this.deps.port.createChild!(native, child, authorize).finally(() => { this.membershipRevision++; });
       if (!rootChatId) throw new HostFailure("chat-unavailable");
       return { chatId: child.chatId, parentChatId: child.parentChatId, rootChatId };
+    }
+    if (operation === "workspace.rename" || operation === "chats.rename") {
+      this.assertAccess(session, "read", target, workspaceId);
+      const { port } = this.deps;
+      if (operation === "workspace.rename") {
+        const { title } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.rename"]>;
+        if (!port.renameWorkspace?.(native, title)) throw new HostFailure("host-operation-failed");
+        return { workspaceId, title };
+      }
+      const { chatId, title } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.rename"]>;
+      if (!port.renameChat?.(native, chatId, title)) throw new HostFailure("chat-not-in-workspace");
+      return { chatId, title };
     }
     if (operation === "chats.upsert") {
       const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;

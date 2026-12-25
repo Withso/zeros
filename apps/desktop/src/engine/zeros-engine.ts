@@ -1,3 +1,4 @@
+import { catalogModelName } from "./host/catalog-models";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "./agents/adapters/shared/constants";
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
@@ -9297,7 +9298,7 @@ export class ZerosEngine {
     const ports = createLocalEnginePorts({
       elsewhere: { ...this.handoverLine, confirm: async (chatId, question, signal) => {
         const execution = this.localExecutionForChat(chatId);
-        return execution ? this.agents.confirmHandover(execution, handoverQuestion(question, id => this.localAgentNames().get(id) ?? LOCAL_AGENT_NAMES[id] ?? id), signal ?? new AbortController().signal) : null;
+        return execution ? this.agents.confirmHandover(execution, handoverQuestion(question, id => this.localAgentNames().get(id) ?? LOCAL_AGENT_NAMES[id] ?? id, catalogModelName), signal ?? new AbortController().signal) : null;
       } },
       askToGoOn: async (chatId, title, signal) => {
         const execution = this.localExecutionForChat(chatId), yes = execution ? await this.agents.confirmGoOn(execution, title, signal) : null;

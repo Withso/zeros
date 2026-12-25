@@ -204,6 +204,8 @@ export interface DesignReadWorkspace {
 export interface DesignWorkspaceRouteHost {
   readDesignNavigation(workspaceId: string, remote: boolean, hostLocalResources: boolean, options?: { pageHashes?: boolean }): Promise<unknown>;
   previewJobs: DesignPreviewJobs;
+  /** A smaller limit for the picture data of one design.thumbnails.render reply. */
+  thumbnailReplyBytes?: number;
   readDesignCatalog(input: DesignCatalogRead, remote: boolean, admission: DesignCatalogAdmission): Promise<DesignCatalogReply>;
   resolveDesignWorkspace(workspaceId: string, remote: boolean): Workspace;
   resolveReadCwd(workspaceId: string, remote: boolean): string;
@@ -427,7 +429,7 @@ export async function handleDesignWorkspaceRoute(
       }
       const input = designThumbnailsRenderSchema.parse(params);
       const run = (signal?: AbortSignal) =>
-        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal }));
+        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal, replyBytes: host.thumbnailReplyBytes }));
       if (!input.jobId) return run();
       if (!options.previewAdmission)
         throw new Error("Design thumbnail cancellation requires a live Local connection.");

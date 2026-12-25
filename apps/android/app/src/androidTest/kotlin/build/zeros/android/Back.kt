@@ -1,6 +1,7 @@
 package build.zeros.android
 
 import android.view.View
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.ui.platform.ViewRootForTest
@@ -16,6 +17,26 @@ import androidx.compose.ui.window.DialogWindowProvider
 internal fun AndroidComposeTestRule<*, out ComponentActivity>.pressBack() {
     waitForIdle()
     runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
+    waitForIdle()
+}
+
+/** A finger swipes back from the left edge of the screen, as far as [progress], and stays there. */
+internal fun AndroidComposeTestRule<*, out ComponentActivity>.swipeBack(progress: Float) {
+    waitForIdle()
+    runOnUiThread {
+        with(activity.onBackPressedDispatcher) {
+            dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatchOnBackProgressed(BackEventCompat(0f, 0f, progress, BackEventCompat.EDGE_LEFT))
+        }
+    }
+    waitForIdle()
+}
+
+/** The finger of [swipeBack] leaves the screen, or first turns round. */
+internal fun AndroidComposeTestRule<*, out ComponentActivity>.endSwipe(turnsRound: Boolean = false) {
+    runOnUiThread {
+        with(activity.onBackPressedDispatcher) { if (turnsRound) dispatchOnBackCancelled() else onBackPressed() }
+    }
     waitForIdle()
 }
 

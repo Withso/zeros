@@ -38,6 +38,14 @@ const REFUSALS: Record<string, string> = {
   uncertain: "No answer came back. The message may have been sent.",
 };
 
+const RENAME_REFUSALS: Record<string, string> = {
+  "capability-not-granted": "You may not change names there now.",
+  "chat-not-in-workspace": "That chat isn’t there any more.",
+  "invalid-params": "That name is too long.",
+  uncertain: "No answer came back. The name may have changed.",
+};
+export const renameRefusal = (reason: string) => RENAME_REFUSALS[reason] ?? refusalText(reason);
+
 /** Instead of "Offline" while Zeros has paused everybody's connections. The app connects again by itself, so nobody is asked to. */
 export const PAUSED_BY_ZEROS = "Paused by Zeros";
 export const offlineLine = (line: string, paused: boolean | undefined) => paused ? `${PAUSED_BY_ZEROS}.` : line;

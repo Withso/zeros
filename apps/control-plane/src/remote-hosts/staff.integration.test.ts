@@ -24,7 +24,7 @@ import { RemoteMachineSignals } from "./machine-signals.js";
 /** What belongs to connected computers, by its address. */
 const OURS = /^\/v1\/(?:remote-hosts\/|cloud-v2\/(?:.*\/)?(?:machines|device-pairings|device-approvals|device-approvers|command-approvals|file-links)(?:\/|$))/;
 /** A computer asks these with its own key and no person's sign-in: what each answers follows the role by itself. */
-const BY_KEY = ["POST /v1/cloud-v2/machines/pass", "POST /v1/remote-hosts/directory", "POST /v1/remote-hosts/github-access", "POST /v1/remote-hosts/handovers",
+const BY_KEY = ["POST /v1/cloud-v2/machines/pass", "POST /v1/remote-hosts/directory", "POST /v1/remote-hosts/github-access", "POST /v1/remote-hosts/github-use", "POST /v1/remote-hosts/handovers",
   "POST /v1/remote-hosts/handovers/report", "POST /v1/remote-hosts/room"];
 /** All that somebody without the role can still do: take something away. */
 const ENDING = [
@@ -34,6 +34,7 @@ const ENDING = [
   "DELETE /v1/cloud-v2/machines/:machineId",
   "DELETE /v1/cloud-v2/workspaces/:id/device-pairings/:pairingId",
   "DELETE /v1/cloud-v2/workspaces/:id/machines/:machineId",
+  "DELETE /v1/remote-hosts/github",
   "DELETE /v1/remote-hosts/machines/:machine",
   "DELETE /v1/remote-hosts/machines/:machine/people/:person",
   "POST /v1/cloud-v2/file-links/:id/pause",
