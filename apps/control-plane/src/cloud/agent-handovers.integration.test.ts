@@ -89,6 +89,22 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
   const chat = (id: string, row: object = { agentId: "claude" }, workspaceId = f.workspace.id) => pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,$2,$3) ON CONFLICT(workspace_id,chat_id) DO UPDATE SET row=excluded.row", [workspaceId, id, { id, ...row }]);
   const toChat = (id: string, workspaceId = f.workspace.id) => ({ kind: "chat", chat: { at: "cloud", workspaceId, chatId: id } });
 
+  it("begins with exactly the model that was named, or says which ones there are and leaves nothing", async () => {
+    await ready();
+    const before = await everything(), goals = (model: string) => [toNew({ model }), { ...toNew({ model }), workspace: { kind: "existing", workspaceId: f.workspace.id } }];
+    // Neither a short word nor an ID with something missing stands for one of them.
+    for (const model of ["haiku", "claude-opus-5-5"]) for (const to of goals(model)) for (const agreed of [false, true]) {
+      const [status, { error }] = await send(work({ to }), agreed);
+      expect([status, error.code]).toEqual([409, "model_unavailable"]);
+      expect(error.message).toMatch(new RegExp(`^Claude in Cloud has no model "${model}"\\. It has: claude-.*, claude-haiku-5-5.*\\. Without a model it takes its default\\.$`));
+    }
+    expect(await everything()).toEqual(before);
+    const known = work({ to: goals("claude-opus-5-5[1m]")[1] });
+    expect((await send(known))[1]).toMatchObject({ state: "ask" });
+    expect((await send(known, true))[1]).toMatchObject({ state: "queued" });
+    expect((await outbox(known.handoverId))[0].payload).toMatchObject({ agentId: "claude", model: "claude-opus-5-5[1m]" });
+  });
+
   it("makes a new workspace once, whole or not at all", async () => {
     const head = await ready(), handover = work({ to: toNew({ workspace: { kind: "new", name: "Launch benchmarks", baseBranch: null } }) });
     head.mockRejectedValueOnce(new Error("GitHub is away"));
