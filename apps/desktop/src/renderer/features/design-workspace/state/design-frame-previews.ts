@@ -56,6 +56,7 @@ const TOUCH_FLUSH_MS = 10_000;
 const CHANGE_BATCH_MS = 100;
 const HOST_UNAVAILABLE_BACKOFF_MS = 5 * 60_000;
 const FAILURE_BACKOFF_MS = 15_000;
+const MAX_CONNECTION_BACKOFF_MS = 2 * 60_000;
 const CAPACITY_BACKOFF_MS = 2_000;
 const MAX_CAPACITY_BACKOFF_MS = 30_000;
 const MAX_FAILURES = 2;
@@ -411,6 +412,8 @@ export class DesignFramePreviews {
    * page larger than a budget cannot render in a loop. */
   private readonly made = new Set<string>();
   private readonly hostRetryAt = new Map<string, number>();
+  /** Lost connections in a row per workspace, without a picture in between. */
+  private readonly lostConnections = new Map<string, number>();
   /** workspaceId → when its last render ended, for the owner's render gap. */
   private readonly renderedAt = new Map<string, number>();
   private readonly demandKeys = new Map<DesignPreviewDemandItem, string>();
@@ -1080,6 +1083,7 @@ export class DesignFramePreviews {
       this.renderedAt.set(demand.owner.workspaceId, this.deps.now());
       if (this.renderedAt.size > 256) this.renderedAt.delete(this.renderedAt.keys().next().value!);
     }
+    this.lostConnections.delete(demand.owner.workspaceId);
     // A current generation can still use this resolution after zoom changes.
     // Another generation, owner or hidden canvas cannot adopt its result.
     if (!this.canAccept(demand, item, epoch)) return;
@@ -1153,7 +1157,11 @@ export class DesignFramePreviews {
       return;
     }
     if (designPreviewConnectionLost(message)) {
-      this.hostRetryAt.set(owner.workspaceId, now + FAILURE_BACKOFF_MS);
+      // One loss answers every picture under way.
+      if ((this.hostRetryAt.get(owner.workspaceId) ?? 0) > now) return;
+      const lost = (this.lostConnections.get(owner.workspaceId) ?? 0) + 1;
+      this.lostConnections.set(owner.workspaceId, lost);
+      this.hostRetryAt.set(owner.workspaceId, now + Math.min(MAX_CONNECTION_BACKOFF_MS, FAILURE_BACKOFF_MS * 2 ** (lost - 1)));
       return;
     }
     const attempt = this.attempts.get(key) ?? { failures: 0, capacity: 0, retryAt: 0 };

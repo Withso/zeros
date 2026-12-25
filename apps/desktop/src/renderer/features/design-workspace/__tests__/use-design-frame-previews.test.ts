@@ -41,7 +41,7 @@ async function canvas(count: number, near: number, owner = { scope: SCOPE, works
   const { designFramePreviews, setDesignFramePreviewAccount } = await import("../state/use-design-frame-previews");
   setDesignFramePreviewAccount("person");
   const demand: DesignPreviewDemand = { owner, theme: null, items: Array.from({ length: count }, (_, index) =>
-    ({ file: `f${index}.html`, sourceVersion: version(index), level: "thumbnail" as const, ...(index < near ? {} : { near: false }) })) };
+    ({ file: `f${index}.html`, sourceVersion: version(index), level: "thumbnail" as const, live: false, ...(index < near ? {} : { near: false }) })) };
   designFramePreviews.setDemand({}, demand);
   const refresh = () => { designFramePreviews.resume(); };
   await vi.waitFor(() => { refresh(); expect(engine.requests.length).toBeGreaterThan(0); });
@@ -82,14 +82,36 @@ it("pauses the page when the connection to the machine breaks, and no frame uses
   engine.answer = async () => { throw new Error("Direct Design connection unavailable."); };
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   const page = await canvas(150, 4);
-  for (let round = 0; round < 4; round++) await vi.advanceTimersByTimeAsync(16_000);
+  // Lost at the start and after 15, 45 and 105 seconds.
+  await vi.advanceTimersByTimeAsync(110_000);
   // No frame falls back to a request of its own over the same connection.
   expect(asked("design.preview")).toEqual([]);
   expect(asked("design.thumbnails.render").length).toBeGreaterThan(4);
   expect(asked("design.thumbnails.render").length).toBeLessThanOrEqual(5 * 4);
   engine.answer = drawn;
-  await vi.advanceTimersByTimeAsync(16_000);
+  await vi.advanceTimersByTimeAsync(121_000);
   await vi.waitFor(() => expect(page.pictured()).toBe(150));
+});
+
+it("waits longer after each lost connection in a row, and starts over once a picture arrived", async () => {
+  const lost = async () => { throw new Error("Direct Design connection unavailable."); };
+  engine.answer = lost;
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const page = await canvas(150, 4);
+  /** Seconds until the page asks again. */
+  const pause = async () => {
+    const before = engine.requests.length;
+    let seconds = 0;
+    while (engine.requests.length === before && seconds < 300) { await vi.advanceTimersByTimeAsync(1_000); seconds++; }
+    return seconds;
+  };
+  const pauses = [await pause(), await pause(), await pause(), await pause(), await pause()];
+  expect(pauses.map((seconds) => Math.round(seconds / 15))).toEqual([1, 2, 4, 8, 8]);
+  let answered = 0;
+  engine.answer = async (message) => answered++ ? lost() : drawn(message);
+  await pause();
+  expect(page.pictured()).toBeGreaterThan(0);
+  expect(Math.round(await pause() / 15)).toBe(1);
 });
 
 it("still pictures a Local page in groups", async () => {
