@@ -58,6 +58,7 @@ import {
   REMOTE_SESSION_CAPABILITIES_READ,
   RemoteRelayRecoveryPassParamsSchema,
   RemoteSessionCapabilitiesParamsSchema,
+  REMOTE_SESSION_CAPABILITY_ROUNDS,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
@@ -78,7 +79,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -366,8 +367,8 @@ type Session = {
    * projection on this connection.
    */
   agentSessions: boolean;
-  /** This session already sent `session.capabilities`: it is answered once. */
-  negotiated?: boolean;
+  /** How often this session sent `session.capabilities`. */
+  negotiated?: number;
   authority?: boolean;
   /** Workspaces it was shown, each under the revision it was shown at. */
   shown?: Map<string, string>;
@@ -381,6 +382,8 @@ type Session = {
   operationCatalog?: boolean;
   /** Negotiated `publish-requests`. */
   publishRequests?: boolean;
+  /** Negotiated `questions`. */
+  questions?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -950,7 +953,7 @@ export class RemoteHostTransport {
           .then(result => current() ? { ok: true, result } as const : { ok: false, reason: "not-available" } as const);
       }
       case "pending":
-        return this.deps.adapter.pendingRequests(session.principal).then(result => requestsForSession(result, !!session.publishRequests));
+        return this.deps.adapter.pendingRequests(session.principal).then(result => requestsForSession(result, session));
       case "operate": {
         const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
@@ -1048,7 +1051,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession((requestsForSession(captured, !!session.publishRequests) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority),
+              ...snapshotForSession((requestsForSession(captured, session) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority),
             },
           },
         });
@@ -1065,8 +1068,9 @@ export class RemoteHostTransport {
 
   /**
    * Records what the session speaks: each capability it announced that this
-   * host implements. Once per session, and only before it resumes or asks for
-   * a snapshot; the answer never names one it didn't announce.
+   * host implements. Twice per session at most, each adding to what it speaks,
+   * and only before it resumes or asks for a snapshot; the answer never names
+   * one it didn't announce.
    */
   private negotiate(session: Session, request: unknown): HostResult {
     const parsed = CapabilitiesReadSchema.safeParse(request);
@@ -1075,10 +1079,11 @@ export class RemoteHostTransport {
     const own = session.principal;
     if (!samePrincipal(principal, own))
       return { ok: false, reason: "identity-changed" };
-    if (session.negotiated || session.live || session.snapshotting) return { ok: false, reason: "invalid-request" };
+    const { negotiated = 0 } = session;
+    if (negotiated >= REMOTE_SESSION_CAPABILITY_ROUNDS || session.live || session.snapshotting) return { ok: false, reason: "invalid-request" };
     const announced = RemoteSessionCapabilitiesParamsSchema.safeParse(params);
     if (!announced.success) return { ok: false, reason: "invalid-params" };
-    session.negotiated = true;
+    session.negotiated = negotiated + 1;
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
     const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
@@ -1087,14 +1092,15 @@ export class RemoteHostTransport {
       .filter(name => name !== "operation-catalog" || !!this.deps.adapter.operationCatalog)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
-    session.authority = accepted.includes("authority");
-    session.agentSessions = accepted.includes("agent-sessions");
-    session.transcriptBinding = accepted.includes("transcript-binding");
-    session.relayRecovery = accepted.includes("relay-recovery");
-    session.repositoryPreparation = announced.data.announce.includes("repository-preparation") && offered.includes("repository-preparation");
-    session.grantUpdates = accepted.includes("grant-updates");
-    session.operationCatalog = accepted.includes("operation-catalog");
-    session.publishRequests = accepted.includes("publish-requests");
+    session.authority ||= accepted.includes("authority");
+    session.agentSessions ||= accepted.includes("agent-sessions");
+    session.transcriptBinding ||= accepted.includes("transcript-binding");
+    session.relayRecovery ||= accepted.includes("relay-recovery");
+    session.repositoryPreparation ||= announced.data.announce.includes("repository-preparation") && offered.includes("repository-preparation");
+    session.grantUpdates ||= accepted.includes("grant-updates");
+    session.operationCatalog ||= accepted.includes("operation-catalog");
+    session.publishRequests ||= accepted.includes("publish-requests");
+    session.questions ||= accepted.includes("questions");
     return { ok: true, result: { accepted } };
   }
 
@@ -1220,10 +1226,16 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
-    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, session.publishRequests);
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, session);
     if (!event) return false;
     this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
+  }
+
+  /** Whether somebody who `may` answer has an app open that shows several questions at once. Null while none of theirs is open. */
+  showsQuestions(may: (session: RemotePrincipal) => boolean): boolean | null {
+    const open = [...this.sessions.values()].flatMap(sessions => [...sessions]).filter(session => session.live && !session.ended && may(session.principal));
+    return open.length ? open.some(session => session.questions) : null;
   }
 
   private prepares(session: Session): boolean {

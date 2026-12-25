@@ -66,6 +66,8 @@ describe("the handover contract", () => {
     ["running", true, { state: "running", challenge: null, chat: { workspaceId: "ws", chatId: "chat" } }],
     ["running nowhere", false, { state: "running", challenge: null }],
     ["refused without a reason", false, { state: "refused", challenge: null }],
+    ["refused for want of an answer", false, { state: "refused", challenge: null, reason: "unanswered" }],
+    ...["no-access", "unanswered", "busy"].map((reason): [string, boolean, Record<string, unknown>] => [`failed with ${reason}`, reason !== "busy", { state: "failed", challenge: null, chat: { workspaceId: "ws", chatId: "chat" }, reason }]),
     ["a result before the end", false, { result: { text: "Done", cut: false } }],
     ["waiting, which is the server's own", false, { state: "waiting", challenge: null }],
     ["stopped by a stop", true, { state: "stopped", challenge: null, stop: "ended" }],

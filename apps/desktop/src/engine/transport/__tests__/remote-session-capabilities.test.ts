@@ -200,3 +200,99 @@ describe("session capabilities", () => {
     expect(events.map(event => event.kind)).toEqual(["text", "done"]);
   });
 });
+
+describe("questions with their choices", () => {
+  const RUNNER = { prompt: "Which runner?", choices: [{ label: "Vitest", description: "As today" }, { label: "Jest" }], several: false, other: true };
+  const CHECKS = { prompt: "Which checks?", choices: [{ label: "Types" }, { label: "Lint" }, { label: "Smoke" }], several: true, other: false };
+  const EIGHT = ["one", "two", "three", "four", "five", "six", "seven", "agent-sessions"];
+  type Asked = Extract<EventFrame["event"], { kind: "question" }>;
+  type Said = { kind: string; update?: { title?: string } };
+
+  /** A chat whose agent asks `questions`, as an app that announced each of `rounds` is shown them. */
+  async function asked(rounds: readonly (readonly string[])[], questions: (typeof RUNNER | typeof CHECKS)[]) {
+    const h = await host(), issued = h.controllers.issue({ repositories: { web: AGENT } });
+    const session = await admit(h, issued.controllerId, issued.secret);
+    for (const announce of rounds) expect(await session.client.call("read", capabilities(session.principal, announce))).toMatchObject({ ok: true });
+    expect(await session.client.call("resume", {})).toMatchObject({ ok: true });
+    const turn = await startTurn(session.client, session.principal, "web");
+    const ask = () => {
+      h.port.open.set("ask", { turnId: turn.turnId, kind: "question" });
+      h.port.emit({ kind: "question", turnId: turn.turnId, providerRequestId: "ask", prompt: "As text", questions });
+    };
+    const answer = (principal: RemotePrincipal, { requestId }: { requestId: string }, response: object) => ({ request: { principal, response,
+      answer: { destination: { hostId: principal.hostId, workspaceId: turn.workspaceId }, requestId, resolverEpoch: 1, turnId: turn.turnId, kind: "question" } } });
+    const seen = () => session.client.events().map(frame => frame.event);
+    return { h, issued, session, turn, ask, answer, seen };
+  }
+  const pending = async (client: Client) => ((await client.call("pending", {})).result as { requests: Asked[] }).requests;
+
+  it("takes them in a second announcement, and no third", async () => {
+    const h = await host(), issued = h.controllers.issue({ repositories: { web: AGENT } });
+    const { client, principal } = await admit(h, issued.controllerId, issued.secret);
+    expect(await client.call("read", capabilities(principal, EIGHT))).toEqual({ ok: true, result: { accepted: ["agent-sessions"] } });
+    expect(await client.call("read", capabilities(principal, ["questions"]))).toEqual({ ok: true, result: { accepted: ["questions"] } });
+    expect(await client.call("read", capabilities(principal, ["grant-updates"]))).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await client.call("resume", {})).toMatchObject({ ok: true });
+    // The second one added to the first.
+    expect((await failedTurn(h, client, principal)).map(event => event.kind)).toEqual(["update", "text", "done"]);
+  });
+
+  it("shows several at once, and takes an answer only when it fits all of them", async () => {
+    const { h, session: { client, principal }, ask, answer, seen } = await asked([EIGHT, ["questions"]], [RUNNER, CHECKS]);
+    ask();
+    await expect.poll(() => seen().at(-1)).toMatchObject({ kind: "question", prompt: "As text", questions: [RUNNER, CHECKS] });
+    const question = seen().at(-1) as Asked;
+    expect(await pending(client)).toEqual([question]);
+    for (const response of [{ answers: [{ choices: [0] }] }, { answers: [{ choices: [0, 1] }, { choices: [0] }] }, { answers: [{ choices: [2] }, { choices: [0] }] }, { text: "Vitest" }, { unanswerable: true }])
+      expect(await client.call("answer", answer(principal, question, response)), JSON.stringify(response)).toEqual({ ok: false, reason: "invalid-request" });
+    expect(h.port.answers).toEqual([]);
+    const right = { answers: [{ choices: [], text: "Bun" }, { choices: [0, 2] }] };
+    expect(await client.call("answer", answer(principal, question, right))).toEqual({ ok: true, result: { answered: true } });
+    expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: right }]);
+  });
+
+  it("shows an app from before one question by its text, and takes its words", async () => {
+    const { h, session: { client, principal }, ask, answer, seen } = await asked([EIGHT], [RUNNER]);
+    ask();
+    await expect.poll(() => seen().at(-1)).toMatchObject({ kind: "question", prompt: "As text" });
+    const question = seen().at(-1) as Asked;
+    expect(question).not.toHaveProperty("questions");
+    expect(await pending(client)).toEqual([question]);
+    expect(await client.call("answer", answer(principal, question, { text: "Vitest" }))).toEqual({ ok: true, result: { answered: true } });
+    expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { text: "Vitest" } }]);
+  });
+
+  it("says so in the chat when only an app from before is open, and the agent goes on", async () => {
+    const { h, session: { client }, ask, seen } = await asked([EIGHT], [RUNNER, CHECKS]);
+    ask();
+    await expect.poll(() => (seen().at(-1) as Said).update?.title).toContain("several questions");
+    expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { unanswerable: true } }]);
+    expect(seen().some(event => event.kind === "question")).toBe(false);
+    expect(await pending(client)).toEqual([]);
+  });
+
+  it("waits while no app is open, for one that can show them", async () => {
+    const { h, issued, session, ask, turn } = await asked([EIGHT], [RUNNER, CHECKS]);
+    await session.client.close();
+    await expect.poll(() => h.transport.showsQuestions(() => true)).toBeNull();
+    ask();
+    expect(h.port.answers).toEqual([]);
+    for (const [announce, shown] of [[["agent-sessions"], []], [["agent-sessions", "questions"], [{ turnId: turn.turnId, questions: [RUNNER, CHECKS] }]]] as const) {
+      const { client, principal } = await admit(h, issued.controllerId, issued.secret);
+      await client.call("read", capabilities(principal, announce));
+      const snapshot = await client.call("snapshot", {});
+      expect((snapshot.result as { requests: Asked[] }).requests).toMatchObject(shown);
+      expect(await pending(client)).toMatchObject(shown);
+      await client.close();
+    }
+    expect(h.port.answers).toEqual([]);
+  });
+
+  it.each([["secret", "something secret"], ["form", "can't show here"]] as const)("says in the chat what nobody can be shown (%s)", async (unshown, words) => {
+    const { h, turn, seen } = await asked([EIGHT, ["questions"]], []);
+    h.port.open.set("ask", { turnId: turn.turnId, kind: "question" });
+    h.port.emit({ kind: "question", turnId: turn.turnId, providerRequestId: "ask", prompt: "", unshown });
+    await expect.poll(() => (seen().at(-1) as Said).update?.title).toContain(words);
+    expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { unanswerable: true } }]);
+  });
+});
