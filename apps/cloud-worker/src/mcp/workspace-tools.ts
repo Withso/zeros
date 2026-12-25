@@ -41,6 +41,8 @@ export interface WorkspaceToolGrant {
   /** Whether this grant was admitted with review tools, whose writes Stop must fence. */
   review: boolean;
   coordination?: boolean;
+  /** Joins the agent's own instructions (AgentToolSet.brief). */
+  brief?: string | undefined;
   /** Stop: abort this execution's calls in flight while keeping the grant. */
   cancel(): void;
   revoke(): void;
@@ -106,7 +108,7 @@ export class WorkspaceToolsMcp {
       this.assertCurrent(entry);
       return {
         servers: { [WORKSPACE_TOOLS_MCP_KEY]: { type: "http", url: `${this.origin}/mcp/${id}`, headers: { Authorization: `Bearer ${entry.credential}` } } },
-        review: tools.includesReview !== false, coordination: tools.includesCoordination,
+        review: tools.includesReview !== false, coordination: tools.includesCoordination, brief: tools.brief,
         cancel: () => { entry.calls.abort(); entry.calls = new AbortController(); },
         revoke: () => { void this.close(entry); },
         dispose: () => this.close(entry),

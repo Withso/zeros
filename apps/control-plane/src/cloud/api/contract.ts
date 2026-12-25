@@ -41,6 +41,8 @@ const environment = z.unknown().superRefine((value, ctx) => {
 }).transform(value => Object.fromEntries(Object.entries(value as Record<string, string>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)))
   .meta({ type: "object", maxProperties: environmentLimits.entries, additionalProperties: { type: "string", maxLength: environmentLimits.valueBytes } });
 export const ApiWorkspaceCreateSchema = CloudWorkspaceRepositoryCreateSchema.omit({ organizationId: true }).extend({
+  repository: z.string().max(200).regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$/)
+    .describe("As the repository list names it: owner/name, or the ID of a project."),
   ...selection, agent: selection.agent.optional(), message: message.optional(), messageId: CloudV2PromptIdSchema.optional(),
   sessionName: sessionName.optional(), env: environment.optional(),
 }).strict().refine(value => value.message === undefined || value.agent !== undefined)
@@ -60,7 +62,8 @@ export type ApiSessionList = z.infer<typeof ApiSessionListSchema>;
 
 export function apiInput<T>(schema: z.ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input);
-  if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid API request");
+  if (!parsed.success) throw new HttpError(400, "invalid_request", parsed.error.issues.some(issue => issue.path[0] === "repository")
+    ? "Unknown repository. Take one from the repository list." : "Invalid API request");
   return parsed.data;
 }
 export function apiPage<T>(rows: T[], page: ApiPage): { data: T[]; offset: number; hasMore: boolean } {

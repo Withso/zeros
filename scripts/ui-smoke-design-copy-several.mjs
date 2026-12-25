@@ -124,6 +124,10 @@ export async function runDesignCopySeveralSmoke({ page, check }) {
   await press("ControlOrMeta+z");
   await expect.poll(atHome).toBe(1);
   check("a redo of a delete leaves nothing selected that is gone", true);
+  await expect.poll(selected).toBe(`${HOME}#home-copy,${HOME}#home-heading`);
+  await press("Backspace", "ControlOrMeta+z");
+  await expect.poll(async () => `${await selected()} ${await atHome()}`).toBe(`${HOME}#home-copy,${HOME}#home-heading 1`);
+  check("an undo that comes while the delete is saved selects the layers too", true);
 
   // The copy isn't saved yet when the arrow key comes. It is still about it.
   await select(HEADINGS[0]);

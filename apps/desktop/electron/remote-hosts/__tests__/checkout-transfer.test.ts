@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { base64Bytes } from "../../../shared/remote-checkout-contract";
-import { downloadFile, TransferPacer, uploadFile, type DownloadCheckpoint, type UploadCheckpoint } from "../checkout-transfer";
+import { downloadFile, readPiece, sendPiece, TransferPacer, uploadFile, type DownloadCheckpoint, type UploadCheckpoint } from "../checkout-transfer";
 import type { RemoteCallResult } from "../controller";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -170,6 +170,34 @@ describe("resumable checkout transfers", () => {
     expect(waits).toEqual([1000, 1000]);
     await pacer.take(9000);
     expect(waits).toEqual([1000, 1000, 4000]);
+  });
+
+  it("sends and reads one piece at the pace of a relayed line, and looks up a lost answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const bytes = bytesOf(3 * 1024 * 1024), { host, session } = fakeHost(bytes), at: number[] = [], began = Date.now();
+      const piece = (offset: number) => ({ uploadId: "u", path: "a.bin", size: bytes.length, digest: sha256(bytes), offset, base64: bytes.subarray(offset, offset + 1024 * 1024).toString("base64") });
+      const relayed = { ...session, host: { carrier: "relay" }, operate: (...sent: Parameters<typeof session.operate>) => { at.push(Date.now() - began); return session.operate(...sent); } };
+      host.lose.add(2);
+      const answers = [];
+      for (const offset of [0, 1024 * 1024]) {
+        const sent = sendPiece(relayed, "checkout.upload", destination, piece(offset));
+        await vi.advanceTimersByTimeAsync(600);
+        expect(at).toHaveLength(answers.length);
+        await vi.advanceTimersByTimeAsync(1_400);
+        answers.push(await sent);
+      }
+      expect(answers).toMatchObject([{ ok: true, result: { received: 1024 * 1024 } }, { ok: true, result: { received: 2 * 1024 * 1024 } }]);
+      // 1 MiB is 1.33 MiB on the line, which takes 1.33 seconds, those between two pieces among them.
+      expect(at.map(ms => Math.round(ms / 100))).toEqual([13, 27]);
+      const read = readPiece(relayed, "checkout.read", destination, { path: "a.bin", offset: 0, maxBytes: 1024 * 1024 } as { maxBytes: number });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.reads).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_400);
+      expect(await read).toMatchObject({ ok: true });
+      // Without the Relay nothing waits.
+      expect(await sendPiece(session, "checkout.upload", destination, piece(2 * 1024 * 1024))).toMatchObject({ ok: true, result: { state: "written" } });
+    } finally { vi.useRealTimers(); }
   });
 
   it("reads an empty file", async () => {

@@ -28,6 +28,7 @@ import { HostSentWork } from "../../host/sent-work";
 import { HostHandovers } from "../../host/handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
+import { HostAttachments } from "../../host/attachments";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
 import { openHostStateDb } from "../../host/host-db";
@@ -318,6 +319,8 @@ export async function startHarness(
     directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
     sharedTurns?: boolean;
+    /** Where the files that come with a message lie. */
+    files?: Pick<import("../../host/checkout-attachments").HostCheckoutAttachments, "receive" | "full" | "discard" | "read" | "remove">;
     /** GitHub for programs on a person's own computer. */
     github?: (deps: { db: Database.Database; signer: RemoteDeviceSigner; hostId: string; profileId: string; controllers: HostControllers }, directory: import("../../host/host-directory").HostDirectory) => Pick<ConstructorParameters<typeof HostAdapter>[0], "github" | "standing">;
     accessFrames?: ConstructorParameters<typeof RemoteHostTransport>[0]["directory"];
@@ -360,6 +363,7 @@ export async function startHarness(
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined), rewinds: options.sharedTurns ? new HostRewinds(db, new SqliteTranscriptSenders(db), now) : undefined,
     promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts, sentWork,
     access: directory ?? options.access,
+    attachments: options.files && new HostAttachments(db, options.files as import("../../host/checkout-attachments").HostCheckoutAttachments, bindings, now),
     ...(directory && options.github?.({ db, signer: hostSigner!, hostId, profileId: PROFILE, controllers }, directory)),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });

@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { withSystemTx } from "../../db.js";
 import { CloudV2PromptPullReplySchema } from "../prompt-contract.js";
 import { executionFixture, type ExecutionFixture } from "../execution/test-fixture.js";
+import * as runtime from "../runtime-capabilities.js";
 
 type Envelope = { ok: boolean; data?: any; error?: { code: string } };
 type WorkerTools = { WorkspaceToolsMcp: any; WorkspaceAgentTools: any };
@@ -52,8 +53,8 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     bundle = await mkdtemp(join(tmpdir(), "zeros-cli-"));
     await bundleCli(bundle);
   }, 60_000);
-  beforeEach(async () => {
-    f = await executionFixture(pool);
+  const begin = async (options: Parameters<typeof executionFixture>[1] = {}) => {
+    f = await executionFixture(pool, options);
     await f.login(); await f.activate();
     expect((await f.hello()).status).toBe(200);
     const github = f.fetcher;
@@ -63,7 +64,8 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
       if (url.hostname === "127.0.0.1") return nativeFetch(input, init);
       return github(input as string, init);
     });
-  });
+  };
+  beforeEach(() => begin());
   afterEach(async () => {
     for (const item of disposables.splice(0).reverse()) await item.dispose();
     await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals();
@@ -188,6 +190,148 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect(await agent.call("session.create", task, "create")).toEqual(created);
     expect((await outbox(target)).map(row => row.state)).toEqual(["completed", "cancelled"]);
     expect(await contexts(target)).toHaveLength(2);
+  });
+
+  describe("a new workspace for the work", () => {
+    const HEAD = "e".repeat(40), DENIED = "44";
+    /** The organization's Cloud Computer, with these repositories or with tools only. */
+    const computer = async (version: number, repositories: [string, string][] = []) => {
+      const build = randomUUID();
+      await pool.query(`INSERT INTO cloud_v2_computer_builds(id,org_id,version,recipe,state,created_by,source_policy_version,source_targets,base_only,snapshot_id,runtime_sha256)
+        VALUES($1,$2,$3,$4,'succeeded',$5,3,$6,$7,$8,$9)`, [build, f.organizationId, version, { repositories: repositories.map(([repository]) => ({ repository, branch: "main" })) }, f.creator.id,
+        JSON.stringify(repositories.map(([repository, repositoryId]) => ({ repository, repositoryId }))), !repositories.length, `snapshot-${build}`, "b".repeat(64)]);
+      await pool.query(`INSERT INTO cloud_v2_computers(org_id,active_build_id,snapshot_name) VALUES($1,$2,$3)
+        ON CONFLICT(org_id) DO UPDATE SET legacy_build_id=cloud_v2_computers.active_build_id,active_build_id=excluded.active_build_id,snapshot_name=excluded.snapshot_name`, [f.organizationId, build, `snapshot-${build}`]);
+    };
+    const github = () => {
+      const known = f.fetcher.getMockImplementation()!;
+      f.fetcher.mockImplementation(async (input, init) => {
+        const { pathname } = new URL(String(input));
+        if (pathname.startsWith(`/repositories/${DENIED}`)) return Response.json({ message: "Not found" }, { status: 404 });
+        if (pathname.endsWith("/branches/main")) return Response.json({ commit: { sha: HEAD } });
+        if (pathname.includes("/branches/")) return Response.json({ message: "Not found" }, { status: 404 });
+        return known(input, init);
+      });
+    };
+    /** The Cloud Computer holds tools only, and the projects name the repositories. */
+    const withProjects = async (options: Parameters<typeof executionFixture>[1] = {}) => {
+      await f.close(); vi.unstubAllGlobals();
+      await begin({ readyCopies: true, ...options });
+      await computer(1);
+      github();
+    };
+    const project = async (name: string, repositories: [string, string][], owner: string | null = null) => {
+      const id = randomUUID();
+      await pool.query("INSERT INTO cloud_projects(id,org_id,name,level,owner_user_id,created_by) VALUES($1,$2,$3,$4,$5,$6)", [id, f.organizationId, name, owner ? "personal" : "organization", owner, f.creator.id]);
+      for (const [position, [repository, repositoryId]] of repositories.entries())
+        await pool.query("INSERT INTO cloud_project_repositories(project_id,position,repository,repository_id) VALUES($1,$2,$3,$4)", [id, position, repository, repositoryId]);
+      return id;
+    };
+    const main: [string, string] = ["example/project", "42"], other: [string, string] = ["example/snapshot", "43"];
+    const agentIn = async (projectId?: string) => {
+      const source = await viewerWorkspace(), caller = randomUUID();
+      await source.chat(caller);
+      if (projectId) await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [source.id, projectId]);
+      const env = { ZEROS_API_URL: source.api.url, ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller };
+      return { source, caller, env, agent: await tools(env) };
+    };
+    const made = async (id: string) => (await pool.query(`SELECT w.creator_user_id,w.project_id,w.name,w.created_by_session_id,w.base_branch,w.private_owner_user_id,
+      (SELECT array_agg(r.repository ORDER BY r.position) FROM cloud_v2_workspace_repositories r WHERE r.workspace_id=w.id) AS repositories FROM cloud_v2_workspaces w WHERE w.id=$1`, [id])).rows[0];
+
+    it.each([["its creator's sign-in", false], ["each person's own sign-in", true]])("finds its own project's repository, begins a workspace there and gives it the work, with %s", async (_name, actingUserDefault) => {
+      if (actingUserDefault) vi.spyOn(runtime, "activeRuntimeQualification").mockReturnValue(async () => ({ version: 1, sha256: "b".repeat(64), sourceSha256: "c".repeat(64), commit: "d".repeat(40), features: ["acting-user-v1", "sync-context-v1"] }));
+      await withProjects({ actingUserDefault });
+      await f.login(f.viewer);
+      const trial = await project("Trial", [main]), { caller, agent } = await agentIn(trial);
+      const { data } = await agent.call("repository.list", {});
+      expect(data).toEqual({ items: [{ repository: "example/project", name: "Trial", current: true }], hasMore: false });
+      const wanted = { repository: data.items[0].repository, name: "Second" }, created = await agent.call("workspace.create", wanted, "second");
+      expect(created).toMatchObject({ ok: true, data: { workspaceId: expect.any(String), state: "creating" } });
+      expect(await agent.call("workspace.create", wanted, "second")).toEqual(created);
+      const { workspaceId } = created.data;
+      expect(await made(workspaceId)).toEqual({ creator_user_id: f.viewer.id, project_id: trial, name: "Second", created_by_session_id: caller, base_branch: "main",
+        private_owner_user_id: null, repositories: ["example/project"] });
+      const begun = await agent.call("session.create", { workspaceId, agent: "claude", text: "List the top-level files" }, "work");
+      expect(begun).toMatchObject({ ok: true, data: { workspaceId, note: expect.stringContaining("session.wait") } });
+      expect(await outbox(workspaceId)).toMatchObject([{ creator_user_id: f.viewer.id, created_by_session_id: caller, state: "queued" }]);
+      // The new workspace still starts, and its chat already counts as working.
+      expect(await agent.call("session.wait", { sessionId: begun.data.sessionId, timeoutMs: 0 })).toMatchObject({ ok: true, data: { state: "working", timedOut: true, note: expect.stringContaining("Wait again") } });
+    });
+
+    it("names every project that this person can begin a workspace from, and makes each as the app's Create page does", async () => {
+      await withProjects();
+      const both = await project("Both", [main, other]), trial = await project("Trial", [main]), again = await project("Again", [main]), own = await project("Mine", [other], f.viewer.id);
+      await project("Theirs", [other], f.creator.id); await project("Hidden", [["example/hidden", DENIED]]); await project("Half hidden", [main, ["example/hidden", DENIED]]); await project("Empty", []);
+      const { agent } = await agentIn(both), listed = await agent.call("repository.list", {});
+      expect(listed.data).toEqual({ hasMore: false, items: [
+        { repository: both, name: "Both: example/project, example/snapshot", current: true },
+        { repository: again, name: "Again: example/project" },
+        { repository: "example/project", name: "Trial" },
+        { repository: "example/snapshot", name: "Mine" },
+      ] });
+      const from = async (repository: string) => { const reply = await agent.call("workspace.create", { repository }, randomUUID()); expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true }); return made(reply.data.workspaceId); };
+      expect(await from(both)).toMatchObject({ project_id: both, name: "Both", private_owner_user_id: null, repositories: ["example/project", "example/snapshot"] });
+      expect(await from(again)).toMatchObject({ project_id: again, repositories: ["example/project"] });
+      expect(await from("example/project")).toMatchObject({ project_id: trial, repositories: ["example/project"] });
+      expect(await from("example/snapshot")).toMatchObject({ project_id: own, private_owner_user_id: f.viewer.id, repositories: ["example/snapshot"] });
+      const pages = await Promise.all([0, 1, 2, 3, 4].map(offset => agent.call("repository.list", { limit: 1, offset })));
+      expect(pages.map(page => [page.data.items[0]?.name, page.data.hasMore])).toEqual([["Both: example/project, example/snapshot", true], ["Again: example/project", true], ["Trial", true], ["Mine", false], [undefined, false]]);
+
+      await pool.query("UPDATE organizations SET cloud_personal_projects_allowed=false WHERE id=$1", [f.organizationId]);
+      expect((await agent.call("repository.list", {})).data.items.map((row: { name: string }) => row.name)).toEqual(["Both: example/project, example/snapshot", "Again: example/project", "Trial"]);
+    });
+
+    it("goes by what the Cloud Computer installs where there are no projects, also after there were some", async () => {
+      github(); await computer(1, [main, other]); await project("Trial", [other]);
+      const { agent } = await agentIn(), offered = { ok: true, data: { hasMore: false, items: [main, other].map(([repository]) => ({ repository, name: repository })) } };
+      const begins = async () => {
+        expect(await agent.call("repository.list", {})).toMatchObject(offered);
+        const created = await agent.call("workspace.create", { repository: "example/project" }, randomUUID());
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+        expect(await made(created.data.workspaceId)).toMatchObject({ creator_user_id: f.viewer.id, project_id: null, repositories: ["example/project"] });
+        expect(await agent.call("session.create", { workspaceId: created.data.workspaceId, agent: "claude", text: "List the top-level files" }, randomUUID())).toMatchObject({ ok: true });
+      };
+      await f.login(f.viewer);
+      await begins();
+      await computer(2);
+      await begins();
+      for (const repository of ["example/elsewhere", randomUUID()]) expect((await agent.call("workspace.create", { repository }, randomUUID())).error).toMatchObject({ code: "USAGE" });
+    });
+
+    it("says what to do instead where a workspace can't begin", async () => {
+      await withProjects();
+      const trial = await project("Trial", [main]), theirs = await project("Theirs", [other], f.creator.id), { agent } = await agentIn(trial);
+      const refused = async (repository: string, rest: object = {}) => (await agent.call("workspace.create", { repository, ...rest }, randomUUID())).error;
+      const before = (await pool.query("SELECT count(*)::int AS n FROM cloud_v2_workspaces")).rows[0].n;
+      for (const repository of ["project", "Trial", "example/elsewhere", randomUUID(), theirs])
+        expect(await refused(repository), repository).toEqual({ code: "USAGE", message: expect.stringMatching(/^Unknown repository\. Take one from (repository\.list|the repository list)\.$/), retryable: false });
+      expect(await refused("example/project", { baseBranch: "nowhere" })).toEqual({ code: "USAGE", message: "Branch nowhere does not exist in example/project.", retryable: false });
+      expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_workspaces")).rows[0].n).toBe(before);
+    });
+
+    it("answers the same to a key and to `zeros` in a terminal", async () => {
+      await withProjects();
+      const both = await project("Both", [main, other]), trial = await project("Trial", [main]), { env } = await agentIn(trial);
+      const http = serve({ fetch: f.app.fetch, hostname: "127.0.0.1", port: 0 });
+      disposables.push({ dispose: () => new Promise<void>(resolve => { http.close(() => resolve()); }) });
+      await new Promise(resolve => http.once("listening", resolve));
+      const home = await mkdtemp(join(tmpdir(), "zeros-cli-home-"));
+      disposables.push({ dispose: () => rm(home, { recursive: true, force: true }) });
+      const cli = (...args: string[]) => new Promise<{ code: number; out: string; err: string }>(resolve => {
+        execFile(join(bundle, "bin/zeros"), ["cloud", ...args], { timeout: 20_000, env: { ...env, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home,
+          ZEROS_API_URL: `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/v0` } }, (error, out, err) => resolve({ code: error ? Number(error.code) : 0, out, err }));
+      });
+      expect(await cli("repo", "list")).toEqual({ code: 0, err: "", out: `Trial  example/project  main\nBoth  ${both}  example/project, example/snapshot  main\n` });
+      expect(await cli("workspace", "create", "--repository", "Trial")).toMatchObject({ code: 1, err: expect.stringContaining("Unknown repository. Take one from the repository list.") });
+      const document = await (await f.app.request("/api/v0/repositories", { headers: { authorization: `Bearer ${env.ZEROS_API_TOKEN}` } })).json();
+      expect(document).toEqual({ offset: 0, hasMore: false, data: [
+        { repository: "example/project", defaultBranch: "main", name: "Trial", current: true },
+        { repository: both, defaultBranch: "main", name: "Both", repositories: ["example/project", "example/snapshot"] },
+      ] });
+      const reply = await f.app.request("/api/v0/workspaces", { method: "POST", body: JSON.stringify({ repository: both }), headers: { authorization: `Bearer ${env.ZEROS_API_TOKEN}`, "content-type": "application/json" } });
+      expect(reply.status).toBe(201);
+      expect(await made((await reply.json()).workspace.id)).toMatchObject({ project_id: both, repositories: ["example/project", "example/snapshot"] });
+    });
   });
 
   it("lets no agent start a chat again that a person stopped, until a person writes there", async () => {

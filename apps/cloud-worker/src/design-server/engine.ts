@@ -24,11 +24,12 @@ import { readDesignProtocolResource, type DesignProtocolResource, type DesignPro
 import { handleDesignWorkspaceRoute, isDesignWorkspaceRoute, type DesignReadWorkspace, type DesignWorkspaceRouteHost } from "@zeros/design-engine/routes";
 import { designSnapshotReadEpoch, fenceDesignSnapshotReads } from "@zeros/design-engine/snapshot-epoch";
 import { configureDesignFonts } from "@zeros/design-engine/style-fonts";
-import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneWorkspaceDesignHistory,
-  type WorkspaceDesignHistoryEntry, type WorkspaceDesignHistoryState } from "@zeros/design-engine/workspace-history";
+import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneWorkspaceDesignHistory, renameWorkspaceDesignHistory,
+  type DesignDirectoryRename, type WorkspaceDesignHistoryEntry, type WorkspaceDesignHistoryState } from "@zeros/design-engine/workspace-history";
 import type { Workspace } from "@zeros/design-engine/host/git";
 import { getWorkspaceById } from "@zeros/design-engine/host/git";
 import { DESIGN_DOCUMENT_MUTATIONS, GIT_MUTATIONS } from "./checkouts";
+import { designHost } from "./host-state";
 import { DesignPictures, type DesignPictureHost } from "./pictures";
 
 type Snapshot = DesignWorkspaceSnapshot & { protocolCapability: string | null };
@@ -116,6 +117,13 @@ export class DesignEngine {
       readDesignSnapshot: (workspace, _remote, snapshot) => this.readDesignSnapshot(workspace, snapshot),
       readDesignSnapshotRequest: (workspaceId, _remote, hostLocalResources, includeComponentIdentity) =>
         this.readDesignSnapshotRequest(workspaceId, hostLocalResources, includeComponentIdentity),
+      withDesignDirectoryChange: async (workspaceId, run) => {
+        const workspace = this.resolveDesignWorkspaceRecord(workspaceId);
+        await assertDesignCheckoutReadable(workspace.path);
+        return withDesignWorkspaceMutation(workspace.path, () => run(workspace));
+      },
+      designAgentsAtWork: () => designHost().agentsAtWork?.() ?? false,
+      renameDesignHistory: (workspacePath, rename) => this.renameDesignHistory(workspacePath, rename),
     };
   }
 
@@ -364,6 +372,15 @@ export class DesignEngine {
     state.undo.push(entry);
     state.bytes += entry.bytes;
     pruneWorkspaceDesignHistory(state);
+  }
+
+  private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    const state = this.history.get(nodePath.resolve(workspacePath));
+    if (!state) return;
+    renameWorkspaceDesignHistory(state, rename);
+    const layout = this.historyLayouts.get(state);
+    if (layout?.directory === rename.from && layout.generation === rename.generation)
+      this.historyLayouts.set(state, { directory: rename.to, generation: designPagesMigrationGeneration(workspacePath, rename.to) });
   }
 
   private pruneDesignHistoryFrames(workspacePath: string, frames: readonly string[], folder?: string): void {

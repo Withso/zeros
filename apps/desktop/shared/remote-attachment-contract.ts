@@ -35,6 +35,14 @@ export function attachmentFileName(shown: string): string {
   return RemoteCheckoutPathSchema.safeParse(kept).success ? kept : `_${kept}`;
 }
 
+/** What a message keeps of a file: enough to show it and to name it to the computer, never what is in it. */
+export const MessageFileSchema = z.strictObject(file);
+export type MessageFile = z.infer<typeof MessageFileSchema>;
+/** Empty: none is left of those that a message had. */
+export const MessageFilesSchema = z.array(MessageFileSchema).max(ATTACHMENT_LIMITS.perMessage).refine(files => distinct(files.map(row => row.attachmentId))).readonly();
+/** A file can go without a word, as in Local and Cloud. Nothing at all can't. */
+export const saysSomething = (text: string, files: readonly unknown[] | undefined) => !!text || !!files?.length;
+
 export const AttachmentIdsSchema = z.array(uuid).max(ATTACHMENT_LIMITS.perMessage).refine(distinct);
 
 export const ATTACHMENT_CHANGES = {
@@ -64,7 +72,7 @@ export const ATTACHMENT_READS = {
   "chats.attachments": {
     params: z.strictObject({ operationIds: z.array(uuid).min(1).max(ATTACHMENT_LIMITS.messages).refine(distinct) }),
     result: z.strictObject({ messages: z.array(z.strictObject({
-      operationId: uuid, files: z.array(z.strictObject(file)).min(1).max(ATTACHMENT_LIMITS.perMessage),
+      operationId: uuid, files: z.array(MessageFileSchema).min(1).max(ATTACHMENT_LIMITS.perMessage),
     })).max(ATTACHMENT_LIMITS.messages) }),
   },
   /** One piece of a file that is still as it was attached. */

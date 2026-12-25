@@ -200,12 +200,17 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
       createdAt: Date.now(), operations,
     };
     let before = frame.sourceVersion;
-    const result = await applyDesignEditCached(workspaceId, frame, layers ? () => { before = versionIn(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data) ?? before; return edit; } : edit, undefined, canPreview ? { structurePreviewId: transactionId } : undefined);
+    const result = await applyDesignEditCached(workspaceId, frame, layers ? () => { before = versionIn(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data) ?? before; return edit; } : edit, undefined, {
+      ...(canPreview ? { structurePreviewId: transactionId } : {}),
+      // Deleted layers left the selection at once. An undo to the state that still has them selects them.
+      ...(action === "delete" && !layers ? { selected: (pendingCopy ? nodeIds : selection.selectedNodeIds).map(nodeId => ({ frame: frame.file, nodeId })) } : {}),
+    });
     const done = { copies: duplicateNodeIds, edit: { frame: frame.file, intent: edit.intent, before, after: versionIn(result.snapshot) ?? before } };
     if (!follows()) return done;
     const current = result.snapshot?.frames.find(candidate => candidate.file === frame.file) ?? frame;
     if (action === "duplicate") void selectDesignNodes({ workspaceId, folder, frame: current, nodeIds: duplicateNodeIds, owner }).catch(() => {});
-    else void selectDesignFrame(workspaceId, current, { owner, removed: true }).catch(() => {});
+    // Nothing new is selected here: an undo that was pressed during the save still brings the layers back selected.
+    else void selectDesignFrame(workspaceId, current, { owner, removed: true, explicit: false }).catch(() => {});
     return done;
   } catch (error) {
     if (action === "delete" && follows()) void selectDesignNodes({ workspaceId, folder, frame, nodeIds, owner }).catch(() => {});
