@@ -32,6 +32,7 @@ import {
   settleDesignSelectionDetails,
 } from "./state/design-selection";
 import { forgetDesignHeldStateRelease } from "./state/design-held-state";
+import { restoreDesignLayerVisibility } from "./state/design-kept-visibility";
 import {
   designFrameDocumentCache,
   designFrameDocumentKey,
@@ -501,13 +502,14 @@ function DesignFrameDocumentBuffer({
               onReady(documentSourceVersion, connection);
             }
           };
+          const hidden = restoreDesignLayerVisibility(workspaceId, frame.file, connection);
           if (!latestRef.current.runtimeActive) {
             onSnapshot(snapshot);
             finishReady();
             return;
           }
-          void connection
-            .setTheme(latestRef.current.theme, latestRef.current.baseTheme)
+          void hidden
+            .then(() => connection.setTheme(latestRef.current.theme, latestRef.current.baseTheme))
             .then(async (themedSnapshot) => {
               onSnapshot(themedSnapshot);
               // An agent's in-flight stylesheet shows before this generation

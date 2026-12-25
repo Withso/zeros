@@ -428,6 +428,20 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await expect(layer("action")).toHaveText("Action five six");
   await expect(layer("heading")).toHaveText("Agent");
   check("words typed while an agent writes the same frame are saved beside its change", true);
+  // Hiding is on the canvas only, so no document the frame loads knows of it.
+  for (const shown of [false, true]) {
+    await select("copy");
+    await page.keyboard.press("Shift+h");
+    await expect(layer("copy")).toBeVisible({ visible: shown });
+    await select("action");
+    await type(" and");
+    const older = await version();
+    await page.keyboard.press("Escape");
+    await expect.poll(version).not.toBe(older);
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await expect(layer("copy")).toBeVisible({ visible: shown });
+  }
+  check("a hidden layer stays hidden when words load the frame anew, until it is shown", true);
   await select("action");
   await type(" seven");
   await page.evaluate(() => window.__zerosHarnessWriteHome((source) => {
