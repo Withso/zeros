@@ -276,6 +276,28 @@ BEGIN
 END;
 $$;`],
   },
+  "0366_delete_unlinked_agent_credentials.sql": {
+    "unlinked-login-erasure": [`CREATE FUNCTION delete_unlinked_agent_credential(unlinked uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  -- Two organizations that let it go at the same time wait for each other here, so the second one sees that it was the last.
+  PERFORM 1 FROM public.cloud_agent_credentials WHERE id = unlinked FOR UPDATE;
+  IF NOT FOUND OR EXISTS (SELECT 1 FROM public.cloud_agent_credential_organizations WHERE credential_id = unlinked)
+    -- Chosen, but without a link: nothing here forbids that, and it is in use.
+    OR EXISTS (SELECT 1 FROM public.cloud_agent_organization_connections WHERE credential_id = unlinked)
+    OR EXISTS (SELECT 1 FROM public.cloud_agent_credential_versions WHERE credential_id = unlinked AND material_mode = 'dev-reference') THEN
+    RETURN false;
+  END IF;
+  DELETE FROM public.cloud_agent_credential_versions WHERE credential_id = unlinked;
+  DELETE FROM public.cloud_codex_auth_caches WHERE credential_id = unlinked;
+  UPDATE public.cloud_agent_credentials SET revoked_at = now(), revision = revision + 1, updated_at = now()
+    WHERE id = unlinked AND revoked_at IS NULL;
+  RETURN true;
+END;
+$$;`],
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION cloud_agent_credential_link_ended() FROM PUBLIC;"],
+  },
   "0313_cloud_v2_session_revoke_login_revision.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION cloud_v2_session_revoked_logins() FROM PUBLIC;"],
   },

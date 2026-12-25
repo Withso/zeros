@@ -172,7 +172,7 @@ export interface CommandPaletteProps {
   onWorkspaceFilterChange: (filter: PaletteWorkspaceFilter) => void;
   loading?: boolean;
   notice?: string;
-  /** There are chats on other computers, which a search doesn't reach. */
+  /** The search didn't reach every chat on other computers. */
   chatsElsewhere?: boolean;
   /** Some frames of the Design tab aren't loaded, so their layers can't be found. */
   layersUnread?: boolean;
@@ -423,7 +423,7 @@ export function CommandPalette({
               {loading
                 ? "Loading results…"
                 : query.trim()
-                  ? `No results found.${layersUnread ? " Layers of frames that aren’t loaded aren’t searched." : ""}${chatsElsewhere ? " Chats on other computers aren’t searched yet." : ""}`
+                  ? `No results found.${layersUnread ? " Layers of frames that aren’t loaded aren’t searched." : ""}${chatsElsewhere ? " Some chats on other computers weren’t searched." : ""}`
                   : "No results available."}
             </div>
           )}

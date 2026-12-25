@@ -1305,6 +1305,16 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE INDEX host_sent_work_sent ON host_sent_work (sent_at);
     `,
   },
+  {
+    version: 31,
+    name: "why handed over work ended",
+    sql: `
+      -- Nobody stopped it and it isn't done: its person lost access, didn't answer in time, or its turn was cut off otherwise.
+      ALTER TABLE host_handovers ADD COLUMN cut_off TEXT CHECK (cut_off IN ('no-access', 'unanswered', 'other'));
+      -- Where it would begin, so that its question ends once the person may not run agents there any more.
+      ALTER TABLE host_handovers ADD COLUMN goal TEXT CHECK (goal IS NULL OR json_valid(goal));
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

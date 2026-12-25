@@ -558,6 +558,17 @@ it("offers a Local permission once across devices and keeps the original questio
     expect(await answer(question!, { text: "Green" })).toMatchObject({ ok: true });
     expect(ports.answerQuestion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "question" }),
       { outcome: { outcome: "answered", answers: [{ questionId: "q", selectedOptionIds: ["green"] }] } });
+    cards.splice(0, 1, { id: "several", turnId: "local", chatId: a.chat.id, executionId: "session", agentId: "opencode", type: "question",
+      question: { sessionId: "session", nativeRequestId: "native-2", blocking: true, questions: [
+        { id: "q", prompt: "Which?", options: [{ id: "green", label: "Green" }, { id: "red", label: "Red" }], multiSelect: true }, { id: "r", prompt: "Why?", options: [], allowOther: true },
+      ] } });
+    await sync();
+    const [several] = await pending();
+    expect(several).toMatchObject({ kind: "question", questions: [{ prompt: "Which?", several: true, other: false }, { prompt: "Why?", choices: [], other: true }] });
+    expect(await answer(several!, { answers: [{ choices: [0] }] })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await answer(several!, { answers: [{ choices: [0, 1] }, { choices: [], text: "Both" }] })).toMatchObject({ ok: true });
+    expect(ports.answerQuestion).toHaveBeenLastCalledWith(expect.objectContaining({ id: "several" }),
+      { outcome: { outcome: "answered", answers: [{ questionId: "q", selectedOptionIds: ["green", "red"] }, { questionId: "r", selectedOptionIds: [], freeText: "Both" }] } });
   } finally { await close(); }
 });
 

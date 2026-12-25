@@ -38,10 +38,11 @@ struct WorkspaceHome: View {
     @State private var today = Date()
     @State private var buttons: [HomeState.Menu.Kind: CGRect] = [:]
     /// The list is read again because you pulled it down, until it has closed again. The loader takes the first line's
-    /// place, but the line's row stays as it was: under your finger the list would jump by a row that comes or goes.
+    /// place.
     @State private var pulled = false
-    /// The first line as it stood before the pull.
-    @State private var kept: TopLine?
+    /// From the touch that moves the list until it rests.
+    @State private var moving = false
+    @State private var shown = Shown()
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
     /// The notice VoiceOver last spoke.
@@ -50,6 +51,13 @@ struct WorkspaceHome: View {
     /// The list's first line above the rows: the notice, or the loader after a tap on it.
     private enum TopLine: Equatable {
         case notice(HomeNotice), loader(since: Date)
+    }
+
+    /// What the list shows. It keeps its first line until it has closed again, and its workspaces while it moves: pulled
+    /// down, it would jump by a row that comes or goes.
+    private final class Shown {
+        var top: TopLine?
+        var groups: [RowGroup<CloudWorkspaceDocument>] = []
     }
 
     var body: some View {
@@ -110,15 +118,17 @@ struct WorkspaceHome: View {
     private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
         let organization = organization, connection = scope.chats.connection
         let cloud = organization?.workspaceCapabilities.cloud ?? true, viewOnly = organization?.viewOnly ?? false
-        let groups = content == .rows ? store.groups(now: today) : []
-        let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
         let notice = content == .unavailable ? nil
             : HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
                             online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
+        if !pulled {
+            shown.top = if let retrying { .loader(since: retrying) } else if let notice { .notice(notice) } else { nil }
+        }
+        if !pulled || !moving { shown.groups = content == .rows ? store.groups(now: today) : [] }
+        let top = shown.top, groups = shown.groups
+        let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
         // Only where the server lets you start a workspace, and never under a list that couldn't be read.
         let composes = cloud && !viewOnly && content != .unavailable
-        let line: TopLine? = if let retrying { .loader(since: retrying) } else if let notice { .notice(notice) } else { nil }
-        let top = pulled ? kept : line
         // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
         let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
         return List {
@@ -180,10 +190,8 @@ struct WorkspaceHome: View {
         } closed: {
             withAnimation(motion) { pulled = false }
         }
+        .onScrollPhaseChange { _, phase in moving = phase != .idle }
         .animation(motion, value: top)
-        // Not in the pull's own action, which can still have the line of an earlier drawing.
-        .onChange(of: line, initial: true) { _, line in if !pulled { kept = line } }
-        .onChange(of: pulled) { _, pulled in if !pulled { kept = line } }
         // Spoken once as it appears, without moving focus.
         .onChange(of: quiet ? told : notice, initial: true) { _, notice in
             guard notice != told else { return }
