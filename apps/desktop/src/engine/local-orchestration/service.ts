@@ -66,7 +66,6 @@ import {
 import { logCallFault } from "../agents/call-fault";
 import type { ChatRow } from "../db/chats";
 import {
-  localElsewhere,
   localNameElsewhere,
   claimLocalRequest,
   claimLocalNotification,
@@ -203,12 +202,12 @@ export class LocalOrchestrationService {
   private readonly goOns = new Map<string, { held: Set<string>; stop: AbortController }>();
   /** Work that chats here handed to Cloud or a computer, until they were told of its end. */
   private readonly results = new ElsewhereResults({
-    look: async sessionId => {
+    look: async (sessionId, work) => {
       const port = this.ports.elsewhere, at = elsewherePlace(sessionId);
       if (!port?.available() || !at) throw new LocalOrchestrationError("UNAVAILABLE", "No app reaches that place now.");
-      const work = at.hostId === CLOUD ? undefined : localElsewhere("open", { sessionId }).at(-1);
-      const { state, endedAt, results } = await port.read({ hostId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }, false, undefined, work && { work: handoverId(work.chatId, work.requestId) });
-      return { state, endedAt: endedAt ?? null, off: results === false || !port.resultsCome() };
+      const { state, endedAt, stopped, results } = await port.read({ hostId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }, false, undefined,
+        at.hostId === CLOUD ? undefined : { work: handoverId(work.chatId, work.requestId) });
+      return { state, endedAt: endedAt ?? null, nothing: stopped === true, off: results === false || !port.resultsCome() };
     },
     ready: chatId => this.readyForResult(chatId),
     // Without an answer it goes on, as while no app has heard otherwise.

@@ -24,12 +24,12 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-type There = { state: HandoverChat["state"]; endedAt: number | null; off?: boolean } | "silent";
+type There = { state: HandoverChat["state"]; endedAt: number | null; off?: boolean; nothing?: boolean } | "silent";
 function setup() {
   const there = new Map<string, There>(), ready = { is: "now" as ReturnType<ResultsDeps["ready"]> }, answers = { tell: "delivered" as "delivered" | "not_delivered" | "unknown", on: true };
   const deps = {
-    look: vi.fn(async (sessionId: string) => {
-      const now = there.get(sessionId) ?? "silent";
+    look: vi.fn(async (sessionId: string, { requestId }: { chatId: string; requestId: string }) => {
+      const now = there.get(`${sessionId}/${requestId}`) ?? there.get(sessionId) ?? "silent";
       if (now === "silent") throw new Error("Nobody answers");
       return now;
     }),
@@ -149,6 +149,30 @@ describe("work elsewhere that is over", () => {
     await s.restart().back(() => true);
     expect(s.told()).toEqual([["me", "tower completed"]]);
     expect(localElsewhere("dropped").map(row => row.chatId)).toEqual(["unknown"]);
+  });
+
+  it("isn't told of work that a person stopped there, or that never began, also when they write there afterwards", async () => {
+    const s = setup();
+    for (const [chat, session] of [["a", TOWER], ["b", CLOUD]] as const) { s.results.started(chat, "one", session); s.there.set(session, { state: "idle", endedAt: START, nothing: true }); }
+    await s.results.ended(TOWER); await minutes(1);
+    expect([s.told(), localElsewhere("dropped").length, vi.getTimerCount()]).toEqual([[], 2, 0]);
+    // Cloud still says so while the person's own turn runs there.
+    s.results.started("c", "one", CLOUD); s.there.set(CLOUD, { state: "working", endedAt: null, nothing: true }); await minutes(1);
+    expect(localElsewhere("dropped")).toHaveLength(3);
+    s.over(TOWER); await s.results.ended(TOWER); await s.results.back(() => true); await s.results.idle("a");
+    expect(s.told()).toEqual([]);
+  });
+
+  it("is told of the piece that was done when a person stopped only the next one, and once for both", async () => {
+    const s = setup();
+    s.results.started("me", "done", TOWER); s.results.started("me", "stopped", TOWER); s.results.started("me", "failed", TOWER);
+    s.there.set(`${TOWER}/done`, { state: "idle", endedAt: START }); s.there.set(`${TOWER}/stopped`, { state: "idle", endedAt: START, nothing: true }); s.there.set(`${TOWER}/failed`, { state: "error", endedAt: START });
+    await s.results.ended(TOWER);
+    expect([s.told(), localElsewhere("dropped").map(row => row.requestId)]).toEqual([[["me", "tower failed"]], ["stopped"]]);
+    expect(localElsewhere("told").map(row => row.requestId)).toEqual(["done", "failed"]);
+    // Cloud says it once, for the whole chat.
+    s.deps.look.mockClear(); s.results.started("me", "x", CLOUD); s.results.started("me", "y", CLOUD); s.over(CLOUD); await minutes(1);
+    expect(s.deps.look).toHaveBeenCalledTimes(1);
   });
 
   it("needs no time from a place whose end this app hears itself, or has just seen at work", async () => {

@@ -109,7 +109,7 @@ export class AgentHandoverControl {
   private goOn = true;
   private heardAt = -Infinity;
   /** For work on a computer nothing else asks Zeros. */
-  private async mayGoOn(): Promise<boolean> {
+  async mayGoOn(): Promise<boolean> {
     if (this.deps.entitled() && Date.now() - this.heardAt >= HEARD_MS) await this.deps.cloud.row({}, ASKED_MS).catch(() => null);
     return this.goOn;
   }
@@ -292,13 +292,15 @@ export class AgentHandoverControl {
     return missing ? "nothing" : null;
   }
 
-  /** Whether that computer itself says that this work goes on, although the turn there has ended. An older one doesn't say. */
-  private async goesOn(hostId: string, work: string): Promise<boolean> {
+  /** What that computer itself says of this work once the turn there has ended. It can go on, when something that it handed on may
+   * still wake it. `nothing`: a person stopped it, or it never began. Null: it doesn't say, as an older one. */
+  private async endOf(hostId: string, work: string): Promise<"goes-on" | "completed" | "failed" | "nothing" | null> {
     const from = this.deps.person();
-    if (!from) return false;
+    if (!from) return null;
     const reply = await this.deps.hosts.read(hostId, "agent.handoverState", { kind: "host", hostId }, { handoverId: work, from: this.deps.computerId(from.accountId), known: null, waitMs: 0 }).catch(() => null);
-    const standing = reply?.ok ? HANDED_WORK_READS["agent.handoverState"].result.safeParse(reply.result).data?.standing : null;
-    return !!standing && !(AGENT_HANDOVER_ENDS as readonly string[]).includes(standing.state);
+    const said = reply?.ok ? HANDED_WORK_READS["agent.handoverState"].result.safeParse(reply.result).data : undefined, state = said?.standing?.state;
+    if (!said) return null;
+    return !state ? "nothing" : !(AGENT_HANDOVER_ENDS as readonly string[]).includes(state) ? "goes-on" : state === "done" ? "completed" : state === "failed" ? "failed" : "nothing";
   }
 
   private async read({ hostId, workspaceId, chatId, messages: whole, after, work }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
@@ -349,8 +351,9 @@ export class AgentHandoverControl {
     const needs = (asks.result as { requests: { chatId: string; workspaceId: string }[] }).requests.some(ask => ask.chatId === chatId && ask.workspaceId === workspaceId);
     // What waits after a Stop hasn't ended either: it goes on once the person writes there.
     const waiting = !sent.waiting.length || (broken && sent.paused) ? undefined : needs || running ? "behind" as const : "first" as const;
-    const busy = running || !!waiting || (!needs && !!work && await this.goesOn(hostId, work));
-    const state = needs ? "needs_answer" as const : busy ? "working" as const : broken ? "error" as const : "idle" as const;
-    return { state, ...(waiting && { waiting }), endedAt: needs || busy ? null : last?.recordedAt ?? null, revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
+    const end = !needs && !running && !waiting && work ? await this.endOf(hostId, work) : null, busy = running || !!waiting || end === "goes-on";
+    const state = needs ? "needs_answer" as const : busy ? "working" as const : broken || end === "failed" ? "error" as const : "idle" as const;
+    const stopped = !needs && !busy && (end ? end === "nothing" : last?.stopReason === "cancelled");
+    return { state, ...(waiting && { waiting }), ...(stopped && { stopped }), endedAt: needs || busy ? null : last?.recordedAt ?? null, revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
   }
 }

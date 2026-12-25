@@ -355,6 +355,22 @@ describe("the way from the engine to another computer", () => {
     entitled = false; vi.advanceTimersByTime(60 * 60_000); expect(await may()).toEqual([true, 3]);
   });
 
+  it("knows that a person stopped the work there: by that computer's word, or by an older one's last entry", async () => {
+    const { ask, hosts } = setup(), turnId = randomUUID(), work = randomUUID();
+    let state: string | null | undefined, stopReason = "end_turn";
+    vi.mocked(hosts.read).mockImplementation(async (_host, operation) => operation === "agent.handoverState" ? state === undefined ? { ok: false, reason: "unknown-operation" }
+      : { ok: true, result: { standing: state && { state, reason: null, chat: null, result: null } } } as never : { ok: true, result: operation === "chats.queue" ? { chatId: CHAT, waiting: [], paused: null } : { entries: [{ seq: 2, turnId, recordedAt: 9, kind: "done", stopReason }] } });
+    const read = async (more: object = { work }) => { const { state: now, stopped } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: false, ...more }))!.data as HandoverChat; return [now, stopped]; };
+    // Stopped, never begun, or unknown there: nothing to tell. A turn that failed is something to tell.
+    for (state of ["stopped", "refused", "denied", "no-answer", "dropped", null]) expect(await read(), String(state)).toEqual(["idle", true]);
+    state = "done"; expect(await read()).toEqual(["idle", undefined]);
+    state = "failed"; expect(await read()).toEqual(["error", undefined]);
+    // This work was done, and the person stopped a turn of their own after it.
+    stopReason = "cancelled"; state = "done"; expect(await read()).toEqual(["idle", undefined]);
+    state = undefined; expect(await read()).toEqual(["idle", true]); expect(await read({})).toEqual(["idle", true]);
+    stopReason = "end_turn"; expect(await read()).toEqual(["idle", undefined]);
+  });
+
   it("asks a computer whether this work is over once the turn there has ended, and takes its word", async () => {
     const { ask, hosts } = setup(), turnId = randomUUID(), work = randomUUID();
     const entries = [{ seq: 1, turnId, recordedAt: 5, kind: "user", text: "Test it" }, { seq: 2, turnId, recordedAt: 9, kind: "done", stopReason: "end_turn" }];

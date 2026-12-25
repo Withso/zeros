@@ -1909,6 +1909,15 @@ describe("work for another computer", () => {
       expect(handoverQuestion({ ...ask, goesOn: "cloud" }, () => "Claude").details.at(-1)).toBe("This chat goes on by itself when the work is done, and wakes its machine");
     });
 
+    it("not when a person stopped the work there", async () => {
+      await tool("session.create", input, "one");
+      elsewhere.read.mockResolvedValue({ state: "idle", revision: "2", messages: [], endedAt: Date.now(), stopped: true });
+      service.elsewhereEnded(remote); await end();
+      expect(turns()).toEqual([]);
+      const [, , , asked] = elsewhere.read.mock.calls.at(-1)!;
+      expect(asked).toEqual({ work: elsewhere.send.mock.calls[0]![0].handoverId });
+    });
+
     it("asks Zeros right before it does: a no holds it back, and no answer doesn't", async () => {
       await tool("session.create", input, "one"); there("idle"); service.elsewhereEnded(remote); await settled();
       elsewhere.mayGoOn.mockResolvedValueOnce(false); await end();
