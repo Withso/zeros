@@ -83,7 +83,7 @@ function AlwaysAllow({ computer, shown, others: otherComputers, busy, onSave, on
   // Chosen on another device, for something that this one can't choose. They stay.
   const others = (before?.projects ?? []).filter(row => !projects.some(other => same(row, other)));
   return (
-    <ProjectChoice title={<>Always allow on <bdi>{computer}</bdi></>} description={`Agents on your other machines start work in these ${kind} without asking. In Full access they still ask.`}
+    <ProjectChoice title={<>Always allow on <bdi>{computer}</bdi></>} description={`Agents on your other machines start work in these ${kind} without asking. In Full access they still ask. Agents in Cloud go on by themselves when the work is done.`}
       legend={kind === "projects" ? "Projects" : "Repositories"} projects={projects} others={others.length} busy={busy} onClose={onClose}
       before={projects.filter(row => before?.projects.some(other => same(row, other))).map(row => row.projectId)}
       onSave={chosen => {
