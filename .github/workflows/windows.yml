@@ -11,6 +11,7 @@ on:
       - "apps/desktop/src/internal-host-entry.ts"
       - "apps/desktop/electron/remote-hosts/internal-*"
       - "scripts/build-internal-*"
+      - "scripts/check-internal-*"
       - "scripts/internal-release/**"
       - "scripts/packages/**"
       - "install.ps1"
@@ -41,6 +42,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Install, update, go back and remove a release, also a damaged one
+        run: node scripts/check-internal-release.mjs --standalone
       - name: Build it and sign it with a key of its own
         run: node scripts/packages/try-own.mjs "$env:RUNNER_TEMP\own"
       - run: Copy-Item install.ps1 "$env:RUNNER_TEMP\own\signed"
