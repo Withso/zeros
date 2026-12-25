@@ -101,7 +101,7 @@ it("goes through a computer's modes in the order of this Mac, without the one th
   h.bridge = {
     host: () => ({ name: "studio", grant: { repositories: { web: ["read", "edit", "terminal", "run-agent"] } } }), connected: () => true,
     rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
-    queues: { drafts: new Map<string, string>(), subscribe: (_chat: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, view: () => queue,
+    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: (_chat: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, view: () => queue,
       choose: async (_chat: string, change: object) => { saved.push(change); queue = { ...queue, choice: { ...queue.choice, ...change } }; for (const listener of [...listeners]) listener(); } },
     agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh: async () => {} },
   };
