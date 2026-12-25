@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { DesignAgentToolError, formatDesignAddress, parseDesignAddress, type DesignAddress } from "@zeros/design-runtime/agent-tools";
+import type { DesignAgentMemory } from "./agent-memory";
 import { discoverDesignDirectories } from "./directory";
 
 export { DesignAgentToolError };
@@ -18,14 +19,16 @@ export interface DesignAgentCheckout {
 export interface DesignAgentPlace {
   workingFolder: string;
   checkouts: readonly DesignAgentCheckout[];
+  /** What this conversation saw. A change needs it. */
+  memory?: DesignAgentMemory;
 }
 
 /** The checkouts an agent reaches from its working folder. One that starts
  * inside a checkout names files from that checkout's own top. */
-export function designAgentPlace(workingFolder: string, checkouts: readonly { id: string; path: string }[]): DesignAgentPlace {
+export function designAgentPlace(workingFolder: string, checkouts: readonly { id: string; path: string }[], memory?: DesignAgentMemory): DesignAgentPlace {
   const inside = checkouts.find(checkout => `${workingFolder}/`.startsWith(`${checkout.path}/`));
   const top = inside?.path ?? workingFolder;
-  return { workingFolder: top, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root }) =>
+  return { workingFolder: top, memory, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root }) =>
     ({ workspaceId: id, root, prefix: root === top ? "" : `${path.relative(top, root).split(path.sep).join("/")}/` })) };
 }
 
@@ -35,6 +38,7 @@ export interface DesignAgentFolder {
   directory: string;
   /** Its address, `web/Design/`. */
   address: string;
+  memory?: DesignAgentMemory;
 }
 
 export interface DesignAgentTarget extends DesignAgentFolder {
@@ -45,11 +49,11 @@ export interface DesignAgentTarget extends DesignAgentFolder {
 }
 
 /** Every Design folder that is on disk, in checkout order. */
-export async function designAgentFolders({ checkouts }: DesignAgentPlace): Promise<DesignAgentFolder[]> {
+export async function designAgentFolders({ checkouts, memory }: DesignAgentPlace): Promise<DesignAgentFolder[]> {
   const folders = await Promise.all(checkouts.map(async checkout =>
     (await discoverDesignDirectories(checkout.root))
       .filter(directory => existsSync(path.join(checkout.root, directory)))
-      .map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/` }))));
+      .map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/`, memory }))));
   return folders.flat();
 }
 

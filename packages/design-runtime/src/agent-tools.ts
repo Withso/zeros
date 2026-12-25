@@ -221,12 +221,8 @@ export function formatDesignLookRow(row: DesignLookRow): string {
   ].filter(Boolean).join(" ");
 }
 
-/** The first line is the target's address, the rest are its rows. What a
- * person selects reaches the agent as this same text with `styles`, and counts
- * as seen, so a small change needs no look first. */
-export function formatDesignLook(target: string, rows: readonly DesignLookRow[]): string {
-  const address = target && parseDesignAddress(target);
-  if (address) target = formatDesignAddress(address);
+/** The rows of a look that fit in one answer, as its lines. */
+export function designLookLines(target: string, rows: readonly DesignLookRow[]): string[] {
   const size = (text: string) => new TextEncoder().encode(text).byteLength + 1;
   const lines: string[] = [];
   let bytes = target ? size(target) : 0;
@@ -236,6 +232,16 @@ export function formatDesignLook(target: string, rows: readonly DesignLookRow[])
     if (lines.length && bytes > DESIGN_TOOL_LIMITS.lookBytes) break;
     lines.push(line);
   }
+  return lines;
+}
+
+/** The first line is the target's address, the rest are its rows. What a
+ * person selects reaches the agent as this same text with `styles`, and counts
+ * as seen, so a small change needs no look first. */
+export function formatDesignLook(target: string, rows: readonly DesignLookRow[]): string {
+  const address = target && parseDesignAddress(target);
+  if (address) target = formatDesignAddress(address);
+  const lines = designLookLines(target, rows);
   const last = rows[lines.length - 1]?.label ?? "";
   if (lines.length < rows.length) {
     const after = (address && last.startsWith("#") ? address.path : target) + last;
@@ -293,11 +299,16 @@ export type DesignToolErrorCode = keyof typeof DESIGN_TOOL_ERRORS;
 
 /** A refusal the agent reads: nothing was written. */
 export class DesignAgentToolError extends Error {
-  constructor(readonly code: DesignToolErrorCode, readonly target?: string, message: string = DESIGN_TOOL_ERRORS[code]) {
+  constructor(readonly code: DesignToolErrorCode, readonly target?: string, message: string = DESIGN_TOOL_ERRORS[code],
+    readonly more: Pick<z.infer<typeof designToolErrorSchema>, "conflicts" | "look" | "skipped"> = {}) {
     super(message);
   }
 }
 const code = z.enum(Object.keys(DESIGN_TOOL_ERRORS) as [DesignToolErrorCode, ...DesignToolErrorCode[]]);
+
+/** Items that did not land, by their place in the input: `edits[2]`. An item
+ * lands whole or not at all, and takes the items that use it along. */
+const skipped = z.array(z.object({ item: z.string(), code, message: z.string(), conflicts: conflicts.optional() }));
 
 /** What a change did, for the agent, the chat's "show" and its "undo".
  * The same input again, right after its change in the same conversation, is an
@@ -317,9 +328,7 @@ export const designChangeAnswerSchema = z.object({
     kind: z.enum(["created", "changed", "moved", "removed"]),
   })),
   repeated: z.literal(true).optional(),
-  /** Items that did not land, by their place in the input: `edits[2]`. An item
-   * lands whole or not at all, and takes the items that use it along. */
-  skipped: z.array(z.object({ item: z.string(), code, message: z.string(), conflicts: conflicts.optional() })),
+  skipped,
   ...findings,
   pictures: z.array(designPictureAnswerSchema).max(DESIGN_TOOL_LIMITS.pictures),
   /** The change landed, but this could not be pictured or checked: ask for it
@@ -335,4 +344,6 @@ export const designToolErrorSchema = z.object({
   conflicts: conflicts.optional(),
   /** For `look_first`: the frame as `design_look` shows it. */
   look: z.string().optional(),
+  /** Each item's own reason, when several were given and none landed. */
+  skipped: skipped.optional(),
 });

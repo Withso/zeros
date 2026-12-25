@@ -1,6 +1,6 @@
 import { designFrameLayers, designFrameLookRows, type DesignFrameLayer } from "@zeros/design-runtime/agent-look";
 import { designMeasuredBoxes } from "@zeros/design-runtime/agent-measure";
-import { DESIGN_TOOL_LIMITS, formatDesignAddress, formatDesignLook, type DesignAddress, type DesignLookRow, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
+import { designLookLines, DESIGN_TOOL_LIMITS, formatDesignAddress, formatDesignLook, type DesignAddress, type DesignLookRow, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { DESIGN_CANVAS_LINK_HEIGHT, DESIGN_CANVAS_SECTION_HEIGHT, type DesignCanvasItem } from "@zeros/protocol/design-canvas-items";
 import { designAgentPages, drawDesignAgentFrame, inDesignAgentFolder, readDesignAgentFrame, type DesignAgentFolderContent } from "./agent-frame";
 import { designAgentFolders, DesignAgentToolError, designAgentTarget, readDesignAgentAddress, type DesignAgentFolder, type DesignAgentPlace } from "./agent-target";
@@ -143,7 +143,9 @@ async function frameRows(folder: DesignAgentFolder, file: string, options: Pick<
     const own = options.styles && (options.target !== undefined || first?.end === layers.length) ? first?.renderId : undefined;
     const { boxes, styles, note } = await measured(folder, file, source, canvas, own, signal);
     const { target, depth, find, after } = options;
-    return { rows: designFrameLookRows(layers, { target, depth, find, after, boxes, styles, components, selected: selectedKeys(folder, file, layers) }), note };
+    const rows = designFrameLookRows(layers, { target, depth, find, after, boxes, styles, components, selected: selectedKeys(folder, file, layers) });
+    if (rows) remember(folder, file, source, rows.slice(0, designLookLines(formatDesignAddress({ path: `${folder.address}${file}`, id: target }), rows).length));
+    return { rows, note };
   });
 }
 
@@ -163,9 +165,9 @@ async function selectedRows(folder: DesignAgentFolder, signal?: AbortSignal): Pr
       const chosen = layers.filter(layer => selected.has(layer.key));
       if (!chosen.length) return [];
       const { boxes, styles } = await measured(folder, frame, source, canvas, chosen[0]!.renderId, signal);
-      return chosen.flatMap((layer, index) =>
-        designFrameLookRows(layers, { target: layer.key, depth: 0, boxes, components, selected, ...(index ? {} : { styles }) })!
-          .map(row => ({ ...row, label: `${label}${row.label}` })));
+      const rows = chosen.flatMap((layer, index) => designFrameLookRows(layers, { target: layer.key, depth: 0, boxes, components, selected, ...(index ? {} : { styles }) })!);
+      remember(folder, frame, source, rows);
+      return rows.map(row => ({ ...row, label: `${label}${row.label}` }));
     });
   } catch (error) {
     // What was selected can be gone since. The list still says what is there.
@@ -173,6 +175,9 @@ async function selectedRows(folder: DesignAgentFolder, signal?: AbortSignal): Pr
     return [];
   }
 }
+
+const remember = (folder: DesignAgentFolder, file: string, source: string, rows: readonly DesignLookRow[]) =>
+  folder.memory?.saw(folder, file, source).looked(source, rows.map(({ label }) => label.slice(1)), rows.find(({ styles }) => styles)?.label.slice(1));
 
 function selectedKeys(folder: DesignAgentFolder, file: string, layers: readonly DesignFrameLayer[]): ReadonlySet<string> {
   const selection = getDesignSelection(folder.checkout.workspaceId);

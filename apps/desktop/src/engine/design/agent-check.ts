@@ -85,8 +85,11 @@ async function folderFindings(folder: DesignAgentFolder, content: DesignAgentFol
   for (const file of files) {
     signal?.throwIfAborted();
     const inFile = written.get(file) ?? [], inPicture = drawn.get(file) ?? [];
-    if (layer !== undefined || inFile.length || inPicture.length)
-      findings.push(...designFrameFindings(`${folder.address}${file}`, await readDesignAgentFrame(folder, file), inFile, inPicture, layer));
+    if (layer === undefined && !inFile.length && !inPicture.length) continue;
+    const source = await readDesignAgentFrame(folder, file);
+    const inFrame = designFrameFindings(`${folder.address}${file}`, source, inFile, inPicture, layer);
+    if (inFrame.length) folder.memory?.saw(folder, file, source);
+    findings.push(...inFrame);
   }
   return findings;
 }

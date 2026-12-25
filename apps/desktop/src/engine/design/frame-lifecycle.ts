@@ -1,3 +1,4 @@
+import { DESIGN_TOOL_LIMITS } from "@zeros/design-runtime/agent-tools";
 import { designCaptureFrameSource } from "@zeros/design-runtime/frame-capture";
 import { DESIGN_RUNTIME_DOCUMENT_BODY_ID } from "@zeros/protocol/design-runtime";
 import { escapeAttribute, escapeText } from "./source";
@@ -711,14 +712,15 @@ export async function duplicateDesignFrame(
   });
 }
 
-async function designFrameRestorePointUnlocked(
+export async function designFrameRestorePointUnlocked(
   workspacePath: string,
   frame: string,
+  known: { context?: DesignCanvasReadContext; source?: string } = {},
 ): Promise<{ target: string; restorePoint: DesignFrameRestorePoint }> {
   const file = assertFrameFile(frame);
-  const context = await readCanvasContext(workspacePath);
+  const context = known.context ?? await readCanvasContext(workspacePath);
   const { target } = await designFrameTarget(workspacePath, file, context);
-  const source = await readBoundedDesignFrameSource(workspacePath, file);
+  const source = known.source ?? await readBoundedDesignFrameSource(workspacePath, file);
   const canvas = context.canvas;
   const meta = readFrameMeta(
     parse(source, { sourceCodeLocationInfo: true }),
@@ -922,13 +924,18 @@ export async function restoreDesignFrame(
   });
 }
 
+/** A layer moved by hand changes two frames, an agent's change as many as it
+ * may create and edit in one call. */
+const MAX_FRAME_CHANGES = DESIGN_TOOL_LIMITS.creates + 2 * DESIGN_TOOL_LIMITS.edits;
+
 async function applyDesignFrameChangesUnlocked(
   workspacePath: string,
   changes: readonly DesignFrameChange[],
   sourceVersions?: ReadonlyMap<string, string>,
 ): Promise<void> {
-  if (changes.length < 1 || changes.length > 2)
+  if (changes.length < 1 || changes.length > MAX_FRAME_CHANGES)
     throw new Error("Invalid frame transfer size.");
+  const context = await readCanvasContext(workspacePath);
   const canvas = await readCanvas(workspacePath);
   const sourceChanges: DesignStorageChange[] = [];
   const seen = new Set<string>();
@@ -952,6 +959,7 @@ async function applyDesignFrameChangesUnlocked(
       const { restorePoint } = await designFrameRestorePointUnlocked(
         workspacePath,
         file,
+        { context },
       );
       if (!sameDesignFrameRestorePoint(restorePoint, change.before))
         throw new Error("The frame changed before the layer move.");
