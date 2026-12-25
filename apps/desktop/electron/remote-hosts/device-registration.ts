@@ -14,7 +14,7 @@ export type RegisteredHost = Pick<PairedHost, "hostId" | "profileId" | "hostKey"
 /** The pairing's own key signs for this account and computer. Null once the pairing ended or its key can't be read. */
 export type ProveDevice = (input: { accountId: string; machineId: string; at: number }) => Promise<string | null>;
 /** One request as the session main holds now. It rejects when signed out or when Zeros can't be reached. */
-export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<{ status: number; code?: string; data: unknown }>;
+export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ status: number; code?: string; data: unknown }>;
 
 /** By computer, as Zeros lists them for one person. */
 export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]> }
@@ -36,7 +36,8 @@ export interface DeviceRegistrationDeps {
 type Outcome = "listed" | "held" | "refused" | "later";
 type Run = { stop: AbortController; first: Promise<Outcome>; last: Promise<Outcome> };
 
-const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+/** Ends early when `signal` aborts. */
+export const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
   const timer = setTimeout(done, ms);
   timer.unref?.();
@@ -56,11 +57,14 @@ export class DeviceRegistrations {
 
   constructor(private readonly deps: DeviceRegistrationDeps) {}
 
-  /** Registers this pairing unless that is done or under way. The answer is the first try's; later ones go on without it. */
-  start(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice): Promise<Outcome> {
+  /**
+   * Registers this pairing unless that is done or under way. The answer is the first try's; later ones go on without it.
+   * `named` hears the name that Zeros lists the computer under.
+   */
+  start(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, named?: (name: string) => void): Promise<Outcome> {
     const key = keyOf(owner, host), known = this.settled.get(key);
     if (known) return Promise.resolve(known);
-    return (this.runs.get(key) ?? this.run(key, host, owner, prove)).first;
+    return (this.runs.get(key) ?? this.run(key, host, owner, prove, named)).first;
   }
 
   /**
@@ -72,14 +76,14 @@ export class DeviceRegistrations {
     const key = keyOf(owner, host);
     this.runs.get(key)?.stop.abort();
     this.settled.delete(key);
-    return this.run(key, host, owner, prove, AGAIN_MS, AGAIN_TRIES).last;
+    return this.run(key, host, owner, prove, undefined, AGAIN_MS, AGAIN_TRIES).last;
   }
 
-  private run(key: string, host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, waits = RETRY_MS, most = TRIES): Run {
+  private run(key: string, host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, named?: (name: string) => void, waits = RETRY_MS, most = TRIES): Run {
     const stop = new AbortController();
     let answered!: (outcome: Outcome) => void;
     const first = new Promise<Outcome>(resolve => { answered = resolve; });
-    const last = this.keepTrying(host, owner, prove, stop.signal, answered, waits, most).then(outcome => {
+    const last = this.keepTrying(host, owner, prove, stop.signal, answered, waits, most, named).then(outcome => {
       if (this.runs.get(key) === run) this.runs.delete(key);
       if (stop.signal.aborted) return "later" as const;
       if (outcome === "listed" || outcome === "refused") this.settled.set(key, outcome);
@@ -133,19 +137,20 @@ export class DeviceRegistrations {
     this.settled.clear();
   }
 
-  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void, waits: readonly number[], most: number): Promise<Outcome> {
+  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void, waits: readonly number[], most: number, named?: (name: string) => void): Promise<Outcome> {
     let outcome: Outcome = "later";
     for (let tries = 0; tries < most && outcome === "later" && !signal.aborted && this.holds(owner); tries++) {
       if (tries) await (this.deps.wait ?? pause)(waits[Math.min(tries, waits.length) - 1]!, signal);
-      if (!signal.aborted) outcome = await this.once(host, owner, prove, signal).catch(() => "later" as const);
+      if (!signal.aborted) outcome = await this.once(host, owner, prove, signal, named).catch(() => "later" as const);
       answered(outcome);
     }
     answered(outcome);
     return outcome;
   }
 
-  private async once(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal): Promise<Outcome> {
+  private async once(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, named?: (name: string) => void): Promise<Outcome> {
     const machine = await this.machineOf(host, owner);
+    if (machine && !signal.aborted) named?.(machine.name);
     // Not enrolled as far as this person can see, or they are not one of its people yet.
     if (!machine?.devices) return "later";
     const answer = await this.register(host, machine.machineId, owner, prove, signal).catch(() => "later" as const);
@@ -191,11 +196,11 @@ const keyOf = (owner: RemoteHostsIdentity, host: RegisteredHost) => JSON.stringi
 
 /** {@link MachineRequest} over main's own sign-in and control plane. */
 export function machineRequest(deps: { token: () => Promise<string | null>; base: () => string; fetch: (url: string, init: RequestInit) => Promise<Response> }): MachineRequest {
-  return async (method, path, body) => {
+  return async (method, path, body, { timeoutMs = 15_000, signal } = {}) => {
     const token = await deps.token();
     if (!token) throw new Error("signed out");
     const reply = await deps.fetch(deps.base() + path, {
-      method, redirect: "error", signal: AbortSignal.timeout(15_000),
+      method, redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });

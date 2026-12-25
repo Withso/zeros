@@ -33,7 +33,7 @@ import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
 import {
-  clearChatProviderIdentity, getChat, listChatsForFolder, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
+  clearChatProviderIdentity, getChat, listChatsForFolder, renameChat, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
 } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
@@ -42,8 +42,8 @@ import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
 import {
-  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, setWorkspaceMeta,
-  updateWorkspace,
+  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, refreshWorktreeSeed,
+  setWorkspaceMeta, updateWorkspace,
 } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
@@ -61,6 +61,7 @@ import type { PrepareRepositoryRequest } from "./repository-preparation";
 import { HostAgents } from "./host-agents";
 import { HostInstalls } from "./host-installs";
 import { hostProfileLayout } from "./profile";
+import { SessionMarks } from "./session-marks";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
 export type RetiredCheckoutRemoval =
@@ -214,10 +215,11 @@ export class RealHostEnginePort implements HostEnginePort {
     this.installs = agents ? new HostInstalls(agents) : null;
     if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns, this.installs!);
     this.scriptDetector = sessions?.tripwire;
-    const profile = repositories.profileRoot;
+    const profile = repositories.profileRoot, { profileId } = repositories;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
-        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices)
+        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices, undefined,
+        profileId ? SessionMarks.of(profileId, hostProfileLayout(profile).runtimeDir) : undefined)
       : null;
     const chooser = this.sessions;
     if (chooser) {
@@ -326,6 +328,19 @@ export class RealHostEnginePort implements HostEnginePort {
       this.pinWorktree(nativeWorkspaceId, repositoryId);
       return { nativeWorkspaceId };
     });
+  }
+
+  renameWorkspace(native: string, title: string) {
+    if (!getWorkspaceById(native)) return false;
+    updateWorkspace(native, { title });
+    refreshWorktreeSeed(native);
+    return true;
+  }
+
+  renameChat(native: string, chatId: string, title: string) {
+    const ws = getWorkspaceById(native), renamed = ws && renameChat(chatId, ws.path, title);
+    if (renamed?.titled) refreshWorktreeSeed(renamed.titled);
+    return !!renamed;
   }
 
   async createChild(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean) {
@@ -787,6 +802,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return hostChatChoices.get(chatId);
   }
 
+  runningMode(chatId: string) {
+    return this.sessions?.runningMode(chatId) ?? null;
+  }
+
   async steerTurn(chatId: string, turnId: string, prompt: string, authorize: () => boolean) {
     return this.sessions ? this.sessions.steer(chatId, turnId, prompt, authorize) : "queued" as const;
   }
@@ -857,6 +876,8 @@ export class RealHostEnginePort implements HostEnginePort {
     return !!this.terminals.activeForUpdate || !!this.spaces?.active || !!this.signIns?.activeForUpdate || !!this.installs?.activeForUpdate ||
       !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;
   }
+
+  async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
 
   async stopTurns(): Promise<void> {
     await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop(), this.spaces?.stop()]);
@@ -1026,6 +1047,8 @@ export class RealHostEnginePort implements HostEnginePort {
 
   /** Whether this host can open pull requests for its people. Its sessions offer the tool only then. */
   offerPublishing(offered: () => boolean) { if (this.sessions) this.sessions.publishing = offered; }
+  /** Whether this host's agents can hand work to their person's other computers, and what their calls do. */
+  offerHanding(handing: NonNullable<HostAgentSessions["handing"]>) { if (this.sessions) this.sessions.handing = handing; }
   publishWaits(id: string) { return this.sessions?.publishWaits(id) ?? false; }
   endPublish(id: string, outcome: PublishOutcome) { return this.sessions?.endPublish(id, outcome) ?? false; }
 

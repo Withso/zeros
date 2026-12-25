@@ -11,7 +11,7 @@ import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
-  HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, questionAnswer, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
+  HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { AgentFailureError, type AgentFailure } from "../../agents/types";
@@ -252,6 +252,43 @@ describe("host agent sessions", () => {
     other.sessions.cancel("chat-1", turnId);
     await other.done(turnId);
     expect(signal!.aborted).toBe(true);
+  });
+
+  describe("work that an agent hands on", () => {
+    const text = (reply: { content: { text?: string }[] }) => reply.content[0]!.text;
+
+    it("goes to the host with its turn, and ends with it", async () => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session(), none = new AbortController().signal;
+      expect([h.gateway.events.handing(), text(await h.gateway.events.onHandingTool(sessionId, "CallWorkspaceTool", {}, none) as never)]).toEqual([false, "This turn is over."]);
+      let signal!: AbortSignal; let on = true;
+      const call = vi.fn((_turn: string, _name: string, _raw: unknown, given: AbortSignal) => { signal = given; return new Promise<never>((_, reject) => given.addEventListener("abort", () => reject(new Error("ended")))); });
+      h.sessions.handing = { offered: () => on, call };
+      expect(h.gateway.events.handing()).toBe(true);
+      const input = { operation: "computer.list" }, waiting = h.gateway.events.onHandingTool(sessionId, "CallWorkspaceTool", input, none);
+      expect(call).toHaveBeenCalledExactlyOnceWith(turnId, "CallWorkspaceTool", input, expect.any(AbortSignal));
+      expect(text(await h.gateway.events.onHandingTool("another", "CallWorkspaceTool", input, none) as never)).toBe("This turn is over.");
+      h.sessions.cancel("chat-1", turnId);
+      await expect(waiting).rejects.toThrow("ended"); expect(signal.aborted).toBe(true);
+      on = false; expect(h.gateway.events.handing()).toBe(false);
+    });
+
+    it("never takes a login to another computer", async () => {
+      const tripwire = new CredentialTripwire();
+      tripwire.add("made up", "planted-login-value-123456");
+      const h = harness({ tripwire: Object.assign(tripwire, { refresh() {} }) as never }), { turnId } = h.start(), sessionId = await h.session(), call = vi.fn();
+      h.sessions.handing = { offered: () => true, call };
+      await h.gateway.events.onHandingTool(sessionId, "CallWorkspaceTool", { operation: "session.create", input: { text: "Use planted-login-value-123456" } }, new AbortController().signal);
+      expect(call).not.toHaveBeenCalled();
+      await h.done(turnId);
+    });
+
+    it("needs no yes for the tool itself: the person answers for the work", async () => {
+      const h = harness(); h.start();
+      const sessionId = await h.session(), ask = (title: string, mcpTool?: object) => h.gateway.permission(sessionId, { toolCall: { toolCallId: "t", title, kind: "other" }, ...(mcpTool && { mcpTool }) } as never);
+      const own = [ask("mcp__zeros__CallWorkspaceTool"), ask("zeros_ListWorkspaceTools"), ask("x", { server: "zeros", tool: "CallWorkspaceTool" })];
+      ask("mcp__other__CallWorkspaceTool"); ask("CallWorkspaceTool"); ask("y", { server: "zeros", tool: "Other" });
+      expect(h.gateway.permissionAnswers).toEqual(own.map(id => [id, { outcome: { outcome: "selected", optionId: "yes" } }]));
+    });
   });
 
   describe("a request for a pull request", () => {
@@ -617,13 +654,14 @@ describe("host agent sessions", () => {
     expect(h.gateway.permissionAnswers.at(-1)).toEqual([stray, { outcome: { outcome: "cancelled" } }]);
   });
 
-  it("asks one question at a time and answers it with the named choice or free text", async () => {
+  it("asks what the agent asks at once, each question with its choices, and answers it by a name or by the places", async () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
     const id = h.gateway.question(sessionId, { expiresAt: 123 });
     expect(h.events.at(-1)).toEqual({
       kind: "question", turnId, providerRequestId: id, prompt: "Which test runner?\nChoices: Vitest, Jest", deadline: 123,
+      questions: [{ prompt: "Which test runner?", choices: [{ label: "Vitest" }, { label: "Jest" }], several: true, other: true }],
     });
     expect(h.sessions.answer(id, "question", { text: " vitest " })).toBe(true);
     expect(h.gateway.questionAnswers.at(-1)).toEqual([id, {
@@ -631,11 +669,23 @@ describe("host agent sessions", () => {
     }, `native-${id}`]);
     const several = h.gateway.question(sessionId, {
       questions: [
-        { id: "a", prompt: "One?", options: [], allowOther: true },
-        { id: "b", prompt: "Two?", options: [], allowOther: true },
+        { id: "a", prompt: "Which?", multiSelect: true, options: [{ id: "o0", label: "Unit", description: "Fast" }, { id: "o1", label: "Smoke" }, { id: "o2", label: "Types" }], allowOther: true },
+        { id: "b", prompt: "Then?", multiSelect: false, options: [{ id: "o0", label: "Ship" }, { id: "o1", label: "Wait" }], allowOther: false },
+        { id: "c", prompt: "Name?", options: [], allowOther: true },
       ],
     });
-    expect(h.gateway.questionAnswers.at(-1)).toEqual([several, { outcome: { outcome: "dismissed" } }, `native-${several}`]);
+    expect(h.events.at(-1)).toEqual({
+      kind: "question", turnId, providerRequestId: several, prompt: "Which?\nChoices: Unit, Smoke, Types\n\nThen?\nChoices: Ship, Wait\n\nName?",
+      questions: [
+        { prompt: "Which?", choices: [{ label: "Unit", description: "Fast" }, { label: "Smoke" }, { label: "Types" }], several: true, other: true },
+        { prompt: "Then?", choices: [{ label: "Ship" }, { label: "Wait" }], several: false, other: false },
+        { prompt: "Name?", choices: [], several: false, other: true },
+      ],
+    });
+    expect(h.sessions.answer(several, "question", { answers: [{ choices: [0, 2] }, { choices: [1] }, { choices: [], text: " release " }] })).toBe(true);
+    expect(h.gateway.questionAnswers.at(-1)).toEqual([several, { outcome: { outcome: "answered", answers: [
+      { questionId: "a", selectedOptionIds: ["o0", "o2"] }, { questionId: "b", selectedOptionIds: ["o1"] }, { questionId: "c", selectedOptionIds: [], freeText: "release" },
+    ] } }, `native-${several}`]);
     const before = h.events.length;
     h.gateway.question(sessionId, { blocking: false });
     expect(h.events).toHaveLength(before);
@@ -643,16 +693,16 @@ describe("host agent sessions", () => {
     await h.done(turnId);
   });
 
-  it("maps a text answer to a question's choice, its free text, or a dismissal", () => {
-    const request = (allowOther: boolean, options = [{ id: "o1", label: "Yes" }]) => ({
-      sessionId: "s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking: true,
-      questions: [{ id: "q1", prompt: "?", options, allowOther }],
-    }) as QuestionRequest;
-    expect(questionAnswer(request(false), "YES")).toEqual({ outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["o1"] }] } });
-    expect(questionAnswer(request(true), " other ")).toEqual({ outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: [], freeText: "other" }] } });
-    expect(questionAnswer(request(false, []), "free")).toMatchObject({ outcome: { outcome: "answered" } });
-    expect(questionAnswer(request(false), "other")).toEqual({ outcome: { outcome: "dismissed" } });
-    expect(questionAnswer(request(true), "  ")).toEqual({ outcome: { outcome: "dismissed" } });
+  it.each([
+    ["secret", { questions: [{ id: "a", prompt: "Which?", options: [], allowOther: true }, { id: "b", prompt: "Password?", options: [], allowOther: true, secret: true }] }],
+    ["form", { questions: Array.from({ length: 5 }, (_, n) => ({ id: `q${n}`, prompt: `${n}?`, options: [], allowOther: true })) }],
+  ] as const)("says what nobody can be shown (%s), and lets the agent go on", async (unshown, extra) => {
+    const h = harness();
+    const { turnId } = h.start();
+    const id = h.gateway.question(await h.session(), extra as never);
+    expect(h.events.at(-1)).toEqual({ kind: "question", turnId, providerRequestId: id, prompt: "", unshown });
+    expect(h.sessions.answer(id, "question", { unanswerable: true })).toBe(true);
+    expect(h.gateway.questionAnswers.at(-1)).toEqual([id, { outcome: { outcome: "dismissed", unanswerable: true } }, `native-${id}`]);
   });
 
   it("cancels exactly the named turn", async () => {
@@ -1787,6 +1837,22 @@ describe("host session modes and models", () => {
     const next = h.start();
     await vi.waitFor(() => expect(h.gateway.calls).toContain(`prompt:${sessionId}:${next.turnId}`));
     expect(h.gateway.calls.filter(call => call === `mode:${sessionId}:plan`)).toEqual([]);
+  });
+
+  it("knows the mode a running turn is really in: a message's own, one put in place of a mode that isn't offered, and the one after a plan", async () => {
+    const h = harness({ choices: choiceStore({ "chat-1": { modeId: null }, "chat-2": { modeId: "bypass" } }) });
+    expect(h.sessions.runningMode("chat-1")).toBeNull();
+    const planned = h.start({ choice: { modeId: "plan", modelId: null } }), sessionId = await h.session();
+    expect(h.sessions.runningMode("chat-1")).toBe("plan");
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
+    expect(h.sessions.runningMode("chat-1")).toBe("default");
+    // Between a mode that nobody may choose here and the one it is put back to, it counts as asking.
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
+    expect([null, "default"]).toContain(h.sessions.runningMode("chat-1"));
+    h.gateway.finish(sessionId);
+    await h.done(planned.turnId);
+    await turn(h, { chatId: "chat-2" });
+    expect(h.sessions.runningMode("chat-2")).toBe("default");
   });
 
   it("never selects an option that allows more than the one request, for the session or in a checkout rule", async () => {

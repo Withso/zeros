@@ -9,7 +9,7 @@ import { askDirectoryAt, DirectoryRequests } from "../../../src/engine/host/dire
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { HostDirectory } from "../../../src/engine/host/host-directory";
 import { HostRepositories } from "../../../src/engine/host/repositories";
-import { startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { PROFILE, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { DeviceRegistrations, machineRequest, type MachineRequest, type RegisteredHost } from "../device-registration";
 import { RemoteHostsService, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { pairWithHarness, socketCarrier, testController } from "./controller-fixtures";
@@ -56,6 +56,16 @@ describe("registering a device with Zeros", () => {
     expect([...(await t.registrations.owners([HOST, mine, other], ME))!]).toEqual([[HOST.hostId, org], [mine.hostId, null]]);
     expect(t.calls).toHaveLength(1);
     expect(await setup(() => ({ status: 503 })).registrations.owners([HOST], ME)).toBeUndefined();
+  });
+
+  it("passes on the name Zeros lists that computer under, at the first try that finds it there", async () => {
+    let listed: unknown[] = [machine({ hostKey: key("X"), name: "Another" })];
+    const t = setup(method => method === "GET" ? list(...listed) : { status: 204 }), named = vi.fn();
+    expect(await t.registrations.start(HOST, ME, t.prove, named)).toBe("later");
+    expect(named).not.toHaveBeenCalled();
+    listed = [machine()];
+    t.next();
+    await vi.waitFor(() => expect(named).toHaveBeenCalledExactlyOnceWith("Build box"));
   });
 
   it.each([
@@ -211,8 +221,8 @@ describe("the app with an enrolled host", () => {
   const CALLER = { contents: 1, document: 1, appWindow: true };
 
   /** A real host, its directory asked over loopback HTTP, and the app's own service and controller. */
-  async function world(options: { enrolled: boolean; kind?: "personal" | "organization" }) {
-    const dir = tempDir(), repo = tempDir(), project = randomUUID(), account = randomUUID();
+  async function world(options: { enrolled: boolean; kind?: "personal" | "organization"; local?: true }) {
+    const dir = tempDir(), repo = tempDir(), project = randomUUID(), account = randomUUID(), { kind = "organization" } = options, own = kind === "personal";
     cleanups.push(() => { for (const at of [dir, repo]) rmSync(at, { recursive: true, force: true }); });
     execFileSync("git", ["init", "-q", repo]);
     let plane: Awaited<ReturnType<typeof loopbackDirectory>> | null = null, requests: DirectoryRequests | null = null;
@@ -221,13 +231,13 @@ describe("the app with an enrolled host", () => {
       if (!enrolled) return undefined as never;
       if (!plane) {
         plane = await loopbackDirectory({ ...deps.identity, hostKey: deps.signer.publicKey }, {
-          revision: 1, maxAgeMs: 86_400_000, projects: [{ projectId: project, name: "Web" }],
-          machine: { machineId: MACHINE, kind: "organization", ownerId: randomUUID(), trustedPeople: true, offlineHistory: "prohibited" },
-          members: [{ accountId: account, name: "Priya", role: "member", trusted: true, fullTerminal: false, git: null, devices: [],
-            projects: [{ projectId: project, revision: 1, capabilities: ["read", "create-workspace"], otherWorkspaces: true, workspaceLimit: null }] }],
+          revision: 1, maxAgeMs: own ? null : 86_400_000, projects: own ? [] : [{ projectId: project, name: "Web" }],
+          machine: { machineId: MACHINE, kind, ownerId: own ? account : randomUUID(), trustedPeople: !own, offlineHistory: "prohibited" },
+          members: [{ accountId: account, name: "Priya", role: own ? "owner" : "member", trusted: !own, fullTerminal: false, git: null, devices: [],
+            projects: own ? [] : [{ projectId: project, revision: 1, capabilities: ["read", "create-workspace"], otherWorkspaces: true, workspaceLimit: null }] }],
         });
         cleanups.push(() => plane!.close());
-        new HostDirectoryStore(deps.db).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
+        new HostDirectoryStore(deps.db).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: own ? account : null }, Date.now());
         deps.db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(project);
       }
       const directory = heard = HostDirectory.open({ ...deps, clock: { wall: Date.now, awake: () => performance.now() } })!;
@@ -243,7 +253,7 @@ describe("the app with an enrolled host", () => {
     signer = h.hostSigner;
     const stopHost = async () => { await requests?.stop(); requests = null; await h.transport.stop(); h.db.close(); };
     cleanups.push(() => stopHost());
-    const c = await testController(socketCarrier(() => h.socketPath), { account });
+    const c = await testController(socketCarrier(() => h.socketPath), { account, localSocket: () => h.socketPath });
 
     let reachable = true, identity: RemoteHostsIdentity | null = { account, session: randomUUID() };
     const posted: string[] = [], signIns = new Map<string, string>(), removed = new Set<string>();
@@ -251,7 +261,7 @@ describe("the app with an enrolled host", () => {
       if (!reachable) throw new TypeError("fetch failed");
       const audience = { hostId: h.pairings ? c.store.list()[0]!.hostId : "", profileId: c.store.list()[0]!.profileId, hostKey: signer!.publicKey };
       const member = plane?.facts.members[0];
-      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind: "organization", organizationId: randomUUID(), name: "Build box", ...audience,
+      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind, organizationId: own ? null : randomUUID(), name: "Build box", ...audience,
         lastAnsweredAt: null, administer: false, devices: member.devices }] : [] } };
       const input = RemoteMachineDeviceSchema.parse(body);
       if (!nodeRemoteCrypto.verify(input.deviceKey, Buffer.from(remoteMachineDeviceProof({ accountId: account, machineId: MACHINE, at: input.at })), input.signature)) return { status: 403, code: "machine_proof_invalid", data: null };
@@ -265,7 +275,7 @@ describe("the app with an enrolled host", () => {
     let member: Awaited<ReturnType<typeof loopbackDirectory>>["facts"]["members"][number] | undefined;
     const registrations = new DeviceRegistrations({ request, identity: () => identity });
     const app = new RemoteHostsService({ controller: id => id === account ? c.controller : null, identity: () => identity, authorizer: { entitled: () => true },
-      emit: (_owner, event) => events.push(event), registrations });
+      emit: (_owner, event) => events.push(event), registrations, setupName: () => "ip-172-16-0-2" });
     cleanups.push(() => { registrations.stop(); app.contentsEnded(CALLER.contents); c.controller.shutdown(); });
     expect(app.setEnabled(CALLER, true)).toEqual({ enabled: true });
     return { c, app, posted, account, events, registrations, refusal: () => heard!.refusal(c.store.list()[0]!.controllerId), session: () => identity!.session,
@@ -286,7 +296,7 @@ describe("the app with an enrolled host", () => {
         for (const { devices } of plane!.facts.members) for (const device of devices) removed.add(device);
         plane!.publish({ members: there ? [{ ...row, devices: [] }] : [] });
       },
-      pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace"] }),
+      pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace"] }, undefined, options.local && PROFILE),
       reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; },
       away: () => h.transport.stop(),
       async enrollNow() { await stopHost(); enrolled = true; h = telling(await start()); } };
@@ -373,6 +383,87 @@ describe("the app with an enrolled host", () => {
   const told = (w: Awaited<ReturnType<typeof world>>) => w.events.filter(event => event.kind === "access-ended").length;
   const back = (w: Awaited<ReturnType<typeof world>>) => w.events.filter(event => event.kind === "access-back").length;
   const shown = (w: Awaited<ReturnType<typeof world>>) => w.app.hosts(CALLER).hosts[0]!;
+
+  it("shows a computer on this Mac under the name its person gave it, as soon as Zeros lists it and at every start after", async () => {
+    const w = await world({ enrolled: true, kind: "personal", local: true });
+    const start = () => { w.app.contentsEnded(CALLER.contents); expect(w.app.setEnabled(CALLER, true)).toEqual({ enabled: true }); };
+    w.reach(false);
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: false, reason: "device-not-listed" });
+    expect(shown(w)).toMatchObject({ name: "ip-172-16-0-2", carrier: "local" });
+    w.reach(true);
+    // At the next try, without a press or a start.
+    await vi.waitFor(() => expect(shown(w).name).toBe("Build box"), { timeout: 8_000 });
+    expect(w.events.filter(event => event.kind === "hosts").at(-1)).toMatchObject({ hosts: [{ name: "Build box" }] });
+    expect(w.app.cloudSeat()?.computers).toMatchObject([{ name: "Build box" }]);
+    w.reach(false);
+    start();
+    expect(shown(w).name).toBe("Build box");
+    w.reach(true);
+    expect(await connect(w)).toEqual({ ok: true });
+    // The first try had no answer, so this sign-in is registered once more. After that nothing asks again.
+    await vi.waitFor(() => expect(w.posted).toHaveLength(2));
+    start();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    expect(w.posted).toHaveLength(2);
+    // As an earlier version left it: registered, without having read the name.
+    w.c.store.rename(w.c.store.list()[0]!.hostId, "This Mac");
+    start();
+    expect(shown(w).name).toBe("ip-172-16-0-2");
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(shown(w).name).toBe("Build box"));
+  }, 30_000);
+
+  it("leaves the name of another computer as it was added", async () => {
+    const w = await world({ enrolled: true, kind: "personal" });
+    await w.pair();
+    const { label } = w.c.store.list()[0]!;
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1));
+    expect([label, shown(w).name]).toEqual([label, label]);
+    expect(label).not.toBe("Build box");
+  }, 20_000);
+
+  it("says of the person's own computer that this device has to be added again, also after a restart, until it is", async () => {
+    const w = await world({ enrolled: true, kind: "personal" });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: true, organizationId: null }));
+    expect(shown(w).takenOff).toBeUndefined();
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1));
+    w.signOutFromElsewhere(w.session());
+    await vi.waitFor(() => expect(w.refusal()).toBe("not-a-member"));
+    for (let start = 0; start < 2; start++) {
+      w.signIn();
+      expect(["not-a-member", "access-revoked"]).toContain((await connect(w)).reason);
+      await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: false, takenOff: true }));
+    }
+    // Nobody took anything from this person, so there is nothing to tell them.
+    expect([told(w), back(w), shown(w).noAccess]).toEqual([0, 0, undefined]);
+    const { hostId } = w.c.store.list()[0]!;
+    expect(w.app.forget(CALLER, hostId)).toMatchObject({ ok: true });
+    expect(w.app.hosts(CALLER).hosts).toEqual([]);
+  }, 30_000);
+
+  it.each(["personal", "organization"] as const)("says it too when Zeros is the first to say so, without a press on Connect: %s", async kind => {
+    const w = await world({ enrolled: true, kind });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1));
+    expect(await w.app.saveWorkspaces(CALLER, w.c.store.list()[0]!.hostId, [])).toEqual({ ok: true });
+    // The computer is off when the other device signs everything out, so only Zeros' list can tell.
+    await w.away();
+    w.signIn();
+    await vi.waitFor(() => expect(w.posted).toHaveLength(2));
+    w.signOutFromElsewhere(w.session());
+    w.signIn();
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: false, state: "access-revoked" }), { timeout: 8_000 });
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ takenOff: true }));
+    expect(shown(w).noAccess).toBeUndefined();
+  }, 20_000);
 
   it("says once that an administrator took the person's access, and once that they were added again, and keeps the connection", async () => {
     const w = await world({ enrolled: true });

@@ -3,17 +3,26 @@ import ZerosCore
 
 @MainActor @Observable
 final class NativeAccount {
-    enum Phase: Equatable { case unavailable, serverDisabled, restoring, retry, signedOut, signedIn, upgradeRequired(String?) }
+    enum Phase: Equatable {
+        case unavailable, serverDisabled, restoring, retry, signedOut, signedIn, upgradeRequired(String?)
+        /// Signed in to an account that waits for its deletion: it can be restored, and nothing else.
+        case deletionScheduled(AccountDeletion)
+    }
     private(set) var phase: Phase
     private(set) var working = false
-    /// A sign-in is under way: its button says "Signing in…". Other account work only disables it.
+    /// The sign-in page is done and the app signs in with what it brought back: the button says "Signing in…".
     private(set) var signingIn = false
     private(set) var notice: LocalizedStringResource?
+    /// Who is signed in; in a version the server refuses, whose saved copy it shows.
     private(set) var identity: CloudMeResponse?
+    var deletion: AccountDeletion? {
+        if case .deletionScheduled(let deletion) = phase { return deletion }
+        return nil
+    }
     /// How and when this iPhone signed in, for the Account screen.
     private(set) var signIn: AuthSignIn?
-    /// The session ended without a sign-out here: sign out everywhere, a password change or an admin. The Access
-    /// board's Signed out screen says so until you sign in again.
+    /// The session ended without a sign-out here: sign out everywhere, a password change or an admin. The first screen
+    /// says so until you sign in again.
     private(set) var endedElsewhere = false
     /// A sign-out started here is under way, so the end it brings is not news from elsewhere.
     @ObservationIgnored private var leaving = false
@@ -23,6 +32,7 @@ final class NativeAccount {
     @ObservationIgnored private var verifying: Task<Void, Never>?
     @ObservationIgnored private var pathWatch: Task<Void, Never>?
     @ObservationIgnored private var onGap: (@Sendable () async -> Void)?
+    @ObservationIgnored private var onHint: (@Sendable (WorkspaceHint) async -> Void)?
     private(set) var auth: AuthSession?
     private(set) var live: LiveTransport?
     @ObservationIgnored private var eventTask: Task<Void, Never>?
@@ -78,9 +88,11 @@ final class NativeAccount {
         eventTask = nil
     }
 
-    func visibility(_ scene: ScenePhase, onGap: @escaping @Sendable () async -> Void) {
+    func visibility(_ scene: ScenePhase, onGap: @escaping @Sendable () async -> Void,
+                    onHint: @escaping @Sendable (WorkspaceHint) async -> Void) {
         guard phase == .signedIn, auth != nil else { stopEvents(); return }
         self.onGap = onGap
+        self.onHint = onHint
         if scene == .background {
             active = false
             // The account socket closes at once; only the security stream keeps its short grace.
@@ -102,10 +114,10 @@ final class NativeAccount {
 
     /// The security stream, which needs a checked sign-in.
     private func startEvents() {
-        guard phase == .signedIn, !unverified, active, let auth, let onGap, eventTask == nil else { return }
+        guard phase == .signedIn, !unverified, active, let auth, let onGap, let onHint, eventTask == nil else { return }
         eventTask = Task {
             await auth.monitorForeground(onFailure: { [weak self] error in await self?.stop(error) },
-                                         onGap: onGap, onOffer: { [weak self] url in await self?.stream?.offer(url) },
+                                         onGap: onGap, onHint: onHint, onOffer: { [weak self] url in await self?.stream?.offer(url) },
                                          canConnect: { [weak self] in await self?.active == true })
             if !Task.isCancelled { eventTask = nil }
         }
@@ -201,9 +213,12 @@ final class NativeAccount {
             signIn = await auth.signIn()
             phase = identity == nil ? .signedOut : .signedIn
         } catch AuthFailure.upgradeRequired(let minimum) {
+            identity = await auth.outdatedOwner()
             phase = .upgradeRequired(minimum)
         } catch AuthFailure.clientDisabled {
             phase = .serverDisabled
+        } catch AuthFailure.deletionScheduled(let deletion) {
+            phase = .deletionScheduled(deletion)
         } catch {
             guard phase != .signedOut else { return }
             // Offline at launch (Access board, Opening the app): Home opens on the saved copy, and the sign-in is
@@ -225,43 +240,85 @@ final class NativeAccount {
     }
 
     func login(using browser: NativeAuthBrowser) async {
-        guard let auth, let config, !working, phase == .signedOut else { return }
+        guard let auth, !working, phase == .signedOut else { return }
         working = true
-        signingIn = true
         notice = nil
-        defer {
-            working = false
-            signingIn = false
+        defer { working = false }
+        do { try await signIn(auth, using: browser) } catch {
+            await auth.cancel()
+            settle(error, notice: "Sign-in didn’t finish")
         }
+    }
+
+    /// Keeps the account that waits for its deletion, and opens it.
+    func restoreAccount(using browser: NativeAuthBrowser) async {
+        guard let auth, !working, let deletion else { return }
+        working = true
+        notice = nil
+        defer { working = false }
         do {
-            let url = try await auth.begin()
-            let callback: URL
-            #if DEBUG
-            if let scriptedBrowser { callback = try scriptedBrowser(url) }
-            else { callback = try await browser.open(url, config: config) }
-            #else
-            callback = try await browser.open(url, config: config)
-            #endif
-            identity = try await auth.complete(callback)
-            signIn = await auth.signIn()
-            endedElsewhere = false
-            phase = .signedIn
+            do { try await opened(auth.restoreAccount(), auth) }
+            catch let error as AuthHTTPError where error.code == "reauthentication_required" {
+                // The server wants to see a new sign-in for this, which finds the account still waiting.
+                do { try await signIn(auth, using: browser, fresh: true) }
+                catch AuthFailure.deletionScheduled(let found) where found == deletion {
+                    try await opened(auth.restoreAccount(), auth)
+                }
+            }
+        } catch AuthFailure.binding, AuthFailure.invalidGrant, AuthFailure.signedOut {
+            // The session is gone, so there is nothing to restore the account with until you sign in again.
+            await auth.leaveAccount()
+            phase = .signedOut
+            notice = "Sign-in didn’t finish"
         } catch {
             await auth.cancel()
-            switch error {
-            case is CancellationError: break
-            case AuthFailure.clientDisabled: phase = .serverDisabled
-            case AuthFailure.upgradeRequired(let minimum): phase = .upgradeRequired(minimum)
-            case AuthFailure.providerDenied: notice = "Sign-in didn’t finish. Try again."
-            case AuthFailure.missingCallback: notice = "Sign-in isn't available yet"
-            case AuthFailure.timeout: notice = "Sign-in timed out. Try again."
-            default: notice = "Couldn’t sign in. Try again."
-            }
+            settle(error, notice: "Couldn’t restore your account")
+        }
+    }
+
+    private func signIn(_ auth: AuthSession, using browser: NativeAuthBrowser, fresh: Bool = false) async throws {
+        guard let config else { return }
+        let url = try await auth.begin(fresh: fresh)
+        let callback: URL
+        #if DEBUG
+        if let scriptedBrowser { callback = try scriptedBrowser(url) }
+        else { callback = try await browser.open(url, config: config) }
+        #else
+        callback = try await browser.open(url, config: config)
+        #endif
+        signingIn = true
+        defer { signingIn = false }
+        try await opened(auth.complete(callback), auth)
+    }
+
+    private func opened(_ me: CloudMeResponse, _ auth: AuthSession) async {
+        identity = me
+        signIn = await auth.signIn()
+        endedElsewhere = false
+        phase = .signedIn
+    }
+
+    /// What a sign-in that failed leaves on show. Closing its page says nothing.
+    private func settle(_ error: any Error, notice words: LocalizedStringResource) {
+        switch error {
+        case is CancellationError: break
+        case AuthFailure.clientDisabled: phase = .serverDisabled
+        case AuthFailure.upgradeRequired(let minimum): phase = .upgradeRequired(minimum)
+        case AuthFailure.deletionScheduled(let deletion): phase = .deletionScheduled(deletion)
+        default: notice = words
         }
     }
 
     func logout(_ scope: AuthScope) async {
         guard let auth, !working else { return }
+        if deletion != nil {
+            // Nothing of this account is on this iPhone, and the server lets its session do nothing else.
+            notice = nil
+            endedElsewhere = false
+            phase = .signedOut
+            await auth.leaveAccount()
+            return
+        }
         working = true
         leaving = true
         defer {
@@ -274,156 +331,20 @@ final class NativeAccount {
             let outcome = try await auth.signOutOutcome(scope)
             switch (outcome, scope) {
             case (.owed, .all): notice = "Other devices sign out when you’re online"
-            case (.refused, .all): notice = "Couldn’t sign out your other devices."
+            case (.refused, .all): notice = "Couldn’t sign out your other devices"
             default: notice = nil
             }
-        } catch { notice = "Couldn’t finish sign-out. Try again." }
+        } catch { notice = "Couldn’t sign out" }
     }
 
     func revokeOthers() async {
         guard let auth, !working else { return }
         working = true
         defer { working = false }
-        do { try await auth.revokeOthers(); notice = "Other sessions signed out." }
+        do { try await auth.revokeOthers(); notice = "Other sessions signed out" }
         catch AuthFailure.upgradeRequired(let minimum) { stop(.upgradeRequired(minimum)) }
         catch AuthFailure.clientDisabled { stop(.clientDisabled) }
         // A session that ended meanwhile is on the Signed out screen, which says why; this one didn't fail.
-        catch { if phase != .signedOut { notice = "Couldn’t sign out other sessions." } }
-    }
-}
-
-struct NativeAccountView: View {
-    let account: NativeAccount
-    @State private var browser = NativeAuthBrowser()
-    @State private var confirmAll = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                switch account.phase {
-                case .upgradeRequired: EmptyView()
-                case .unavailable:
-                    Text("Sign-in isn't available in this build")
-                case .serverDisabled:
-                    Text("Sign-in isn't available yet")
-                case .restoring:
-                    ProgressView("Checking account")
-                case .retry:
-                    Button("Couldn’t check account. Try again") { Task { await account.restore() } }
-                    Button("Sign out") { Task { await account.logout(.current) } }
-                case .signedOut:
-                    Button("Sign in") { Task { await account.login(using: browser) } }
-                case .signedIn:
-                    if let me = account.identity { Text(me.user.email) }
-                    Button("Sign out") { Task { await account.logout(.current) } }
-                    Button("Sign out other sessions") { Task { await account.revokeOthers() } }
-                    Button("Sign out everywhere", role: .destructive) { confirmAll = true }
-                }
-                if let notice = account.notice { Text(notice) }
-            }
-            .disabled(account.working)
-            .tint(Color(uiColor: .label))
-            .navigationTitle("Account")
-            .confirmationDialog("Sign out everywhere?", isPresented: $confirmAll) {
-                Button("Sign out everywhere", role: .destructive) { Task { await account.logout(.all) } }
-            }
-        }
-        .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
-        .task { await account.restore() }
-    }
-}
-
-/// The first screen, as on the Access board: the app icon, its name, one line, and one way in.
-struct SignInScreen: View {
-    let account: NativeAccount
-    @State private var browser = NativeAuthBrowser()
-    @State private var online = true
-
-    var body: some View {
-        Group {
-            if account.phase == .signedOut && account.endedElsewhere {
-                // The session ended elsewhere, and this iPhone's saved chats went with it (Access board, Signed out).
-                AccessScreen(mark: .badge("lucide-log-out"), title: String(localized: "Signed out"),
-                             line: "This iPhone was signed out from another device.", toast: toast) {
-                    AccessButton(title: account.signingIn ? "Signing in…" : "Sign in", identifier: "sign-in-again",
-                                 busy: account.signingIn) {
-                        Task { await account.login(using: browser) }
-                    }
-                }
-            } else {
-                welcome
-            }
-        }
-        .disabled(account.working)
-        .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
-        // The saved sign-in is checked on the Opening screen before this one shows; Try again checks it once more.
-        .task { for await path in networkPathUpdates() { online = path } }
-    }
-
-    private var welcome: some View {
-        AccessScreen(
-            mark: .app,
-            title: AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros",
-            line: "Your agents, on your phone.",
-            toast: toast,
-            footer: true
-        ) {
-            switch account.phase {
-            case .unavailable:
-                Text("Sign-in isn't available in this build").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-            case .serverDisabled:
-                Text("Sign-in isn't available yet").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-            case .restoring, .signedIn, .upgradeRequired:
-                ProgressView().frame(minHeight: 52)
-            case .retry:
-                Text("Couldn’t check your account.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                AccessButton(title: "Try again") { Task { await account.restore() } }
-                AccessSignOut(account: account)
-            case .signedOut:
-                AccessButton(title: account.signingIn ? "Signing in…" : "Continue", identifier: "continue", busy: account.signingIn) {
-                    Task { await account.login(using: browser) }
-                }
-            }
-        }
-    }
-
-    /// One notice above the button: why the last try didn't finish, or that there's no connection.
-    private var toast: AccessNotice? {
-        if let notice = account.notice { return AccessNotice(text: notice) }
-        return !online && account.phase == .signedOut ? AccessNotice(text: "You’re offline", offline: true) : nil
-    }
-}
-
-/// The server refuses this version. It replaces the whole app, so nothing stale can send; the update is its one action.
-struct UpgradeRequiredView: View {
-    let account: NativeAccount
-    let minimum: String?
-
-    var body: some View {
-        AccessScreen(
-            mark: .badge("lucide-circle-arrow-down"),
-            title: String(localized: "Update required"),
-            line: "This version can’t connect anymore.",
-            detail: versionLine,
-            toast: account.notice.map { AccessNotice(text: $0) }
-        ) {
-            // The update is the only way on, as on the board: nothing else this version could do is offered.
-            if account.config?.channel == .alpha {
-                AccessButton(title: "Open TestFlight") { openURL(URL(string: "itms-beta://")!) }
-            } else {
-                AccessButton(title: "Open App Store") { openURL(URL(string: "itms-apps://apps.apple.com/account/updates")!) }
-            }
-        }
-    }
-
-    @Environment(\.openURL) private var openURL
-
-    /// "1.0 (1003) · needs 1.1": this build, and the version the server asks for when it says.
-    private var versionLine: String {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let short = info["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info["CFBundleVersion"] as? String ?? "?"
-        guard let minimum else { return "\(short) (\(build))" }
-        return "\(short) (\(build)) · " + String(localized: "needs \(minimum)")
+        catch { if phase != .signedOut { notice = "Couldn’t sign out other sessions" } }
     }
 }

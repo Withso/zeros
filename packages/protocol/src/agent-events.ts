@@ -1008,6 +1008,9 @@ export interface RequestPermissionRequest {
   approveOnce?: boolean;
   /** A question of Zeros' own that takes `requiresExplicitApproval`: its two answers keep their names. Only Zeros sets it. */
   ownAnswers?: boolean;
+  /** With `requiresExplicitApproval`: Zeros keeps an "Always allow" of its own for this card, under the option's name. Only Zeros
+   * sets it. Older clients don't show that choice. */
+  offersAlways?: boolean;
   /** A tool set to Ask in Customize, asked by Zeros rather than the agent.
    * The card names the server and tool and shows the call's arguments
    * (`toolCall.rawInput`). Older clients show the ordinary card. */
@@ -1146,7 +1149,8 @@ export interface QuestionAnswer {
 export type QuestionOutcome =
   | { outcome: "answered"; answers: QuestionAnswer[] }
   | { outcome: "declined" }
-  | { outcome: "dismissed" };
+  /** `unanswerable`: nobody could be shown the question, so asking again is no use. */
+  | { outcome: "dismissed"; unanswerable?: true };
 
 export interface QuestionResponse {
   outcome: QuestionOutcome;

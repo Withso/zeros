@@ -3,7 +3,10 @@ import {
   type RemoteHistoryParams, type RemoteChatHistory,
 } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
+import { agentHandoverAnswerMessage, type AgentHandoverAnswer } from "@zeros/protocol/agent-handover-server";
 import { HandoverAnswerSchema } from "../../shared/agent-handover";
+import { handoutComputer } from "../../shared/agent-handout";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
@@ -66,23 +69,25 @@ import {
   RemoteMessageSearchResultSchema, answersRemoteSearch, type RemoteMessageSearchResult,
   RemoteAgentUpdateSchema,
   RemoteSessionCapabilitiesResultSchema,
+  REMOTE_SESSION_CAPABILITIES_AT_ONCE,
   RemoteStopReasonSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HANDOUT_READS } from "../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../shared/agent-handout";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
+import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
-import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { LOCAL_LABEL, selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
@@ -422,7 +427,9 @@ const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title),
     /** Only to a session that announced `publish-requests`. */
     publish: RemotePublishRequestSchema.optional() }).strict(),
-  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt) }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt),
+    /** Only to a session that announced `questions`. */
+    questions: RemoteQuestionsSchema.optional() }).strict(),
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
 export type RemoteHostPrompt = RemotePrompt;
@@ -487,6 +494,8 @@ const OPERATION_RESULTS = {
   "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
+  "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
+  "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
@@ -554,6 +563,8 @@ const READ_RESULTS = {
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
   "handout.answer": HANDOUT_READS["handout.answer"].result,
+  "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].result,
+  "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -585,6 +596,7 @@ export const RemoteAnswerSchema = z.object({
 export const RemoteAnswerResponseSchema = z.union([
   z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
   z.object({ text: z.string().max(4096) }).strict(),
+  z.object({ answers: RemoteQuestionAnswersSchema }).strict(),
 ]);
 
 /** A status answer for one operation; `unconfirmed` must name the operation asked about. */
@@ -818,6 +830,7 @@ export class RemoteHostController {
   readonly listed: ListedPairings;
   /** Those an administrator ended, and of them those whose person was added there again. */
   readonly noAccess: PairingList;
+  readonly takenOff: PairingList;
   readonly addedAgain: PairingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
@@ -826,6 +839,7 @@ export class RemoteHostController {
     this.overdue = new OverdueList(deps.profile.root);
     this.listed = new ListedPairings(deps.profile.root);
     this.noAccess = new PairingList(deps.profile.root, "no-access.json");
+    this.takenOff = new PairingList(deps.profile.root, "taken-off.json");
     this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -1219,7 +1233,7 @@ export class RemoteHostController {
       pairingAlias: alias, startedAt: this.now(), expiresAt: offer.expiresAt,
       ...("ssh" in input
         ? { label: input.ssh.host, carrier: "ssh" as const, carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } } }
-        : { label: "This Mac", carrier: "local" as const, carriers: { local: true as const } }),
+        : { label: LOCAL_LABEL, carrier: "local" as const, carriers: { local: true as const } }),
     };
     const pairingGeneration = this.pairingGenerationOf(alias);
     const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
@@ -1421,6 +1435,14 @@ export class RemoteHostController {
     const host = this.deps.store.get(hostId);
     if (host?.carrier === "local") this.setDeclinedLocal(host.profileId, true);
     this.forgetRecord(hostId);
+  }
+
+  /** The name that a computer on this Mac has in its person's account. Nobody names one in the app itself. True: it changed. */
+  nameLocal(alias: string, name: string): boolean {
+    const host = this.deps.store.list().find(entry => entry.pairingAlias === alias);
+    if (host?.carrier !== "local" || host.label === name) return false;
+    this.deps.store.rename(host.hostId, name);
+    return true;
   }
 
   private forgetRecord(hostId: string): void {
@@ -1708,11 +1730,24 @@ export class RemoteHostController {
 
   /** Proves this pairing's key to Zeros, for one account and enrolled computer (`remoteMachineDeviceProof`). Null once it can't. */
   async machineProof(hostId: string, input: Parameters<typeof remoteMachineDeviceProof>[0]): Promise<string | null> {
+    const signer = await this.pairingSigner(hostId, input.accountId);
+    return signer && signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input)));
+  }
+
+  /** The person's answer to what a computer asks through Zeros: only that computer's own pairing signs it, as the account that
+   * the document names, and only while `still`. */
+  async handoverAnswer(handover: AgentHandover, said: Pick<AgentHandoverAnswer, "decision" | "challenge">, still: () => boolean): Promise<AgentHandoverAnswer | null> {
+    const hostId = handoutComputer(handover), signer = hostId === null ? null : await this.pairingSigner(hostId, handover.startedBy.accountId);
+    if (!signer || !still()) return null;
+    const answer = { ...said, signedAt: this.clock() };
+    return { ...answer, deviceKey: signer.publicKey, signature: signer.sign(agentHandoverAnswerMessage(answer, handover)) };
+  }
+
+  private async pairingSigner(hostId: string, accountId: string): Promise<RemoteDeviceSigner | null> {
     const host = this.deps.store.get(hostId);
-    if (!host || !this.ownsAccount(input.accountId)) return null;
+    if (!host || !this.ownsAccount(accountId)) return null;
     const signer = await this.deps.keys.load(host.pairingAlias).catch(() => null);
-    return signer && signer.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId)
-      ? signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input))) : null;
+    return signer?.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId) ? signer : null;
   }
 
   /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
@@ -2174,6 +2209,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const child = result as { chatId: string; parentChatId: string };
       return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
     }
+    case "workspace.rename":
+      return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as { title: string }) });
+    case "chats.rename":
+      return isDeepStrictEqual(result, params);
     case "chats.upsert":
       return (result as { chat: { chatId: string } }).chat.chatId === asked.chat?.chatId;
     default:
@@ -2619,6 +2658,13 @@ export class RemoteHostSession {
    * nothing accepted, and catching up goes on.
    */
   private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<void> {
+    const rounds: RemoteSessionCapability[][] = [];
+    for (let from = 0; from < announce.length; from += REMOTE_SESSION_CAPABILITIES_AT_ONCE) rounds.push(announce.slice(from, from + REMOTE_SESSION_CAPABILITIES_AT_ONCE));
+    // Sent together. A host that takes only the first refuses the second, and the session goes on without what it names.
+    await Promise.all(rounds.map(names => this.announce(names)));
+  }
+
+  private async announce(announce: readonly RemoteSessionCapability[]): Promise<void> {
     const id = `c${++this.ids}`;
     const request = { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } };
     if (!this.link.send({ type: "read", id, request })) return;
@@ -2629,11 +2675,11 @@ export class RemoteHostSession {
     if (!result?.success || !result.data.ok) return;
     const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
     if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
-    this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
-    this.transcriptBindingAccepted = answer.data.accepted.includes("transcript-binding");
-    this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
-    this.repositoryPreparationAccepted = answer.data.accepted.includes("repository-preparation");
-    this.operationCatalogAccepted = answer.data.accepted.includes("operation-catalog");
+    this.agentSessionsAccepted ||= answer.data.accepted.includes("agent-sessions");
+    this.transcriptBindingAccepted ||= answer.data.accepted.includes("transcript-binding");
+    this.relayRecoveryAccepted ||= answer.data.accepted.includes("relay-recovery");
+    this.repositoryPreparationAccepted ||= answer.data.accepted.includes("repository-preparation");
+    this.operationCatalogAccepted ||= answer.data.accepted.includes("operation-catalog");
   }
 
   /**
@@ -3193,6 +3239,7 @@ export class RemoteHostSession {
       shown.kind !== target.data.kind || shown.resolverEpoch !== target.data.resolverEpoch)
       return refuse("wrong-request");
     if (("decision" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
+    if ("answers" in reply.data && !(shown.kind === "question" && shown.questions && answersRemoteQuestions(shown.questions, reply.data.answers))) return refuse("invalid-request");
     if (shown.expiresAt <= this.controller.clock()) {
       this.retirePrompt(requestId);
       return refuse("expired");

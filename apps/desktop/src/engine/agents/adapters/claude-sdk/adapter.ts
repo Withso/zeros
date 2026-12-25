@@ -3865,15 +3865,16 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     input: Record<string, unknown>,
     options: { signal: AbortSignal; toolUseID?: string },
   ): Promise<PermissionResult> {
-    const pq = this.raiseQuestion(state, options.toolUseID, input);
     return new Promise<PermissionResult>((resolve) => {
-      pq.toolResolve = resolve;
-      const onAbort = () =>
-        this.settleQuestion(state, pq.questionId, { outcome: "dismissed" });
-      options.signal.addEventListener("abort", onAbort, { once: true });
-      pq.detach.push(() =>
-        options.signal.removeEventListener("abort", onAbort),
-      );
+      this.raiseQuestion(state, options.toolUseID, input, (pq) => {
+        pq.toolResolve = resolve;
+        const onAbort = () =>
+          this.settleQuestion(state, pq.questionId, { outcome: "dismissed" });
+        options.signal.addEventListener("abort", onAbort, { once: true });
+        pq.detach.push(() =>
+          options.signal.removeEventListener("abort", onAbort),
+        );
+      });
     });
   }
 
@@ -3903,9 +3904,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
       // The SDK contract requires unrecognized kinds be answered `cancelled`.
       if (!hasQuestions) return Promise.resolve({ behavior: "cancelled" });
-      const pq = this.raiseQuestion(state, request.toolUseID, payload!);
       return new Promise<UserDialogResult>((resolve) => {
-        pq.dialogResolve = resolve;
+        this.raiseQuestion(state, request.toolUseID, payload!, (pq) => { pq.dialogResolve = resolve; });
       });
     };
   }
@@ -4092,12 +4092,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     });
   }
 
-  /** Mint (or adopt, by toolUseID) a pending question and emit it once. */
+  /** Mint (or adopt, by toolUseID) a pending question and emit it once. `beforePublish`: a listener may answer while it is
+   * told, so whatever waits for the answer is set there. */
   private raiseQuestion(
     state: SdkSession,
     toolUseID: string | undefined,
     input: Record<string, unknown>,
-    beforePublish?: (pending: PendingQuestion) => void,
+    beforePublish: (pending: PendingQuestion) => void,
   ): PendingQuestion {
     const existingId = toolUseID
       ? state.questionByToolUse.get(toolUseID)
@@ -4105,7 +4106,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const existing = existingId
       ? state.pendingQuestions.get(existingId)
       : undefined;
-    if (existing) { beforePublish?.(existing); return existing; }
+    if (existing) { beforePublish(existing); return existing; }
 
     const questionId = randomUUID();
     const request = buildClaudeQuestionRequest(
@@ -4130,7 +4131,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.pendingQuestions.set(questionId, pq);
     if (toolUseID) state.questionByToolUse.set(toolUseID, questionId);
     this.questionIndex.set(questionId, state);
-    beforePublish?.(pq);
+    beforePublish(pq);
     if (state.pendingQuestions.has(questionId)) this.ctx.emit.onQuestionRequest(this.agentId, questionId, request);
     return pq;
   }
@@ -4180,8 +4181,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       pq.dialogResolve?.({ behavior: "cancelled" });
       pq.toolResolve?.({
         behavior: "deny",
-        message:
-          "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
+        message: outcome.outcome === "dismissed" && outcome.unanswerable
+          ? "The user can't answer this here. Go on with your best judgment, and say in your reply what is still open."
+          : "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
       });
     }
 
@@ -4702,7 +4704,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const host = denied ? {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
-      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
+      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd, this.ctx.hostSandboxShown?.()) : undefined,
       hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd)],
     } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort

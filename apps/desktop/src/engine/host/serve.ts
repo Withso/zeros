@@ -4,6 +4,7 @@ import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
+import { workspaceNames } from "../db/workspace-names";
 import { getWorkspaceByPath } from "../git/state";
 import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
 import { HostAdapter, type HostAgentEvent, type HostDiagnostic, type HostEnginePort } from "./adapter";
@@ -17,6 +18,7 @@ import { HostEnrollments } from "./enrollment";
 import { HostAutomationChoices } from "./automation";
 import { askHandoversAt, HandoverRequests, type AskHandovers, type HandoverRequestsOptions } from "./handover-requests";
 import { HostHandouts } from "./handouts";
+import { HostSentWork } from "./sent-work";
 import { HostHandovers } from "./handovers";
 import { hostSigned } from "./named-room";
 import { ServerHandovers } from "./server-handovers";
@@ -28,11 +30,13 @@ import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureK
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
+import { endEarlierCommands } from "./session-marks";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
+import { watchNames } from "./workspace-names";
 import { HostWorkspaceAdmin } from "./workspace-removal";
 import { removePrivateFile } from "./private-file";
 import { HostUpdate } from "./host-update";
@@ -86,12 +90,16 @@ export interface HostServices {
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
   /** Present only on an enrolled host that takes work agents hand over through Zeros. */
   handoverRequests?: { start(): void; stop(): Promise<void> } | null;
+  /** Tells every device that shows a workspace once a name in it moved. */
+  names?(): void;
 }
 
 export interface HostServeSteps<P extends HostServeProfile, S extends HostServices> {
   /** Takes the profile's lock and opens both databases, recovering interrupted receipts. */
   openProfile(): P;
   installChatWorkspaceResolver(profile: P): void;
+  /** Ends what agents left running under a host that was ended hard. Never stops the start. */
+  endEarlierCommands?(profile: P): Promise<void>;
   /**
    * Finishes or rolls back workspace creates an earlier run left open, and
    * only those proven to be this profile's own; refuses to start when the
@@ -131,6 +139,7 @@ export interface RunningHost<P extends HostServeProfile, S extends HostServices>
 
 const DEFAULT_EXPIRY_SWEEP_MS = 15_000;
 const DEFAULT_OWNERSHIP_CHECK_MS = 2_000;
+const NAMES_LOOK_MS = 1_000;
 
 /** At once, closing nothing: another volume can be at the profile's path, and nothing on it may be written or removed. */
 function endWithoutProfile(): void {
@@ -179,6 +188,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     step("install-chat-resolver");
     steps.installChatWorkspaceResolver(profile);
     resolverInstalled = true;
+    await steps.endEarlierCommands?.(profile);
     step("recover-lifecycles");
     await steps.recoverWorkspaceLifecycles(profile);
     step("compose-services");
@@ -212,6 +222,11 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     };
     const ownership = setInterval(checkOwnership, steps.ownershipCheckMs ?? DEFAULT_OWNERSHIP_CHECK_MS);
     ownership.unref?.();
+    const { names } = services;
+    const naming = names && setInterval(() => {
+      try { names(); } catch { /* Looked at again when the engine database answers. */ }
+    }, NAMES_LOOK_MS);
+    naming?.unref?.();
     let stopped = false;
     let stopping: Promise<void> | null = null;
     return {
@@ -226,6 +241,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
           checkOwnership();
           clearInterval(sweep);
           clearInterval(ownership);
+          clearInterval(naming);
           await unwind();
           stopped = true;
         })().finally(() => {
@@ -382,6 +398,7 @@ export function composeHostServices(
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
+  let heard = () => false;
   const adapter = sink.adapter = new HostAdapter({
     update,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
@@ -394,9 +411,10 @@ export function composeHostServices(
     noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
+    showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), fromServer: !!fromServer,
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
@@ -416,8 +434,9 @@ export function composeHostServices(
       },
     } : {}),
   });
-  if (directory) bindings.onChange = workspaceId => {
-    try {
+  bindings.onChange = workspaceId => {
+    adapter.workspaceChanged();
+    if (directory) try {
       const binding = bindings.get(workspaceId);
       transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
     } catch { /* A failed notification cannot undo a committed workspace change. */ }
@@ -431,7 +450,12 @@ export function composeHostServices(
     catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
   };
   updates();
-  if (directory) directory.onTaken = () => { updates(); adapter.elsewhereChecked(); };
+  if (directory) directory.onTaken = () => {
+    updates();
+    // The new list decides already, and refuses what can't be ended here. Everything else about it goes on.
+    try { adapter.elsewhereChecked(); }
+    catch { console.error("This host could not end what waits here from agents elsewhere. Check its free space and permissions."); }
+  };
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   if (spaces && port instanceof RealHostEnginePort) {
@@ -456,6 +480,7 @@ export function composeHostServices(
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+    endCommands: native => port.endAgentsIn(native),
   }) : null;
   const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
@@ -465,14 +490,26 @@ export function composeHostServices(
     fromServer.options.ask ?? askHandoversAt(fromServer.directory.origin), (context, value) => hostSigned(fromServer.signer, context, value),
     { ...fromServer.options, identity: { hostId: options.hostId, profileId: options.profileId }, takes: () => adapter.takesHandovers(), clock: () => options.directory?.clock?.wall() ?? now() },
   );
-  if (inbox && handoverRequests) adapter.onHandoversEnd = (reason, accountId) => { if (inbox.end(reason, accountId)) handoverRequests.askNow(); };
+  if (inbox && handoverRequests) {
+    heard = () => handoverRequests.heard;
+    adapter.onHandoversEnd = (reason, handoverIds) => {
+      // Even when its questions to Zeros can't end, what waits here does.
+      try { if (inbox.end(reason, handoverIds)) handoverRequests.askNow(); }
+      catch { handoverRequests.broken(); }
+    };
+    adapter.watchHandovers(handoverId => { if (inbox.refresh(handoverId)) handoverRequests.askNow(); });
+    inbox.onChange = () => handoverRequests.askNow();
+  }
   if (directory && handoverRequests) {
     // What waited because this host couldn't tell who may do what.
     const renewed = directory.onRenewed;
     directory.onRenewed = () => { renewed(); handoverRequests.askNow(); };
   }
+  const names = port instanceof RealHostEnginePort ? watchNames(() => workspaceNames("id"), native => {
+    for (const { nativeWorkspaceId, workspaceId } of bindings.list(options.hostId, options.profileId)) if (nativeWorkspaceId === native) transport.workspaceChanged(workspaceId);
+  }) : undefined;
   return {
-    adapter, transport, controllers, repositories, port, pairings, update,
+    adapter, transport, controllers, repositories, port, pairings, update, names,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
     handoverRequests: handoverRequests || null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
@@ -495,6 +532,8 @@ export function hostServeSteps(options: {
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   directory?: HostDirectoryOptions;
+  /** For an enrolled host: it asks Zeros for work that agents hand to it, and Zeros' own switch decides whether any comes. */
+  handovers?: HostHandoverOptions;
   mayAdmit?: () => Promise<void>;
   /** The host's own log of why operations failed (never sent to controllers). */
   diagnostic?: (entry: HostDiagnostic) => void;
@@ -516,6 +555,7 @@ export function hostServeSteps(options: {
     },
     installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
     uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
+    endEarlierCommands: profile => endEarlierCommands(profile.identity.profileId, profile.layout.runtimeDir),
     // Host recovery, never the desktop lifecycle recovery: only creates proven
     // to be this profile's own are rolled forward or back.
     recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({
@@ -531,6 +571,7 @@ export function hostServeSteps(options: {
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
       directory: options.directory,
+      ...(options.handovers ? { handovers: options.handovers } : {}),
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };

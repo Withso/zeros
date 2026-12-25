@@ -11,7 +11,7 @@ import {
   MessageSquarePlus,
   RefreshCw,
   TriangleAlert,
-} from "lucide-react";
+} from "./design-icons";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 
 import type {

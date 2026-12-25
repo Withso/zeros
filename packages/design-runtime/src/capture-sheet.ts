@@ -67,36 +67,54 @@ export function layoutDesignCaptureSheets(
 /** The capture-only head of a frame document: no authored script can run,
  * only this batch's stylesheets and data: images/fonts can load, and
  * timelines hold their opening state. */
+const frameCsp = (sheets: string) =>
+  `default-src 'none'; script-src 'none'; style-src 'unsafe-inline' ${sheets}; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';`;
 /** What a captured or recorded frame document may load: inline styles, the
  * host's own sheets, and data: images and fonts. Nothing runs. */
-export const DESIGN_CAPTURE_FRAME_CSP = `default-src 'none'; script-src 'none'; style-src 'unsafe-inline' ${DESIGN_CAPTURE_SHEET_SCHEME}:; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';`;
+export const DESIGN_CAPTURE_FRAME_CSP = frameCsp(`${DESIGN_CAPTURE_SHEET_SCHEME}:`);
 
-export function designCaptureFramePolicy(colorScheme: "light" | "dark"): string {
-  return `<meta http-equiv="Content-Security-Policy" content="${DESIGN_CAPTURE_FRAME_CSP}"><style>${DESIGN_STATIC_RENDER_CSS}html{color-scheme:${colorScheme}}</style>`;
+export function designCaptureFramePolicy(colorScheme: "light" | "dark", csp = DESIGN_CAPTURE_FRAME_CSP): string {
+  return `<meta http-equiv="Content-Security-Policy" content="${csp}"><style>${DESIGN_STATIC_RENDER_CSS}html{color-scheme:${colorScheme}}</style>`;
 }
 
+const SHEET_URL = new RegExp(`${DESIGN_CAPTURE_SHEET_SCHEME}://css/(?=[a-f0-9]{64})`, "g");
 const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
+type SheetArguments = [sheet: DesignCaptureSheet, items: ReadonlyMap<string, BatchItem>, colorScheme: "light" | "dark", devicePixelRatio: number, stylesheets?: string];
+
+function* sheetCells(...[sheet, items, colorScheme, devicePixelRatio, stylesheets]: SheetArguments): Generator<string> {
+  const ratio = devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const policy = designCaptureFramePolicy(colorScheme, stylesheets && frameCsp(stylesheets));
+  for (const cell of sheet.cells) {
+    const item = items.get(cell.id);
+    if (!item) throw new Error("Design capture sheet lost an item.");
+    const sanitized = withSharedDesignParses(() => insertDesignHeadMarkup(sanitizeDesignFrameMarkup(item.html), policy));
+    const html = stylesheets ? sanitized.replace(SHEET_URL, stylesheets) : sanitized;
+    const scale = cell.width / (cell.viewport.width * ratio);
+    yield `<div data-cell="${attribute(cell.id)}" style="position:absolute;overflow:hidden;left:${cell.x / ratio}px;top:${cell.y / ratio}px;width:${cell.width / ratio}px;height:${cell.height / ratio}px">` +
+      `<iframe sandbox="allow-same-origin" srcdoc="${attribute(html)}" style="position:absolute;left:0;top:0;border:0;width:${cell.viewport.width}px;height:${cell.viewport.height}px;transform:scale(${scale});transform-origin:0 0"></iframe></div>`;
+  }
+}
+const sheetPage = (cells: readonly string[]) =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;background:transparent}</style></head><body>${cells.join("")}</body></html>`;
 
 /** A host-authored document holding one sheet's frames. Each frame is a
  * sandboxed srcdoc document (no scripts) at its own layout viewport, scaled
- * so it paints its exact picture rectangle at `devicePixelRatio`. */
-export function designCaptureSheetDocument(
-  sheet: DesignCaptureSheet,
-  items: ReadonlyMap<string, BatchItem>,
-  colorScheme: "light" | "dark",
-  devicePixelRatio: number,
-): string {
-  const ratio = devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const policy = designCaptureFramePolicy(colorScheme);
-  const cells = sheet.cells.map((cell) => {
-    const item = items.get(cell.id);
-    if (!item) throw new Error("Design capture sheet lost an item.");
-    const html = withSharedDesignParses(() => insertDesignHeadMarkup(sanitizeDesignFrameMarkup(item.html), policy));
-    const scale = cell.width / (cell.viewport.width * ratio);
-    return `<div data-cell="${attribute(cell.id)}" style="position:absolute;overflow:hidden;left:${cell.x / ratio}px;top:${cell.y / ratio}px;width:${cell.width / ratio}px;height:${cell.height / ratio}px">` +
-      `<iframe sandbox="allow-same-origin" srcdoc="${attribute(html)}" style="position:absolute;left:0;top:0;border:0;width:${cell.viewport.width}px;height:${cell.viewport.height}px;transform:scale(${scale});transform-origin:0 0"></iframe></div>`;
-  }).join("");
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;background:transparent}</style></head><body>${cells}</body></html>`;
+ * so it paints its exact picture rectangle at `devicePixelRatio`. A host that
+ * can't serve the capture scheme names the https folder it serves the batch's
+ * stylesheets from. */
+export function designCaptureSheetDocument(...input: SheetArguments): string {
+  return sheetPage([...sheetCells(...input)]);
+}
+
+/** The same document from a host that also serves other work: it may pause after each frame. */
+export async function designCaptureSheetDocumentInTurns(pause: () => Promise<void>, ...input: SheetArguments): Promise<string> {
+  const cells: string[] = [];
+  for (const cell of sheetCells(...input)) {
+    cells.push(cell);
+    await pause();
+  }
+  return sheetPage(cells);
 }
 
 /** Host-evaluated in a loaded sheet: every frame document is complete, its
@@ -116,6 +134,7 @@ export const DESIGN_CAPTURE_SHEET_READY_SCRIPT = `(async () => {
   return frames.filter(frame => frame.contentDocument).length;
 })()`;
 
-/** Host-evaluated next: two frames have painted. */
+/** Host-evaluated next, where a page's animation frames call back: two frames
+ * have painted. They never do in a page with JavaScript off. */
 export const DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT =
   "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))";

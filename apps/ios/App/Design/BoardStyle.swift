@@ -26,15 +26,52 @@ extension View {
                    relativeTo style: Font.TextStyle = .subheadline) -> some View {
         modifier(BoardFont(size: size, weight: weight, design: design, style: style))
     }
+
+    /// A line of words as high as on the boards, 22 points for the body, 20 for the subheadline and 18 for the footnote,
+    /// since Apple's own lines are lower. It grows with the text size.
+    func boardLine(_ style: Font.TextStyle = .subheadline) -> some View {
+        modifier(BoardLine(height: style == .body ? 22 : style == .footnote ? 18 : 20, style: style))
+    }
+
+    /// Apple's glass with the boards' grey on it: by itself it is darker than drawn on iOS 26 and lighter on iOS 27. Its
+    /// edge is drawn for iOS 26 only: iOS 27 gives the glass a bright one.
+    func boardGlass(_ glass: Glass = .regular, in shape: some InsettableShape) -> some View {
+        background {
+            ZStack {
+                shape.fill(ZerosColor.canvas.opacity(0.7))
+                shape.fill(ZerosColor.ink.opacity(0.075))
+                if #unavailable(iOS 27) { shape.strokeBorder(ZerosColor.ink.opacity(0.16), lineWidth: 0.5) }
+            }
+        }
+        .glassEffect(glass, in: shape)
+    }
+}
+
+extension CGFloat {
+    /// Home's first line starts 4 points under the bar's buttons, as on the board; Apple's bar ends 10 points under them.
+    static let homeListTop: CGFloat = -6
+}
+
+extension View {
+    /// The list's first row, moved up to `homeListTop` by being shorter. Moved by a negative content margin, the list
+    /// would lose the row when you pull it down.
+    func homeFirstRow(_ first: Bool = true) -> some View { padding(.top, first ? .homeListTop : 0) }
+}
+
+private struct BoardLine: ViewModifier {
+    @ScaledMetric private var height: CGFloat
+
+    init(height: CGFloat, style: Font.TextStyle) { _height = ScaledMetric(wrappedValue: height, relativeTo: style) }
+
+    func body(content: Content) -> some View { content.frame(minHeight: height) }
 }
 
 /// The boards' screen title: 28pt bold under the bar at the 20pt margin, scrolling with the list. Paired with
 /// `headingTitle`, which names the screen in the bar once this has scrolled away.
 struct ScreenHeading: View {
     let title: Text
-    /// Space above it: Home's sits 10pt under the bar, a pushed screen's 6pt.
-    var top: CGFloat = 10
-    var bottom: CGFloat = 12
+    var top: CGFloat = 2
+    var bottom: CGFloat = 10
 
     var body: some View {
         title.font(.title.bold()).foregroundStyle(ZerosColor.ink)
@@ -351,56 +388,112 @@ struct QuietLine: View {
     }
 }
 
-/// The boards' empty and error screens: a quiet icon, a 20pt title, one line, and at most one wide action, set a little
-/// below the middle as on the Home boards.
-struct BoardEmptyState<Icon: View, Actions: View>: View {
-    let title: LocalizedStringKey
-    var message: LocalizedStringKey?
-    @ViewBuilder let icon: () -> Icon
-    @ViewBuilder let actions: () -> Actions
+/// A place with nothing to show, as on the Home board: one quiet line at the same height on every screen, and at most one
+/// small button.
+struct QuietScreen: View {
+    let line: LocalizedStringKey
+    var button: LocalizedStringKey?
+    /// What the button asked for is under way: the loader stands in its words' place.
+    var busy = false
+    var action: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var since: Date?
 
     var body: some View {
-        VStack(spacing: 0) {
-            icon().foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
-                .padding(.bottom, 16)
-            Text(title).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
-                .accessibilityAddTraits(.isHeader)
-            if let message {
-                Text(message).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                    .padding(.top, 6)
+        GeometryReader { space in
+            let whole = space.size.height + space.safeAreaInsets.top + space.safeAreaInsets.bottom
+            VStack(spacing: 14) {
+                Text(line).font(.body).foregroundStyle(ZerosColor.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .boardLine(.body)
+                if let button {
+                    Button(action: action) {
+                        Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                            .opacity(since == nil ? 1 : 0)
+                            .overlay { if let since { RunStream(phase: 0, since: since) } }
+                            .multilineTextAlignment(.center)
+                            // Large text can need two lines, whose corners would touch the round ends.
+                            .padding(.horizontal, typeSize.isAccessibilitySize ? 22 : 18)
+                            .padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0)
+                            .frame(minWidth: 140, minHeight: 36)
+                            .boardGlass(.regular.interactive(), in: .capsule)
+                            .padding(.vertical, 4)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .onChange(of: busy, initial: true) { _, busy in since = busy ? Date() : nil }
+                }
             }
-            actions().padding(.top, 24)
+            .padding(.horizontal, 32)
+            .frame(maxWidth: .infinity)
+            // The board's 386 of 844 points, measured from the top of the screen; higher where large text needs the room.
+            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 386 / 844) - space.safeAreaInsets.top))
         }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 40)
-        // A little below the middle of the space, as on the boards; at the largest text sizes, in the middle.
-        .padding(.top, typeSize.isAccessibilitySize ? 0 : 120)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-extension BoardEmptyState where Actions == EmptyView {
-    init(title: LocalizedStringKey, message: LocalizedStringKey? = nil, @ViewBuilder icon: @escaping () -> Icon) {
-        self.init(title: title, message: message, icon: icon, actions: { EmptyView() })
+/// Home's one notice, as on the board: a small glass pill in the middle under the bar, which scrolls with the list.
+struct HomeNoticePill: View {
+    /// Its row in the list.
+    static let row = "home-notice"
+    static let height: CGFloat = 52
+    let notice: HomeNotice
+    let retry: () -> Void
+
+    var body: some View {
+        Group {
+            if notice == .notUpToDate {
+                Button(action: retry) { pill(.regular.interactive()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Not up to date. Try again")
+            } else {
+                pill(.regular)
+            }
+        }
+        .padding(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func pill(_ glass: Glass) -> some View {
+        NoticePill(words: notice.words, glass: glass)
+            // Lower than a touch target by itself.
+            .padding(.vertical, 4)
+            .contentShape(.rect)
     }
 }
 
-/// The letter avatar, drawn as on the boards: a violet disc with the initial in its light violet. Drawn, not set as
-/// text, since a bar item caps text size and a capped letter fails the Dynamic Type audit.
+/// A few quiet words on glass.
+struct NoticePill: View {
+    let words: String
+    var glass = Glass.regular
+
+    var body: some View {
+        Text(verbatim: words).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 36)
+            .boardGlass(glass, in: .capsule)
+    }
+}
+
+/// The letter avatar, drawn as on the boards: the initial on a quiet grey disc. Drawn, not set as text, since a bar item
+/// caps text size and a capped letter fails the Dynamic Type audit.
 struct AvatarDisc: View {
     let name: String
     var side: CGFloat = 34
+    /// The letter's size, as a share of the disc.
+    var share: CGFloat = 0.44
 
     var body: some View {
         let letter = Self.initial(name)
         Canvas { context, size in
             let disc = Path(ellipseIn: CGRect(origin: .zero, size: size))
-            context.fill(disc, with: .color(Color("violet-bg")))
+            context.fill(disc, with: .color(Color("bg4")))
             let text = context.resolve(Text(verbatim: letter)
-                .font(.system(size: size.width * 0.44, weight: .semibold))
-                .foregroundStyle(Color("violet-on-bg")))
+                .font(.system(size: size.width * share, weight: .semibold))
+                .foregroundStyle(ZerosColor.secondary))
             context.draw(text, at: CGPoint(x: size.width / 2, y: size.height / 2))
         }
         .frame(width: side, height: side)
@@ -414,24 +507,44 @@ struct AvatarDisc: View {
 }
 
 private struct BoardBottomBar<Bar: View>: ViewModifier {
+    let solid: CGFloat
     let bar: () -> Bar
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
     @State private var bottom: CGFloat = 0
+    /// How far above the bar the list starts to fade.
+    private static var fade: CGFloat { 46 }
 
     func body(content: Content) -> some View {
         content
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .safeAreaBar(edge: .bottom) {
+            // iOS's own soft edge lets rows show through beside the bar's buttons; on the board nothing does.
+            .scrollEdgeEffectHidden(true, for: .bottom)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            // At its end the last row stands clear of the fade.
+            .contentMargins(.bottom, Self.fade, for: .scrollContent)
+            // Not a safeAreaBar: on iOS 26 a text field in one takes the focus without its FocusState ever saying so.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 bar().padding(.bottom, BottomGap.of(bottom))
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas],
+                                           startPoint: .top, endPoint: .bottom).frame(height: Self.fade + solid)
+                            ZerosColor.canvas
+                        }
+                        .padding(.top, -Self.fade)
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
+                    }
             }
             .readsBottomInset(into: $bottom)
     }
 }
 
 extension View {
-    /// The boards' bottom bar over a list: the content fades softly under it, and it sits 25pt from the screen's edge.
-    func boardBottomBar<Bar: View>(@ViewBuilder _ bar: @escaping () -> Bar) -> some View {
-        modifier(BoardBottomBar(bar: bar))
+    /// The boards' bottom bar over a list: the content fades into the canvas and is gone `solid` below the bar's top, and
+    /// the bar sits 25pt from the screen's edge.
+    func boardBottomBar<Bar: View>(solid: CGFloat = 19, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
+        modifier(BoardBottomBar(solid: solid, bar: bar))
     }
 }
 

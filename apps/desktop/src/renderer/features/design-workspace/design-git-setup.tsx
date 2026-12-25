@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { FolderGit2 } from "lucide-react";
+import { FolderGit2 } from "./design-icons";
 import { gitInitInPlace, isGitErrorShape } from "../../platform/git";
 import {
   loadProjects,

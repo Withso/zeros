@@ -5,8 +5,8 @@ signing and distribution. The offline workspace graph is available in Debug
 with the launch argument `-fixture-account`, and in previews and UI tests.
 Home sorts loaded workspaces by recent activity (or creation) without changing
 the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
-New Workspace supports an editable draft and searchable repository selection;
-sending is not enabled, so the screen and its entry exist only in Debug builds.
+New Workspace creates a workspace in one of the organization's repositories and
+sends its first message.
 Release builds compile out the fixture transport and bundle no `Fixture*.json`;
 `check_release_sign_in.py` fails a Release app that carries either. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
@@ -21,8 +21,8 @@ xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
 
 Open Example workspace → Planning session, expand the tools, then use the
 title to switch to Long session or Empty session. Copy is labeled “Copy loaded
-transcript” until all indexed rows are present. This is an offline read-only
-preview; it does not fetch live history, send prompts or edit sessions.
+transcript” until all indexed rows are present. The fixture account answers from
+files in the app: what you send there reaches no server.
 Release builds do not enable the fixture account.
 
 ### Native design foundations
@@ -71,11 +71,18 @@ values, are hand-built. Check fixtures against the handler **and** its store
 serializer when a wire shape changes. Never use live account data or headers.
 Proposed catalog and favorites types are not endpoints.
 
+`ServerContractTests` writes down each request the app sends and what it can't
+read the answer without, in `AppTests/ServerContract.json`. The control plane's
+own tests replay their copy, `apps/control-plane/src/client-contracts/ios-next.json`,
+so a server change that breaks the app fails there. After changing a request or a
+response model, give `AppTests/ServerAnswers.json` a value for anything new, run
+those tests with `TEST_RUNNER_UPDATE_CLIENT_CONTRACT=1`, and copy the file over.
+
 The fixture repository picker mirrors `GET /v1/cloud-v2/organizations/:org/computer/repositories`
 (`apps/control-plane/src/cloud/routes.ts:470–517`). A missing Computer, an empty
 list, and a project-backed row with no default branch are distinct. Project ID,
-level and ready-copy state stay with the selected row. Only local text attachments
-are offered; no upload, model catalog or create/send endpoint is invoked.
+level and ready-copy state stay with the selected row. The fixture
+answers creates and sends itself.
 
 A fixture link uses the installed bundle ID as its scheme:
 `<bundle-id>://workspace/<organization-uuid>/<workspace-uuid>`. Opening one
@@ -105,14 +112,17 @@ the authenticated control-plane response, not the WorkOS subject.
 
 A state-matched provider denial ends sign-in without an exchange or retry.
 The app cannot see the start page’s HTTP status. Dismissing the browser is
-silent; reaching the browser deadline without a callback shows “Sign-in isn't
-available yet” without making another request.
-If the API rejects the iOS client ID at account binding, the app shows the
-same message and discards the credentials without a refresh, snapshot or revoke.
+silent; a denial, or a browser deadline without a callback, shows “Sign-in
+didn’t finish” without making another request.
+If the API rejects the iOS client ID at account binding, the app shows “Sign-in
+isn't available yet” and discards the credentials without a refresh, snapshot or
+revoke. If the account waits for its deletion (`account_deleted`), the app reads
+`GET /v1/account/deletion` and offers to restore it; the session stays in memory
+only, and signing out revokes it.
 
 Every authenticated API request carries the client channel and marketing version.
-A 426 stops reads, refresh retries and the events stream. The update screen opens
-TestFlight on Alpha or App Store updates on Production; sign-out still works.
+A 426 stops reads, refresh retries and the events stream. A popup over the saved
+Home opens TestFlight on Alpha or App Store updates on Production.
 An update does not clear Keychain. If the initial account check was gated, the
 replacement build must bind the retained session via `/v1/me` before opening data.
 In Debug, the organization menu’s **Request counts** shows cumulative counts
@@ -210,6 +220,13 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
+It runs on `main` after each change to the app and before a TestFlight upload, not on pull requests: it takes about an
+hour there. Before merging, run the same steps on a Mac, or this workflow on the branch, whole or for some tests only:
+
+```sh
+gh workflow run ios.yml --ref <branch> -f tests="ZerosUITests/LaunchTests ZerosTests"
+```
+
 ## Distribute Alpha through TestFlight
 
 After merge, Arun selects **Run workflow** on [iOS Alpha TestFlight](https://github.com/Withso/zeros/actions/workflows/ios-testflight.yml)
@@ -234,8 +251,13 @@ Run `xcodegen generate` afterward to restore the simulator project.
 The build number is 1000 plus the workflow run number. Dispatch a **new run**
 to retry; re-running an existing run cannot upload the same number again.
 After Apple processes the build, select it for the intended tester group in
-App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes and
-pull requests still use the unsigned simulator workflow only.
+App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes to
+`main` use the unsigned simulator workflow only.
+
+The control plane's tests also replay what the uploaded builds ask of it. After an
+upload, copy `ios-next.json` of the uploaded commit to
+`apps/control-plane/src/client-contracts/released/ios-0.1.<build number>.json`, and
+keep the newest two.
 
 Automatic signing on a fresh runner may create a new **Apple Development**
 certificate for each archive. Apple limits the number of active certificates.

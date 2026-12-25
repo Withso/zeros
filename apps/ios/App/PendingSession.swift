@@ -15,12 +15,14 @@ struct PendingSession: View {
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
     @State private var safeBottom: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.dismiss) private var dismiss
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
+    private var shown: PendingWorkspace? { unavailable ? nil : draft.pending ?? last }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !unavailable, let pending = draft.pending ?? last {
+            if let pending = shown {
                 // Scrolls at the largest text sizes, where the card and composer take most of the screen. A fixed
                 // distance under the bar, as on the board, so it stays put while the card opens and closes.
                 ScrollView {
@@ -35,11 +37,7 @@ struct PendingSession: View {
                     .layoutPriority(1)
             } else {
                 // The workspace was made but its session can't open here: access ended meanwhile.
-                ContentUnavailableView {
-                    Label { Text("Workspace not available") } icon: { Image("lucide-lock") }
-                } description: {
-                    Text("It was removed, or you no longer have access.")
-                }
+                WorkspaceGone { dismiss() }
             }
         }
         // Where the card and composer are taller than the screen, as with the keyboard up at the largest text sizes on
@@ -51,8 +49,10 @@ struct PendingSession: View {
         .navigationTitle("New session")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) { title }
-            ToolbarItem(placement: .topBarTrailing) { menu }
+            if shown != nil {
+                ToolbarItem(placement: .principal) { title }
+                ToolbarItem(placement: .topBarTrailing) { menu }
+            }
         }
         .onChange(of: draft.pending, initial: true) { _, pending in
             if let pending { last = pending }

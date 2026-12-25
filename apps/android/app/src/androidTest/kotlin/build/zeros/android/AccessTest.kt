@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -17,7 +18,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.core.AccountUser
 import build.zeros.core.MeResponse
@@ -25,12 +25,14 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.SignInFlow.Step
 import build.zeros.core.auth.SignInState
 import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
 class AccessTest {
@@ -44,6 +46,7 @@ class AccessTest {
     private val done = mutableListOf<String>()
 
     private fun show(isFresh: Boolean = false) {
+        compose.useAppWindow()
         compose.setContent {
             ZerosTheme {
                 ZerosRoot(
@@ -54,11 +57,12 @@ class AccessTest {
                     isBusy = isBusy,
                     onContinue = { done += "continue" },
                     onRetry = { done += "retry" },
-                    onStartOver = { done += "start over" },
                     onSignOut = { done += "sign out" },
+                    onSignInAgain = { done += "sign in again" },
+                    onRestoreAccount = { done += "restore" },
                     onUpdate = { done += "update" },
                     onLeave = { done += "leave" },
-                )
+                ) { person -> ZerosQuiet(person.email, action = "Go on", onAction = { done += "go on" }) }
             }
         }
     }
@@ -111,7 +115,7 @@ class AccessTest {
         Screenshots.save(compose.onNode(isDialog()).captureToImage().asAndroidBitmap(), "access-07-update")
         compose.onNodeWithText("Update").performClick()
         compose.onNode(isDialog()).performTouchInput { click(topLeft) }
-        Espresso.pressBack()
+        compose.pressBack(dialog = compose.onNode(isDialog()))
         compose.onNodeWithText("Update Zeros").assertIsDisplayed()
         assertEquals(listOf("update", "leave"), done)
     }
@@ -120,13 +124,44 @@ class AccessTest {
     fun aSignInThatDoesNotOpenHasAWayOn() {
         state = SignInState.Closed(AuthFailure(AuthFailure.Reason.Unavailable))
         show()
-        save("access-not-checked")
+        compose.onNodeWithText("Couldn’t check your account").assertIsDisplayed()
+        save("access-14-not-checked")
         compose.onNodeWithText("Try again").performClick()
-        state = SignInState.Closed(AuthFailure(AuthFailure.Reason.Refused))
-        compose.onNodeWithText("Sign in again").performClick()
-        assertEquals(listOf("retry", "start over"), done)
+        compose.onNodeWithText("Sign out").performClick()
+        assertEquals(listOf("retry", "sign out"), done)
         isBusy = true
-        compose.onNodeWithText("Sign in again").assertIsNotEnabled()
+        compose.onNodeWithText("Try again").assertIsNotEnabled()
+        compose.onNodeWithText("Sign out").assertIsNotEnabled()
+        isBusy = false
+        isOnline = false
+        compose.onNodeWithText("Offline").assertIsDisplayed()
+    }
+
+    @Test
+    fun aSignInThatTheServerTurnedDownStartsAgain() {
+        state = SignInState.Closed(AuthFailure(AuthFailure.Reason.Refused))
+        show()
+        compose.onNodeWithText("Couldn’t check your account").assertIsDisplayed()
+        compose.onNodeWithText("Privacy").assertIsDisplayed()
+        save("access-15-sign-in-again")
+        compose.onNodeWithText("Sign in again").performClick()
+        assertEquals(listOf("sign in again"), done)
+    }
+
+    @Test
+    fun anAccountThatWaitsForItsDeletionCanBeKeptOrLeft() {
+        state = SignInState.DeletionScheduled("ada@example.invalid", Instant.parse("2026-12-26T10:00:00Z"))
+        show()
+        compose.onNodeWithText("Restore account").performClick()
+        step = Step.Browser
+        compose.onNodeWithText("Couldn’t restore your account").assertDoesNotExist()
+        step = Step.Failed
+        compose.onNodeWithText("Couldn’t restore your account").assertIsDisplayed()
+        compose.onNodeWithText("Restore account").assertIsEnabled()
+        compose.onNodeWithContentDescription("Account and organization").performClick()
+        compose.onNodeWithText("Settings").performClick()
+        compose.onNodeWithText("Sign out").performClick()
+        assertEquals(listOf("restore", "sign out"), done)
     }
 
     @Test
@@ -148,9 +183,9 @@ class AccessTest {
         compose.mainClock.advanceTimeBy(120)
         save("start-3-fading")
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Sign out").performClick()
+        compose.onNodeWithText("Go on").performClick()
         assertNotEquals(still, tiles())
-        assertEquals(listOf("sign out"), done)
+        assertEquals(listOf("go on"), done)
     }
 
     @Test

@@ -2,13 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import {
-  AGENT_HANDOVER_ENDS, AgentHandoverItemSchema, AgentHandoverReportSchema, agentHandoverAnswerInTime, agentHandoverAnswerSigned,
+  AGENT_HANDOVER_ENDS, AgentHandoverItemSchema, AgentHandoverReportSchema, agentHandoverAnswerInTime, agentHandoverAnswerSigned, agentHandoverRepositories,
   type AGENT_HANDOVER_ANSWER_REFUSALS, type AgentHandoverAnswer, type AgentHandoverReport,
 } from "@zeros/protocol/agent-handover-server";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
-import type { HostAdapter } from "./adapter";
+import type { HandoversEnd, HostAdapter } from "./adapter";
 import { principalOf, type ControllerAuthority } from "./controllers";
-import { handoverDigest } from "./handovers";
+import { handoverDigest, type HandoverStanding } from "./handovers";
 
 type HandoverReport = Extract<AgentHandoverReport, { kind: "handover" }>;
 type Change = Partial<Omit<HandoverReport, "kind" | "handoverId" | "counter">> & Pick<HandoverReport, "state">;
@@ -20,7 +20,7 @@ const ENDS: ReadonlySet<string> = new Set(AGENT_HANDOVER_ENDS);
 const DAY_MS = 24 * 60 * 60_000, KEPT_MS = 30 * DAY_MS;
 
 export interface ServerHandoverHost {
-  adapter: Pick<HostAdapter, "passedOn" | "mayAnswerHandover" | "handoverApp" | "knowsPeople">;
+  adapter: Pick<HostAdapter, "passedOn" | "mayAnswerHandover" | "handoverApp" | "knowsPeople" | "handoverStanding" | "stopHandover" | "handoverRepositories">;
   /** Who an app is here: the controller that paired with its key, while that one's grant stands. */
   controllers: Pick<ControllerAuthority, "byDeviceKey" | "grant" | "activeControllerIds">;
 }
@@ -31,13 +31,21 @@ export interface ServerHandoverHost {
  * number for the question, and the work then runs with that app's rights. The document is never kept, only its digest.
  */
 export class ServerHandovers {
-  /** Answers kept nowhere: about a number this host doesn't know. Zeros asks again if one is lost. */
+  /** Answers kept nowhere: about a number this host doesn't know, and where a person's agents may send work. Zeros asks again if one is lost. */
   private passing: AgentHandoverReport[] = [];
+  /** What runs beside the questions to Zeros, by what it is about. */
+  private readonly working = new Map<string, Promise<void>>();
+  /** Told when work beside the questions changed something, so its report goes out now. */
+  onChange?: () => void;
 
   constructor(private readonly db: Database.Database, private readonly host: ServerHandoverHost, private readonly now: () => number = Date.now) {}
 
-  /** Takes what the server offered, one after the other. One it can't read, or can't judge now, is left without a word: Zeros
-   * offers it again. `ending`: this host stops, so what is left comes after its next start. True when anything changed. */
+  /**
+   * Takes what the server offered. One it can't read, or can't judge now, is left without a word: Zeros offers it again.
+   * Whatever takes time runs beside the questions, one at a time for each piece of work, so a stop, or a yes for other work,
+   * never waits while a workspace is made. `ending`: this host stops, so what is left comes after its next start.
+   * True when anything changed at once.
+   */
   async take(items: readonly unknown[], ending: () => boolean = () => false): Promise<boolean> {
     let changed = false;
     for (const offered of items) {
@@ -45,10 +53,30 @@ export class ServerHandovers {
       const item = AgentHandoverItemSchema.safeParse(offered);
       if (!item.success) continue;
       const { data } = item;
-      if ((data.kind === "handover" || data.kind === "answer") && !this.host.adapter.knowsPeople()) continue;
-      if (data.kind === "handover") changed = await this.arrive(data.handover, data.leftMs) || changed;
-      else if (data.kind === "answer") changed = await this.answer(data.handover, data.answer) || changed;
-      else if (data.kind === "state") changed = this.state(data.handoverId) || changed;
+      if (data.kind === "state") changed = this.state(data.handoverId) || changed;
+      else if (data.kind === "stop") this.beside(`stop ${data.handoverId}`, () => this.stop(data.handoverId));
+      else if (!this.host.adapter.knowsPeople()) continue;
+      else if (data.kind === "repositories") this.beside(`repositories ${data.requestId}`, () => this.repositories(data.requestId, data.accountId));
+      else if (data.kind === "handover") this.beside(data.handover.handoverId, () => this.arrive(data.handover, data.leftMs));
+      else this.beside(data.handover.handoverId, () => this.answer(data.handover, data.answer));
+    }
+    return changed;
+  }
+
+  /** Whether anything runs beside the questions. Zeros offers it again meanwhile, and that isn't a computer that is stuck. */
+  busy(): boolean {
+    return this.working.size > 0;
+  }
+
+  /** Work that began here, as it stands now: all, or the one with this number. True when anything changed. */
+  refresh(handoverId?: string): boolean {
+    const rows = this.db.prepare<[string | null], Row>(`SELECT * FROM host_server_handovers WHERE state IN ('queued', 'running', 'needs_answer')
+      AND handover_id = coalesce(?, handover_id)`).all(handoverId ?? null);
+    let changed = false;
+    // A stop on its way says what it did itself.
+    for (const row of rows) {
+      const now = !this.working.has(`stop ${row.handover_id}`) && this.host.adapter.handoverStanding(row.handover_id);
+      if (now) changed = this.follow(row, now) || changed;
     }
     return changed;
   }
@@ -60,15 +88,16 @@ export class ServerHandovers {
       .run(now - KEPT_MS, ...AGENT_HANDOVER_ENDS);
     // Arrived, never decided, and nobody can answer it any more.
     this.db.prepare("DELETE FROM host_server_handovers WHERE counter = 0 AND deadline < ?").run(now - DAY_MS);
-    const late = this.db.prepare<[number], Row>("SELECT * FROM host_server_handovers WHERE state = 'asking' AND deadline < ?").all(now);
+    // A yes that came in time and is being taken isn't late.
+    const late = this.db.prepare<[number], Row>("SELECT * FROM host_server_handovers WHERE state = 'asking' AND deadline < ?").all(now)
+      .filter(row => !this.working.has(row.handover_id));
     for (const row of late) this.record(row, { state: "no-answer" });
     return late.length > 0;
   }
 
-  /** What still waits for a person's answer won't start: for one person, or for everybody. Their apps offer no yes for it then. */
-  end(reason: "disabled" | "administrator", accountId?: string): boolean {
-    const rows = this.db.prepare<[string | null], Row>(`SELECT s.* FROM host_server_handovers s JOIN host_handovers h USING (handover_id)
-      WHERE s.state = 'asking' AND h.chat_id IS NULL AND h.account_id = coalesce(?, h.account_id)`).all(accountId ?? null);
+  /** Questions that ended here before their person answered. Their apps offer no yes for them then. */
+  end(reason: HandoversEnd, handoverIds: readonly string[]): boolean {
+    const rows = handoverIds.flatMap(id => this.row(id) ?? []).filter(row => this.last(row)?.state === "asking");
     for (const row of rows) this.record(row, { state: "refused", reason });
     return rows.length > 0;
   }
@@ -101,11 +130,7 @@ export class ServerHandovers {
     if (!known) this.db.prepare("INSERT INTO host_server_handovers (handover_id, digest, arrived_at, deadline) VALUES (?, ?, ?, ?)").run(handoverId, digest, now, now + leftMs);
     const row = this.row(handoverId)!;
     if (row.deadline <= now) return this.record(row, { state: "dropped" });
-    const apps = this.host.controllers.activeControllerIds().flatMap(id => {
-      const grant = this.host.controllers.grant(id);
-      return grant ? [principalOf(grant)] : [];
-    });
-    const app = this.host.adapter.handoverApp(handover, apps);
+    const app = this.host.adapter.handoverApp(handover, this.apps());
     if (!app) return this.record(row, { state: "refused", reason: "no-access" });
     return this.settle(row, await this.host.adapter.passedOn(randomUUID(), handover, app, false));
   }
@@ -128,10 +153,57 @@ export class ServerHandovers {
     return taken.state === "not-allowed" ? refuse("app") : this.settle(this.row(row.handover_id)!, taken);
   }
 
+  /** The sender's stop. It never waits for work being decided: what didn't begin won't. */
+  private async stop(handoverId: string): Promise<boolean> {
+    const row = this.row(handoverId), last = row && this.last(row);
+    if (!row) return this.pass({ kind: "unknown", handoverId });
+    if (last && (endsHandover(last.state) || last.stop === "person-since")) return this.again(row);
+    const said = await this.host.adapter.stopHandover(handoverId);
+    const now = this.row(handoverId)!, current = this.last(now);
+    if (!said) return false;
+    if (current && endsHandover(current.state)) return this.again(now);
+    if (said.stop === "ended") return this.record(now, { state: "stopped", chat: said.standing?.chat ?? null, stop: "ended" });
+    return said.standing ? this.follow(now, said.standing, said.stop) || this.again(now) : false;
+  }
+
+  /** Where a person's agents may send work here, as their apps paired here may. */
+  private async repositories(requestId: string, accountId: string): Promise<boolean> {
+    const { disabled, repositories, agents } = await this.host.adapter.handoverRepositories(accountId, this.apps());
+    this.pass(AgentHandoverReportSchema.parse({ kind: "repositories", requestId, accountId, disabled, repositories: agentHandoverRepositories(repositories), agents }));
+    return true;
+  }
+
   private state(handoverId: string): boolean {
     const row = this.row(handoverId);
     if (!row) return this.pass({ kind: "unknown", handoverId });
     return row.counter > 0 && this.again(row);
+  }
+
+  /** The apps paired here whose grants stand. */
+  private apps(): RemotePrincipal[] {
+    return this.host.controllers.activeControllerIds().flatMap(id => {
+      const grant = this.host.controllers.grant(id);
+      return grant ? [principalOf(grant)] : [];
+    });
+  }
+
+  /** Work that runs beside the questions. One that fails is offered again by Zeros. */
+  private beside(key: string, work: () => Promise<boolean>): void {
+    if (this.working.has(key)) return;
+    const running = work().then(changed => { if (changed) this.onChange?.(); }, () => {}).finally(() => this.working.delete(key));
+    this.working.set(key, running);
+  }
+
+  /** What became of work that began here. A person who wrote since stays named in every later report, until it was stopped. */
+  private follow(row: Row, now: HandoverStanding, stop = this.last(row)?.stop ?? null): boolean {
+    // Before its chat it is still the question that this host asked.
+    if (now.state === "asking" || !now.chat) return false;
+    // One that was refused in its chat's queue never began there. Zeros keeps the chat it knows.
+    const chat = now.state === "refused" ? null : now.chat;
+    const change: Change = { state: now.state, reason: now.reason, chat, result: now.result, stop: stop === "person-since" && chat && now.state !== "stopped" ? stop : null };
+    const last = this.last(row);
+    if (last && (["state", "reason", "chat", "result", "stop"] as const).every(key => JSON.stringify(last[key]) === JSON.stringify(change[key]))) return false;
+    return this.record(row, change);
   }
 
   /** A paired app by the key it signed with, while its grant stands. Whose it is and what it may do there, the adapter checks. */
@@ -150,7 +222,11 @@ export class ServerHandovers {
       case "failed": return this.record(row, { state: "dropped" });
       // Nothing is said: Zeros offers it again, and nothing starts twice.
       case "unavailable": return false;
-      default: return this.record(row, { state: taken.state === "queued" || taken.state === "dropped" ? taken.state : "running", chat: { workspaceId: taken.workspaceId, chatId: taken.chatId } });
+      case "dropped": {
+        const now = this.host.adapter.handoverStanding(row.handover_id);
+        return !!now && this.follow(row, now);
+      }
+      default: return this.record(row, { state: taken.state === "queued" ? "queued" : "running", chat: { workspaceId: taken.workspaceId, chatId: taken.chatId } });
     }
   }
 

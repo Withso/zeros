@@ -284,7 +284,7 @@ export const PermissionCard = memo(function PermissionCard({
     (request.toolCall.rawInput as { approvalKind?: string } | null)?.approvalKind === "humanCommand");
   const ownAnswers = requiresExplicitApproval && request.ownAnswers === true;
   const opts = requiresExplicitApproval
-    ? request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once")
+    ? request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once" || (request.offersAlways === true && option.kind === "allow_always"))
     : request.options;
   const allowOnce = opts.find((o) => o.kind === "allow_once");
   const allowAlways = opts.find((o) => o.kind === "allow_always");
@@ -295,7 +295,7 @@ export const PermissionCard = memo(function PermissionCard({
   const allowProject = opts.find((o) => o.kind === "allow_always_project");
   const useOptionNames = !requiresExplicitApproval && request.useOptionNames === true;
   const reject = providerRejectOption(opts, useOptionNames);
-  const allowAlwaysLabel = allowProject || writeAccessPath
+  const allowAlwaysLabel = requiresExplicitApproval && allowAlways ? allowAlways.name : allowProject || writeAccessPath
     ? "Allow for this chat"
     : command
       ? `Yes, and don't ask again for: ${command}`
@@ -566,7 +566,8 @@ export const PermissionCard = memo(function PermissionCard({
         {!useOptionNames && allowAlways && (
           <PermRow
             label={allowAlwaysLabel}
-            hint="⌘↵"
+            hint={requiresExplicitApproval ? "" : "⌘↵"}
+            disabledReason={disabledReason}
             onClick={() => respondWith(allowAlways)}
           />
         )}

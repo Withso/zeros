@@ -618,6 +618,13 @@ export function localRequestedElsewhere(chatId: string, sessionId: string): bool
   return rows.some(requester => localRootOf(requester) === root);
 }
 
+/** The requests with which this chat's family handed work to that chat, the newest first. */
+export function localSentElsewhere(chatId: string, sessionId: string, most: number): { chatId: string; requestId: string }[] {
+  const root = localRootOf(chatId), rows = openZerosDb()
+    .prepare("SELECT requester_chat_id AS chatId, request_id AS requestId FROM local_orchestration_requests WHERE target_chat_id = ? AND state = 'completed' ORDER BY created_at DESC, rowid DESC").all(sessionId) as { chatId: string; requestId: string }[];
+  return rows.filter(row => localRootOf(row.chatId) === root).slice(0, most);
+}
+
 /** The name a chat on another computer got when an agent here started it. */
 export function localNameElsewhere(sessionId: string): string | null {
   const name: unknown = openZerosDb().prepare("SELECT json_extract(result_json, '$.name') FROM local_orchestration_requests WHERE target_chat_id = ? AND command = 'chat.create' LIMIT 1").pluck().get(sessionId);

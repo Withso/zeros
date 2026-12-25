@@ -1,10 +1,11 @@
 import { sharedDesignParseStatsForTests } from "../shared-parse";
 import { expect, it } from "vitest";
-import { designCaptureRasterSize } from "@zeros/protocol/design-capture";
+import { designCaptureRasterSize, designCaptureSheetUrl } from "@zeros/protocol/design-capture";
 import {
   DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT,
   DESIGN_CAPTURE_SHEET_READY_SCRIPT,
   designCaptureSheetDocument,
+  designCaptureSheetDocumentInTurns,
   layoutDesignCaptureSheets,
 } from "../capture-sheet";
 
@@ -53,7 +54,31 @@ it("builds a sheet of sandboxed, script-free frame documents that paint their ex
   expect(html).toContain(`width:${128 / 2}px`);
   // A sheet stills the timelines of each frame, then waits for paint.
   expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("stillAuthoredTimelines");
+  // Without page scripts animation frames never call back, so a host like that asks only this.
+  expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).not.toContain("requestAnimationFrame");
   expect(DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT).toContain("requestAnimationFrame");
+});
+
+it("builds the same document in turns, one frame at a time", async () => {
+  const items = Array.from({ length: 3 }, (_, index) => item(`f${index}`, 1440, 900));
+  const [sheet] = layoutDesignCaptureSheets(items);
+  const input = [sheet!, new Map(items.map(entry => [entry.id, entry])), "light", 2] as const;
+  let turns = 0;
+  expect(await designCaptureSheetDocumentInTurns(async () => { turns++; }, ...input)).toBe(designCaptureSheetDocument(...input));
+  expect(turns).toBe(3);
+  await expect(designCaptureSheetDocumentInTurns(async () => { throw new Error("cancelled"); }, ...input)).rejects.toThrow("cancelled");
+});
+
+it("names another place for the batch's stylesheets when the host asks, and leaves a frame's text alone", () => {
+  const sheetUrl = designCaptureSheetUrl("a".repeat(64)), elsewhere = "https://preview.invalid/css/";
+  const entry = { ...item("a", 200, 100), html: `<html><head><link rel="stylesheet" href="${sheetUrl}"></head><body>zeros-capture://css/</body></html>` };
+  const [sheet] = layoutDesignCaptureSheets([entry]);
+  const document = (stylesheets?: string) => designCaptureSheetDocument(sheet!, new Map([["a", entry]]), "light", 1, stylesheets);
+  expect(document()).toContain(`href=&quot;${sheetUrl}&quot;`);
+  expect(document()).toContain("style-src 'unsafe-inline' zeros-capture:;");
+  expect(document(elsewhere)).toContain(`href=&quot;${elsewhere}${"a".repeat(64)}&quot;`);
+  expect(document(elsewhere)).toContain(`style-src 'unsafe-inline' ${elsewhere};`);
+  expect(document(elsewhere).match(/zeros-capture:/g)).toHaveLength(1);
 });
 
 it("shares one located parse per unchanged cell and still reparses after sanitizing", () => {

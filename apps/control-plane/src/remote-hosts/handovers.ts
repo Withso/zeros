@@ -42,9 +42,13 @@ export const NewAgentHandoverSchema = AgentHandoverLookupSchema.extend({
 type Turn = z.infer<typeof AgentHandoverTurnSchema>;
 type Sender = { userId: string; workspaceId: string; messageId: string };
 
-export type AgentHandoverComputer = { computerId: string; name: string; state: "ready" | "away" | "off" | "update-needed" };
-const { disabled, repositories } = AgentHandoverReportSchema.options[2].shape;
-const Repositories = z.strictObject({ disabled, repositories });
+/** The chat on a computer that this person's agent named, by what it got back when work began there. */
+export const AgentHandoverChatSchema = z.strictObject({ chatId, computerId: uuid, chat: ChatGoal.omit({ kind: true }) });
+
+/** `online`: for one that takes no work, by its other questions, which a computer without this has too. */
+export type AgentHandoverComputer = { computerId: string; name: string; state: "ready" | "away" | "off" | "update-needed"; online: boolean };
+const { disabled, repositories, agents } = AgentHandoverReportSchema.options[2].shape;
+const Repositories = z.strictObject({ disabled, repositories, agents });
 export type AgentHandoverRepositories = z.infer<typeof Repositories>;
 const Result = z.strictObject({ text: z.string(), cut: z.boolean() });
 export type AgentHandoverReceipt = {
@@ -61,6 +65,7 @@ export type AgentHandoverReceipt = {
   result: z.infer<typeof Result> | null;
   /** `asked`: the computer hasn't said yet what the stop did. */
   stop: "asked" | "ended" | "person-since" | null;
+  endedAt: number | null;
 };
 /** An answer that the computer didn't take, the last one of each app. */
 export type RefusedAnswer = Pick<AgentHandoverAnswer, "deviceKey" | "signature"> & { reason: AgentHandoverAnswerRefusal };
@@ -76,19 +81,23 @@ export type HandoverRow = {
 const BEFORE = "h.state IN ('waiting','asking')";
 /** It may have begun without its word having come. */
 const MAYBE = `(${BEFORE} AND h.delivered_at IS NOT NULL AND (h.state='waiting' OR coalesce(h.answer->>'decision'='yes',false)))`;
-/** Everything that a piece of work hangs on, while it runs too: the person, their role and their place in the sending
- * workspace, that chat, and the computer with the person among its people. A pause of all connections removes nothing:
- * what waits keeps its time, and what has begun goes on there and is heard of afterwards. */
-const LIVE = `(m.released_at IS NULL AND EXISTS (SELECT 1 FROM remote_machine_people q WHERE q.machine_id=m.id AND q.user_id=h.user_id)
+/** Everything that a piece of work hangs on, while it runs too. First the person's own right: their role, and their place in the
+ * sending workspace and among that computer's people. */
+const ALLOWED = `(EXISTS (SELECT 1 FROM remote_machine_people q WHERE q.machine_id=m.id AND q.user_id=h.user_id)
   AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id=m.org_id AND o.deleted_at IS NOT NULL)
-  AND ${PERSON_MAY_CONNECT("h.user_id")}
-  AND w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS} AND ${cloudV2ActorAccess("h.user_id")}
+  AND ${PERSON_MAY_CONNECT("h.user_id")} AND ${cloudV2ActorAccess("h.user_id")})`;
+/** Then the side that sent it. A pause of all connections takes away neither: what waits keeps its time, and what has begun
+ * goes on there and is heard of afterwards. */
+const SENDER = `(w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS}
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND c.deleted_at IS NOT NULL))`;
-/** A row as it is now. `ends_as`: what has become of it by now. A computer that may have begun has a day to say so, as long as
- * it remembers itself. One that hasn't asked for a week says nothing more about what runs there. */
+/** A row as it is now. `ends_as`: what has become of it by now; `refused` and `failed` only where that right is gone. A computer
+ * that may have begun has a day to say so, as long as it remembers itself. One that hasn't asked for a week says nothing more
+ * about what runs there. */
 export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
     greatest(0, floor(extract(epoch FROM h.deadline-clock_timestamp())*1000))::int AS left_ms,
-    CASE WHEN h.ended_at IS NOT NULL THEN NULL WHEN NOT ${LIVE} THEN 'dropped'
+    CASE WHEN h.ended_at IS NOT NULL THEN NULL WHEN m.released_at IS NOT NULL THEN 'dropped'
+      WHEN NOT ${ALLOWED} THEN CASE WHEN ${BEFORE} OR h.state='queued' THEN 'refused' ELSE 'failed' END
+      WHEN NOT ${SENDER} THEN 'dropped'
       WHEN NOT ${BEFORE} THEN CASE WHEN s.asked_at<=clock_timestamp()-interval '7 days' THEN 'dropped' END
       WHEN h.stop_requested_at IS NOT NULL AND NOT facts.maybe THEN 'stopped'
       WHEN h.deadline+CASE WHEN facts.maybe THEN interval '24 hours' ELSE interval '0' END<=clock_timestamp() THEN
@@ -99,7 +108,8 @@ export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
 export const NOTHING_LEFT = "document=NULL,result=NULL,challenge=NULL,answer=NULL,refused_answers='[]'";
 /** Writes down what has become of the open ones among `which`. One that changed meanwhile is looked at again next time. One
  * that had begun may still go on there. */
-export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.ends_as,ended_at=clock_timestamp(),may_have_started=s.maybe OR s.destination_chat_id IS NOT NULL,${NOTHING_LEFT}
+export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.ends_as,ended_at=clock_timestamp(),
+    reason=CASE WHEN s.ends_as IN ('refused','failed') THEN 'no-access' END,may_have_started=s.maybe OR s.destination_chat_id IS NOT NULL,${NOTHING_LEFT}
   FROM (${SNAPSHOT} WHERE h.ended_at IS NULL AND ${which}) s WHERE h.id=s.id AND h.revision=s.revision AND s.ends_as IS NOT NULL`;
 
 /** What time alone takes away, whether or not this is switched on. */
@@ -111,6 +121,20 @@ export const HANDOVERS_FORGOTTEN = [
 ];
 /** Switched off, nothing here answers any more, so what was under way ends. */
 export const HANDOVERS_ENDED = `UPDATE agent_handovers h SET state='dropped',ended_at=clock_timestamp(),may_have_started=${MAYBE} OR destination_chat_id IS NOT NULL,${NOTHING_LEFT} WHERE ended_at IS NULL`;
+
+/** A person's computers, as far as an agent in this workspace may hear of them: others read along in an organization's, so there
+ * it is never another organization's computer. */
+const COMPUTERS = (workspaceId: string) => `remote_machine_people p JOIN remote_machines m ON m.id=p.machine_id AND m.released_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id=m.org_id AND o.deleted_at IS NOT NULL)
+  AND (m.org_id IS NULL OR EXISTS (SELECT 1 FROM cloud_v2_workspaces source JOIN organizations home ON home.id=source.org_id
+    WHERE source.id=${workspaceId} AND (home.is_personal OR home.id=m.org_id)))`;
+/** Whether the agents of this turn's person, or of the owner where turns name nobody, read of computers at all: only
+ * when that person may connect one and has one. Never in a Bot's workspace. */
+export async function handsOver(tx: Tx, workspaceId: string, userId: string | null): Promise<boolean> {
+  const person = "coalesce($2::uuid,w.creator_user_id)";
+  return !!(await tx.query(`SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.bot_parent IS NULL
+    AND ${PERSON_MAY_CONNECT(person)} AND EXISTS (SELECT 1 FROM ${COMPUTERS("$1")} WHERE p.user_id=${person})`, [workspaceId, userId])).rowCount;
+}
 
 const notFound = () => new HttpError(404, "not_found", "Not found");
 const conflict = () => new HttpError(409, "handover_conflict", "This number was already used for other work. Use a new one.");
@@ -126,24 +150,28 @@ export class AgentHandovers {
 
   // ── The Cloud workspace's side ──
 
+  offered(workspaceId: string): Promise<boolean> {
+    return withSystemTx(this.pool, tx => handsOver(tx, workspaceId, null), { consistentRead: true });
+  }
+
   async computers(worker: ExecutionWorker, turn: Turn): Promise<{ computers: AgentHandoverComputer[] }> {
     const sender = await this.sender(worker, turn);
     return withSystemTx(this.pool, async tx => {
       await sender.check(tx);
       await requireMayConnect(tx, sender.userId);
-      return { computers: (await this.of(tx, sender.userId)).map(({ host_id, name, state }) => ({ computerId: host_id, name, state })) };
+      return { computers: (await this.of(tx, sender)).map(({ host_id, name, state, online }) => ({ computerId: host_id, name, state, online })) };
     }, { consistentRead: true });
   }
 
   /** Where on a computer this person's agents may work, as it says itself. It stands here only until it is read. */
   async repositories(worker: ExecutionWorker, { computerId, ...turn }: z.infer<typeof AgentHandoverLookupSchema>, signal: AbortSignal): Promise<AgentHandoverRepositories> {
-    const { userId, check } = await this.sender(worker, turn), id = randomUUID();
+    const sender = await this.sender(worker, turn), { userId, check } = sender, id = randomUUID();
     const waiting = this.wait(id), until = performance.now() + (this.options.holdMs ?? L.holdMs);
     try {
       await withSystemTx(this.pool, async tx => {
         await check(tx);
         await requireMayConnect(tx, userId);
-        await tx.query("INSERT INTO agent_handover_lookups(id,machine_id,user_id) VALUES($1,$2,$3)", [id, (await this.computer(tx, userId, computerId)).id, userId]);
+        await tx.query("INSERT INTO agent_handover_lookups(id,machine_id,user_id) VALUES($1,$2,$3)", [id, (await this.computer(tx, sender, computerId)).id, userId]);
       });
       for (;;) {
         const said = await withSystemTx(this.pool, async tx => {
@@ -184,7 +212,7 @@ export class AgentHandovers {
       await tx.query("SELECT 1 FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2 FOR SHARE", [workspaceId, input.chatId]);
       await check(tx);
       await requireMayConnect(tx, userId);
-      const computer = await this.computer(tx, userId, computerId);
+      const computer = await this.computer(tx, { userId, workspaceId }, computerId);
       const { open } = (await tx.query<{ open: number }>(`SELECT count(*)::int AS open FROM (${SNAPSHOT} WHERE h.user_id=$1 AND h.ended_at IS NULL) s WHERE ends_as IS NULL`, [userId])).rows[0]!;
       if (open >= OPEN_PER_PERSON)
         throw new HttpError(429, "handovers_limited", `${OPEN_PER_PERSON} pieces of this person's work are under way on other computers, the most at once. Wait until one has finished.`);
@@ -212,6 +240,19 @@ export class AgentHandovers {
         await heldOpen(waiting.wait(left, signal));
       }
     } finally { waiting.close(); }
+  }
+
+  /** What this chat sent that chat on a computer, the oldest first, as far as it began there. */
+  async inChat(worker: ExecutionWorker, { chatId, computerId, chat }: z.infer<typeof AgentHandoverChatSchema>): Promise<{ handovers: AgentHandoverReceipt[] }> {
+    return withSystemTx(this.pool, async tx => {
+      const { id } = await this.workspace(tx, worker), values = [id, chatId, computerId, chat.workspaceId, chat.chatId];
+      const which = `h.id IN (SELECT a.id FROM agent_handovers a JOIN remote_machines c ON c.id=a.machine_id WHERE a.workspace_id=$1 AND a.chat_id=$2
+        AND c.host_id=$3 AND a.destination_workspace_id=$4 AND a.destination_chat_id=$5 ORDER BY a.created_at DESC,a.id DESC LIMIT ${L.items})`;
+      await tx.query(settle(which), values);
+      const { rows } = await tx.query<HandoverRow>(`${SNAPSHOT} WHERE ${which} ORDER BY h.created_at,h.id`, values);
+      if (!rows.length) throw notFound();
+      return { handovers: rows.map(row => this.receipt(row)) };
+    });
   }
 
   /** Before the computer has it, it is over at once. Else the computer ends it, unless a person wrote in that chat since. */
@@ -269,10 +310,10 @@ export class AgentHandovers {
 
   private async document(tx: Tx, from: Sender & { chatId: string },
     { handoverId, computerId, to, text }: Pick<z.infer<typeof NewAgentHandoverSchema>, "handoverId" | "computerId" | "to" | "text">): Promise<AgentHandover> {
-    const { rows: [known] } = await tx.query<{ hand_ons: number; person_at: string; depth: number; chain_workspace: string; chain_chat: string;
+    const { rows: [known] } = await tx.query<{ hand_ons: number; person_at: string; depth: number; chain_workspace: string; chain_chat: string; began: string | null;
       title: string | null; name: string | null; plan: boolean }>(`SELECT c.agent_hand_ons AS hand_ons, c.agent_depth AS depth,
         floor(extract(epoch FROM coalesce(c.person_wrote_at,p.created_at))*1000)::bigint::text AS person_at,
-        coalesce(c.chain_workspace_id,c.workspace_id) AS chain_workspace, coalesce(c.chain_chat_id,c.chat_id) AS chain_chat,
+        coalesce(c.chain_workspace_id,c.workspace_id) AS chain_workspace, coalesce(c.chain_chat_id,c.chat_id) AS chain_chat, c.chain_computer AS began,
         t.row->>'title' AS title, u.display_name AS name, coalesce(p.payload->>'permissionMode'='plan',p.payload IS NULL) AS plan
       FROM cloud_v2_prompt_chats c JOIN cloud_v2_prompt_outbox p ON p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.user_message_id=$3
       JOIN users u ON u.id=$4 LEFT JOIN cloud_v2_chats t ON t.workspace_id=c.workspace_id AND t.chat_id=c.chat_id
@@ -281,9 +322,12 @@ export class AgentHandovers {
     // A Cloud chat plans or may do everything, and one whose message is gone counts as planning. Elsewhere it only gets a chat
     // that asks: with full access nobody could ever let it work there without a question.
     const mode = known.plan ? "plan" as const : "full" as const, place = { at: "computer" as const, computerId };
+    // The person's chat may be on one of their computers (agentChainOf): then an agent there handed the work to Cloud.
+    const [, computer, workspaceId, chatId] = known.began?.split("/") ?? [];
     const work = AgentHandoverSchema.safeParse({
       version: 1, handoverId, sentBy: "agent",
-      startedBy: { accountId: from.userId, name: label(known.name), chat: { at: "cloud", workspaceId: known.chain_workspace, chatId: known.chain_chat } },
+      startedBy: { accountId: from.userId, name: label(known.name), chat: known.began ? { at: "computer", computerId: computer, workspaceId, chatId }
+        : { at: "cloud", workspaceId: known.chain_workspace, chatId: known.chain_chat } },
       from: { chat: { at: "cloud", workspaceId: from.workspaceId, chatId: from.chatId }, title: label(known.title), depth: known.depth, mode },
       handOns: known.hand_ons + 1, personAt: Number(known.person_at), text,
       to: to.kind === "chat" ? { kind: "chat", chat: { ...place, workspaceId: to.workspaceId, chatId: to.chatId } }
@@ -293,17 +337,17 @@ export class AgentHandovers {
     return work.data;
   }
 
-  private async of(tx: Tx, userId: string, computerId: string | null = null): Promise<{ id: string; host_id: string; name: string; state: AgentHandoverComputer["state"] }[]> {
-    return (await tx.query<{ id: string; host_id: string; name: string; state: AgentHandoverComputer["state"] }>(`SELECT m.id, m.host_id, m.name,
-        CASE WHEN s.takes IS NULL THEN 'update-needed' WHEN NOT s.takes THEN 'off' WHEN s.asked_at>clock_timestamp()-${HERE} THEN 'ready' ELSE 'away' END AS state
-      FROM remote_machine_people p JOIN remote_machines m ON m.id=p.machine_id AND m.released_at IS NULL LEFT JOIN agent_handover_computers s ON s.machine_id=m.id
-      WHERE p.user_id=$1 AND ($2::uuid IS NULL OR m.host_id=$2) AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id=m.org_id AND o.deleted_at IS NOT NULL)
-      ORDER BY m.name, s.asked_at DESC NULLS LAST, m.id LIMIT ${L.computers}`, [userId, computerId])).rows;
+  private async of(tx: Tx, { userId, workspaceId }: Pick<Sender, "userId" | "workspaceId">, computerId: string | null = null) {
+    return (await tx.query<{ id: string; host_id: string } & Omit<AgentHandoverComputer, "computerId">>(`SELECT m.id, m.host_id, m.name,
+        CASE WHEN s.takes IS NULL THEN 'update-needed' WHEN NOT s.takes THEN 'off' WHEN s.asked_at>clock_timestamp()-${HERE} THEN 'ready' ELSE 'away' END AS state,
+        coalesce(CASE WHEN s.takes THEN s.asked_at>clock_timestamp()-${HERE} ELSE m.last_answered_at>clock_timestamp()-interval '6 minutes' END,false) AS online
+      FROM ${COMPUTERS("$3")} LEFT JOIN agent_handover_computers s ON s.machine_id=m.id WHERE p.user_id=$1 AND ($2::uuid IS NULL OR m.host_id=$2)
+      ORDER BY m.name, s.asked_at DESC NULLS LAST, m.id LIMIT ${L.computers}`, [userId, computerId, workspaceId])).rows;
   }
 
   /** One that is only away still gets it when it comes back. One that takes nothing, or can't, is refused at once. */
-  private async computer(tx: Tx, userId: string, computerId: string) {
-    const found = await this.of(tx, userId, computerId), computer = found.find(({ state }) => state === "ready") ?? found.find(({ state }) => state === "away") ?? found[0];
+  private async computer(tx: Tx, sender: Pick<Sender, "userId" | "workspaceId">, computerId: string) {
+    const found = await this.of(tx, sender, computerId), computer = found.find(({ state }) => state === "ready") ?? found.find(({ state }) => state === "away") ?? found[0];
     if (!computer) throw new HttpError(404, "computer_not_found", "This person has no such computer");
     if (computer.state === "off") throw refusal("administrator");
     if (computer.state === "update-needed") throw new HttpError(409, "computer_update_needed", "That computer needs a newer Zeros before agents can send work to it.");
@@ -338,7 +382,7 @@ export class AgentHandovers {
       mayHaveStarted: row.ended_at ? row.may_have_started : row.maybe, refusal: row.reason && { reason: row.reason, message: AGENT_HANDOVER_REFUSALS[row.reason] },
       chat: row.destination_workspace_id && row.destination_chat_id ? { workspaceId: row.destination_workspace_id, chatId: row.destination_chat_id } : null,
       result: row.result === null ? null : openHandover(row.result, Result, { kind: "result", id: row.id, userId: row.user_id }, this.keys),
-      stop: row.stop_result ?? (row.stop_requested_at && !row.ended_at ? "asked" : null),
+      stop: row.stop_result ?? (row.stop_requested_at && !row.ended_at ? "asked" : null), endedAt: row.ended_at?.getTime() ?? null,
     };
   }
 }

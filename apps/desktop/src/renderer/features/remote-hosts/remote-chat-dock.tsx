@@ -28,9 +28,10 @@ import type { AgentTextMessage } from "../agent/use-agent-session";
 import { agentForNewChat, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { RemoteApprovals } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
-import { NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { CONNECTING, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
 import { noAgentReady } from "./remote-model-picker";
+import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
@@ -62,6 +63,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const queues = bridge?.queues;
   const hostId = parseRemoteScopedId(chatId)?.hostId ?? "";
   const connected = useSyncExternalStore(onRemoteRouterChange, () => bridge?.connected(chatId) ?? false, () => false);
+  const machine = useRemoteMachines().find(row => row.hostId === hostId);
   const isNew = useIsNewRemoteChat(chatId);
   const live = useSyncExternalStore(
     useCallback(listener => surfaceActive && queues && !isNew ? queues.subscribe(chatId, listener) : NOTHING, [chatId, isNew, queues, surfaceActive]),
@@ -151,7 +153,9 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   };
 
   const submit = async () => {
-    if (!queues || busy || !text.trim()) return;
+    if (busy || !text.trim()) return;
+    // Right after the app's start. What was typed stays in the box.
+    if (!queues) return void toast.info(CONNECTING);
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     if (isNew && !connected) return void toast.error(NOT_CONNECTED);
     if (isNew && !agent) return;
@@ -279,7 +283,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
           paused={view.paused !== null} pausedLabel={pausedLabel(view, host)}
           onResume={view.paused && connected ? () => void attempt(() => queues?.resume(chatId)) : undefined}
           senderOf={id => { const message = named(id); return message ? senderLabel(message) : ""; }}
-          actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected)}
+          actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected, machine)}
         />
         <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} />
         {mayRun && (

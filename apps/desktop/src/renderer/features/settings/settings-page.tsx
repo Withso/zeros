@@ -1892,6 +1892,7 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [copyLogs, setCopyLogs] = useInternalFeature("copyLogs");
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
+  const [newDesignTab, setNewDesignTab] = useInternalFeature("newDesignTab");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [bots, setBots] = useInternalFeature("bots");
   const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
@@ -1927,6 +1928,16 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             checked={designGpuCanvas}
             onCheckedChange={setDesignGpuCanvas}
             aria-label="Draw Design frames from recordings"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="New Design tab"
+          hint="Small tools beside what you select."
+        >
+          <Switch
+            checked={newDesignTab}
+            onCheckedChange={setNewDesignTab}
+            aria-label="New Design tab"
           />
         </SettingsRow>
         <SettingsRow

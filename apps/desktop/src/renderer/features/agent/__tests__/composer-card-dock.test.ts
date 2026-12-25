@@ -10,6 +10,10 @@ const AGENT_CHAT = readFileSync(
   resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/agent-chat.tsx"),
   "utf8",
 );
+const CHAT_BOX = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/chat-box.tsx"),
+  "utf8",
+);
 
 const dock = (overrides: Partial<Parameters<typeof composerCardDock>[0]> = {}) =>
   composerCardDock({
@@ -77,7 +81,7 @@ describe("sendPastPermission", () => {
 describe("AgentChat wiring", () => {
   it("derives the composer's concealment from the dock, never from a card", () => {
     expect(AGENT_CHAT).toMatch(
-      /const \{ concealed: composerConcealed, cardHoldsKeyboard \} = composerCardDock\(\{\s*interactive,\s*permissionCardActive,\s*blockingQuestionActive,\s*\}\);/,
+      /const \{ concealed: composerConcealed, cardHoldsKeyboard \} = composerCardDock\(\{\s*interactive,\s*permissionCardActive: permissionCardActive \|\| asksForComputer,\s*blockingQuestionActive,\s*\}\);/,
     );
     expect(AGENT_CHAT).not.toMatch(/composerConcealed\s*=\s*!interactive\s*\|\|/);
   });
@@ -105,9 +109,14 @@ describe("AgentChat wiring", () => {
       expect(index, needle).toBeGreaterThan(-1);
       return index;
     };
-    const composer = at("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
-    expect(at("<PermissionCard\n")).toBeLessThan(composer);
-    expect(at("<QuestionCard\n")).toBeLessThan(composer);
-    expect(at("<PlanReviewCard\n")).toBeLessThan(composer);
+    // The chat hands them to its box together, and the box puts them above the composer.
+    const asks = at("            asks: ("), end = AGENT_CHAT.indexOf("\n            ),", asks);
+    for (const card of ["<PermissionCard\n", "<QuestionCard\n", "<PlanReviewCard\n"]) {
+      expect(at(card), card).toBeGreaterThan(asks);
+      expect(at(card), card).toBeLessThan(end);
+    }
+    const composer = CHAT_BOX.indexOf("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
+    expect(CHAT_BOX.indexOf("{place.asks}")).toBeGreaterThan(-1);
+    expect(CHAT_BOX.indexOf("{place.asks}")).toBeLessThan(composer);
   });
 });

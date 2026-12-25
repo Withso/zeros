@@ -1,7 +1,7 @@
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 
 // One field box for Input, Textarea and the Select trigger: 13/18 text, 8px
 // side padding and a border3 edge that lifts to border4 on hover, so a value
@@ -59,7 +59,7 @@ export function Field({ label, hint, error, optional = false, className, childre
       {control}
       {error ? (
         <p id={messageId} className="text-red-text text-3xxs m-0 flex items-center gap-1 leading-4">
-          <CircleAlert aria-hidden className="size-3 shrink-0" />
+          <ControlIcon name="alert" aria-hidden className="size-3 shrink-0" />
           {error}
         </p>
       ) : hint ? (

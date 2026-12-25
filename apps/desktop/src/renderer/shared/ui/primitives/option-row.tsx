@@ -1,7 +1,7 @@
 import * as React from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { SegmentedControl } from "./segmented-control";
 import { Switch } from "./switch";
 
@@ -308,7 +308,7 @@ export const OptionButtonRow = React.forwardRef<HTMLButtonElement, React.ButtonH
         <span data-option-row-label="" className={LABEL}>{label}</span>
         <span data-option-row-value="" className={cn(VALUE, "[&_svg]:text-fg3 [&_svg]:size-3.5")}>
           {children}
-          {chevron ? <ChevronDown aria-hidden="true" /> : null}
+          {chevron ? <ControlIcon name="chevron-down" aria-hidden="true" /> : null}
         </span>
       </button>
     );
@@ -340,7 +340,7 @@ export function OptionGroupHeading({ label, expanded, onToggle }: { label: strin
       onClick={onToggle}
     >
       <span className="truncate">{label}</span>
-      {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+      {expanded ? <ControlIcon name="chevron-up" aria-hidden="true" /> : <ControlIcon name="chevron-down" aria-hidden="true" />}
     </button>
   );
 }

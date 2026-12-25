@@ -1,4 +1,5 @@
 import type { RemoteSender } from "@zeros/protocol/remote-authority";
+import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import type { HostSender } from "./prompt-queue";
 import type Database from "better-sqlite3";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
@@ -288,7 +289,55 @@ export class HostTranscript {
       hasOlder,
     };
   }
+
+  /**
+   * How a turn ended, and its last answer: the agent's own text since the last tool it started. Of a turn that ended early, all
+   * it had written since a person's last message. Null while it runs. `whole` is false when that was too long to read all of it;
+   * what is returned then is its newest part.
+   */
+  ended(input: { workspaceId: string; chatId: string; turnId: string }): { stopReason: string; answer: string; whole: boolean } | null {
+    const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
+      WHERE workspace_id = ? AND chat_id = ? AND turn_id = ? ORDER BY seq DESC`).iterate(input.workspaceId, input.chatId, input.turnId) as IterableIterator<Row>;
+    let stopReason: string | null = null, early = false, bytes = 0, scanned = 0, whole = true;
+    const parts: string[] = [];
+    // The parts before the last tool that split them, so that several tools in a row split them once.
+    let split = 0;
+    for (const row of rows) {
+      const entry = entryOf(row);
+      if (stopReason === null) {
+        if (entry.kind !== "done") return null;
+        stopReason = entry.stopReason;
+        early = stopReason === "cancelled" || stopReason === "interrupted";
+        continue;
+      }
+      if (++scanned > 10_000 || bytes > ANSWER_READ_BYTES) {
+        whole = false;
+        break;
+      }
+      const text = entry.kind === "text" ? entry.text : entry.kind === "update" ? remoteUpdateText(entry.update) : null;
+      if (text !== null) {
+        bytes += Buffer.byteLength(text);
+        // Whoever hears of it gets no more than this, and what came last says the most.
+        if (early && parts.length && bytes > AGENT_HANDOVER_SERVER_LIMITS.resultBytes) {
+          whole = false;
+          break;
+        }
+        parts.push(text);
+      } else if (entry.kind !== "update") break;
+      else if (entry.update.sessionUpdate === "tool_call" && !entry.update.parentToolId) {
+        if (!early) break;
+        if (parts.length > split) {
+          split = parts.push("\n\n");
+          bytes += 2;
+        }
+      }
+    }
+    if (split && parts.length === split) parts.pop();
+    return stopReason === null ? null : { stopReason, answer: parts.reverse().join(""), whole };
+  }
 }
+
+const ANSWER_READ_BYTES = 8 * 1024 * 1024;
 
 function entryOf(row: Row): HostTranscriptEntry {
   const base = { seq: row.seq, turnId: row.turn_id, recordedAt: row.recorded_at };

@@ -1,0 +1,76 @@
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { AGENT_PROVIDERS, type AgentProviderId } from "@zeros/protocol/agent-providers";
+import type { RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
+import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { handoverQuestion } from "../../../../shared/agent-handover";
+import type { HandoutCard } from "../../../../shared/agent-handout";
+import { PermissionCard } from "../agent/permission-card";
+
+const ALLOW = "allow", ALWAYS = "always", DENY = "deny";
+
+/** The words that a chat on this Mac has for the same question. */
+function handoutRequest(chatId: string, card: HandoutCard, chat: string | null): RequestPermissionRequest {
+  const { title, text, details, always } = handoverQuestion({ ...card, mode: card.draft.from.mode, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id);
+  return {
+    sessionId: chatId, nativeRequestId: card.askId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
+    title, text, contextItems: details, toolCall: { toolCallId: card.askId, title, kind: "other" },
+    ...(always && { offersAlways: true }),
+    options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, ...(always ? [{ optionId: ALWAYS, name: always, kind: "allow_always" as const }] : []),
+      { optionId: DENY, name: "No", kind: "reject_once" }],
+  };
+}
+
+/** What this app itself knows the other chat as. */
+function chatNamed({ draft: { to } }: HandoutCard): string | null {
+  if (to.kind !== "chat" || to.chat.at !== "computer") return null;
+  const { computerId, workspaceId, chatId } = to.chat;
+  return activeRemoteHostBridge()?.content(computerId)?.workspaces[workspaceId]?.chats.find(row => row.chatId === chatId)?.title || null;
+}
+
+/** Why the computer didn't take their answer, and what helps. */
+const REFUSED: Record<NonNullable<HandoutCard["refused"]>, (computer: string) => string> = {
+  document: computer => `The question on ${computer} was a different one. Read it again, then answer.`,
+  time: computer => `The clock on ${computer} or on this device is wrong. Correct it, then answer again.`,
+  signature: computer => `${computer} couldn't confirm it was you. Try again.`,
+  app: computer => `This device can't allow work on ${computer}. Answer on another one.`,
+};
+/** Said once for each question, however often its chat is opened. */
+const said = new Set<string>();
+
+/** Whether such a question waits in this chat for an answer that can be given here. */
+export function useHandoutAsks(chatId: string | null | undefined): boolean {
+  const now = () => {
+    const card = chatId ? activeRemoteHostBridge()?.handout(chatId) : null;
+    return !!card && card.refused !== "app";
+  };
+  return useSyncExternalStore(watchRemotePrompts, now, now);
+}
+
+/** Asks the person whether an agent in this chat may hand work to another of their computers, one question at a time. */
+export function HandoutApproval({ chatId, active, disabledReason }: { chatId: string; active: boolean; disabledReason?: string }) {
+  const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
+  const now = () => activeRemoteHostBridge()?.handout(chatId) ?? null, asked = useSyncExternalStore(watchRemotePrompts, now, now);
+  // The next one waits until this one is settled.
+  const card = asked && !sending.has(asked.askId) ? asked : null;
+  const press = useCallback(async ({ askId, hostId }: HandoutCard, chosen: string | null) => {
+    setSending(current => new Set(current).add(askId));
+    const pressed = await activeRemoteHostBridge()?.pressHandout(askId, chosen === ALLOW || chosen === ALWAYS, chosen === ALWAYS) ?? "again";
+    if (pressed === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` });
+    if (pressed === "paused") toast.error("Couldn't send your answer", { description: "Zeros has paused connections between computers. Try again later.", id: `remote-answer-${askId}` });
+    if (pressed !== "again") return;
+    setSending(current => new Set([...current].filter(id => id !== askId)));
+    toast.error("Couldn't send your answer", { description: `${hostId === null ? "Zeros" : "The other computer"} couldn't confirm your answer. Try again.`, id: `remote-answer-${askId}` });
+  }, []);
+  const refused = card?.refused && REFUSED[card.refused](card.computer), refusedId = refused && card.askId;
+  useEffect(() => {
+    if (!active || !refused || !refusedId || said.has(refusedId)) return;
+    said.add(refusedId);
+    toast.error("Your answer didn't count", { description: refused, id: `remote-answer-${refusedId}` });
+  }, [active, refused, refusedId]);
+  const request = useMemo(() => card && handoutRequest(chatId, card, chatNamed(card)), [chatId, card]);
+  // A hidden chat's card would still hear the keyboard.
+  if (!active || !card || !request) return null;
+  return <PermissionCard key={card.askId} request={request} disabledReason={disabledReason ?? (card.refused === "app" ? refused : undefined)}
+    onRespond={({ outcome }: RequestPermissionResponse) => void press(card, outcome.outcome === "selected" ? outcome.optionId : null)} />;
+}

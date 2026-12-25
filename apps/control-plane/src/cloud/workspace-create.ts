@@ -59,6 +59,7 @@ type CreateOptions = {
   env?: Record<string, string> | undefined;
   initialPrompt?: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]["initialPrompt"];
   authorize?(): Promise<void>;
+  within?: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]["within"];
 } & ({ parent(input: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]): Promise<Record<string, unknown>>;
   key?: never } | {
   parent?: never;
@@ -144,6 +145,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       const notice = workspaceSubmoduleNotice(create.submodules ?? []);
       const noticed = (document: Record<string, unknown>) => notice ? { ...document, submoduleNotice: notice } : document;
       if (options.initialPrompt) create = { ...create, initialPrompt: options.initialPrompt };
+      if (options.within) create = { ...create, within: options.within };
       if (options.workspaceTokenCreate) create = { ...create, workspaceTokenCreate: true };
       if (options.createdBySessionId) create = { ...create, createdBySessionId: options.createdBySessionId };
       if (options.env) create = { ...create, env: options.env };

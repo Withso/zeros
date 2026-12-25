@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { workspaceRootPath } from "./workspace-layout.js";
 import type pg from "pg";
 import { offerCloudChatEdits } from "./chat-edits.js";
-import { nextAgentHandOn } from "./agent-hand-ons.js";
+import { nextAgentHandOn, type AgentHandOn } from "./agent-hand-ons.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
@@ -33,7 +33,11 @@ export type CloudApiPrompt = {
   mode?: "steer" | undefined; sessionName?: string | undefined;
   createdBySessionId?: string | null | undefined;
   senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined; workspaceId?: string | undefined } | undefined;
+  /** Work an agent on one of the person's computers handed over, already decided (agent-handovers.ts). Its number is the sender. */
+  handedOver?: HandedOver | undefined;
 };
+/** `digest`: of the whole document, so that its number stands for exactly this work. `computerId`: where the agent that sent it works. */
+export type HandedOver = { id: string; digest: string; computerId: string; planOnly: boolean; handOn: AgentHandOn };
 
 const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
@@ -146,22 +150,22 @@ export class CloudV2PromptOutbox {
     const { chatId, userMessageId, agentId, model, effort, message, mode } = input;
     const payload: CloudV2Prompt = { chatId, userMessageId, agentId, startedAt: input.startedAt ?? Date.now(),
       prompt: [{ type: "text", text: message }], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
-      ...(mode === undefined ? {} : { mode }) };
+      ...(mode === undefined ? {} : { mode }), ...(input.handedOver?.planOnly ? { permissionMode: "plan" as const } : {}) };
     // API retries carry text and an ID, not the producer's original timestamp.
     // This digest survives terminal payload compaction just like native receipts.
     // Preserve v0 receipts. New session creation also binds the selected provider and settings.
-    const identity = input.strictReplay
+    const identity = input.handedOver ? ["agent-handover-v1", input.handedOver.digest] : input.strictReplay
       ? ["cloud-api-session-v1", chatId, message, agentId, model, effort, input.sessionName, input.createdBySessionId]
       : ["cloud-api-v0", chatId, message];
     const requestHash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
     return this.enqueue(id, userId, payload, undefined, { tx, requestHash, apiSession: true, sessionName: input.sessionName,
-      createdBySessionId: input.createdBySessionId, senderCredential: input.senderCredential, authorize, ...(executionAdmission ? { executionAdmission } : {}) });
+      createdBySessionId: input.createdBySessionId, senderCredential: input.senderCredential, handedOver: input.handedOver, authorize, ...(executionAdmission ? { executionAdmission } : {}) });
   }
 
   async enqueue(id: string, userId: string, raw: CloudV2Prompt, authority?: AuthedUser,
     options?: { tx?: Tx | undefined; botParent?: true; botContinuation?: boolean; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
-      senderCredential?: CloudApiPrompt["senderCredential"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
+      senderCredential?: CloudApiPrompt["senderCredential"]; handedOver?: HandedOver | undefined; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = CloudV2PromptSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
     const named = CloudV2SessionNameSchema.transform(value => value.trim()).optional().safeParse(options?.sessionName);
@@ -206,11 +210,12 @@ export class CloudV2PromptOutbox {
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
-      const chat = await this.ensureChat(tx, id, payload.chatId), fromAgent = options?.senderCredential?.kind === "workspace_token";
+      const chat = await this.ensureChat(tx, id, payload.chatId), token = options?.senderCredential?.kind === "workspace_token", fromAgent = token || !!options?.handedOver;
       if (fromAgent && chat.stopped_by_person)
         throw new HttpError(409, "stopped_by_person", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
-      const handOn = fromAgent ? await nextAgentHandOn(tx, { userId, workspaceId: options.senderCredential!.workspaceId, contextId: options.senderCredential!.contextId,
-        chatId: options.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null;
+      const handOn = options?.handedOver?.handOn ?? (token ? await nextAgentHandOn(tx, { userId, workspaceId: options!.senderCredential!.workspaceId, contextId: options!.senderCredential!.contextId,
+        chatId: options!.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null);
+      const chain = handOn?.chain && "chatId" in handOn.chain ? handOn.chain : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
@@ -262,16 +267,17 @@ export class CloudV2PromptOutbox {
         WHERE c.workspace_id=$1 AND c.chat_id=$3),
       inserted AS (
         INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,wake_after_stop,session_name,created_by_session_id,
-          sender_device_id,sender_registration_id,sender_binding_generation,sender_provider_session_id,sender_credential_kind,sender_credential_id,sender_context_id,execution_authority)
+          sender_device_id,sender_registration_id,sender_binding_generation,sender_provider_session_id,sender_credential_kind,sender_credential_id,sender_context_id,execution_authority,sender_computer_id)
         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
           CASE WHEN NOT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) THEN $14 ELSE NULL END, $15,
-          device_id,registration_id,generation,$18,$19,$20,$21,$23 FROM sender RETURNING workspace_id),
+          device_id,registration_id,generation,$18,$19,$20,$21,$23,$35 FROM sender RETURNING workspace_id),
       advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean,
         -- Between two numbers the one with the later person counts: what an agent still sends for the round before must not
         -- undo what a person has just written. Of the same person's, a turn that a message joins keeps the higher one.
-        (agent_hand_ons,person_wrote_at,chain_workspace_id,chain_chat_id)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
+        (agent_hand_ons,person_wrote_at,chain_workspace_id,chain_chat_id,chain_computer)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
           CASE WHEN later OR keeps THEN person_wrote_at ELSE coalesce($28::timestamptz,clock_timestamp()) END,
-          CASE WHEN later OR keeps THEN chain_workspace_id ELSE $29::uuid END,CASE WHEN later OR keeps THEN chain_chat_id ELSE $30 END
+          CASE WHEN later OR keeps THEN chain_workspace_id ELSE $29::uuid END,CASE WHEN later OR keeps THEN chain_chat_id ELSE $30 END,
+          CASE WHEN later OR keeps THEN chain_computer ELSE $34 END
           FROM (SELECT $27::int IS NOT NULL AND coalesce(person_wrote_at>$28::timestamptz,false) AS later,
             $27::int IS NOT NULL AND coalesce(person_wrote_at=$28::timestamptz,false) AND agent_hand_ons>=$27 AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox o
               WHERE o.workspace_id=$1 AND o.chat_id=$3 AND o.state IN ${PENDING}) AS keeps) joined),
@@ -300,11 +306,11 @@ export class CloudV2PromptOutbox {
       [id, payload.userMessageId, payload.chatId, userId, sequence, chat.epoch, workspace.access_epoch, hash, encoded, bytes,
         JSON.stringify(receipt), workspace.state === "stopping", chatRow, named.data ?? null, options?.createdBySessionId ?? null,
         options?.device?.deviceId ?? null, options?.device?.registrationId ?? null,
-        authority?.authentication?.sessionId ?? null, options?.senderCredential?.kind ?? null, options?.senderCredential?.credentialId ?? null,
+        authority?.authentication?.sessionId ?? null, options?.handedOver ? "agent_handover" : options?.senderCredential?.kind ?? null, options?.handedOver?.id ?? options?.senderCredential?.credentialId ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
         authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
-        handOn?.chain?.workspaceId ?? null, handOn?.chain?.chatId ?? null, handOn?.depth ?? 0,
-        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null]);
+        chain?.workspaceId ?? null, chain?.chatId ?? null, handOn?.depth ?? 0,
+        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null, handOn?.chain && "computer" in handOn.chain ? handOn.chain.computer : null, options?.handedOver?.computerId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };
@@ -380,9 +386,12 @@ export class CloudV2PromptOutbox {
   }
 
   /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */
-  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person"): Promise<{ chatId: string; epoch: string }> {
+  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person",
+    /** Runs under the workspace's lock: no message can come between it and the stop. */
+    first?: (tx: Tx) => Promise<void>): Promise<{ chatId: string; epoch: string }> {
     return withSystemTx(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
+      await first?.(tx);
       if (authority?.authentication && !await securityStreamAuthority(tx, authority))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
       return this.stopChat(tx, id, chatId, throughEpoch, by === "person" ? "user" : null);

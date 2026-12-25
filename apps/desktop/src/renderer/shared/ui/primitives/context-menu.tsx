@@ -1,9 +1,9 @@
 import * as React from "react";
 import * as ContextMenuPrimitive from "@radix-ui/react-menu";
 import { Slot } from "@radix-ui/react-slot";
-import { ChevronRight } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion";
 import {
   MENU_ITEM_BOX,
@@ -252,7 +252,7 @@ const ContextMenuSubTrigger = React.forwardRef<
     {...props}
   >
     {children}
-    <ChevronRight className="ml-auto" />
+    <ControlIcon name="chevron-right" className="ml-auto" />
   </ContextMenuPrimitive.SubTrigger>
 ));
 ContextMenuSubTrigger.displayName = ContextMenuPrimitive.SubTrigger.displayName;

@@ -76,6 +76,8 @@ describe("Copy Local link scope", () => {
     { placement: "cloud" },
     { path: "cloud://org/ws" },
     { repoRoot: "cloud://org/ws" },
+    { placement: "remote" },
+    { path: "remote://host/ws" },
     { archivedAt: 1 },
     { present: false },
   ])("hides and refuses a non-live Personal Local row: %j", async (patch) => {

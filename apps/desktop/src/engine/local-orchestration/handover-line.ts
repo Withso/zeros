@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
-import { HANDOVER_RESULTS, HANDOVER_START_MS, HandoverResponseSchema, type AgentHandoverDraft, type HandoverResults } from "../../../shared/agent-handover";
+import { HANDOVER_RESULTS, HANDOVER_START_MS, HandoverResponseSchema, type AgentHandoverDraft, type HandoverChat, type HandoverResults } from "../../../shared/agent-handover";
 
 const CLOSED = "Zeros has to be open on this Mac to hand work to another computer.";
 const closed = () => new LocalOrchestrationError("UNAVAILABLE", CLOSED);
@@ -20,8 +20,10 @@ export class HandoverLine {
 
   readonly available = (): boolean => this.others;
   readonly computers = (signal?: AbortSignal) => this.ask("computers", {}, signal);
-  readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal) => this.ask("send", { draft, agreed }, signal);
-  readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal) => this.ask("read", { ...at, messages }, signal);
+  readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always = false) => this.ask("send", { draft, agreed, ...(always && { always }) }, signal);
+  readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen: { after?: string | undefined; known?: HandoverChat["state"] | undefined } = {}) =>
+    this.ask("read", { ...at, messages, ...seen }, signal);
+  readonly stop = (hostId: string, handoverIds: readonly string[], signal?: AbortSignal) => this.ask("stop", { hostId, handoverIds }, signal);
 
   private ask<K extends keyof HandoverResults>(action: K, fields: object, signal?: AbortSignal): Promise<HandoverResults[K]> {
     signal?.throwIfAborted();
@@ -30,7 +32,11 @@ export class HandoverLine {
       const end = () => { this.waiting.delete(requestId); clearTimeout(timer); signal?.removeEventListener("abort", stop); };
       const fail = (error: Error) => { end(); reject(error); };
       // A yes may have arrived there although nothing came back: also when the agent's program gives up on this call.
-      const stop = () => action === "send" && "agreed" in fields && fields.agreed ? done({ state: "unknown" }) : fail(new LocalOrchestrationError("STALE", "The turn that asked for this has ended."));
+      const stop = () => {
+        if (action === "send" && "agreed" in fields && fields.agreed) return done({ state: "unknown" });
+        try { this.write(`${JSON.stringify({ type: "handover.cancel", requestId })}\n`); } catch { /* The app is gone, and its question with it. */ }
+        fail(new LocalOrchestrationError("STALE", "The turn that asked for this has ended."));
+      };
       const timer = setTimeout(() => action === "send" ? done({ state: "unknown" }) : fail(new LocalOrchestrationError("TIMEOUT", "The other computer didn't answer.", { retryable: true })), action === "send" ? this.startMs : this.timeoutMs);
       timer.unref?.();
       const done = (data: unknown) => {

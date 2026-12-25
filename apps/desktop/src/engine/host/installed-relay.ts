@@ -147,7 +147,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const enrolled = new EnrolledHost({ signal: over.signal, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
-    directory: enrolled.directory,
+    directory: enrolled.directory, handovers: enrolled.handovers,
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
@@ -231,6 +231,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
   const channel = new HostAdminChannel({
     prepareUpdate: byItself => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate() && !(byItself && ingress.authority.adding())),
+    leftRunning: () => service.services.adapter.leftRunning(),
     profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, requestStop,
     // The host's own limit holds on both pairing routes. Only this computer's desktop app is attached without it.
     admin: { ...admin, relay, approvePairing: (pairingId, input) =>

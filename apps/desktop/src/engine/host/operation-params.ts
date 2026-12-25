@@ -1,5 +1,5 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HANDOUT_READS } from "../../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
@@ -9,6 +9,7 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
@@ -35,6 +36,12 @@ export function boundRemoteText(text: string, max: number): string {
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const text = (max: number) => z.string().max(max);
+/** As the app's own name field leaves it. */
+const workspaceTitle = text(800).refine(value => {
+  const parsed = parseWorkspaceDisplayName(value);
+  return "title" in parsed && parsed.title === value;
+});
+const chatTitle = text(512).refine(value => value !== "" && value.trim() === value);
 const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
 
 /** Providers whose own sessions a host runs. */
@@ -44,7 +51,7 @@ export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SES
 
 /**
  * The permission modes a person may choose for a provider's sessions on a
- * host, ask-before-acting first, named as its Local adapter reads them. Each
+ * host, named as its Local adapter reads them. Each
  * still asks before edits and commands, or makes none: a mode that acts
  * without asking is never offered, since a person on another device answers
  * for this one. OpenCode's sessions ask through the permission defaults its
@@ -59,6 +66,8 @@ export const HOST_SESSION_MODES = {
   antigravity: [{ id: "default", name: "Ask First" }],
   cursor: [{ id: "ask", name: "Ask First" }, { id: "plan", name: "Plan" }],
 } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
+/** The one of them that asks before it changes a file or runs a command. Null: such an agent has no modes here, and asks. */
+export const HOST_ASK_MODES = { claude: "default", codex: "ask", opencode: null, antigravity: "default", cursor: "ask" } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], string | null>;
 /** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
 const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;
 /** A provider's own model id, as its list names it. */
@@ -100,6 +109,8 @@ export const HOST_OPERATION_PARAMS = {
   "workspace.createFromBranch": z.strictObject({ branch: branchName, expectedTarget: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
     .refine(input => input.chatId !== input.parentChatId),
+  "workspace.rename": z.strictObject({ title: workspaceTitle }),
+  "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
   "workspace.create": z.object({
@@ -153,6 +164,8 @@ export const HOST_READ_PARAMS = {
   "handout.open": HANDOUT_READS["handout.open"].params,
   "handout.press": HANDOUT_READS["handout.press"].params,
   "handout.answer": HANDOUT_READS["handout.answer"].params,
+  "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].params,
+  "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].params,
   "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
   "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
   "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,
@@ -197,4 +210,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HANDOUT_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));

@@ -120,11 +120,12 @@ describe("what a person's app asks the server and sends", () => {
       asks({ deviceKeys: Array.from({ length: L.deviceKeys + 1 }, () => app().deviceKey) })]).toEqual([false, false, false, false, false]);
   });
 
-  it("reads each open question whole, and of a computer it isn't paired with only the name and how many wait", () => {
-    expect([reply({}), reply({ questions: [question] }), reply({ elsewhere: [{ computer: "Build server", waiting: 2 }] })]).toEqual([true, true, true]);
+  it("reads each open question whole, and of a computer it isn't paired with only its name and the chat that waits", () => {
+    const waits = { workspaceId: NUMBER, chatId: "chat", computer: "Build server" };
+    expect([reply({}), reply({ questions: [question] }), reply({ elsewhere: [waits] })]).toEqual([true, true, true]);
     for (const wrong of [{ leftMs: 0 }, { leftMs: L.answerWithinMs + 1 }, { challenge: "short" }, { computer: "Build server" }]) expect(reply({ questions: [{ ...question, ...wrong }] })).toBe(false);
-    for (const wrong of [{ waiting: 0 }, { text: "Run the benchmarks" }, { handoverId: NUMBER }, { computer: "Build\u202eserver" }])
-      expect(reply({ elsewhere: [{ computer: "Build server", waiting: 2, ...wrong }] })).toBe(false);
+    for (const wrong of [{ workspaceId: "ws" }, { chatId: "" }, { text: "Run the benchmarks" }, { handoverId: NUMBER }, { computer: "Build\u202eserver" }])
+      expect(reply({ elsewhere: [{ ...waits, ...wrong }] })).toBe(false);
   });
 
   it("says why the computer didn't take the last answer from one of the app's keys, or null", () => {
@@ -152,7 +153,8 @@ describe("what a computer reports", () => {
     for (const end of [report({ state: "refused", challenge: null, reason: "busy" }), report({ state: "denied", challenge: null }), report({ state: "no-answer", challenge: null }),
       report({ state: "dropped", challenge: null }), report({ state: "dropped", challenge: null, chat }), report({ state: "stopped", challenge: null, stop: "ended" }),
       report({ state: "stopped", challenge: null, chat, stop: "ended" }), report({ state: "stopped", challenge: null, chat }),
-      report({ state: "running", challenge: null, chat, stop: "person-since" }), report({ state: "failed", challenge: null, chat, result: { text: "Half", cut: false } })])
+      report({ state: "running", challenge: null, chat, stop: "person-since" }), report({ state: "failed", challenge: null, chat, result: { text: "Half", cut: false } }),
+      ...(["no-access", "unanswered"] as const).map(reason => report({ state: "failed", challenge: null, chat, reason, result: { text: "Half", cut: false } })), report({ state: "refused", challenge: null, reason: "no-access" })])
       expect(fits(end), JSON.stringify(end)).toBe(true);
     expect(fits(report({ refusedAnswer: { signature: SIGNATURE, reason: "app" } }))).toBe(true);
     expect(fits({ kind: "unknown", handoverId: NUMBER })).toBe(true);
@@ -166,12 +168,14 @@ describe("what a computer reports", () => {
       report({ state: "running", challenge: null, chat, result: { text: "x", cut: false } }), report({ state: "running", challenge: null, chat, stop: "ended" }),
       report({ state: "stopped", challenge: null, stop: "person-since", chat }), report({ state: "dropped", challenge: null, stop: "person-since" }),
       report({ counter: 0 }), report({ state: "waiting" as never, challenge: null }), { ...report(), urgent: true }, report({ chat: { ...chat, computerId: SERVER } } as never),
-      report({ state: "refused", challenge: null, reason: "made-up" } as never),
+      report({ state: "refused", challenge: null, reason: "made-up" } as never), report({ state: "refused", challenge: null, reason: "unanswered" }),
+      report({ state: "failed", challenge: null, chat, reason: "busy" }), report({ state: "running", challenge: null, chat, reason: "no-access" }), report({ state: "stopped", challenge: null, chat, reason: "no-access" }),
     ]) expect(fits(wrong), JSON.stringify(wrong)).toBe(false);
   });
 
   it("names only repositories, once each, at most 200, and none while the person turned it off", () => {
-    const names = (repositories: { repositoryId: string; name: string }[], disabled = false) => fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled, repositories });
+    const names = (rows: { repositoryId: string; name: string }[], disabled = false) =>
+      fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled, repositories: rows.map(row => ({ ...row, newWorkspaces: true })), agents: [] });
     expect(names([{ repositoryId: "repository", name: "website" }])).toBe(true);
     expect(names([], true)).toBe(true);
     expect(names([{ repositoryId: "repository", name: "website" }], true)).toBe(false);
@@ -183,13 +187,21 @@ describe("what a computer reports", () => {
   });
 
   it("leaves out a repository it can't name, and never the others", () => {
-    const good = { repositoryId: "web", name: "website" };
-    const kept = agentHandoverRepositories([good, { repositoryId: "has space", name: "one" }, { repositoryId: "docs", name: "line\nbreak" }, { repositoryId: "x".repeat(257), name: "long" },
-      { repositoryId: "app", name: "n".repeat(201) }, { repositoryId: "web", name: "again" }, { ...good, repositoryId: "api", path: "/home/me/api" } as never]);
-    expect(kept).toEqual([good, { repositoryId: "api", name: "website" }]);
-    expect(fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled: false, repositories: kept })).toBe(true);
-    const many = agentHandoverRepositories(Array.from({ length: 250 }, (_, n) => ({ repositoryId: `r${n}`, name: `R ${n}` })));
-    expect([many.length, many.at(-1)]).toEqual([200, { repositoryId: "r199", name: "R 199" }]);
+    const good = { repositoryId: "web", name: "website", newWorkspaces: false };
+    const kept = agentHandoverRepositories([good, { ...good, repositoryId: "has space" }, { ...good, repositoryId: "docs", name: "line\nbreak" }, { ...good, repositoryId: "x".repeat(257) },
+      { ...good, repositoryId: "app", name: "n".repeat(201) }, { ...good, name: "again" }, { ...good, repositoryId: "api", newWorkspaces: true, path: "/home/me/api" } as never]);
+    expect(kept).toEqual([good, { ...good, repositoryId: "api", newWorkspaces: true }]);
+    expect(fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled: false, repositories: kept, agents: [] })).toBe(true);
+    const many = agentHandoverRepositories(Array.from({ length: 250 }, (_, n) => ({ ...good, repositoryId: `r${n}`, name: `R ${n}` })));
+    expect([many.length, many.at(-1)]).toEqual([200, { ...good, repositoryId: "r199", name: "R 199" }]);
+  });
+
+  it("names the kinds of agent that can start there, and nothing else about them", () => {
+    const names = (agents: unknown, change = {}) => fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled: false, repositories: [], agents, ...change });
+    expect([names([]), names(["codex", "claude"])]).toEqual([true, true]);
+    for (const wrong of [undefined, ["codex", "codex"], ["made-up"], [{ provider: "codex", model: "x" }]]) expect(names(wrong)).toBe(false);
+    expect(names(["codex"], { disabled: true })).toBe(false);
+    for (const newWorkspaces of [undefined, "yes"]) expect(names([], { repositories: [{ repositoryId: "a", name: "one", newWorkspaces }] })).toBe(false);
   });
 
   it("cuts a result at 64 KiB where a character begins, says so, and fits in the largest body", () => {

@@ -15,6 +15,12 @@ function render(overrides: Partial<QueuedMessagesCardProps> = {}) {
   return renderToStaticMarkup(createElement(QueuedMessagesCard, { ...props, ...overrides }));
 }
 const header = (html: string) => /aria-expanded="[^"]*"[^>]*>([\s\S]*?)<svg/.exec(html)?.[1]?.split(/<[^>]*>/).join("") ?? "";
+/** What the chat hands its box for this card. */
+function queueOf(chat: string): string {
+  const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+  expect(box.match(/<QueuedMessagesCard[\s\S]*?\/>/g)).toEqual(["<QueuedMessagesCard {...place.queue} />"]);
+  return /\n {12}queue: \{[\s\S]*?\n {12}\},/.exec(chat)?.[0] ?? "";
+}
 describe("cloud readiness in the existing queued card", () => {
   it.each([false, true])("shows the forwarded draft with a queued PR action (cloud waiting: %s)", waiting => {
     const html = render({ waiting, messages: [{ ...props.messages[0], text: "Create a PR", autoAction: "create-pr",
@@ -45,8 +51,8 @@ describe("cloud readiness in the existing queued card", () => {
     expect(html).toMatch(/aria-label="Delete"(?![^>]*disabled)/);
     expect(readFileSync(new URL("../queued-messages-card.tsx", import.meta.url), "utf8")).not.toContain("onStop");
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
-    expect(card).toContain("waiting=");
+    const card = queueOf(chat);
+    expect(card).toContain("waiting: ");
     expect(card).not.toContain("onStop");
   });
   it("retains a neutral Not sent row with retry/edit/remove after a terminal cause or timeout", () => {
@@ -95,9 +101,9 @@ describe("why the queue is paused", () => {
   });
   it("reads the reason stored with the session's pause", () => {
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
-    expect(card).toContain("paused={session.queuePaused}");
-    expect(card).toContain("pauseReason={session.queuePauseReason}");
+    const card = queueOf(chat);
+    expect(card).toContain("paused: session.queuePaused,");
+    expect(card).toContain("pauseReason: session.queuePauseReason,");
   });
   it("ignores a stale reason once the queue is no longer paused", () => {
     expect(header(render({ paused: false, pauseReason: "stop" }))).toBe("1 queued message");
@@ -135,8 +141,8 @@ describe("copying and reordering queued rows", () => {
   });
   it("copies the full text and moves rows through the queue store", () => {
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
-    expect(card).toContain("onCopy={copyQueued}");
+    const card = queueOf(chat);
+    expect(card).toContain("onCopy: copyQueued,");
     expect(card).toContain("session.reorderQueued?.(id, beforeId)");
     expect(chat).toMatch(/const copyQueued = [\s\S]*?\.find\(\(m\) => m\.id === id\)\?\.text;[\s\S]*?navigator\.clipboard\.writeText\(text\.trimEnd\(\)\)/);
   });
@@ -165,9 +171,9 @@ describe("a first message waiting for its workspace", () => {
   });
   it("docks the parked first turn as the first row of the same card", () => {
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
-    expect(card).toContain("messages={dockQueue}");
-    expect(card).toContain("waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}");
-    expect(card).toContain("notSent={parkedTurnNotSent ||");
+    const card = queueOf(chat);
+    expect(card).toContain("messages: dockQueue,");
+    expect(card).toContain("waitingForWorkspace: !readOnly && pendingAutoSend && workspaceProvisioning,");
+    expect(card).toContain("notSent: parkedTurnNotSent ||");
   });
 });

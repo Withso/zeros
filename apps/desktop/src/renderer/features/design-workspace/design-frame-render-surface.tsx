@@ -7,7 +7,7 @@
 // --- IMPORTS ---
 
 import { designSourceStaysPainted, useDesignLiveDocumentRetirement } from "./design-frame-retirement";
-import { FileCode2 } from "lucide-react";
+import { FileCode2 } from "./design-icons";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";

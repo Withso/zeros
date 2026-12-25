@@ -29,20 +29,32 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
   return stopReason === "end_turn" ? "end_turn" : "cancelled";
 }
 
-/** A request as an app that can't sign for a pull request knows it. The host refuses its Allow. */
-function requestForSession<T extends object>(request: T, publishes: boolean): T {
-  if (publishes || !("publish" in request)) return request;
-  const { publish: _publish, ...earlier } = request;
-  return earlier as T;
+/** The forms of a request that only some apps know. */
+export interface RequestForms { publishRequests?: boolean; questions?: boolean }
+
+/**
+ * A request as this session's app knows it: without a pull request it can't sign for, whose Allow the host refuses,
+ * and a question by its text alone. Null for several questions, which have no such text.
+ */
+function requestForSession<T extends object>(request: T, forms: RequestForms): T | null {
+  if ("publish" in request && !forms.publishRequests) {
+    const { publish: _publish, ...earlier } = request;
+    return earlier as T;
+  }
+  if ("questions" in request && !forms.questions) {
+    const { questions, ...earlier } = request;
+    return (questions as unknown[]).length > 1 ? null : earlier as T;
+  }
+  return request;
 }
-export function requestsForSession(result: HostResult, publishes: boolean): HostResult {
+export function requestsForSession(result: HostResult, forms: RequestForms): HostResult {
   const requests = result.ok && (result.result as { requests?: unknown }).requests;
   return result.ok && Array.isArray(requests)
-    ? { ...result, result: { ...result.result as object, requests: (requests as object[]).map(request => requestForSession(request, publishes)) } } : result;
+    ? { ...result, result: { ...result.result as object, requests: (requests as object[]).flatMap(request => requestForSession(request, forms) ?? []) } } : result;
 }
 
-export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false, publishes = false): RemoteHostEvent | null {
-  if (event.kind === "permission") return requestForSession(event, publishes);
+export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false, forms: RequestForms = {}): RemoteHostEvent | null {
+  if (event.kind === "permission" || event.kind === "question") return requestForSession(event, forms);
   if (!authority && (event.kind === "message" || event.kind === "queue")) return null;
   if (!agentSessions) {
     if (event.kind === "update") {

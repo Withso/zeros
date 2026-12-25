@@ -3,10 +3,11 @@ name: Android
 on:
   workflow_call:
   workflow_dispatch:
+  # A change of the app itself runs these checks in android-play.yml, before its upload.
   push:
     branches: [main]
     paths:
-      - "apps/android/**"
+      - "apps/ios/AppTests/PuzzleVectors.json"
       - "apps/ios/Tests/ZerosCoreTests/Fixtures/**"
       - "styles/tokens/**"
       - ".github/workflows/android.yml"

@@ -3,8 +3,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { prepareOpenCodePermissions } from "../permission-defaults";
+import { prepareOpenCodeHostQuestions, prepareOpenCodePermissions } from "../permission-defaults";
 import pinned from "./opencode-2.4.4-agents.json";
+
+it("offers Zeros' own tools on a connected computer as they are, and leaves the account's servers alone", async () => {
+  const data = await mkdtemp(join(tmpdir(), "zeros-opencode-host-tools-")), dir = fileURLToPath(await prepareOpenCodeHostQuestions(data));
+  try {
+    const { default: plugin } = await import(pathToFileURL(join(dir, "index.mjs")).href), servers: [string, { type: string; codemode?: boolean }][] = [["zeros", { type: "remote" }], ["other", { type: "local" }], ["third", { type: "local", codemode: true }]];
+    const nothing = { transform: () => {} };
+    await plugin.setup({ permission: { hook: () => {} }, tool: nothing, mcp: { transform: (apply: (draft: { list(): typeof servers }) => void) => apply({ list: () => servers }) } });
+    expect(servers.map(([, server]) => server.codemode)).toEqual([false, undefined, true]);
+  } finally {
+    await chmod(dir, 0o700);
+    await rm(data, { recursive: true, force: true });
+  }
+});
 
 describe("OpenCode permission defaults", () => {
   type Rule = { action: string; resource: string; effect: string };

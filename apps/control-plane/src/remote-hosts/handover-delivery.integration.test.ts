@@ -1,4 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +16,9 @@ import type { AgentHandoverReceipt } from "./handovers.js";
 import { createRemoteDirectoryRoute } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
+// The real worker is a test oracle; the deployed control plane stays standalone.
+import { HybridTransport } from "../../../cloud-worker/src/hybrid-transport.js";
+import { WorkspaceAgentTools } from "../../../cloud-worker/src/mcp/agent-tools.js";
 
 type Report = Extract<AgentHandoverReport, { kind: "handover" }>;
 /** What a real computer and a real app run (packages/protocol). */
@@ -27,7 +33,7 @@ beforeAll(async () => {
 
 const id = randomUUID, TEXT = "Run the benchmarks and say what got slower", MINUTE = 60_000;
 const NEW_CHAT = { kind: "new-chat", repositoryId: "repository", workspace: { kind: "new", name: null, baseBranch: null }, provider: "codex", model: null, effort: null, name: null };
-const CHAT = { workspaceId: "ws", chatId: "there" };
+const CHAT = { workspaceId: randomUUID(), chatId: "there" };
 const pair = () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   return { key: publicKey.export({ format: "jwk" }).x!, privateKey };
@@ -117,11 +123,12 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     }
     private decide(handover: AgentHandover) {
       return protocol.decideAgentHandover(handover, { place: { at: "computer", computerId: this.hostId }, accountId: this.person, now: Date.now(), administrator: null, setting: null,
-        project: { projectId: "repository", revision: null, runAgents: true, createWorkspace: true }, ownCloud: false, arrived: 0, chainWorking: 0, chat: null });
+        project: { projectId: "repository", revision: null, runAgents: true, createWorkspace: true }, ownCloud: false, arrived: 0, chainWorking: 0,
+        chat: handover.to.kind === "chat" && this.started.length ? { mode: "ask", working: false, answers: false, stoppedByPerson: false } : null });
     }
     /** What it says to an item, or its last word again when it knows the number. */
     takes(item: AgentHandoverItem): AgentHandoverReport {
-      if (item.kind === "repositories") return { kind: "repositories", requestId: item.requestId, accountId: item.accountId, disabled: false, repositories: [{ repositoryId: "repository", name: "zeros" }] };
+      if (item.kind === "repositories") return { kind: "repositories", requestId: item.requestId, accountId: item.accountId, disabled: false, repositories: [{ repositoryId: "repository", name: "zeros", newWorkspaces: true }], agents: ["codex"] };
       const handoverId = "handover" in item ? item.handover.handoverId : item.handoverId, work = this.known.get(handoverId);
       if (item.kind === "handover") {
         if (work) return work.last;
@@ -197,6 +204,81 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
   };
   const TAKEN = { status: 204, code: undefined };
 
+  // ── The whole way, with the worker's own tools ──
+
+  /** What the agent calls, over the worker's own requests. `hold`: how long one of its reads may wait here. */
+  const withTools = async (test: (call: (operation: string, input?: object, requestId?: string, signal?: AbortSignal) => Promise<any>) => Promise<void>, hold = 25_000) => {
+    const directory = await mkdtemp(join(tmpdir(), "handover-tools-")), tokenFile = join(directory, "token");
+    await writeFile(tokenFile, f.token, { mode: 0o600 });
+    const transport = Object.assign(new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: f.workspace.id, runtimeSha256: "b".repeat(64), tokenFile, publicKeys: f.workerPublicKeys, port: 0,
+      fetch: async (url, init) => f.app.request(new URL(String(url)).pathname, init) }), { bootId: f.boot });
+    const tools = new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: async () => undefined, diff: async () => ({ text: "", truncated: false }),
+      coordination: () => ({ env: { ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: "zw2x_fixture", ZEROS_WORKSPACE_ID: f.workspace.id, ZEROS_SESSION_ID: "chat" }, writable: true, check: () => {}, elsewhere: { contextId } }),
+      handovers: { workspaceId: f.workspace.id, chatId: "chat", call: (path, body, ms, signal) => transport.agentHandover(path, { ...body, ...("waitMs" in body ? { waitMs: Math.min(hold, body.waitMs as number) } : {}) }, ms, signal) } });
+    try {
+      await test(async (operation, input = {}, requestId, signal = new AbortController().signal) =>
+        JSON.parse((await tools.callTool("CallWorkspaceTool", { operation, input, ...(requestId ? { requestId } : {}) }, signal)).content[0]!.text));
+    } finally { await transport.dispose(); await rm(directory, { recursive: true, force: true }); }
+  };
+  const working = (computer: Computer) => {
+    let over = false;
+    const loop = (async () => { while (!over) { await computer.works(); await new Promise(resolve => setTimeout(resolve, 20)); } })();
+    return async () => { over = true; await loop; };
+  };
+  const question = () => vi.waitFor(async () => { const { questions: [shown] } = await phone.sees(); expect(shown).toBeDefined(); return shown!; }, { timeout: 5_000 });
+
+  it("lets an agent find a computer, work there after the person's yes, go on in that session, and read what came of it", async () => withTools(async call => {
+    const stop = working(studio);
+    try {
+      expect((await call("computer.list")).data).toEqual({ hasMore: false, items: [{ computer: studio.hostId, name: "Studio", online: true, takesWork: "asks",
+        repositories: [{ repository: "repository", name: "zeros", newWorkspaces: true }], agents: ["codex"] }] });
+      const start = { computer: studio.hostId, repository: "repository", agent: "codex", text: TEXT, name: "Bench" };
+      const starts = call("session.create", start, "one");
+      expect((await question()).handover).toMatchObject({ text: TEXT, to: { name: "Bench", mode: "ask" }, from: { chat: { workspaceId: f.workspace.id } } });
+      expect(await phone.says("yes")).toEqual(TAKEN);
+      const made = await starts, sessionId = `remote:${studio.hostId}:${CHAT.workspaceId}:there`;
+      expect(made).toMatchObject({ ok: true, data: { sessionId, workspaceId: CHAT.workspaceId, name: "Bench", agent: "codex" } });
+      expect((await call("session.create", start, "one")).data).toEqual(made.data);
+      expect(await call("session.create", { ...start, text: "Other work" }, "one")).toMatchObject({ error: { code: "REQUEST_CONFLICT" } });
+      expect(studio.started).toHaveLength(1);
+
+      expect((await call("session.status", { sessionId })).data).toMatchObject({ state: "working" });
+      const waits = call("session.wait", { sessionId, timeoutMs: 10_000 });
+      await studio.reports(studio.next(studio.started[0]!, { state: "done", chat: CHAT, result: { text: "Nothing got slower", cut: false } }));
+      expect((await waits).data).toMatchObject({ state: "idle", timedOut: false });
+      expect((await call("message.list", { sessionId })).data.items).toMatchObject([{ messageId: studio.started[0], role: "agent", text: "Nothing got slower", senderSessionId: sessionId }]);
+
+      const sends = call("message.send", { sessionId, text: "Now the old version" }, "two");
+      expect((await question()).handover).toMatchObject({ to: { kind: "chat", chat: { computerId: studio.hostId, ...CHAT } }, text: "Now the old version" });
+      await phone.says("yes");
+      expect((await sends).data).toEqual({ sessionId, messageId: studio.started[1], delivery: "delivered" });
+      expect((await call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "idle" });
+      expect(await read(studio.started[1]!)).toMatchObject({ state: "stopped" });
+    } finally { await stop(); }
+  }));
+
+  it("tells an agent the person's no, and takes work back from a computer that isn't there", async () => withTools(async call => {
+    const start = { computer: studio.hostId, repository: "repository", agent: "codex", text: TEXT };
+    const gone = await call("session.create", start, "one");
+    expect(gone).toMatchObject({ error: { code: "UNAVAILABLE", retryable: false, message: expect.stringMatching(/^Studio isn't connected right now\./) } });
+    // Nothing of it reaches the computer, or the person, when it comes back.
+    expect((await studio.asks()).items).toEqual([]);
+    expect(await call("session.create", start, "one")).toMatchObject({ error: { message: expect.stringMatching(/^Studio didn't start this work\. .* under a new requestId\.$/) } });
+    const stop = working(studio);
+    try {
+      const starts = call("session.create", start, "two");
+      await question();
+      await phone.says("no");
+      expect(await starts).toMatchObject({ error: { code: "UNAVAILABLE", message: "The user didn't agree to this work on Studio. Do it here, or say what is open and end your turn." } });
+      expect(await call("session.create", { ...start, repository: "another" }, "three")).toMatchObject({ error: { message: "This work is for another place." } });
+      expect(studio.started).toEqual([]);
+    } finally { await stop(); }
+    expect(await call("session.create", { ...start, computer: id() }, "four")).toMatchObject({ error: { message: "That computer isn't in the list. Read computer.list again." } });
+    expect(await call("session.status", { sessionId: `remote:${studio.hostId}:${CHAT.workspaceId}:there` })).toMatchObject({ error: { code: "NOT_FOUND" } });
+    await pause(true);
+    try { expect(await call("computer.list")).toMatchObject({ error: { code: "UNAVAILABLE", message: "Zeros has paused connections between computers. Nothing was removed." } }); } finally { await pause(false); }
+  }, 300));
+
   // ── The way ──
 
   it("goes from the agent to the computer, asks the person, and brings back the result", async () => {
@@ -250,7 +332,7 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     expect(await other.reports(said)).toMatchObject({ status: 404 });
     expect(await studio.reports({ ...said, accountId: f.creator.id } as AgentHandoverReport)).toMatchObject({ status: 404 });
     expect(await studio.reports(said)).toEqual(TAKEN);
-    expect(await answer).toEqual({ status: 200, body: { disabled: false, repositories: [{ repositoryId: "repository", name: "zeros" }] } });
+    expect(await answer).toEqual({ status: 200, body: { disabled: false, repositories: [{ repositoryId: "repository", name: "zeros", newWorkspaces: true }], agents: ["codex"] } });
     expect(await studio.reports(said)).toMatchObject({ status: 404 });
   });
 
@@ -302,6 +384,12 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
       expect(await studio.reports({ ...asking, challenge: null, counter: 9, ...change })).toEqual({ status: 409, code: "handover_conflict" });
     expect(await read(handoverId)).toMatchObject({ state: "running" });
     expect(await studio.reports({ ...asking, handoverId: id() })).toMatchObject({ status: 404 });
+  });
+
+  it.each(["no-access", "unanswered"] as const)("keeps why work failed there when its computer says %s", async reason => {
+    const handoverId = await running();
+    expect(await studio.reports(studio.next(handoverId, { state: "failed", chat: CHAT, reason }))).toEqual(TAKEN);
+    expect(await read(handoverId)).toMatchObject({ state: "failed", refusal: { reason, message: protocol.AGENT_HANDOVER_REFUSALS[reason] }, chat: CHAT, result: null });
   });
 
   it("asks a computer that was away where each piece of work stands, and never offers it as new", async () => {
@@ -428,14 +516,14 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
 
   // ── Who sees what ──
 
-  it("shows an app what its own computers ask, and of the others only where something waits", async () => {
+  it("shows an app what its own computers ask, and of the others only which chat waits for which", async () => {
     const laptop = await Computer.enroll("Laptop\u202E"), beside = await App.pair(laptop);
-    const here = await asked(), there = await asked(laptop), more = await asked(laptop);
-    expect(await phone.sees()).toMatchObject({ questions: [{ handover: { handoverId: here } }], elsewhere: [{ computer: "Laptop", waiting: 2 }] });
+    const here = await asked(), there = await asked(laptop), more = await asked(laptop), chat = (computer: string) => ({ workspaceId: f.workspace.id, chatId: "chat", computer });
+    expect(await phone.sees()).toMatchObject({ questions: [{ handover: { handoverId: here } }], elsewhere: [chat("Laptop"), chat("Laptop")] });
     expect((await beside.sees()).questions.map(({ handover }) => handover.handoverId)).toEqual([there, more]);
     expect((await phone.sees([phone.deviceKey, beside.deviceKey])).elsewhere).toEqual([]);
     const nothing = await phone.sees([]);
-    expect(nothing).toEqual({ questions: [], elsewhere: [{ computer: "Studio", waiting: 1 }, { computer: "Laptop", waiting: 2 }] });
+    expect(nothing).toEqual({ questions: [], elsewhere: [chat("Studio"), chat("Laptop"), chat("Laptop")] });
     expect(JSON.stringify(nothing)).not.toContain(TEXT);
     expect(await new App(phone.deviceKey, pair().privateKey, f.creator.id).sees()).toEqual({ questions: [], elsewhere: [] });
     expect((await phone.sends(protocol.AGENT_HANDOVER_SERVER_PATHS.questions, { deviceKeys: [phone.deviceKey, phone.deviceKey] })).status).toBe(400);
@@ -469,12 +557,12 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
 
   // ── What ends it ──
 
-  it.each<[string, () => Promise<unknown>]>([
-    ["the person's role", () => pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id])],
-    ["the person's place in the organization", () => pool.query("DELETE FROM organization_members WHERE user_id=$1", [f.viewer.id])],
-    ["the chat", () => pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id])],
-    ["the person's place on that computer", () => pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1 AND user_id=$2", [studio.machineId, f.viewer.id])],
-  ])("goes no further without %s, wherever it is on its way", async (what, end) => {
+  it.each<[string, () => Promise<unknown>, string, string, string | null]>([
+    ["the person's role", () => pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id]), "failed", "refused", "no-access"],
+    ["the person's place in the organization", () => pool.query("DELETE FROM organization_members WHERE user_id=$1", [f.viewer.id]), "failed", "refused", "no-access"],
+    ["the chat", () => pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id]), "dropped", "dropped", null],
+    ["the person's place on that computer", () => pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1 AND user_id=$2", [studio.machineId, f.viewer.id]), "failed", "refused", "no-access"],
+  ])("goes no further without %s, wherever it is on its way", async (what, end, ran, waited, reason) => {
     await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [studio.machineId, f.creator.id]);
     const begun = await running(), answered = await asked();
     await phone.says("yes");
@@ -486,13 +574,13 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     if (what !== "the person's role") expect(await phone.sees()).toEqual({ questions: [], elsewhere: [] });
     expect((await phone.says("yes", question)).status).toBe(what === "the person's role" ? 403 : 404);
     expect((await studio.asks()).items).toEqual([]);
-    expect((await pool.query("SELECT id,state,document,may_have_started FROM agent_handovers ORDER BY created_at")).rows).toEqual([
-      ...[begun, answered].map(each => ({ id: each, state: "dropped", document: null, may_have_started: true })),
-      ...[document, waits].map(each => ({ id: each, state: "dropped", document: null, may_have_started: false })),
+    expect((await pool.query("SELECT id,state,reason,document,may_have_started FROM agent_handovers ORDER BY created_at")).rows).toEqual([
+      { id: begun, state: ran, reason, document: null, may_have_started: true }, { id: answered, state: waited, reason, document: null, may_have_started: true },
+      ...[document, waits].map(each => ({ id: each, state: waited, reason, document: null, may_have_started: false })),
     ]);
     const word = studio.next(begun, { state: "done", chat: CHAT, result: { text: "Late", cut: false } });
     expect(await studio.reports(word)).toEqual(TAKEN);
-    expect(await row(begun)).toMatchObject({ state: "dropped", result: null });
+    expect(await row(begun)).toMatchObject({ state: ran, reason, result: null });
   });
 
   it("carries nothing while connections are paused, and goes on where it was afterwards", async () => {
@@ -580,5 +668,19 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     await studio.works(); states.push(await waiting());
     expect([states[0], states[2]]).toEqual(["", ""]);
     expect(new Set([states[0], states[1], states[3]]).size).toBe(3);
+  });
+
+  it("tells the apps of nothing during a pause or without the person's role, and of the same question afterwards", async () => {
+    const devices = f.cp.routes.localDevices!.devices, waiting = () => withSystemTx(pool, tx => devices.alsoWaiting!(tx, f.viewer.id));
+    await asked();
+    const open = await waiting(), { rows: [{ staff_role: role }] } = await pool.query("SELECT staff_role FROM users WHERE id=$1", [f.viewer.id]);
+    await pause(true);
+    expect(await waiting()).toBe("");
+    await pause(false);
+    expect(await waiting()).toBe(open);
+    await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id]);
+    expect(await waiting()).toBe("");
+    await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [f.viewer.id, role]);
+    expect([open, await waiting()]).toEqual([expect.stringMatching(/./), open]);
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutSent } from "../../../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutSent } from "../../../../shared/agent-handout";
 import { HostHandouts, type HandoutApp } from "../handouts";
 
 const ME = randomUUID(), OTHER = randomUUID(), TOWER = randomUUID(), OFFICE = randomUUID(), HERE = randomUUID(), MIN = 60_000;
@@ -15,9 +15,9 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
-function open(host: HostHandouts, reaches: ReturnType<typeof row>[] | null, accountId = ME) {
+function open(host: HostHandouts, reaches: ReturnType<typeof row>[] | null, accountId = ME, follows = false) {
   const frames: HandoutFrame[] = [];
-  const app: HandoutApp = { accountId, send(frame) {
+  const app: HandoutApp = { accountId, follows, send(frame) {
     frames.push(HandoutFrameSchema.parse(frame));
     if (reaches && "ask" in frame && frame.ask.kind === "places") queueMicrotask(() => host.answer(app, frame.ask.askId, { places: reaches }));
   } };
@@ -33,6 +33,37 @@ it("only hears again what waits when it opens on the same line once more: what i
   expect(host.open(mac.app)).toMatchObject([{ askId: mac.card()!.askId, kind: "card" }]);
   mac.press(); expect(host.open(mac.app)).toEqual([]);
   mac.after(begun); expect(await done).toEqual(begun);
+});
+
+describe("work that has gone to another computer", () => {
+  const WORK = randomUUID(), done = { state: "done" as const, reason: null, chat: null, result: { text: "12 ms", cut: false } };
+
+  it("asks one app that can say it, and the next when that one can't reach it any more or its line breaks", async () => {
+    const host = new HostHandouts(), older = open(host, [row(TOWER)]), apps = [1, 2, 3].map(() => open(host, [row(TOWER)], ME, true)), theirs = open(host, [row(TOWER)], OTHER, true);
+    const news = host.state(ME, TOWER, WORK, "running", 9_000); await settle();
+    const [ask] = apps[2]!.asks("state"); expect(ask).toEqual({ askId: expect.any(String), kind: "state", computerId: TOWER, handoverId: WORK, known: "running", waitMs: 9_000 });
+    host.answer(apps[2]!.app, ask!.askId, { away: true }); await settle();
+    apps[1]!.gone(); await settle();
+    host.answer(apps[0]!.app, apps[0]!.asks("state")[0]!.askId, { standing: done });
+    expect(await news).toEqual({ state: "told", told: done });
+    expect([older, theirs].map(app => app.asks("state"))).toEqual([[], []]);
+    const stop = host.stop(ME, TOWER, WORK); await settle();
+    host.answer(apps[2]!.app, apps[2]!.asks("stop")[0]!.askId, { stop: "ended" });
+    expect(await stop).toEqual({ state: "told", told: "ended" });
+  });
+
+  it("says why nobody can tell", async () => {
+    const host = new HostHandouts(), ask = async () => { const news = host.state(ME, TOWER, WORK, null, 0); await settle(HANDOUT_LIMITS.aboutMs); return (await news).state; };
+    expect(await ask()).toBe("no-app");
+    open(host, [row(OFFICE)], ME, true); expect(await ask()).toBe("not-there");
+    open(host, [row(TOWER)]); expect(await ask()).toBe("outdated");
+    open(host, [row(TOWER)], ME, true); expect(await ask()).toBe("unknown");
+  });
+});
+
+it("still knows how work stands when a newer computer gives a reason that this one doesn't know", () => {
+  const standing = (reason: unknown) => HANDED_WORK_READS["agent.handoverState"].result.safeParse({ standing: { state: "failed", reason, chat: null, result: { text: "Half", cut: false } } });
+  expect([standing("no-access"), standing("newer")]).toMatchObject([{ success: true, data: { standing: { reason: "no-access" } } }, { success: true, data: { standing: { state: "failed", reason: null, result: { text: "Half" } } } }]);
 });
 
 describe("the document that apps build from a computer's draft", () => {

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
-import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
+import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
@@ -285,7 +285,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -294,7 +294,7 @@ describe("host adapter", () => {
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
       "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostAutomation.set", "hostAutomation.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup",
       "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
@@ -2632,7 +2632,7 @@ describe("shared host turns", () => {
 
     it("starts without a question what its person always allows, for all their apps and for nobody else", async () => {
       const host = await handing();
-      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: false });
+      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: true });
       expect(await choose(host, always)).toEqual({ ok: true, result: { saved: true } });
       expect((await host.hand(host.handover())).state).toBe("started");
       expect((await host.hand(host.handover(), false, second)).state).toBe("started");
@@ -2640,6 +2640,18 @@ describe("shared host turns", () => {
       expect((await host.hand(host.handover({ startedBy: { accountId: ownerId, name: null, chat: host.handover().startedBy.chat } }), false, other)).state).toBe("ask");
       expect(await choose(host, { agents: "ask" }, second)).toMatchObject({ ok: true });
       expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("names the project of the repository that work goes to, and one press on the card lets that project in", async () => {
+      const host = await handing(), { to } = host.handover(), repositoryId = to.kind === "new-chat" ? to.projectId : "";
+      const show = async (params: object, principal = me) => { const read = await host.adapter.read(principal, { principal, operation: "hostAutomation.show", destination: { kind: "host", hostId: HOST }, params }); return read.ok ? read.result as HostAutomation : read.reason; };
+      const shown = await show({ repositoryId }) as HostAutomation;
+      expect([repositoryId === uuid(11), shown.repository]).toEqual([false, { projectId: uuid(11), revision: 3, name: "Website" }]);
+      expect([await show({}), await show({ repositoryId: "nowhere" }), await show({ repository: repositoryId })]).toMatchObject([expect.not.objectContaining({ repository: expect.anything() }), { repository: null }, "invalid-params"]);
+      expect((await host.hand(host.handover())).state).toBe("ask");
+      expect(await choose(host, automationAllowing(shown, shown.repository!.projectId, "app")!)).toEqual({ ok: true, result: { saved: true } });
+      expect((await host.hand(host.handover())).state).toBe("started");
+      expect(await chosen(host)).toMatchObject({ setting: always });
     });
 
     it("starts nothing more once it is off: what runs goes on, what waits is dropped, and an open question counts for nothing later", async () => {
@@ -2690,7 +2702,8 @@ describe("shared host turns", () => {
       expect([await hand(), await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask", "ask"]);
       await choose(host, { ...always, computers: true });
       expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
-      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => row.revision)).toEqual([2, 2]);
+      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => [row.operation, row.revision, row.state])).toEqual([
+        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 1, "available"], ["agent.handoverStop", 1, "available"]]);
     });
 
     it("lets another computer send more only to a chat in which its own work began", async () => {

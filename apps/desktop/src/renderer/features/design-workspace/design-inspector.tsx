@@ -15,10 +15,10 @@ import {
   File,
   Frame as FrameIcon,
   Image as ImageIcon,
-  Layers,
+  SeveralLayers,
   Spline,
   Type,
-} from "lucide-react";
+} from "./design-icons";
 import React, {
   useCallback,
   useEffect,
@@ -260,6 +260,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
+import { registerDesignInspectorStyle } from "./design-inspector-style";
 import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
@@ -311,6 +312,9 @@ interface InspectorEditFieldProps {
    * Horizontal padding; Reset covers them too. */
   linkedProperties?: readonly string[];
   whole?: boolean;
+  /** X, Y, W, H and rotation are written from a measured number, so another
+   * unit would be lost on the way. */
+  measured?: boolean;
   /** Bounds a plain numeric value: typed, stepped or scrubbed input settles
    * on the nearest allowed value instead of failing on commit. */
   range?: { min: number; max: number };
@@ -434,6 +438,7 @@ export function InspectorEditField({
   styleProperty,
   linkedProperties,
   whole = false,
+  measured = false,
   range,
   compact = false,
   token,
@@ -556,10 +561,15 @@ export function InspectorEditField({
     const maths = evaluateDesignNumericExpression(next, baseline);
     if (maths && "refused" in maths)
       return maths.refused === "mixed-units" ? "Use CSS for mixed units." : `Cannot divide by zero.${kept}`;
-    const refused = styleProperty ? designStyleFieldRefusal(styleProperty, typedValue(next, baseline)) : null;
-    if (!styleProperty || refused === null) return null;
+    if (!styleProperty) return null;
+    const typed = typedValue(next, baseline);
+    const refused = designStyleFieldRefusal(styleProperty, typed);
+    const unit = measured ? parseDesignStyleNumericParts(typed)?.unit : "";
+    const lost = unit && unit !== (styleProperty === "rotate" ? "deg" : "px");
+    if (refused === null && !lost) return null;
     const field = messageField();
     const name = field ? readDesignCardField(field, styleProperty).label : label;
+    if (refused === null) return `${name} takes ${styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
     return refused === "negative" ? `${name} cannot be negative.${kept}` : `${name} does not take ${next.trim()}.${kept}`;
   };
   /** Steps a Mixed field's scrub or arrows have moved its layers. */
@@ -705,6 +715,7 @@ export function InspectorEditField({
     const baseline = baselineRef.current;
     if (requestedDraft === baseline) {
       cancelPreview();
+      setPresentedDraft(baseline);
       adoptIncomingValue();
       return;
     }
@@ -723,7 +734,7 @@ export function InspectorEditField({
       return;
     }
     const resolvedDraft = withinBounds(typedValue(requestedDraft, baseline));
-    if (resolvedDraft !== requestedDraft) setPresentedDraft(resolvedDraft);
+    setPresentedDraft(resolvedDraft);
     if (resolvedDraft === baseline) {
       cancelPreview();
       adoptIncomingValue();
@@ -774,7 +785,7 @@ export function InspectorEditField({
   const letterLabel = glyph !== null || (labelText?.length ?? 0) <= 2;
   // A value written as calc() carries its own units.
   const writtenAsIs = origin.lock?.kind === "computed" && value !== valueProp;
-  const suffix = writtenAsIs
+  const suffix = writtenAsIs || (styleProperty && !presentation.unit && parseDesignStyleNumericParts(presentation.text)?.unit)
     ? null
     : (fieldSuffix ??
       (compact && styleProperty === "rotate"
@@ -989,16 +1000,12 @@ export function InspectorEditField({
             // declaration outright before the next digit put it back.
             const text = event.target.value;
             historyStep.drop();
-            const pastedNumeric = parseDesignStyleNumericParts(text);
-            if (
-              styleProperty &&
-              pastedNumeric?.unit &&
-              designStyleUnitOptions(
-                styleProperty,
-                pastedNumeric.unit,
-              ).includes(pastedNumeric.unit)
-            ) {
-              setPresentedDraft(text);
+            // A typed unit stays in the text, half written ("20p") or whole, and
+            // moves to its own place once the value is taken.
+            if (styleProperty && parseDesignStyleNumericParts(text)?.unit) {
+              draftRef.current = text;
+              setDraft(text);
+              setPresentation({ text, unit: null });
               return;
             }
             if (
@@ -1438,6 +1445,7 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       styleProperty={property}
       linkedProperties={options?.linkedProperties}
       whole={options?.whole}
+      measured={options?.geometry}
       compact={options?.compact}
       token={
         token
@@ -3702,6 +3710,14 @@ export const DesignInspector = React.memo(function DesignInspector({
   // live while whichever panel holds them is shown.
   const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
   const cssActive = shownTab === "css";
+  const turnsToStyle = inspectorTabs.includes("style") && activeTab !== "style";
+  useEffect(() => {
+    if (!workspaceId) return;
+    return registerDesignInspectorStyle(workspaceId, () => {
+      if (turnsToStyle) selectInspectorTab("style");
+      return turnsToStyle;
+    });
+  }, [selectInspectorTab, turnsToStyle, workspaceId]);
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1
@@ -3741,7 +3757,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
-      ? Layers
+      ? SeveralLayers
       : selectionName === "Text"
         ? Type
         : selectionName === "Image"

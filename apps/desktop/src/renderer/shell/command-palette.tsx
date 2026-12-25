@@ -157,6 +157,8 @@ export interface CommandPaletteProps {
   onWorkspaceFilterChange: (filter: PaletteWorkspaceFilter) => void;
   loading?: boolean;
   notice?: string;
+  /** The search didn't reach every chat on other computers. */
+  chatsElsewhere?: boolean;
   onRetry?: () => void;
   onDismiss: () => void;
   /** False rejects a row whose owner or availability changed before the click. */
@@ -181,6 +183,7 @@ export function CommandPalette({
   onWorkspaceFilterChange,
   loading,
   notice,
+  chatsElsewhere = false,
   onRetry,
   onDismiss,
   onSelect,
@@ -401,7 +404,7 @@ export function CommandPalette({
               {loading
                 ? "Loading results…"
                 : query.trim()
-                  ? "No results found."
+                  ? `No results found.${chatsElsewhere ? " Some chats on other computers weren’t searched." : ""}`
                   : "No results available."}
             </div>
           )}

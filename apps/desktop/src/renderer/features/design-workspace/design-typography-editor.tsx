@@ -12,15 +12,15 @@ import {
   AlignJustify,
   AlignLeft,
   AlignRight,
-  AlignVerticalJustifyCenter,
-  AlignVerticalJustifyEnd,
-  AlignVerticalJustifyStart,
+  AlignTextMiddle,
+  AlignTextBottom,
+  AlignTextTop,
   ChevronDown,
   Plus,
   Settings2,
   Strikethrough,
   Underline,
-} from "lucide-react";
+} from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
@@ -483,9 +483,9 @@ export function DesignTypographySection({
                         value={designMixedSegment(mixed("align-content"), verticalAlign(read("align-content", "normal")))}
                         disabled={disabled}
                         options={[
-                          { value: "start", label: "Align text top", icon: <AlignVerticalJustifyStart /> },
-                          { value: "center", label: "Align text middle", icon: <AlignVerticalJustifyCenter /> },
-                          { value: "end", label: "Align text bottom", icon: <AlignVerticalJustifyEnd /> },
+                          { value: "start", label: "Align text top", icon: <AlignTextTop /> },
+                          { value: "center", label: "Align text middle", icon: <AlignTextMiddle /> },
+                          { value: "end", label: "Align text bottom", icon: <AlignTextBottom /> },
                         ]}
                         onChange={choose("align-content", "vertical alignment")}
                       />

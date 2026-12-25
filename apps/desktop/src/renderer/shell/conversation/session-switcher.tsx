@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, ChevronRight, Columns2, Ellipsis, GitBranchPlus, PencilLine, Plus, Rows2, X } from "lucide-react";
 import { leafIds } from "../../state/chat-panes";
+import { remoteChatIsUnnamed } from "../../state/remote-workspace-catalog";
 import { useChatPanesStore } from "../../state/chat-panes-store";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { requestFocusedPaneSplit } from "./pane-split-requests";
@@ -36,12 +37,13 @@ import { workspaceLabel } from "../workspace-tabs";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
+import { useRemoteChange } from "../../features/remote-hosts/use-remote-change";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { WORKSPACE_PLACEMENTS, type WorkspacePlacement } from "./workspace-identity";
 import { SessionContextMenu } from "./session-context-menu";
 
 export function sessionName(chat: ChatThread): string {
-  return chat.title.trim() || "New session";
+  return chat.title.trim() || (remoteChatIsUnnamed(chat) ? "Chat" : "New session");
 }
 
 const NO_OWNER_IDS: readonly string[] = [];
@@ -376,14 +378,15 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
     const path = shownId ? sessionLineage(tree, shownId) : [];
     return path.length ? path : tree.roots[0] ? [tree.roots[0].chat] : [];
   }, [awaitingChat, tree, shownId]);
+  // Another computer keeps its chats' names.
+  const remoteRename = useRemoteChange(folder, "chats.rename");
   if (lineage.length === 0) return <>{fallback}</>;
   const select = (id: string) => readOnly ? dispatch({ type: "SET_ACTIVE_CHAT", id }) : openSession(dispatch, id);
   const newParent = readOnly || !sessions ? undefined : () => {
     void spawnNewChatTab({ folder, sessions, dispatch }).then((chat) => select(chat.id)).catch(() => {});
   };
   const { Icon } = WORKSPACE_PLACEMENTS[placement];
-  // Another computer keeps its chats' names, and takes none from here yet.
-  const canRename = !readOnly && !isRemoteDestinationValue(folder);
+  const canRename = !readOnly && (!isRemoteDestinationValue(folder) || remoteRename === "yes");
   return (
     <nav aria-label="Sessions" className={`${showPlacement ? "-ml-1.5" : ""} flex min-w-0 items-center`} data-session-switcher="">
       {lineage.map((chat, index) => {

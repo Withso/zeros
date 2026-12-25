@@ -13,10 +13,11 @@ import {
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
-import type { HandoutCard, HandoutPressed } from "../../../../shared/agent-handout";
+import { parseCloudScopedId } from "./cloud-workspace-key";
+import type { HandoutCard, HandoutElsewhere, HandoutPressed } from "../../../../shared/agent-handout";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
-  parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
+  parseRemoteScopedId, parseRemoteWorkspaceKey, remoteOperationCapability, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
@@ -24,7 +25,7 @@ import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
-import { listsHostRead, RemoteHostUpdate } from "./remote-host-update";
+import { hostOffers, listsHostRead, RemoteHostUpdate } from "./remote-host-update";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { PendingPanelChange, panelFailure, RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { reviewedStatus, remotePanelAction, type PanelActions } from "./remote-panel-actions";
@@ -84,6 +85,7 @@ export interface RemoteHostView {
   unconfirmed?: true;
   /** Its organization gives this person no access any more. */
   noAccess?: true;
+  takenOff?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
   /** It isn't connected because Zeros has paused everybody's connections. */
@@ -97,7 +99,7 @@ export type RemoteHostsMessage =
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** Everything that agents there now ask this person to let them hand on. */
-  | { kind: "handouts"; cards: readonly HandoutCard[] }
+  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[] }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** An administrator took this person's access there, or added them again: each said once. */
@@ -165,7 +167,7 @@ export interface RemoteHostCommands {
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
-  handout(askId: string, yes: boolean): Promise<CallResult>;
+  handout(askId: string, yes: boolean, always?: boolean): Promise<CallResult>;
   pending(hostId: string): Promise<CallResult>;
   /** Makes the host's connection again from a fresh snapshot: only for a host the owner connected. */
   resync(hostId: string): Promise<CallResult>;
@@ -178,6 +180,8 @@ export interface RemoteHostCommands {
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
   hostsChanged?(hosts: Iterable<RemoteHostView>): void;
+  /** An agent there ended its turn by itself, not by a Stop. */
+  chatFinished?(chatKey: string): void;
   /** The effective internal gate, read at every dispatch. */
   active: () => boolean;
   now?: () => number;
@@ -284,6 +288,8 @@ type RemoteRead = keyof typeof READ_RESULTS;
  * A workspace on a host, named by its qualified identity. It has no native
  * path: nothing here can be handed to Local or Cloud as a folder.
  */
+export type RemoteChange = "workspace.rename" | "chats.rename";
+
 export interface RemoteWorkspaceView {
   /** `remote://<host>/<workspace>`. */
   key: string;
@@ -326,6 +332,10 @@ export interface RemoteMessagesWindow {
 }
 
 export { RemoteRefusedError };
+
+const targetOf = (value: string): RemoteWorkspaceTarget | null => {
+  try { return remoteTargetForValue(value); } catch { return null; }
+};
 
 const workspaceTarget = (key: string): RemoteWorkspaceTarget => {
   let parsed: ReturnType<typeof parseRemoteWorkspaceKey>;
@@ -417,6 +427,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
   private handouts: readonly HandoutCard[] = [];
+  private handoutsElsewhere: readonly HandoutElsewhere[] = [];
 
   readonly hostAgents = new RemoteHostAgents({
     connected: hostId => this.connectedHost(hostId),
@@ -476,6 +487,7 @@ export class RemoteHostBridge implements RemoteRouter {
     hosts: () => this.live() ? this.hosts.values() : [],
     connected: hostId => this.connectedHost(hostId),
     list: hostId => this.workspaces(hostId),
+    offers: async hostId => hostOffers(await this.deps.commands.operations(hostId)),
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
     saved: () => [...this.hosts.values()].some(host => host.savesHistory) ? this.history({ do: "list" }, result => result) : Promise.resolve(null),
@@ -544,13 +556,26 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** What an agent in that chat asks to hand to another computer. */
   handout(chatKey: string): HandoutCard | null {
-    const at = parseRemoteScopedId(chatKey);
-    return at && this.connectedHost(at.hostId) && this.handouts.find(({ hostId, draft: { from } }) => hostId === at.hostId && from.workspaceId === at.workspaceId && from.chatId === at.id) || null;
+    const remote = parseRemoteScopedId(chatKey), at = remote ?? parseCloudScopedId(chatKey);
+    if (!at || (remote && !this.connectedHost(remote.hostId))) return null;
+    return this.handouts.find(({ hostId, draft: { from } }) => hostId === (remote?.hostId ?? null) && from.workspaceId === at.workspaceId && from.chatId === at.id) ?? null;
+  }
+
+  /** The computer on whose behalf a chat in Cloud waits for another of the person's devices. */
+  handoutElsewhere(chatKey: string): string | null {
+    const at = parseCloudScopedId(chatKey);
+    return at && this.handoutsElsewhere.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id)?.computer || null;
+  }
+
+  /** Every chat in Cloud that waits for this person so. `askId`: null for one that another device answers. */
+  cloudHandouts(): { workspaceId: string; chatId: string; askId: string | null }[] {
+    return [...this.handouts.flatMap(({ hostId, askId, draft: { from: { workspaceId, chatId } } }) => hostId === null ? [{ workspaceId, chatId, askId }] : []),
+      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null }))];
   }
 
   /** With what the person pressed on that card. */
-  async pressHandout(askId: string, yes: boolean): Promise<HandoutPressed> {
-    const answer = await this.deps.commands.handout(askId, yes).catch(() => null);
+  async pressHandout(askId: string, yes: boolean, always = false): Promise<HandoutPressed> {
+    const answer = await this.deps.commands.handout(askId, yes, always).catch(() => null);
     return answer?.ok ? answer.result as HandoutPressed : "again";
   }
 
@@ -617,6 +642,9 @@ export class RemoteHostBridge implements RemoteRouter {
       const turnId = message.kind === "event" ? (message.event as RemoteChatEvent).turnId : undefined;
       // Not for each word an agent writes.
       if (!turnId || before?.live[turnId]?.done !== content.live[turnId]?.done) activityMoved();
+      const ended = turnId ? content.live[turnId] : undefined;
+      if (ended?.done && ended.done !== "cancelled" && !before?.live[turnId!]?.done)
+        this.deps.chatFinished?.(remoteScopedId({ hostId, workspaceId: ended.workspaceId }, ended.chatId));
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
@@ -794,6 +822,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind === "answered") return this.answered(message);
     if (message.kind === "handouts") {
       this.handouts = message.cards;
+      this.handoutsElsewhere = message.elsewhere;
       return promptsMoved();
     }
     if (message.kind === "access-ended" || message.kind === "access-back") return;
@@ -802,6 +831,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!message.enabled) {
       this.epoch += 1;
       this.handouts = [];
+      this.handoutsElsewhere = [];
     }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
@@ -1201,6 +1231,29 @@ export class RemoteHostBridge implements RemoteRouter {
 
   async share(key: string, change: { visibility: "private" | "shared" | "project"; accounts: readonly string[]; expectedRevision: number }): Promise<void> {
     const answer = await this.operate({ kind: "workspace", ...workspaceTarget(key) }, "workspace.share", { ...change, accounts: [...change.accounts] });
+    if (!answer.ok) throw refusedBy(answer);
+  }
+
+  /** Whether this person may do that there. Null: their rights, or that computer's version of Zeros, don't allow it. */
+  mayChange(destination: string, operation: RemoteChange): "yes" | "not-connected" | null {
+    const target = targetOf(destination), host = target && this.hosts.get(target.hostId);
+    if (!this.live() || !host || host.expired) return null;
+    const { hostId, workspaceId } = target;
+    const repositoryId = this.rows.offered(hostId, workspaceId, operation), needed = remoteOperationCapability(operation);
+    if (!repositoryId || !needed || !host.grant.repositories[repositoryId]?.includes(needed)) return null;
+    return this.connectedHost(hostId) ? "yes" : "not-connected";
+  }
+
+  async renameWorkspace(key: string, title: string): Promise<void> {
+    const target = workspaceTarget(key);
+    const answer = await this.operate({ kind: "workspace", ...target }, "workspace.rename", { title });
+    if (!answer.ok) throw refusedBy(answer);
+    this.rows.renamed(target.hostId, target.workspaceId, title);
+  }
+
+  async renameChat(chatKey: string, title: string): Promise<void> {
+    const { target, chatId } = chatTarget(chatKey);
+    const answer = await this.operate({ kind: "workspace", ...target }, "chats.rename", { chatId, title });
     if (!answer.ok) throw refusedBy(answer);
   }
 

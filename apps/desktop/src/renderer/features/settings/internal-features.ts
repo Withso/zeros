@@ -34,6 +34,7 @@ export type InternalFeature =
   | "copyLogs"
   | "resourceSummary"
   | "designGpuCanvas"
+  | "newDesignTab"
   | "releaseCandidates"
   | "remoteWorkspaces"
   | "bots"
@@ -47,6 +48,7 @@ const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
   "copyLogs",
   "resourceSummary",
   "designGpuCanvas",
+  "newDesignTab",
   "releaseCandidates",
   "remoteWorkspaces",
   "bots",
@@ -153,6 +155,12 @@ export function useInternalFeatureActive(feature: InternalFeature): boolean {
   const internalUser = useIsInternalUser();
   const [on] = useInternalFeature(feature);
   return internalUser && on;
+}
+
+/** It is off, or this account may not use it. False while the account's role isn't known yet. */
+export function useInternalFeatureRefused(feature: InternalFeature): boolean {
+  const { me } = useTeams(), internalUser = useIsInternalUser(), [on] = useInternalFeature(feature);
+  return !on || (!!me && !internalUser);
 }
 
 subscribePreferenceCache(STORAGE_KEY, () => {

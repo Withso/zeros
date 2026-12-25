@@ -3,6 +3,7 @@ import { AGENT_HANDOVER_REFUSALS, AgentChatPlaceSchema, AgentHandoverSchema, age
 import { base64UrlToBytes } from "./b64";
 import { verify } from "./crypto/primitives";
 import { DEVICE_APPROVAL_LIMITS } from "./device-commands";
+import { REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import { RemoteDeviceKeySchema } from "./remote-pairing";
 
 /**
@@ -35,7 +36,7 @@ export const AGENT_HANDOVER_SERVER_LIMITS = Object.freeze({
   offRepeatMs: 60 * 60_000,
   items: 32,
   repositories: 200,
-  /** What one app may name, and how many computers it hears of. */
+  /** What one app may name, and how many of the person's computers an agent hears of. */
   deviceKeys: 64,
   computers: 200,
   resultBytes: 64 * 1024,
@@ -125,8 +126,8 @@ export const AgentHandoverQuestionSchema = z.strictObject({
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
-  /** Computers that this app isn't paired with: where something waits, and nothing of what it says. */
-  elsewhere: z.array(z.strictObject({ computer: label, waiting: z.int().positive().max(L.items) })).max(L.computers),
+  /** What waits for an app of a computer that this one isn't paired with: which chat asks which computer, and nothing of what it says. */
+  elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });
 export type AgentHandoverQuestionsReply = z.infer<typeof AgentHandoverQuestionsReplySchema>;
 /** The first valid answer that the server gets is the one it offers. */
@@ -157,12 +158,16 @@ export const AGENT_HANDOVER_ENDS = ["done", "failed", "refused", "denied", "no-a
 const REPORTED = AGENT_HANDOVER_STATES.filter(state => state !== "waiting") as [Exclude<AgentHandoverState, "waiting">, ...Exclude<AgentHandoverState, "waiting">[]];
 const IN_CHAT: readonly AgentHandoverState[] = ["queued", "running", "needs_answer", "done", "failed"];
 const BEFORE_CHAT: readonly AgentHandoverState[] = ["asking", "refused", "denied", "no-answer"];
+/** Why a turn failed that nobody stopped, where that is known. */
+const CUT_OFF: readonly AgentHandoverRefusal[] = ["no-access", "unanswered"];
 
-const repositoryName = z.strictObject({ repositoryId, name: label });
+/** `newWorkspaces`: whether this person's agents may start in a workspace that the computer makes for them. */
+const repositoryName = z.strictObject({ repositoryId, name: label, newWorkspaces: z.boolean() });
+type RepositoryName = z.infer<typeof repositoryName>;
 /** The repositories a report can name: each that fits once, up to the limit. One that doesn't fit is left out, never the others. */
-export function agentHandoverRepositories(rows: readonly { repositoryId: string; name: string }[]): { repositoryId: string; name: string }[] {
+export function agentHandoverRepositories(rows: readonly RepositoryName[]): RepositoryName[] {
   const named = new Set<string>();
-  return rows.map(({ repositoryId, name }) => ({ repositoryId, name }))
+  return rows.map(({ repositoryId, name, newWorkspaces }) => ({ repositoryId, name, newWorkspaces }))
     .filter(row => repositoryName.safeParse(row).success && !named.has(row.repositoryId) && !!named.add(row.repositoryId)).slice(0, L.repositories);
 }
 
@@ -186,7 +191,7 @@ const handoverReport = z.strictObject({
   const wrong = (message: string) => context.addIssue({ code: "custom", message });
   if ((challenge !== null) !== (state === "asking")) wrong("A challenge comes with asking, and only then");
   if (refusedAnswer !== null && state !== "asking") wrong("A refused answer leaves the question open");
-  if ((reason !== null) !== (state === "refused")) wrong("A reason comes with refused, and only then");
+  if (state === "refused" ? !reason || reason === "unanswered" : reason && !(state === "failed" && CUT_OFF.includes(reason))) wrong("That state doesn't have this reason");
   if (IN_CHAT.includes(state) ? chat === null : BEFORE_CHAT.includes(state) && chat !== null) wrong("Only work that began has a chat");
   if (result !== null && state !== "done" && state !== "failed") wrong("A result comes when its turn ended");
   if (stop === "ended" ? state !== "stopped" : stop === "person-since" && (chat === null || state === "stopped")) wrong("That isn't what a stop did");
@@ -195,12 +200,14 @@ export const AgentHandoverReportSchema = z.discriminatedUnion("kind", [
   handoverReport,
   /** It never arrived, or its question was forgotten after a day without an answer. */
   z.strictObject({ kind: z.literal("unknown"), handoverId: uuid }),
-  /** Only where this person may run agents, and none while they don't let agents from elsewhere work here. Names, no paths. */
+  /** Only where this person may run agents, and which kinds of agent can start for them now. None while they don't let agents
+   * from elsewhere work here. Names, no paths, models or sign-ins. */
   z.strictObject({
     kind: z.literal("repositories"), requestId: uuid, accountId: uuid, disabled: z.boolean(),
     repositories: z.array(repositoryName).max(L.repositories)
       .refine(rows => new Set(rows.map(row => row.repositoryId)).size === rows.length, "A repository is named twice"),
-  }).refine(({ disabled, repositories }) => !disabled || repositories.length === 0, "None while it is disabled"),
+    agents: z.array(z.enum(REMOTE_AGENT_PROVIDERS)).refine(rows => new Set(rows).size === rows.length, "An agent is named twice"),
+  }).refine(({ disabled, repositories, agents }) => !disabled || repositories.length + agents.length === 0, "None while it is disabled"),
 ]);
 export type AgentHandoverReport = z.infer<typeof AgentHandoverReportSchema>;
 /** Signed by the computer, one report each time. */

@@ -6792,6 +6792,21 @@ describe("ClaudeSdkAdapter AskUserQuestion", () => {
     };
   }
 
+  it.each([["tool", undefined], ["dialog", undefined], ["tool", true]] as const)("hears an answer that comes while the question is still being published, over the %s (unanswerable: %s)", async (way, unanswerable) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), resultOk("sdk-1")]]), ctx = makeCtx([], []);
+    // As a connected computer does with one that it can't show.
+    ctx.emit.onQuestionRequest = (_agent, id) => { adapter.respondToQuestion({ questionId: id, response: { outcome: { outcome: "dismissed", unanswerable } } }); };
+    const adapter: ClaudeSdkAdapter = new ClaudeSdkAdapter(ctx, { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" }), turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const { canUseTool, onUserDialog } = captured[0] as unknown as { canUseTool: CanUseTool; onUserDialog(request: object): Promise<unknown> }, signal = new AbortController().signal;
+    const answer = way === "tool" ? canUseTool("AskUserQuestion", QUESTION_INPUT, { signal, toolUseID: "toolu_now" }) : onUserDialog({ dialogKind: "ask", toolUseID: "toolu_now", payload: QUESTION_INPUT });
+    expect(await Promise.race([answer, new Promise(resolve => { setTimeout(resolve, 500, "nobody answered"); })]))
+      .toMatchObject(way === "tool" ? { behavior: "deny", message: expect.stringContaining(unanswerable ? "The user can't answer this here." : "dismissed the question") } : { behavior: "cancelled" });
+    await turn;
+    await adapter.dispose();
+  });
+
   it("raises ONE question request carrying the native toolCallId + expiresAt", async () => {
     const t = await setupWithQuestion("toolu_q1");
     expect(t.questions).toHaveLength(1);

@@ -7,7 +7,7 @@
 // ============================================
 
 import React, { useEffect, useState } from "react";
-import { Ellipsis, Minus, Plus } from "lucide-react";
+import { Ellipsis, Minus, Plus } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
