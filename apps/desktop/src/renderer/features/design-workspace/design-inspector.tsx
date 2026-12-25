@@ -512,7 +512,8 @@ export function InspectorEditField({
   /** The value shown when this field took focus. */
   const focusValueRef = useRef(String(value));
   const skipCommitRef = useRef(false);
-  const historyStep = useDesignHistoryStep();
+  const adoptAfterStepRef = useRef<() => void>(() => {});
+  const historyStep = useDesignHistoryStep(() => adoptAfterStepRef.current());
   const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
   const commitIntentRef = useRef(0);
@@ -618,6 +619,17 @@ export function InspectorEditField({
     if (text && field) overlays.showFieldMessage(field, text, "info");
   };
   const mixed = Boolean(mixedSteps) && String(value) === "" && draft === "";
+
+  // A save and its undo can arrive as one: the value then never changes for
+  // React, and the field would keep what was typed. A draft that is not taken
+  // yet stays.
+  adoptAfterStepRef.current = () => {
+    if (scrubRef.current || pendingCommitRef.current !== null || draftRef.current !== baselineRef.current) return;
+    const next = String(value);
+    baselineRef.current = next;
+    if (document.activeElement === inputRef.current) focusValueRef.current = next;
+    setPresentedDraft(next);
+  };
 
   // Finish an unfocused incoming value in this commit. A passive state update
   // can land after the next focus/select-all and overwrite that user's draft.

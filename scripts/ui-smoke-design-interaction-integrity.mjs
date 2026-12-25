@@ -265,6 +265,7 @@ export async function runDesignFrameFieldUndoSmoke({ page, check }) {
   for (const [name, value, painted] of [["W", "1000", [before[0], "1000px"]], ["X", "40", ["40px", before[1]]]]) {
     const field = page.getByRole("textbox", { name, exact: true });
     await expect(field).toBeVisible();
+    const known = await field.inputValue();
     await field.fill(value);
     await field.press("Enter");
     await expect.poll(place).toEqual(painted);
@@ -272,7 +273,8 @@ export async function runDesignFrameFieldUndoSmoke({ page, check }) {
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(settled).toBe(true);
     await expect.poll(place).toEqual(before);
-    check(`an undo that overtakes the save of a frame's ${name} field also takes back its picture`, true);
+    await expect(field).toHaveValue(known);
+    check(`an undo that overtakes the save of a frame's ${name} field also takes back its picture and its number`, true);
   }
   await page.evaluate(() => localStorage.clear());
 }
