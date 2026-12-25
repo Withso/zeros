@@ -239,6 +239,8 @@ export interface HostEnginePort {
    */
   startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
+  /** At the start: locks the workspaces' worktrees that aren't yet, so that Git keeps them. */
+  keepCheckouts?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
   busyForUpdate?(): boolean;

@@ -200,6 +200,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
+    await services.port?.keepCheckouts?.();
     steps.beforeWork?.(profile);
     // Before any agent starts, so that each has them.
     await services.github?.changed();
