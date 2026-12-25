@@ -5,10 +5,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import {
-  AGENT_HANDOVER_SERVER_PATHS as PATHS, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema, agentHandoverAnswerSigned, type AgentHandoverAnswer,
+  AGENT_HANDOVER_SERVER_PATHS as PATHS, AgentGoOnAnswerSchema, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema, agentHandoverAnswerSigned, type AgentGoOn, type AgentGoOnAnswer, type AgentHandoverAnswer,
   type AgentHandoverQuestion,
 } from "@zeros/protocol/agent-handover-server";
-import type { HandoutElsewhere } from "../../../shared/agent-handout";
+import type { HandoutElsewhere, HandoutGoOn } from "../../../shared/agent-handout";
 import { CloudQuestions } from "../cloud-questions";
 import type { MachineRequest } from "../device-registration";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
@@ -21,7 +21,7 @@ type Reply = Awaited<ReturnType<MachineRequest>>;
 type Cards = Extract<RemoteHostsEvent, { kind: "handouts" }>;
 type Sent = { handoverId: string; answer: AgentHandoverAnswer };
 /** `take`: as the real one, which no longer lists a question that has an answer. */
-type Server = { questions: AgentHandoverQuestion[]; elsewhere: HandoutElsewhere[]; asked: string[][]; sent: Sent[]; list(): Promise<Reply>; take(input: Sent): Promise<Reply> };
+type Server = { questions: AgentHandoverQuestion[]; elsewhere: HandoutElsewhere[]; goOn: AgentGoOn[]; said: AgentGoOnAnswer[]; asked: string[][]; sent: Sent[]; list(): Promise<Reply>; take(input: Sent): Promise<Reply>; goes(input: AgentGoOnAnswer): Promise<Reply> };
 const cleanups: (() => void)[] = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); });
 afterEach(() => { for (const clean of cleanups.splice(0)) clean(); vi.useRealTimers(); });
@@ -43,13 +43,15 @@ async function world({ computers = ["tower"], registrations }: { computers?: str
   const c = await testController((() => { throw new Error("no line"); }) as never, { dir, account: ME }), there: Record<string, { hostId: string; key: string }> = {};
   for (const name of computers) there[name] = await pairs(c, name);
   const server: Server = {
-    questions: [], elsewhere: [], asked: [], sent: [],
-    list: async () => ({ status: 200, data: { questions: server.questions, elsewhere: server.elsewhere } }),
+    questions: [], elsewhere: [], goOn: [], said: [], asked: [], sent: [],
+    list: async () => ({ status: 200, data: { questions: server.questions, ...(server.goOn.length && { goOn: server.goOn }), elsewhere: server.elsewhere } }),
+    goes: async ({ chatId }) => { server.goOn = server.goOn.filter(row => row.chatId !== chatId); return TAKEN; },
     take: async ({ handoverId }) => { server.questions = server.questions.filter(row => row.handover.handoverId !== handoverId); return TAKEN; },
   };
   const request: MachineRequest = async (method, at, body) => {
     expect(method).toBe("POST");
-    if (at === `${PATHS.questions}?results=1`) { server.asked.push(AgentHandoverQuestionsRequestSchema.parse(body).deviceKeys); return server.list(); }
+    if (at === `${PATHS.questions}?results=2`) { server.asked.push(AgentHandoverQuestionsRequestSchema.parse(body).deviceKeys); return server.list(); }
+    if (at === PATHS.goOn) { const said = AgentGoOnAnswerSchema.parse(body); server.said.push(said); return server.goes(said); }
     const input = AgentHandoverAnswerRequestSchema.parse(body);
     expect(at).toBe(PATHS.answer); server.sent.push(input);
     return server.take(input);
@@ -62,7 +64,7 @@ async function world({ computers = ["tower"], registrations }: { computers?: str
   cleanups.push(() => { service.contentsEnded(CALLER.contents); });
   const open = () => expect(service.setEnabled(CALLER, true)).toEqual({ enabled: true });
   open();
-  const shown = () => events.filter((event): event is Cards => event.kind === "handouts").at(-1) ?? { cards: [], elsewhere: [] };
+  const shown = () => events.filter((event): event is Cards => event.kind === "handouts").at(-1) ?? { cards: [], elsewhere: [], goOn: [] };
   return {
     c, server, service, questions, events, there, open, shown, always, cards: () => shown().cards,
     async hears(opened = false) { questions.heard(opened); await settled(); },
@@ -101,6 +103,65 @@ describe("what a person's computers ask them through Zeros", () => {
     w.server.questions = [question(of(), { comesBack: true }), question(of())];
     await w.hears();
     expect(w.cards().map(({ goesOn }) => goesOn)).toEqual(["cloud", undefined]);
+  });
+
+  describe("whether a chat in Cloud may go on without them", () => {
+    const waits = (chatId = "chat", since = "2026-12-25 08:00:00.123+00"): AgentGoOn => ({ workspaceId: CLOUD, chatId, times: 50, since });
+    const asks = (w: Awaited<ReturnType<typeof world>>) => w.shown().goOn;
+
+    it("shows it, also without a paired computer, and brings back the person's word for exactly that question", async () => {
+      const w = await world({ computers: [] });
+      w.server.goOn = [waits(), waits("other")];
+      await w.hears();
+      expect(asks(w)).toEqual(["chat", "other"].map(chatId => ({ askId: expect.any(String), workspaceId: CLOUD, chatId, times: 50 })));
+      const [first, second] = asks(w).map(({ askId }) => askId);
+      expect(await w.press(first!, false)).toBe("taken");
+      expect(w.server.said).toEqual([{ workspaceId: CLOUD, chatId: "chat", since: waits().since, yes: false }]);
+      expect(asks(w).map(({ askId }) => askId)).toEqual([second]);
+      expect(await w.press(first!)).toBe("over");
+      // The same question stays the same card, and a later one of that chat is another.
+      await w.hears();
+      expect(asks(w).map(({ askId }) => askId)).toEqual([second]);
+      w.server.goOn = [waits("other", "2026-12-25 09:00:00+00")];
+      await w.hears();
+      expect(asks(w).map(({ askId }) => askId)).not.toContain(second);
+      expect(w.server.sent).toEqual([]);
+    });
+
+    it("doesn't show again what a read lists that began before the answer arrived", async () => {
+      const w = await world(), slow = deferred<Reply>();
+      w.server.goOn = [waits()];
+      await w.hears();
+      const [{ askId }] = asks(w) as [HandoutGoOn];
+      w.server.list = () => slow.promise;
+      await w.hears();
+      expect(await w.press(askId)).toBe("taken");
+      slow.done({ status: 200, data: { questions: [], goOn: [waits()], elsewhere: [] } });
+      await settled();
+      expect(asks(w)).toEqual([]);
+    });
+
+    it.each<[string, Reply | null, string, number]>([["is over", NOT_OPEN, "over", 0], ["can't be brought now", { status: 500, data: null }, "again", 1], ["got no reply", null, "again", 1], ["met a pause", PAUSED, "paused", 0]])(
+      "says so when it %s", async (_, reply, said, left) => {
+        const w = await world();
+        w.server.goOn = [waits()];
+        await w.hears();
+        w.server.goes = async () => { if (!reply) throw new Error("no line"); return reply; };
+        if (reply === PAUSED) w.server.list = async () => PAUSED;
+        expect(await w.press(asks(w)[0]!.askId)).toBe(said);
+        await settled();
+        expect(asks(w)).toHaveLength(left);
+      });
+
+    it("goes with the sign-in", async () => {
+      const w = await world();
+      w.server.goOn = [waits()];
+      await w.hears();
+      const [{ askId }] = asks(w) as [HandoutGoOn];
+      w.signOut();
+      await settled();
+      expect([w.questions.goesOn(), await w.questions.press(askId, true), w.server.said]).toEqual([[], "over", []]);
+    });
   });
 
   it("asks nothing before Zeros says that something waits, and then also without a paired computer", async () => {
