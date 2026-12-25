@@ -276,6 +276,16 @@ export async function runDesignFrameFieldUndoSmoke({ page, check }) {
     await expect(field).toHaveValue(known);
     check(`an undo that overtakes the save of a frame's ${name} field also takes back its picture and its number`, true);
   }
+  const width = page.getByRole("textbox", { name: "W", exact: true });
+  const known = await width.inputValue();
+  for (const value of ["1000", known]) {
+    await width.fill(value);
+    await width.press("Enter");
+  }
+  await expect.poll(settled).toBe(true);
+  await expect.poll(place).toEqual(before);
+  await expect(width).toHaveValue(known);
+  check("a value typed back while the new one is still being saved is a change too", true);
   await page.evaluate(() => localStorage.clear());
 }
 

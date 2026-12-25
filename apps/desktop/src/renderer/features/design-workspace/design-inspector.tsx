@@ -519,6 +519,8 @@ export function InspectorEditField({
   const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
   const commitIntentRef = useRef(0);
+  /** Values of this field that are still being saved. */
+  const committingRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
   const mixedScrubRef = useRef(false);
   const scrubRef = useRef<{
@@ -800,6 +802,7 @@ export function InspectorEditField({
     // replies. Advance the local baseline now so that intent is registered once.
     baselineRef.current = resolvedDraft;
     const intent = ++commitIntentRef.current;
+    committingRef.current++;
     try {
       await onCommit(resolvedDraft);
     } catch (fieldError) {
@@ -812,6 +815,8 @@ export function InspectorEditField({
       toast.error(`Couldn’t update ${label.toLowerCase()}`, {
         description: errorMessage(fieldError),
       });
+    } finally {
+      committingRef.current--;
     }
   };
   commitRef.current = commit;
@@ -1077,7 +1082,9 @@ export function InspectorEditField({
             // A small box: a click on it is there to replace the value.
             if (inCard) event.currentTarget.select();
             historyStep.drop();
-            baselineRef.current = String(value);
+            // While one of its own values is being saved, that one is the
+            // baseline: typing the older one again is a change too.
+            if (!committingRef.current) baselineRef.current = String(value);
             focusValueRef.current = String(value);
           }}
           onChange={(event) => {
