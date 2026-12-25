@@ -264,8 +264,7 @@ import {
 } from "./session-reload-lifecycle";
 import { RemoteChatOffline } from "../remote-hosts/remote-computer-expired";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
-import { LETTERS_ONLY } from "../remote-hosts/letters-only";
-import { resendRemoteMessage, useRemoteRewinds } from "../remote-hosts/remote-rewinds";
+import { resendRemoteMessage, useRemoteEditBox, useRemoteRewinds } from "../remote-hosts/remote-rewinds";
 import { useRemoteAgentSignIn } from "../remote-hosts/use-machine-page";
 import { startChatTitleRequest, settledFirstPromptForTitle } from "./chat-title";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
@@ -760,6 +759,7 @@ function AgentChatBody({
   ]);
   const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt, chatThread?.agentId);
   const rewindable = useRemoteRewinds(chatId, session.messages, surfaceActive);
+  const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable);
   const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&
@@ -834,8 +834,8 @@ function AgentChatBody({
     ) => {
       const trimmed = editedText.trim();
       if (chatId && rewindable) {
-        if (!trimmed || attachments.length) return false;
-        await resendRemoteMessage(chatId, messageId, trimmed);
+        if (!trimmed && !attachments.length) return false;
+        if (!await resendRemoteMessage(chatId, messageId, trimmed, attachments)) return false;
         useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
         pendingSendScrollCountRef.current += 1;
         return;
@@ -1032,7 +1032,7 @@ function AgentChatBody({
       setMode: setModeAvailable ? setModeThroughRef : null,
       editAndResubmit: editAndResubmitThroughRef,
       previewImage: previewImageThroughRef,
-      previewImages: readOnly ? undefined : previewImagesThroughRef,
+      previewImages: opensFiles ? previewImagesThroughRef : undefined,
       attachmentCwd: chatThread?.folder ?? session.cwd ?? null,
       slashCommands: sentSlashCommands,
       attachmentImagesActive: surfaceActive,
@@ -1078,6 +1078,7 @@ function AgentChatBody({
       sentSlashCommands,
       surfaceActive,
       liveTextSource,
+      opensFiles,
       readOnly,
       transcriptReadOnly,
       openFileThroughRef,
@@ -2175,6 +2176,7 @@ function AgentChatBody({
     cwd: readOnly ? null : session.cwd ?? chatThread?.folder ?? null,
     stageIntoContextGraph: !readOnly,
     attachmentImagesActive: interactive,
+    previewsActive: surfaceActive && opensFiles,
     originUrl: composerOriginUrl,
     availableCommands: session.availableCommands,
     availableSubagents: session.availableSubagents,
@@ -5245,7 +5247,7 @@ function AgentChatBody({
                           availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
                           originUrl: composerOriginUrl,
-                          ...(rewindable && { without: LETTERS_ONLY }),
+                          ...(remoteEditBox && { box: remoteEditBox }),
                         }
                       : undefined
                   }

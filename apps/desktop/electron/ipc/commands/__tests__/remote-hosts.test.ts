@@ -204,7 +204,7 @@ describe("remote_hosts_* arguments", () => {
         { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" }, { do: "save", operationId: CHAT, text: "go", modelId: "opus", speed: "slow" },
         { do: "save", operationId: CHAT, text: "go", modelId: "opus", effort: "very hard" },
         { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
-        { do: "change", operationId: CHAT }, { do: "change", operationId: CHAT, text: "go", replaces: CHAT }, { do: "steer", operationId: CHAT }, { do: "steer", operationId: CHAT, turnId: "../x" },
+        { do: "change", operationId: CHAT }, { do: "change", operationId: CHAT, text: "go", replaces: CHAT }, { do: "change", operationId: CHAT, text: "", files: [] }, { do: "change", operationId: CHAT, text: "go", files: [FILE, FILE] }, { do: "steer", operationId: CHAT }, { do: "steer", operationId: CHAT, turnId: "../x" },
         // Nothing at all, a file whose name is a path, one named twice, and one with its content.
         { do: "save", operationId: CHAT, text: "", files: [] }, { do: "save", operationId: CHAT, text: "go", files: [{ ...FILE, name: "../a.png" }] },
         { do: "save", operationId: CHAT, text: "go", files: [FILE, FILE] }, { do: "save", operationId: CHAT, text: "go", files: [{ ...FILE, base64: "AAAA" }] },
