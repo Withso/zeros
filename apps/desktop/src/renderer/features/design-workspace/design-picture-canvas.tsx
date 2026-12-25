@@ -1,5 +1,6 @@
 import { designCreateComponentBrief } from "./design-agent-brief";
 import { deliverFilesToChat } from "../agent/composer-file-attachment-delivery";
+import { cloudDesignAgentDirectory } from "../../platform/bridge/direct-design";
 import { DesignSceneInspection } from "./design-scene-inspection";
 import { DesignPagePicker } from "./design-page-picker";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
@@ -342,7 +343,9 @@ export function DesignPictureCanvas({
               <DesignSceneInspection key={JSON.stringify([revision, frame.file, editor.details?.oid, confirmedRefresh])}
                 view={state.current} client={client} target={{ directory: name, directoryId, revision, frameId: frame.file }}
                 componentBrief={componentFrame?.file && chatId ? () => {
-                  const brief = designCreateComponentBrief({ directory: name, file: componentFrame.file!, title: frame.title,
+                  const brief = designCreateComponentBrief({
+                    directory: cloudDesignAgentDirectory(workspaceId, client.identity?.repository, name),
+                    file: componentFrame.file!, title: frame.title,
                     layer: editor.details && { id: editor.details.oid, name: editor.details.name } });
                   deliverFilesToChat(chatId, { id: "design-component-" + crypto.randomUUID(),
                     files: [new File([brief.text], "component-request.txt", { type: "text/plain" })] });
