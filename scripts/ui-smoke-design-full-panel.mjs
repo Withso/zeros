@@ -85,6 +85,23 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   await panel.getByRole("button", { name: "Rarely used: Text" }).click();
   await expect(row("Hyphens")).toBeVisible();
   await shot("4-rare");
+
+  const unit = panel.getByRole("combobox", { name: "Unit for Size" });
+  const written = () => frame.locator('[data-oid="home-heading"]').evaluate((node) => getComputedStyle(node).fontSize);
+  const pixels = Number.parseFloat(await written());
+  check("pixels go without saying", await unit.count() === 0);
+  await panel.getByRole("textbox", { name: "Size", exact: true }).focus();
+  await expect(unit).toHaveText("px");
+  await unit.click();
+  await shot("5-unit");
+  await page.getByRole("option", { name: "rem" }).click();
+  await expect.poll(async () => Math.abs(Number.parseFloat(await panel.getByRole("textbox", { name: "Size", exact: true }).inputValue()) - pixels / 16) < 0.01).toBe(true);
+  await canvas.focus();
+  await expect(unit).toHaveText("rem");
+  await expect.poll(async () => Math.abs(Number.parseFloat(await written()) - pixels) < 0.2).toBe(true);
+  check("while a value is edited its unit is a menu that converts it", true);
+  await shot("6-rem");
+
   await select("home-copy");
   await row("Free in its frame").scrollIntoViewIfNeeded();
   const place = () => row("Smallest").evaluate((node) => node.offsetTop);
@@ -108,10 +125,22 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   check("a text shows its text first", (await parts()).startsWith("Text Size Position Look"));
   await panel.getByRole("button", { name: "Rarely used: Text" }).click();
   await expect(row("Hyphens")).toBeVisible();
-  await shot("5-text");
+  await shot("7-text");
   await select("home-copy");
   await expect(row("Hyphens")).toBeVisible();
   check("what is rarely used opens in its place and stays open", true);
+
+  await panel.getByRole("button", { name: "Rarely used: Text" }).click();
+  await panel.getByRole("button", { name: "More layout actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Resize to fill" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  check("a text can still be resized to fill what is around it", true);
+
+  // Two texts, one with a background of its own.
+  await select("home-copy", "home-action");
+  await expect(row("Background").getByPlaceholder("Mixed")).toBeVisible();
+  check("layers that differ say so instead of offering a plus", await row("Background").getByRole("button", { name: "Add background" }).count() === 0);
+  await shot("8-mixed");
 
   await open("styleOrigins&componentOptions&newDesignTab");
   await select("home-composer");
@@ -119,7 +148,7 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   await page.keyboard.press("Shift+S");
   await expect(panel.getByText("Toolbar", { exact: true })).toBeVisible();
   check("a copy shows its controls, not the parts of its main", await parts() === "Size Export");
-  await shot("6-copy");
+  await shot("9-copy");
 
   await open("layoutGestures");
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setPanels("ws_design_harness", { propertiesOpen: true }));

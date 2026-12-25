@@ -81,7 +81,7 @@ import {
   designStyleSectionOrder,
   type DesignStyleSectionId,
 } from "./design-style-sections";
-import { designStyleMixed } from "./design-style-mixed";
+import { designMixedSelect, designStyleMixed } from "./design-style-mixed";
 
 interface DesignLivePreviewOwner {
   workspaceId: string;
@@ -274,16 +274,15 @@ export function DesignStyleEditor({
     "transparent",
   );
   const textBackgroundToken = useDesignStyleToken(details, "background-color");
+  const textBackgroundSet =
+    details.authoredStyles?.["background-color"] !== undefined ||
+    isDesignRuntimeStylePropertyDirectlyAuthored(
+      details.authoredStyleProperties,
+      "background-color",
+    ) ||
+    !designFillIsEmpty(textBackgroundColor, "none");
   const textBackgroundVisible =
-    textLayer &&
-    details.textEditable === true &&
-    !textBackgroundMixed &&
-    (details.authoredStyles?.["background-color"] !== undefined ||
-      isDesignRuntimeStylePropertyDirectlyAuthored(
-        details.authoredStyleProperties,
-        "background-color",
-      ) ||
-      !designFillIsEmpty(textBackgroundColor, "none"));
+    textLayer && details.textEditable === true && !textBackgroundMixed && textBackgroundSet;
   const confirmedFillColor = styleValue(
     details,
     fillProperty,
@@ -441,6 +440,8 @@ export function DesignStyleEditor({
   if (form === "panel") {
     const layout = <DesignAutoLayoutControls {...layoutProps} only={only ? "panel-size" : "panel"} arrange={arrangeMenu} onCommit={(styles) => commit(styles, "layout")} />;
     if (only) return <div data-design-style-editor="" className="contents">{layout}</div>;
+    const blend = (property: string) => designMixedSelect<string>(designStyleMixed(selection, selectionCount, property), styleValue(details, property, "normal"),
+      BLEND_MODES.map(([value, label]) => ({ value, label })));
     const text = <DesignTypographyGroup {...calm} isAuthored={isAuthored} />;
     const corner = ([label, property, icon]: (typeof CORNERS)[number]) => (
       <React.Fragment key={property}>{row(`${label} radius`, property, "0px", { whole: true, row: false, icon })}</React.Fragment>
@@ -467,9 +468,9 @@ export function DesignStyleEditor({
         {layout}
         <DesignPositionRows details={details} renderField={renderField} disabled={disabled} frameSelected={frameSelected} layoutParents={layoutParents} onAction={layoutAction} />
         <DesignPanelGroup title="Look" data-design-appearance-section="">
-          {textLayer ? textBackgroundVisible ? (
+          {textLayer ? textBackgroundSet || textBackgroundMixed ? (
             <DesignCardRow label="Background">
-              <DesignColorField value={textBackgroundColor} label="Background" property="background-color" disabled={disabled} {...textBackgroundToken}
+              <DesignColorField value={textBackgroundColor} label="Background" property="background-color" disabled={disabled} mixed={textBackgroundMixed} {...textBackgroundToken}
                 onPreview={(color) => preview({ "background-color": color })} onCancelPreview={cancelPreview}
                 onCommit={(color) => commit({ "background-color": color }, "background")} />
               <DesignPanelMark kind="remove" label="Background" disabled={disabled}
@@ -481,12 +482,16 @@ export function DesignStyleEditor({
               void commit({ "background-color": NEW_FILL_COLOR }, "background");
             }} />
           ) : fillEmpty ? <DesignPanelAddRow label="Fill" disabled={disabled || !fillCanAdd} onAdd={addFill} /> : (
-            <DesignCardRow label="Fill">{fillEditor}<DesignPanelMark kind="remove" label="Fill" disabled={disabled} onClick={() => void removeFill()} /></DesignCardRow>
+            <DesignCardRow label="Fill">
+              {fillEditor}
+              {/* A color can still go under a gradient. */}
+              {fillCanAdd && !fillAdding && !fillMixed ? <DesignPanelMark kind="add" label="Fill" disabled={disabled} onClick={addFill} /> : null}
+              <DesignPanelMark kind="remove" label="Fill" disabled={disabled} onClick={() => void removeFill()} />
+            </DesignCardRow>
           )}
-          {!textLayer && styleValue(details, "background-blend-mode", "normal") !== "normal" ? (
+          {!textLayer && blend("background-blend-mode").value !== "normal" ? (
             <DesignCardRow label="Fill blend">
-              <InspectorSelect label="Fill blend" value={styleValue(details, "background-blend-mode", "normal")} disabled={disabled}
-                options={BLEND_MODES.map(([value, label]) => ({ value, label }))} onChange={(value) => commit({ "background-blend-mode": value }, "fill blend")} />
+              <InspectorSelect label="Fill blend" {...blend("background-blend-mode")} disabled={disabled} onChange={(value) => commit({ "background-blend-mode": value }, "fill blend")} />
             </DesignCardRow>
           ) : null}
           {independentCorners ? (
@@ -500,7 +505,7 @@ export function DesignStyleEditor({
           <DesignEffectsSection {...calm} group="blur" isAuthored={isAuthored} />
           {row("Opacity", "opacity", "1", { percentage: true })}
           <DesignCardRow label="Blend">
-            <InspectorSelect label="Blend mode" value={blendMode} disabled={disabled} options={BLEND_MODES.map(([value, label]) => ({ value, label }))}
+            <InspectorSelect label="Blend mode" {...blend("mix-blend-mode")} disabled={disabled}
               onChange={(value) => commit({ "mix-blend-mode": value }, "blend mode")} />
           </DesignCardRow>
         </DesignPanelGroup>
