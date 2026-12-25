@@ -142,7 +142,7 @@ export type CloudV2RouteDeps = {
     & Partial<Pick<CloudV2Computers, "saveInstallScript">>;
   /** Projects (ready copies on): the Cloud Computer is tools only, and creates,
    * repository lists and the old recipe are answered from projects. */
-  projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe">;
+  projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe" | "sources">;
   /** Projects on: a project create's GitHub checks as its creator (github-composition projectAccess). */
   projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[]):
     Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string | null }[]>;
