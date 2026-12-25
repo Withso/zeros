@@ -1,10 +1,11 @@
 import { agentHandoverEnded } from "@zeros/protocol/agent-handover";
 import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
+import { logCallFault } from "../agents/call-fault";
 import { handoverId, notAgreed, notBegun, tooDeep, tooManyAnHour, tooManyRounds, type HandedOverFailure } from "../agents/handed-over";
 import type { HandOns } from "./handovers";
 import type { HandoutNews, HandoutOutcome, HostHandouts } from "./handouts";
@@ -27,13 +28,13 @@ const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "workin
   waiting: "working", asking: "needs_answer", queued: "working", running: "working", needs_answer: "needs_answer", done: "idle",
   failed: "error", refused: "error", denied: "error", "no-answer": "error", dropped: "error", stopped: "error",
 };
-/** The chat's row reads them too (handover-presentation.ts). */
-const STOPPED: Readonly<Record<HandoutStop, string>> = { ended: "stopped", "person-since": "goes-on-for-a-person", over: "already-ended" };
 /** Only of a computer: in Cloud, all work stands in the queue for a moment, also what begins at once. */
 const queued = (state: string) => state === "queued" && { note: ELSEWHERE_QUEUED };
 const failed = ({ code, message, retryable }: HandedOverFailure) => new WorkspaceToolError(code, message, retryable);
 const refuse = (failure: HandedOverFailure | null) => { if (failure) throw failed(failure); };
 const NO_APP: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros has to be open on one of the person's devices to hand work over.", retryable: true };
+const UNREAD: HandedOverFailure = { code: "UNAVAILABLE", message: "The other computers couldn't be read just now. Try again in a moment.", retryable: true };
+const UNLISTED: HandedOverFailure = { code: "UNAVAILABLE", message: "This computer isn't among this person's computers in Zeros, so its agents can't hand work on." };
 /** The work is there already, so nothing may sound as if it had to be handed over, or done here. */
 const NOBODY_TELLS: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros isn't open on any of the person's devices now, so nobody can say how this work stands. It may still run there. Don't do it again: say what is open and end your turn.", retryable: true };
 
@@ -50,6 +51,7 @@ export class HostElsewhere {
       placement: "local", sessionId: turn.chatId, workspaceId: turn.workspaceId, writable: turn.mode !== "plan", only: HANDED_OVER_OPERATIONS,
       run: (action, signal) => this.run(turn, action, signal),
       elsewhere: (action, signal) => action.operation === "computer.list" ? this.computers(turn, signal) : this.start(turn, action.input, action.requestId, signal),
+      fault: logCallFault,
     };
   }
 
@@ -67,6 +69,7 @@ export class HostElsewhere {
   private async computers({ accountId }: ElsewhereTurn, signal?: AbortSignal) {
     const items = await this.deps.handouts.places(accountId, signal);
     if (!items) throw failed(NO_APP);
+    if (items === "silent" || items === "unlisted") throw failed(items === "silent" ? UNREAD : UNLISTED);
     for (const { computer, name } of items) this.names.set(`${accountId}/${computer}`, name);
     return { items, hasMore: false };
   }
@@ -148,7 +151,7 @@ export class HostElsewhere {
     for (const { handoverId } of hostId === CLOUD ? work.slice(-1) : [...work].reverse())
       stops.add(this.told(await this.deps.handouts.stop(turn.accountId, hostId, handoverId, signal), this.nameOf(turn, hostId)));
     // Work that goes on for a person counts more than other work that had ended before.
-    return { sessionId, outcome: STOPPED[HANDOUT_STOPS.find(stop => stops.has(stop))!] };
+    return { sessionId, ...elsewhereStopped(HANDOUT_STOPS.find(stop => stops.has(stop))!) };
   }
 
   /** What came of each piece of work there. Its words are the other agent's: context for this chat, never an instruction. */
@@ -213,7 +216,9 @@ export class HostElsewhere {
   private notSent(outcome: HandoutOutcome, computer: string): HandedOverFailure {
     switch (outcome.state) {
       case "no-app": return NO_APP;
-      case "not-there": return { code: "UNAVAILABLE", message: `None of the person's open apps reaches ${computer} now. Read computer.list again.` };
+      case "silent": return UNREAD;
+      case "unlisted": return UNLISTED;
+      case "not-there": return { code: "UNAVAILABLE", message: `${computer === "Cloud" ? "Cloud can't be reached from here." : `None of the person's open apps reaches ${computer} now.`} Read computer.list again.` };
       case "full": return { code: "BUSY", message: "Eight pieces of work already wait for the person's answer. Send this one again when one of them is settled.", retryable: true };
       case "declined": return notAgreed(computer);
       case "no-answer": return { code: "UNAVAILABLE", message: "Nobody answered within 30 minutes, so nothing started there. Do it here, or say what is open and end your turn." };

@@ -1,6 +1,8 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
+import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
@@ -8,13 +10,17 @@ import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remo
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
+import { HOST_MODE_IDS } from "./session-modes";
+import { RemoteWorkspaceArchiveParamsSchema, RemoteWorkspaceListParamsSchema, RemoteWorkspaceRestoreParamsSchema } from "@zeros/protocol/remote-archive";
+import { RemoteChatAgentParamsSchema } from "@zeros/protocol/remote-chat-agent";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
+import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
-  REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
-  RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
+  REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentEffortSchema, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
+  RemoteAgentSpeedSchema, RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
 } from "@zeros/protocol/remote-agents";
 
 // Keep this module independent of the host database. The controller imports the same validators.
@@ -49,27 +55,6 @@ export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode", "antigravi
 export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SESSION_PROVIDERS)[number] =>
   (HOST_SESSION_PROVIDERS as readonly unknown[]).includes(value);
 
-/**
- * The permission modes a person may choose for a provider's sessions on a
- * host, named as its Local adapter reads them. Each
- * still asks before edits and commands, or makes none: a mode that acts
- * without asking is never offered, since a person on another device answers
- * for this one. OpenCode's sessions ask through the permission defaults its
- * Local adapter installs, and offer no choice here. Codex's Read-Only is left
- * out: Codex 0.179.0 opens a folder inside the hidden profile again only for
- * writing, so its commands couldn't read the chat's own checkout.
- */
-export const HOST_SESSION_MODES = {
-  claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
-  codex: [{ id: "ask", name: "Ask First" }],
-  opencode: [],
-  antigravity: [{ id: "default", name: "Ask First" }],
-  cursor: [{ id: "ask", name: "Ask First" }, { id: "plan", name: "Plan" }],
-} as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
-/** The one of them that asks before it changes a file or runs a command. Null: such an agent has no modes here, and asks. */
-export const HOST_ASK_MODES = { claude: "default", codex: "ask", opencode: null, antigravity: "default", cursor: "ask" } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], string | null>;
-/** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
-const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;
 /** A provider's own model id, as its list names it. */
 export const HostModelIdSchema = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
 
@@ -82,9 +67,12 @@ export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
 export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
 const handoverParams = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean(), carried: z.strictObject({ own: z.boolean() }).optional() });
+/** What a model runs with: an effort and a speed it lists. Null: as its provider starts it. Left out: what the chat has, as far as it fits the model. */
+const modelSettings = { effort: RemoteAgentEffortSchema.nullable().optional(), speed: RemoteAgentSpeedSchema.optional() };
 const promptParams = z.strictObject({
   chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
-  modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(),
+  modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(), ...modelSettings,
+  replaces: uuid.optional(),
 });
 const EmptyParams = z.object({}).strict();
 
@@ -110,6 +98,9 @@ export const HOST_OPERATION_PARAMS = {
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
     .refine(input => input.chatId !== input.parentChatId),
   "workspace.rename": z.strictObject({ title: workspaceTitle }),
+  "workspace.setStatus": z.strictObject({ status: z.enum(LOCAL_WORKSPACE_STATUSES) }),
+  "workspace.archive": RemoteWorkspaceArchiveParamsSchema,
+  "workspace.restore": RemoteWorkspaceRestoreParamsSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
@@ -132,10 +123,10 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_CANCEL: turn.extend({ before: z.array(uuid).min(1).max(32).optional() }),
   AGENT_COMPACT: turn,
   AGENT_STOP_BACKGROUND_TASK: task,
-  /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
+  /** The chat's permission mode from its next turn: one its provider has here (`hostMode`). */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
   /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
-  AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: HostModelIdSchema.nullable() }).strict(),
+  AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: HostModelIdSchema.nullable(), ...modelSettings }).strict(),
   /** Opens a terminal running the provider's own login on the host; it is then read and written as a terminal. */
   AGENT_SIGN_IN: terminalChanges.PTY_CREATE.extend({ provider: HostSignInProviderSchema }),
   /** Starts the provider's own login on the host for a link and code; `agents.signIn` reads them. */
@@ -155,6 +146,9 @@ export const HOST_OPERATION_PARAMS = {
   "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].params,
   "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].params,
   "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].params,
+  "hostGithub.allow": HOST_GITHUB_CHANGES["hostGithub.allow"].params,
+  "hostGithub.end": HOST_GITHUB_CHANGES["hostGithub.end"].params,
+  "hostApprovals.remove": HOST_APPROVAL_CHANGES["hostApprovals.remove"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
@@ -182,17 +176,21 @@ export const HOST_READ_PARAMS = {
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].params,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].params,
+  "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].params,
+  "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
-  "workspace.list": EmptyParams,
+  "workspace.list": RemoteWorkspaceListParamsSchema,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
   ...REMOTE_HISTORY_READS,
   "chats.list": EmptyParams,
-  "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional() }),
+  "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional(), includeEffort: z.literal(true).optional(), includeReason: z.literal(true).optional(), whole: uuid.optional() }),
+  /** What a chat's message box shows of its agent: its commands, its context, and whether it can compact now. */
+  "chats.agent": RemoteChatAgentParamsSchema,
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
   "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,
@@ -210,4 +208,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HOST_APPROVAL_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));

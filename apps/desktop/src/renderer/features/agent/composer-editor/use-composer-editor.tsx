@@ -34,7 +34,7 @@ import { stepPreviewIndex, type ImagePreviewItem } from "../image-preview-galler
 
 import "./composer-editor.css";
 import { MentionNode, AttachmentNode, SkillNode } from "./nodes";
-import { LocalLinkNode, localLinkPasteSlice } from "./local-link-node";
+import { LocalLinkNode, localLinkPasteSlice, textPasteSlice } from "./local-link-node";
 import { useLocalLinks } from "../local-links/context";
 import { ComposerKeymap } from "./keymap";
 import { SlashCommandDecoration, slashCommandDecorationKey } from "./slash-command-decoration";
@@ -155,6 +155,9 @@ export interface UseComposerEditorOpts {
   portableAttachmentSources?: boolean;
   /** No workspace exists yet in cloud Create; never discover Local skills there. */
   discoverSkills?: boolean;
+  /** Set where the chat's place takes letters only so far: "/", "@" and "#" stay letters, a long paste stays text, and
+   *  a pasted or dropped file goes here instead of into the message. */
+  lettersOnly?: { onFiles: () => void };
   /** A pre-workspace surface can preview sources without opening a file tab. */
   onOpenAttachment?: (attachment: ComposerAttachment) => void;
   /** False before a workspace exists; source references remain removable. */
@@ -773,7 +776,7 @@ export function useComposerEditor(
       AttachmentNode,
       SkillNode,
       LocalLinkNode,
-      SlashCommandDecoration.configure({ commands: () => slashCommandsRef.current }),
+      SlashCommandDecoration.configure({ commands: () => optsRef.current.lettersOnly ? [] : slashCommandsRef.current }),
       ComposerKeymap.configure({
         onSubmit: handleSubmit,
         onEscape: handleEscape,
@@ -793,6 +796,7 @@ export function useComposerEditor(
         getSlashItems,
         getPrItems,
         getStatus,
+        enabled: () => !optsRef.current.lettersOnly,
         onMentionOpen: () => {
           if (optsRef.current.attachmentImagesActive !== false)
             filesSearch.refresh(optsRef.current.cwd, filesQueryRef.current);
@@ -850,7 +854,13 @@ export function useComposerEditor(
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
       handlePaste: (view, event) => {
-        if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
+        const { lettersOnly } = optsRef.current;
+        if (lettersOnly && event.clipboardData?.types.includes("Files")) {
+          event.preventDefault();
+          lettersOnly.onFiles();
+          return true;
+        }
+        if (!lettersOnly && pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
           placed => copyCloudAttachmentsRef.current(placed))) return true;
         const pasted = droppedItems(event.clipboardData);
         if (hasDroppedFolder(pasted)) {
@@ -858,7 +868,7 @@ export function useComposerEditor(
           void insertDroppedItemsRef.current(pasted);
           return true;
         }
-        const payload = classifyComposerPaste(event.clipboardData);
+        const payload = lettersOnly ? null : classifyComposerPaste(event.clipboardData);
         if (!payload) {
           // A paste is its own undo step: never merged with the typing just
           // before it, nor with the typing that follows.
@@ -866,7 +876,9 @@ export function useComposerEditor(
           queueMicrotask(() => { if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr)); });
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
-          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud ? links.scheme : undefined, true, links) : null;
+          // Letter by letter, without what the clipboard says about how they look.
+          const slice = text && lettersOnly ? textPasteSlice(text, view.state.schema)
+            : text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud ? links.scheme : undefined, true, links) : null;
           if (!slice) return false;
           event.preventDefault();
           view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());
@@ -1313,6 +1325,7 @@ export function useComposerEditor(
       onDragEnter: (e: React.DragEvent) => {
         if (!looksLikeFileDrag(e)) return;
         e.preventDefault();
+        if (optsRef.current.lettersOnly) return;
         dragDepth.current += 1;
         setDragActive(true);
       },
@@ -1332,6 +1345,7 @@ export function useComposerEditor(
         e.preventDefault();
         dragDepth.current = 0;
         setDragActive(false);
+        if (optsRef.current.lettersOnly) { optsRef.current.lettersOnly.onFiles(); return; }
         const tree = readWorkspacePathDrag(e.dataTransfer);
         if (tree) {
           if (tree.owner !== optsRef.current.cwd) return;

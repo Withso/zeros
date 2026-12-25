@@ -16,7 +16,7 @@
 // mounts no rows. Local only.
 
 import { designLayerBoundStyles } from "./state/design-component-bindings";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { MoreHorizontal, Plus, RotateCcw, Sparkles } from "./design-icons";
 import { COMPONENT_STATE_PRESETS, componentInheritedValues } from "@zeros/design-core/component-options";
 import type { DesignFrameComponent, DesignFrameInstances } from "@zeros/protocol/design-catalog";
@@ -43,6 +43,7 @@ import {
 // Imported directly, not through the primitives index, so the rows load with
 // this section rather than with the app.
 import {
+  OPTION_ROW_QUIET_TRIGGER,
   OptionActionRow,
   OptionButtonRow,
   OptionEntryRow,
@@ -50,6 +51,7 @@ import {
   OptionNumberRow,
   OptionRangeRow,
   OptionRow,
+  OptionRowLookProvider,
   OptionSegmentedRow,
   OptionSwitchRow,
   OptionTextRow,
@@ -60,7 +62,7 @@ import type { DesignCanvasFrameWire, DesignLintReportWire } from "../../platform
 import { designComponentAddControlBrief, designComponentOptionsBrief, designComponentOptionsFixBrief, type DesignAgentBrief } from "./design-agent-brief";
 import { DesignColorPicker } from "./design-color-picker";
 import { DesignColorSwatch } from "./design-color-swatch";
-import { InspectorIconButton, InspectorSection } from "./design-inspector-kit";
+import { DesignCardContext, InspectorIconButton, InspectorSection, useDesignPopoverSide } from "./design-inspector-kit";
 import {
   commitDesignComponentOption,
   commitDesignComponentStateVariant,
@@ -97,6 +99,9 @@ const EASINGS = [
 /** Up to this many choices sit in the row; more become a menu. */
 const SEGMENTED_CHOICES = 3;
 const MAX_DURATION_MS = 1_000;
+/** Taking a value back shows with the pointer on its row or by keyboard; its
+ * place is always kept, so nothing moves. */
+const QUIET_ACTION = "opacity-0 group-hover/option:opacity-100 focus-visible:opacity-100";
 
 const NO_VALUES: ReadonlyMap<string, ComponentOptionValue> = new Map();
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -147,6 +152,7 @@ export function DesignComponentOptions({
   except,
   embedded = false,
   onAskAgent,
+  children,
 }: {
   workspaceId: string;
   frame: DesignCanvasFrameWire;
@@ -163,10 +169,14 @@ export function DesignComponentOptions({
   /** Controls another section already shows (an instance's size controls). */
   except?: readonly string[];
   onAskAgent?: (brief: DesignAgentBrief) => void;
+  /** Rows that follow the controls, before the one that asks the agent. */
+  children?: React.ReactNode;
 }) {
   const instance = target.kind === "instance" ? target : null;
   const view = readDesignFrameComponent(target.component);
   const { declaration } = view;
+  /** In the style card the rows are quiet, without a heading of their own. */
+  const quiet = useContext(DesignCardContext);
   const notApplied = instance ? (instance.host.failed ? instance.notApplied ?? "defaults" : undefined) : view.notApplied;
   // Keyed by the host's record, which a new generation replaces.
   const host = instance?.host;
@@ -377,9 +387,25 @@ export function DesignComponentOptions({
     const value = current(option);
     const inherited = instanceState?.inherited.get(option.name);
     const optionOverridden = Boolean(instance && instanceState?.overridden.has(option.name));
+    const resetOption = instance && optionOverridden ? (
+      <Tooltip label={designComponentOptionProvenanceLabel(instance.title, variant, inherited, true)}>
+        <InspectorIconButton
+          label={`Reset ${option.label} to its inherited value`}
+          data-design-component-option-reset={option.name}
+          disabled={actionDisabled}
+          className={quiet ? QUIET_ACTION : undefined}
+          onClick={() => { if (active) void commitDesignInstanceAttributes(workspaceId, frame, instance.nodeId,
+            { [option.name]: null }, `Reset ${option.label}`).catch(failed(option.label))}
+          }
+        >
+          <RotateCcw />
+        </InspectorIconButton>
+      </Tooltip>
+    ) : undefined;
     const control = (
       <DesignComponentOptionRow
         option={option}
+        action={quiet ? resetOption : undefined}
         value={value}
         inherited={inherited}
         overridden={optionOverridden}
@@ -389,22 +415,12 @@ export function DesignComponentOptions({
         onCommit={(next) => commit(option, next)}
       />
     );
-    if (instance && optionOverridden) {
+    if (quiet) rows.push(<div key={option.name} className="contents">{control}</div>);
+    else if (resetOption) {
       rows.push(
         <div key={option.name} className="flex min-w-0 items-center gap-1">
           <div className="min-w-0 flex-1">{control}</div>
-          <Tooltip label={designComponentOptionProvenanceLabel(instance.title, variant, inherited, true)}>
-            <InspectorIconButton
-              label={`Reset ${option.label} to its inherited value`}
-              data-design-component-option-reset={option.name}
-              disabled={actionDisabled}
-              onClick={() => { if (active) void commitDesignInstanceAttributes(workspaceId, frame, instance.nodeId,
-                { [option.name]: null }, `Reset ${option.label}`).catch(failed(option.label))}
-              }
-            >
-              <RotateCcw />
-            </InspectorIconButton>
-          </Tooltip>
+          {resetOption}
         </div>,
       );
     } else if (instance && inherited !== undefined) {
@@ -426,37 +442,65 @@ export function DesignComponentOptions({
   const ignored = useMemo(() => (host ? designInstanceIgnoredAttributes(host) : []), [host]);
   const tooLarge = designComponentRecordProblem(target.component, title);
 
-  if (embedded) return <div data-design-embedded-controls="" className="flex flex-col gap-1.5">{rows}</div>;
-  return (
+  if (embedded) return (
+    <OptionRowLookProvider value={quiet ? "quiet" : "boxed"}>
+      <div data-design-embedded-controls="" className={quiet ? "contents" : "flex flex-col gap-1.5"}>{rows}</div>
+    </OptionRowLookProvider>
+  );
+  let textRow: React.ReactNode = null;
+  if (instance && !only && instance.host.text !== undefined) {
+    const { text } = instance.host;
+    const resetText = quiet && text === "" ? undefined : (
+      <Tooltip label="Supplied text fills the main component's default slot. Reset to show the main content.">
+        <InspectorIconButton
+          label="Reset text to the main component's default"
+          data-design-text-reset=""
+          disabled={actionDisabled || text === ""}
+          className={quiet ? QUIET_ACTION : undefined}
+          onClick={() => { if (active) void commitDesignInstanceText(workspaceId, frame, instance.nodeId, "", instance.host).catch(failed("the text")); }}
+        >
+          <RotateCcw />
+        </InspectorIconButton>
+      </Tooltip>
+    );
+    const field = (
+      <OptionTextRow
+        label="Text"
+        value={text}
+        disabled={actionDisabled}
+        action={quiet ? resetText : undefined}
+        onCommit={(next) => {
+          if (active && next !== text) void commitDesignInstanceText(workspaceId, frame, instance.nodeId, next, instance.host).catch(failed("the text"));
+        }}
+      />
+    );
+    textRow = quiet ? field : (
+      <div className="flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1">{field}</div>
+        {resetText}
+      </div>
+    );
+  }
+  const resetAllItem = (
+    <DropdownMenuItem disabled={!canResetAll} onSelect={requestResetAll} data-design-reset-all-overrides="">
+      <RotateCcw aria-hidden="true" />
+      Reset all overrides
+    </DropdownMenuItem>
+  );
+  // Controls are the main's to change; an instance asks for one on its main.
+  const askRow = instance ? (
+    <OptionActionRow disabled={actionDisabled || !askToAdd} onClick={askToAdd} data-design-options-ask-add="">
+      <Sparkles aria-hidden="true" />
+      Ask agent to add a control
+    </OptionActionRow>
+  ) : only ? null : (
+    <OptionActionRow disabled={actionDisabled || !askToChange} onClick={askToChange} data-design-options-ask="">
+      <Sparkles aria-hidden="true" />
+      Ask agent to change controls
+    </OptionActionRow>
+  );
+  const body = (
     <>
-      <InspectorSection
-      title="Controls"
-      data-design-component-options={instance ? "instance" : "main"}
-      bodyClassName="gap-1.5"
-      actions={instance ? (
-        <>
-          <InspectorIconButton label="Reset controls" data-design-options-reset="" disabled={actionDisabled || !reset} onClick={reset}>
-            <RotateCcw />
-          </InspectorIconButton>
-          {/* Reset all is the instance's, not offered from one of its parts. */}
-          {only ? null : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <InspectorIconButton label="More component actions" data-design-component-actions="" disabled={actionDisabled}>
-                  <MoreHorizontal />
-                </InspectorIconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={!canResetAll} onSelect={requestResetAll} data-design-reset-all-overrides="">
-                  <RotateCcw aria-hidden="true" />
-                  Reset all overrides
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-        </>
-      ) : undefined}
-    >
       {instance && olderCount > 0 ? (
         <div data-design-older-overrides={olderCount} className="text-fg2 flex min-h-7 min-w-0 items-center gap-2 px-2 text-xs">
           <Tooltip label="Styles set on this instance or its layers outside its controls. They still apply; Reset removes them.">
@@ -510,43 +554,66 @@ export function DesignComponentOptions({
         <OptionSlotRow label={designComponentSlotLabel("")} layers={defaultSlotted} disabled={actionDisabled}
           onReset={(layers) => resetSlot(designComponentSlotLabel(""), layers)} />
       ) : null}
-      {instance && !only && instance.host.text !== undefined ? (
-        <div className="flex min-w-0 items-center gap-1">
-          <div className="min-w-0 flex-1">
-            <OptionTextRow
-              label="Text"
-              value={instance.host.text}
-              disabled={actionDisabled}
-              onCommit={(next) => {
-                if (active && next !== instance.host.text) void commitDesignInstanceText(workspaceId, frame, instance.nodeId, next, instance.host).catch(failed("the text"));
-              }}
-            />
-          </div>
-          <Tooltip label="Supplied text fills the main component's default slot. Reset to show the main content.">
-            <InspectorIconButton
-              label="Reset text to the main component's default"
-              data-design-text-reset=""
-              disabled={actionDisabled || instance.host.text === ""}
-              onClick={() => { if (active) void commitDesignInstanceText(workspaceId, frame, instance.nodeId, "", instance.host).catch(failed("the text")); }}
-            >
-              <RotateCcw />
-            </InspectorIconButton>
-          </Tooltip>
+      {textRow}
+    </>
+  );
+  return (
+    <OptionRowLookProvider value={quiet ? "quiet" : "boxed"}>
+      {quiet ? (
+        <div data-design-component-options={instance ? "instance" : "main"} className="contents">
+          {body}
+          {children}
+          {askRow ? (
+            <div className="flex min-w-0 items-center gap-0.5 pt-1.5">
+              {askRow}
+              {instance ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <InspectorIconButton label="More component actions" data-design-component-actions="" disabled={actionDisabled}>
+                      <MoreHorizontal />
+                    </InspectorIconButton>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem disabled={!reset} onSelect={reset} data-design-options-reset="">
+                      <RotateCcw aria-hidden="true" />
+                      Reset controls
+                    </DropdownMenuItem>
+                    {only ? null : resetAllItem}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-      ) : null}
-      {/* Controls are the main's to change; an instance asks for one on its main. */}
-      {instance ? (
-        <OptionActionRow disabled={actionDisabled || !askToAdd} onClick={askToAdd} data-design-options-ask-add="">
-          <Sparkles aria-hidden="true" />
-          Ask agent to add a control
-        </OptionActionRow>
-      ) : only ? null : (
-        <OptionActionRow disabled={actionDisabled || !askToChange} onClick={askToChange} data-design-options-ask="">
-          <Sparkles aria-hidden="true" />
-          Ask agent to change controls
-        </OptionActionRow>
-      )}
+      ) : (
+      <InspectorSection
+      title="Controls"
+      data-design-component-options={instance ? "instance" : "main"}
+      bodyClassName="gap-1.5"
+      actions={instance ? (
+        <>
+          <InspectorIconButton label="Reset controls" data-design-options-reset="" disabled={actionDisabled || !reset} onClick={reset}>
+            <RotateCcw />
+          </InspectorIconButton>
+          {/* Reset all is the instance's, not offered from one of its parts. */}
+          {only ? null : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <InspectorIconButton label="More component actions" data-design-component-actions="" disabled={actionDisabled}>
+                  <MoreHorizontal />
+                </InspectorIconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">{resetAllItem}</DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </>
+      ) : undefined}
+    >
+        {body}
+        {children}
+        {askRow}
       </InspectorSection>
+      )}
       <Dialog open={confirmResetAll} onOpenChange={setConfirmResetAll}>
         <DialogContent size="sm">
           <DialogHeader>
@@ -561,7 +628,7 @@ export function DesignComponentOptions({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </OptionRowLookProvider>
   );
 }
 
@@ -586,10 +653,29 @@ function OptionVariantRow({ variant, variants, states, addable, disabled, onChoo
   addable: readonly (typeof COMPONENT_STATE_PRESETS)[number][]; disabled: boolean;
   onChoose: (variant: string | null) => void; onAddState: (preset: (typeof COMPONENT_STATE_PRESETS)[number]) => void; onSave?: () => void;
 }) {
+  const quiet = useContext(DesignCardContext);
+  const add = onSave ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <InspectorIconButton label="Add variant" size="row" className={quiet ? undefined : "bg-bg2 size-8 rounded-md"} disabled={disabled} data-design-options-add-variant="">
+          <Plus />
+        </InspectorIconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        {addable.map((preset) => (
+          <DropdownMenuItem key={preset.name} onSelect={() => onAddState(preset)} data-design-options-add-state={preset.name}>
+            {preset.label}
+          </DropdownMenuItem>
+        ))}
+        {addable.length ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem onSelect={onSave}>Save current as variant…</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <OptionButtonRow label="Variant" aria-label="Variant" disabled={disabled} data-design-options-variant="">
+        <OptionButtonRow label="Variant" aria-label="Variant" action={quiet ? add : undefined} disabled={disabled} data-design-options-variant="">
           {variant ? variantLabel(variant) : "Default"}
         </OptionButtonRow>
       </DropdownMenuTrigger>
@@ -608,26 +694,11 @@ function OptionVariantRow({ variant, variants, states, addable, disabled, onChoo
       </DropdownMenuContent>
     </DropdownMenu>
   );
-  if (!onSave) return menu;
+  if (quiet || !add) return menu;
   return (
     <div className="flex items-center gap-1.5">
       <div className="min-w-0 flex-1">{menu}</div>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <InspectorIconButton label="Add variant" size="row" className="bg-bg2 size-8 rounded-md" disabled={disabled} data-design-options-add-variant="">
-            <Plus />
-          </InspectorIconButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-52">
-          {addable.map((preset) => (
-            <DropdownMenuItem key={preset.name} onSelect={() => onAddState(preset)} data-design-options-add-state={preset.name}>
-              {preset.label}
-            </DropdownMenuItem>
-          ))}
-          {addable.length ? <DropdownMenuSeparator /> : null}
-          <DropdownMenuItem onSelect={onSave}>Save current as variant…</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {add}
     </div>
   );
 }
@@ -639,12 +710,15 @@ interface RowProps<T extends ComponentOptionValue> {
   inherited?: T;
   overridden?: boolean;
   disabled: boolean;
+  /** In a quiet row: what takes the value back. */
+  action?: React.ReactNode;
   onPreview: (value: ComponentOptionValue) => void;
   onCancel: () => void;
   onCommit: (value: ComponentOptionValue) => void;
 }
 
-function DesignComponentOptionRow({ option, value, inherited, overridden, disabled, onPreview, onCancel, onCommit }: RowProps<ComponentOptionValue>) {
+function DesignComponentOptionRow({ option, value, inherited, overridden, disabled, action, onPreview, onCancel, onCommit }: RowProps<ComponentOptionValue>) {
+  const quiet = useContext(DesignCardContext);
   const changed = overridden ?? (inherited !== undefined && !sameDesignComponentValue(value, inherited));
   switch (option.kind) {
     case "number":
@@ -658,30 +732,32 @@ function DesignComponentOptionRow({ option, value, inherited, overridden, disabl
           unit={option.unit}
           disabled={disabled}
           changed={changed}
+          action={action}
           onPreview={onPreview}
           onCancel={onCancel}
           onCommit={onCommit}
         />
       ) : (
-        <OptionNumberRow label={option.label} value={value as number} step={option.step} unit={option.unit} disabled={disabled} changed={changed} onCommit={onCommit} />
+        <OptionNumberRow label={option.label} value={value as number} step={option.step} unit={option.unit} disabled={disabled} changed={changed} action={action} onCommit={onCommit} />
       );
     case "boolean":
-      return <OptionSwitchRow label={option.label} value={value as boolean} disabled={disabled} changed={changed} onCommit={onCommit} />;
+      return <OptionSwitchRow label={option.label} value={value as boolean} disabled={disabled} changed={changed} action={action} onCommit={onCommit} />;
     case "choice": {
       const choices = option.choices.map((choice, index) => ({ value: choice, label: option.choiceLabels[index] ?? choice }));
-      return choices.length <= SEGMENTED_CHOICES ? (
+      // A quiet row says its choice as a word, like every other row.
+      return choices.length <= SEGMENTED_CHOICES && !quiet ? (
         <OptionSegmentedRow label={option.label} value={value as string} choices={choices} disabled={disabled} changed={changed} onCommit={onCommit} />
       ) : (
-        <OptionMenuRow label={option.label} value={value as string} choices={choices} disabled={disabled} changed={changed} onCommit={onCommit} />
+        <OptionMenuRow label={option.label} value={value as string} choices={choices} disabled={disabled} changed={changed} action={action} onCommit={onCommit} />
       );
     }
     case "text":
-      return <OptionTextRow label={option.label} value={value as string} disabled={disabled} changed={changed} onCommit={onCommit} />;
+      return <OptionTextRow label={option.label} value={value as string} disabled={disabled} changed={changed} action={action} onCommit={onCommit} />;
     case "color":
-      return <OptionColorRow label={option.label} value={value as string} disabled={disabled} changed={changed} onPreview={onPreview} onCancel={onCancel} onCommit={onCommit} />;
+      return <OptionColorRow label={option.label} value={value as string} disabled={disabled} changed={changed} action={action} onPreview={onPreview} onCancel={onCancel} onCommit={onCommit} />;
     case "easing":
       return <OptionEasingRows label={option.label} value={value as ComponentEasing} inherited={inherited as ComponentEasing | undefined} overridden={overridden} disabled={disabled}
-        onPreview={onPreview} onCancel={onCancel} onCommit={onCommit} />;
+        action={action} onPreview={onPreview} onCancel={onCancel} onCommit={onCommit} />;
     case "slot":
       return null;
   }
@@ -693,27 +769,30 @@ function OptionSlotRow({ label, layers, disabled, onReset }: {
   label: string; layers: readonly string[] | null; disabled: boolean; onReset: (layers: readonly string[]) => void;
 }) {
   const filled = !!layers?.length;
+  const quiet = useContext(DesignCardContext);
+  const reset = filled ? (
+    <InspectorIconButton label={`Reset ${label} to default`} data-design-slot-reset="" disabled={disabled} className={quiet ? QUIET_ACTION : undefined}
+      onClick={() => onReset(layers!)}>
+      <RotateCcw />
+    </InspectorIconButton>
+  ) : null;
   return (
-    <OptionRow label={label} changed={filled} data-design-option-slot={layers === null ? "main" : layers.length}>
-      <span className="text-fg2">
+    <OptionRow label={label} changed={filled} action={quiet ? reset : undefined} data-design-option-slot={layers === null ? "main" : layers.length}>
+      <span className={cn("text-fg2", quiet && "pr-2")}>
         {layers === null ? "Slot" : filled ? (layers.length === 1 ? "1 layer" : `${layers.length} layers`) : "Default"}
       </span>
-      {filled ? (
-        <InspectorIconButton label={`Reset ${label} to default`} data-design-slot-reset="" disabled={disabled} onClick={() => onReset(layers!)}>
-          <RotateCcw />
-        </InspectorIconButton>
-      ) : null}
+      {quiet ? null : reset}
     </OptionRow>
   );
 }
 
-function OptionMenuRow({ label, value, choices, disabled, changed, onCommit }: {
-  label: string; value: string; choices: { value: string; label: string }[]; disabled: boolean; changed: boolean; onCommit: (value: string) => void;
+function OptionMenuRow({ label, value, choices, disabled, changed, action, onCommit }: {
+  label: string; value: string; choices: { value: string; label: string }[]; disabled: boolean; changed: boolean; action?: React.ReactNode; onCommit: (value: string) => void;
 }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <OptionButtonRow label={label} aria-label={label} disabled={disabled} changed={changed}>
+        <OptionButtonRow label={label} aria-label={label} disabled={disabled} changed={changed} action={action}>
           {choices.find((choice) => choice.value === value)?.label ?? value}
         </OptionButtonRow>
       </DropdownMenuTrigger>
@@ -730,25 +809,33 @@ function OptionMenuRow({ label, value, choices, disabled, changed, onCommit }: {
 
 const TOKEN = /^var\(\s*--([A-Za-z0-9_-]+)\s*\)$/;
 
-function OptionColorRow({ label, value, disabled, changed, onPreview, onCancel, onCommit }: {
-  label: string; value: string; disabled: boolean; changed: boolean;
+function OptionColorRow({ label, value, disabled, changed, action, onPreview, onCancel, onCommit }: {
+  label: string; value: string; disabled: boolean; changed: boolean; action?: React.ReactNode;
   onPreview: (value: string) => void; onCancel: () => void; onCommit: (value: string) => void;
 }) {
   const token = TOKEN.exec(value)?.[1];
+  const quiet = useContext(DesignCardContext);
+  const side = useDesignPopoverSide();
   return (
-    <OptionRow label={label} changed={changed}>
+    <OptionRow label={label} changed={changed} action={action}>
       <DesignColorPicker
         value={value}
         label={label}
         disabled={disabled}
         tokenName={token}
-        className="size-auto h-6 gap-1.5 rounded-sm px-0"
-        trigger={
+        side={side}
+        className={quiet ? cn(OPTION_ROW_QUIET_TRIGGER, "w-auto") : "size-auto h-6 gap-1.5 rounded-sm px-0"}
+        trigger={quiet ? (
+          <>
+            <DesignColorSwatch value={value} className="size-3.5" />
+            <span className="truncate">{token ?? (/^#/.test(value) ? value.slice(1).toUpperCase() : value)}</span>
+          </>
+        ) : (
           <>
             {token ? <span className={pillVariants({ tone: "token" })}>{token}</span> : <span className="text-fg1 tabular-nums">{value}</span>}
             <DesignColorSwatch value={value} className="size-4.5" />
           </>
-        }
+        )}
         onPreview={onPreview}
         onCancelPreview={onCancel}
         onCommit={onCommit}
@@ -793,8 +880,15 @@ function curvePath(curve: string): string {
   return `M${x(0)} ${y(0)}C${x(x1!)} ${y(y1!)} ${x(x2!)} ${y(y2!)} ${x(1)} ${y(1)}`;
 }
 
-function OptionEasingRows({ label, value, inherited, overridden, disabled, onPreview, onCancel, onCommit }: {
-  label: string; value: ComponentEasing; inherited?: ComponentEasing; overridden?: boolean; disabled: boolean;
+/** The curve alone, small. */
+const EasingCurve = ({ curve, className }: { curve: string; className?: string }) => (
+  <svg viewBox="0 0 240 96" preserveAspectRatio="none" fill="none" stroke="currentColor" aria-hidden="true" className={className}>
+    <path d={curvePath(curve)} strokeWidth="1.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+  </svg>
+);
+
+function OptionEasingRows({ label, value, inherited, overridden, disabled, action, onPreview, onCancel, onCommit }: {
+  label: string; value: ComponentEasing; inherited?: ComponentEasing; overridden?: boolean; disabled: boolean; action?: React.ReactNode;
   onPreview: (value: ComponentEasing) => void; onCancel: () => void; onCommit: (value: ComponentEasing) => void;
 }) {
   const curveChanged = overridden ?? (inherited !== undefined && inherited.curve !== value.curve);
@@ -802,6 +896,62 @@ function OptionEasingRows({ label, value, inherited, overridden, disabled, onPre
   const spring = SPRING.exec(value.curve);
   const bounce = spring ? Number(spring[1]) : 0;
   const keyword = EASINGS.find((easing) => easing.value === value.curve);
+  const bounceRow = (
+    <OptionRangeRow
+      label="Bounce"
+      value={bounce}
+      min={0}
+      max={1}
+      step={0.05}
+      disabled={disabled}
+      changed={curveChanged}
+      onPreview={(next) => onPreview({ ...value, curve: `spring(${next})` })}
+      onCancel={onCancel}
+      onCommit={(next) => onCommit({ ...value, curve: `spring(${next})` })}
+    />
+  );
+  const durationRow = (
+    <OptionRangeRow
+      label="Duration"
+      value={value.duration}
+      min={0}
+      max={Math.max(MAX_DURATION_MS, value.duration)}
+      unit="ms"
+      disabled={disabled}
+      changed={durationChanged}
+      onPreview={(next) => onPreview({ ...value, duration: next })}
+      onCancel={onCancel}
+      onCommit={(next) => onCommit({ ...value, duration: next })}
+    />
+  );
+  if (useContext(DesignCardContext)) {
+    // The curve is one choice, a spring among them, drawn small beside its name.
+    return (
+      <div role="group" aria-label={label} className="contents" data-design-option-easing={spring ? "spring" : "curve"}>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <OptionButtonRow label={label} aria-label={`${label} curve`} disabled={disabled} changed={curveChanged || durationChanged} action={action}>
+              <span className="flex items-center gap-1.5">
+                <EasingCurve curve={value.curve} className="text-fg3 h-3 w-5 shrink-0" />
+                {spring ? "Spring" : keyword?.label ?? "Custom"}
+              </span>
+            </OptionButtonRow>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuRadioGroup value={spring ? "spring" : keyword?.value ?? ""}
+              onValueChange={(next) => { if (next !== value.curve && !(spring && next === "spring")) onCommit({ ...value, curve: next === "spring" ? "spring(0.2)" : next }); }}>
+              {EASINGS.map((easing) => (
+                <DropdownMenuRadioItem key={easing.value} value={easing.value}>{easing.label}</DropdownMenuRadioItem>
+              ))}
+              <DropdownMenuRadioItem value="spring">Spring</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {spring ? bounceRow : null}
+        {durationRow}
+      </div>
+    );
+  }
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-1.5" data-design-option-easing={spring ? "spring" : "curve"}>
       {/* A component may declare several easings; the name says which curve this is. */}
@@ -820,20 +970,7 @@ function OptionEasingRows({ label, value, inherited, overridden, disabled, onPre
         changed={curveChanged}
         onCommit={(type) => onCommit({ ...value, curve: type === "spring" ? "spring(0.2)" : "ease-out" })}
       />
-      {spring ? (
-        <OptionRangeRow
-          label="Bounce"
-          value={bounce}
-          min={0}
-          max={1}
-          step={0.05}
-          disabled={disabled}
-          changed={curveChanged}
-          onPreview={(next) => onPreview({ ...value, curve: `spring(${next})` })}
-          onCancel={onCancel}
-          onCommit={(next) => onCommit({ ...value, curve: `spring(${next})` })}
-        />
-      ) : (
+      {spring ? bounceRow : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <OptionButtonRow label="Curve" aria-label={`${label} curve`} disabled={disabled} changed={curveChanged}>
@@ -849,18 +986,7 @@ function OptionEasingRows({ label, value, inherited, overridden, disabled, onPre
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      <OptionRangeRow
-        label="Duration"
-        value={value.duration}
-        min={0}
-        max={Math.max(MAX_DURATION_MS, value.duration)}
-        unit="ms"
-        disabled={disabled}
-        changed={durationChanged}
-        onPreview={(next) => onPreview({ ...value, duration: next })}
-        onCancel={onCancel}
-        onCommit={(next) => onCommit({ ...value, duration: next })}
-      />
+      {durationRow}
     </div>
   );
 }

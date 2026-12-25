@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.core.home.Connection
 import build.zeros.core.home.HomeRow
+import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosTab
@@ -59,6 +60,8 @@ internal fun InsideScreens(
     place: HomePlace.Inside,
     page: Page,
     onPage: (Page) -> Unit,
+    /** Off while a menu or Settings takes Back. */
+    takesBack: Boolean,
     connection: Connection,
     actions: HomeActions,
     clock: () -> ZonedDateTime,
@@ -87,30 +90,38 @@ internal fun InsideScreens(
 
     CompositionLocalProvider(LocalRepositoryLogos provides logos) {
         Box {
-            when (page) {
-                Page.Search -> {
-                    SearchScreen(place, search, connection, reading, now, open, profile) { onPage(Page.Home) }
-                }
+            // Home itself leaves Back to the system, which puts the app away.
+            ZerosBack(
+                current = page,
+                behind = Page.Home.takeIf { page != Page.Home },
+                onBack = { onPage(Page.Home) },
+                isEnabled = takesBack,
+            ) { shown ->
+                when (shown) {
+                    Page.Search -> {
+                        SearchScreen(place, search, connection, reading, now, open, profile) { onPage(Page.Home) }
+                    }
 
-                Page.Reorder -> {
-                    ReorderScreen(place, now, actions) { onPage(Page.Home) }
-                }
+                    Page.Reorder -> {
+                        ReorderScreen(place, now, actions) { onPage(Page.Home) }
+                    }
 
-                Page.Home -> {
-                    HomeScreen(
-                        place = place,
-                        connection = connection,
-                        now = now,
-                        list = list,
-                        reading = reading,
-                        hidesNotice = isNotYet,
-                        actions = actions,
-                        profile = profile,
-                        onViewMenu = onViewMenu,
-                        onOpen = open,
-                        onCompose = { notYetTaps++ },
-                        onSearch = { onPage(Page.Search) },
-                    )
+                    Page.Home -> {
+                        HomeScreen(
+                            place = place,
+                            connection = connection,
+                            now = now,
+                            list = list,
+                            reading = reading,
+                            hidesNotice = isNotYet,
+                            actions = actions,
+                            profile = profile,
+                            onViewMenu = onViewMenu,
+                            onOpen = open,
+                            onCompose = { notYetTaps++ },
+                            onSearch = { onPage(Page.Search) },
+                        )
+                    }
                 }
             }
             // A later version opens the workspace, or takes the message.

@@ -6,7 +6,7 @@
 import { cssPropertiesOverlap } from "@zeros/design-core/css-longhands";
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 
-import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
+import type { DesignRuntimeAuthoredStyle, DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import { designThemeView } from "./design-themes";
 import {
@@ -16,6 +16,7 @@ import {
   type DesignStyledByGroup,
   type DesignStyleOrigin,
   type DesignStyleOriginsContext,
+  designWrittenStyle,
 } from "./design-style-origins";
 import { designStyleOriginLabel } from "./design-style-provenance";
 import { designWorkspaceSnapshotCache } from "./state/design-workspace-cache";
@@ -53,6 +54,9 @@ export interface DesignFieldOrigins {
   themeChange(property: string): string | null;
   /** The first selected layer's origin, which the hover card describes. */
   origin(property: string): DesignStyleOrigin | null;
+  /** The declaration behind it, or behind the layer that locks the field;
+   * null when no file sets the value. */
+  written(property: string): { nodeId: string; property: string; authored: DesignRuntimeAuthoredStyle } | null;
   /** Shown only when every selected layer has the same sources, in order. */
   styledBy: DesignStyledBy | null;
   /** The Styled-by row the panel is narrowed to. */
@@ -67,6 +71,7 @@ const NO_ORIGINS: DesignFieldOrigins = {
   themed: () => false,
   themeChange: () => null,
   origin: () => null,
+  written: () => null,
   styledBy: null,
   filter: null,
   hidden: () => false,
@@ -163,6 +168,11 @@ export function designFieldOrigins(
       return names.length > 1 ? `Changes ${listed(names)}.` : null;
     },
     origin: (property) => models[0]!.of(property),
+    written(property) {
+      const locked = lockOf(property)?.nodeId, node = nodes.find(({ oid }) => oid === locked) ?? nodes[0]!;
+      const key = designWrittenStyle(node, property);
+      return key ? { nodeId: node.oid, property, authored: node.authoredStyles![key]! } : null;
+    },
     styledBy,
     filter,
     hidden(property) {

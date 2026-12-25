@@ -1185,13 +1185,13 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
     expect(asked).toEqual([expect.stringMatching(/code/)]);
     return { client, paired: await pairing, messages, status };
   };
-  const legacy = vi.spyOn(relayVersions, "acceptsEmptyGrant").mockReturnValue(false);
+  const legacy = [vi.spyOn(relayVersions, "acceptsEmptyGrant").mockReturnValue(false), vi.spyOn(relayVersions, "committedCode").mockReturnValue(undefined)];
   try {
     const old = await pair("Older Mac");
     expect(old.status).toBe(1);
     expect(old.paired.ok).toBe(false);
     expect(old.messages).toContain("Update Zeros on that Mac.");
-  } finally { legacy.mockRestore(); }
+  } finally { for (const spy of legacy) spy.mockRestore(); }
   const { status, client, paired } = await pair("Mac");
   expect(status).toBe(0);
   if (!paired.ok) throw Error(paired.reason);

@@ -26,7 +26,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
-import { closeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
+import { closeCanvasComposer, escapeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
 import React, {
@@ -130,6 +130,7 @@ import { PlanReviewCard } from "./plan-review-card";
 import { GoalCard } from "./goal-card";
 import { QuestionCard } from "./question-card";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
+import { workOver } from "./renderers/handover-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
@@ -1317,7 +1318,6 @@ function AgentChatBody({
       const currentId =
         session.currentModeId ?? chatThread.lastModeId ?? autoAgentModeId;
       void session.setMode?.(planAgentModeId);
-      rememberPermissionMode(chatAgentId, planAgentModeId);
       updateChatSettings({
         lastModeId: planAgentModeId,
         permissionMode: "plan",
@@ -2169,7 +2169,7 @@ function AgentChatBody({
     availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
-    onEscape: () => queueKeysRef.current.escape(),
+    onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
     onModEnter: () => queueKeysRef.current.modEnter(),
     onArrowUp: () => queueKeysRef.current.arrowUp(),
     onArrowDown: () => queueKeysRef.current.arrowDown(),
@@ -3201,7 +3201,7 @@ function AgentChatBody({
   const stableCheckpointsRef = useRef<Checkpoint[]>([]);
   const checkpoints = useMemo(() => {
     const next = turns.flatMap((t) =>
-      t.userPrompt ? [{ id: t.userPrompt.id, text: t.userPrompt.text }] : [],
+      t.userPrompt && !workOver(t.userPrompt) ? [{ id: t.userPrompt.id, text: t.userPrompt.text }] : [],
     );
     if (sameCheckpoints(stableCheckpointsRef.current, next)) {
       return stableCheckpointsRef.current;

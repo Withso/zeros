@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
+import { useInternalFeatureActive } from "../settings/internal-features";
 import {
   designOverlayCounterTransform,
   designSelectionBox,
+  designSelectionLocalDelta,
   designSelectionOverlayFrame,
   type DesignCanvasRect,
   type DesignSelectionBox,
@@ -14,7 +16,9 @@ import {
   designLayoutToolsFit,
   designPaddingCrowdsMoveTarget,
   designLocalAxisCursor,
+  designQuietSpacingMarks,
   designSpacingDraft,
+  designSpacingEntryValue,
   designSpacingLabel,
   designSpacingReadout,
   type DesignGapProperty,
@@ -87,9 +91,6 @@ interface EntryState {
   /** Enter on text that is not a length keeps the field open and says so. */
   invalid?: boolean;
 }
-
-/** A spacing value: a non-negative number, optionally in px. */
-const ENTRY_PATTERN = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(?:px)?\s*$/i;
 
 type LocalRect = { x: number; y: number; width: number; height: number };
 const overlaps = (a: LocalRect, b: LocalRect) =>
@@ -269,6 +270,12 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
   const [entry, setEntry] = useState<EntryState | null>(null);
   const entryInputRef = useRef<HTMLInputElement | null>(null);
   const entrySettledRef = useRef(false);
+  const calm = useInternalFeatureActive("newDesignTab");
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  /** The quiet marks for a pointer place, over the marks as last drawn. */
+  const quietRef = useRef<(pointer: { x: number; y: number } | null) => string>(() => "");
+  const [, setQuiet] = useState("");
 
   useEffect(() => {
     if (!entry) return;
@@ -287,8 +294,26 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     zoom,
   });
   // A Style panel field's spaces, while nothing on the canvas owns one.
-  const emphasized = new Set<string>(interaction || entry ? [] : (emphasis ?? []));
-  if (!model || (!fits && !interaction && !entry && emphasized.size === 0)) return null;
+  const emphasized = new Set<string>(interaction || entry ? [] : emphasis?.filter((name) => !name.endsWith("radius")));
+  const shown = Boolean(model && (fits || interaction || entry || emphasized.size > 0));
+  const { width, height, affine } = frame;
+  useEffect(() => {
+    const root = rootRef.current, owner = root?.closest<HTMLElement>("[data-design-layout-owner]");
+    if (!calm || !shown || !root || !owner) return;
+    const move = (event: PointerEvent) => {
+      if (event.buttons) return;
+      const rect = root.getBoundingClientRect();
+      const local = designSelectionLocalDelta({
+        x: (event.clientX - rect.left - rect.width / 2) / zoom,
+        y: (event.clientY - rect.top - rect.height / 2) / zoom,
+      }, { affine, rotation });
+      pointerRef.current = { x: local.x + width / 2, y: local.y + height / 2 };
+      setQuiet(quietRef.current(pointerRef.current));
+    };
+    owner.addEventListener("pointermove", move, { passive: true });
+    return () => owner.removeEventListener("pointermove", move);
+  }, [affine, calm, height, rotation, shown, width, zoom]);
+  if (!model || !shown) return null;
 
   const active = interaction?.active ?? entry?.key ?? hovered;
   const mirrored = new Set<string>(
@@ -467,6 +492,15 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       shownTargets.push(placed.target);
     }
   }
+  if (calm) {
+    const marks = {
+      zoom,
+      gaps: model.gaps.map((gap) => ({ key: gap.key, property: gap.property, ...gapTicks.get(gap.key)! })),
+      paddings: model.bands.map((band) => ({ property: band.property, value: band.value, ...paddingTicks.get(band.property)!.tick })),
+    };
+    quietRef.current = (pointer) => designQuietSpacingMarks({ ...marks, pointer }).join(" ");
+  }
+  const quiet = new Set(calm ? quietRef.current(pointerRef.current).split(" ") : []);
   // While a gap drag reflows its row, the pair it started between may no
   // longer exist; the property keeps the drag's feedback on screen.
   const activeGapKey = interaction
@@ -522,8 +556,8 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
 
   const commitEntry = (control: DesignLayoutSpacingControl) => {
     if (!entry || entrySettledRef.current) return;
-    const match = ENTRY_PATTERN.exec(entry.draft);
-    if (!match) {
+    const parsed = designSpacingEntryValue(entry.draft);
+    if (parsed === null) {
       // A bad value stays, marked invalid, until it is corrected or Escape
       // cancels it — leaving the field does not throw the draft away.
       setEntry((current) =>
@@ -532,10 +566,8 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       return;
     }
     entrySettledRef.current = true;
-    const parsed = Number(match[1]);
     const current = entry;
     setEntry(null);
-    if (!Number.isFinite(parsed) || parsed < 0) return;
     const unchanged =
       Math.abs(parsed - control.value) < 0.005 &&
       current.mirror === "none" &&
@@ -664,9 +696,11 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
 
   return (
     <span
+      ref={rootRef}
       data-design-inline-spacing-root=""
       data-design-layout-tools-key={ownerKey}
-      data-design-spacing-active={active ?? (emphasized.size ? [...emphasized].join(" ") : undefined)}
+      // A field that is pointed at shows only its own marks in the new tab.
+      data-design-spacing-active={active ?? (emphasized.size && !calm ? [...emphasized].join(" ") : undefined)}
       data-design-spacing-dragging={interaction ? "" : undefined}
       className="zd-design-layout-tools pointer-events-none absolute inset-0"
     >
@@ -693,6 +727,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
             key={band.property}
             data-design-inline-padding-control={band.property}
             data-active={bandActive ? "" : undefined}
+            data-quiet={quiet.has(band.property) && !bandActive ? "" : undefined}
             data-primary={active === band.property ? "" : undefined}
             data-entry={entryOpen(control) ? "" : undefined}
             className="zd-design-inline-padding-control pointer-events-none absolute inset-0"
@@ -773,7 +808,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                 cursor,
               }}
               aria-label={`${designSpacingLabel(band.property)}, ${designSpacingReadout(value)} pixels`}
-              title="Drag to adjust. Option sets both sides, Shift+Option all sides. Click to type."
+              title={calm ? undefined : "Drag to adjust. Option sets both sides, Shift+Option all sides. Click to type."}
               onPointerEnter={() => setHovered(band.property)}
               onPointerLeave={() =>
                 setHovered((current) =>
@@ -870,6 +905,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
               data-design-inline-spacing-axis={gap.axis}
               data-design-inline-gap-region={gap.key}
               data-active={primary || propertyActive ? "" : undefined}
+              data-quiet={quiet.has(gap.key) && !primary ? "" : undefined}
               data-primary={primary ? "" : undefined}
               data-entry={entryOpen(control) ? "" : undefined}
               data-dragging={interaction && primary ? "true" : undefined}
@@ -889,7 +925,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                   : designSpacingReadout(value)
               } pixels`}
               title={
-                automatic
+                calm ? undefined : automatic
                   ? "Auto spacing. Drag or click to set a fixed gap."
                   : "Drag to adjust. Click to type."
               }

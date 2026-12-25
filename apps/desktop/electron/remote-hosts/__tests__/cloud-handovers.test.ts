@@ -45,7 +45,7 @@ describe("Cloud as a place for an agent's work", () => {
   it("names the computer that asks and its organization in every question, and says when Cloud doesn't have it", async () => {
     const { place, request } = cloud(ok(asks)), at = { workspaceId: WORKSPACE, chatId: CHAT };
     request.mockImplementation(async (method: string, path: string) => path.includes("/places") ? ok({ organizations }) : path.includes("/stop") ? ok({ result: "ended" }) : path.includes("/messages") ? ok({ data: [], hasMore: false }) : method === "GET" ? ok({ state: "idle", revision: "1" }) : ok(asks));
-    await place.row(ORG); await place.deliver(work, false, ORG); await place.read(at, true, { organization: ORG, computer: HERE }, { known: "working", after: "a b" }); await place.stop(CHAT, { organization: ORG, computer: HERE });
+    await place.row({ organization: ORG }); await place.deliver(work, false, { organization: ORG }); await place.read(at, true, { organization: ORG, computer: HERE }, { known: "working", after: "a b" }); await place.stop(CHAT, { organization: ORG, computer: HERE });
     const root = "/v1/cloud-v2/agent-handovers";
     expect(request.mock.calls.map(([method, path]) => `${method} ${path.replace(root, "")}`)).toEqual([`GET /places?organization=${ORG}`, "POST ", `GET /places?organization=${ORG}`,
       `GET /chats/${WORKSPACE}/${CHAT}?known=working&organization=${ORG}&computer=${HERE}`, `GET /chats/${WORKSPACE}/${CHAT}/messages?limit=100&after=a+b&organization=${ORG}&computer=${HERE}`, `POST /${CHAT}/stop?organization=${ORG}&computer=${HERE}`]);
@@ -69,6 +69,27 @@ describe("Cloud as a place for an agent's work", () => {
     expect(await sent(true, ok({ odd: 1 }))).toEqual([{ state: "unknown" }, 1]);
   });
 
+  it("lets work of this Mac's own chats begin without a question, and never says that nothing started when the answer was lost", async () => {
+    vi.useFakeTimers();
+    const sent = async (terms: object, agreed: boolean, ...answers: Parameters<typeof cloud>) => { const { place, request } = cloud(...answers), answer = place.deliver(work, agreed, terms); await vi.advanceTimersByTimeAsync(300_000);
+      return [await answer, request.mock.calls.filter(([method]) => method === "POST").map(([, path]) => path.split("agent-handovers")[1])]; };
+    expect(await sent({ own: true }, false, ok(begun))).toEqual([{ ...begun, computer: "Cloud" }, ["?begin=1"]]);
+    expect(await sent({ own: true }, false, ok({ ...asks, always: "web" }))).toMatchObject([{ state: "ask", repository: "web", always: "web" }, ["?begin=1"]]);
+    // Looked up by its number, without anything that could begin it.
+    expect(await sent({ own: true }, false, lost, ok(begun))).toEqual([{ ...begun, computer: "Cloud" }, ["?begin=1", ""]]);
+    expect(await sent({ own: true }, false, lost, ok(asks))).toMatchObject([{ state: "ask" }, ["?begin=1", ""]]);
+    expect((await sent({ own: true }, false, lost))[0]).toEqual({ state: "unknown" });
+    expect((await sent({ own: true }, false, ok({ odd: 1 })))[0]).toEqual({ state: "unknown" });
+    expect(await sent({ own: true, always: true }, true, ok(begun))).toEqual([{ ...begun, computer: "Cloud" }, ["?always=1"]]);
+    // What the app only carries asks each time, and its card offers no more.
+    expect(await sent({ organization: null }, false, ok({ ...asks, always: "web" }))).toEqual([{ state: "ask", computer: "Cloud", repository: "web", owner: "Acme" }, [""]]);
+  });
+
+  it("says that nothing would ask only where every project was chosen, and only to this Mac's own chats", async () => {
+    const row = async (always: boolean[], terms: object) => { const { place, request } = cloud(); request.mockResolvedValue(ok({ organizations: [{ id: ORG, name: "Acme", personal: false, agents: ["claude"], projects: always.map((chosen, n) => ({ projectId: `${ORG}/${n}`, name: `p${n}`, always: chosen })) }] }) as never); return (await place.row(terms))?.takesWork; };
+    expect([await row([true, true], { own: true }), await row([true, false], { own: true }), await row([true], {}), await row([true], { organization: ORG }), await row([], { own: true })]).toEqual(["yes", "asks", "asks", "asks", "no"]);
+  });
+
   it("is a place only where the person may start work, and tells two owners' projects apart", async () => {
     const { place, request } = cloud();
     expect(HANDOVER_RESULTS.computers.parse([await place.row()])).toEqual([{ computer: "cloud", name: "Cloud", online: true, takesWork: "asks", agents: ["claude"], repositories: [{ repository: WEB, name: "web", newWorkspaces: true }], note: expect.stringContaining("what is on GitHub") }]);
@@ -80,8 +101,23 @@ describe("Cloud as a place for an agent's work", () => {
     for (const none of [says(503, "Unavailable"), ok({ odd: 1 })]) { request.mockResolvedValueOnce(none as never); await expect(place.row()).rejects.toThrow(); }
   });
 
+  it("hears from both answers when Zeros switches off that chats go on by themselves, and takes nothing else for it", async () => {
+    const said: boolean[] = [], at = { workspaceId: randomUUID(), chatId: "chat" }, state = { state: "idle", revision: "1" }, answers: object[] = [];
+    const place = new CloudHandovers((async () => ({ status: 200, data: answers.shift() })) as unknown as MachineRequest, on => { said.push(on); });
+    const read = async (more: object) => { answers.push({ ...state, ...more }); return place.read(at, false, ME); }, row = async (more: object) => { answers.push({ organizations: [], ...more }); return place.row(); };
+    expect(HANDOVER_RESULTS.read.parse(await read({ results: false }))).toEqual({ ...state, results: false, messages: [] });
+    await read({}); await row({ results: false }); await row({}); await read({ results: "later" });
+    expect(said).toEqual([false, true, false, true, true]);
+    const lost = new CloudHandovers((async () => ({ status: 404, data: null })) as unknown as MachineRequest, on => { said.push(on); });
+    expect(await lost.row()).toBeNull(); await expect(lost.read(at, false, ME)).rejects.toThrow();
+    expect(said).toHaveLength(5);
+  });
+
   it("reads the state it doesn't know yet, and only the words of both sides after the last one it has", async () => {
     const text = (id: string, role: string) => ({ id, content: { role, text: id }, createdAt: "2026-12-24T19:00:00.000Z" }), at = { workspaceId: WORKSPACE, chatId: CHAT };
+    expect(HANDOVER_RESULTS.read.parse(await cloud(ok({ state: "idle", revision: "4/idle", endedAt: 5, stopped: true })).place.read(at, false, ME))).toEqual({ state: "idle", revision: "4/idle", endedAt: 5, stopped: true, messages: [] });
+    expect(await cloud(ok({ state: "idle", revision: "4/idle", stopped: false })).place.read(at, false, ME)).not.toHaveProperty("stopped", true);
+    for (const endedAt of [5, null]) expect(HANDOVER_RESULTS.read.parse(await cloud(ok({ state: "idle", revision: "4/idle", endedAt })).place.read(at, false, ME))).toEqual({ state: "idle", revision: "4/idle", endedAt, messages: [] });
     const held = cloud(ok({ state: "idle", revision: "4/idle" })), stop = new AbortController();
     expect(HANDOVER_RESULTS.read.parse(await held.place.read(at, false, ME, { known: "working", signal: stop.signal }))).toEqual({ state: "idle", revision: "4/idle", messages: [] });
     expect(held.request.mock.calls[0]).toEqual(["GET", `/v1/cloud-v2/agent-handovers/chats/${WORKSPACE}/${CHAT}?known=working&computer=${HERE}`, undefined, { timeoutMs: 40_000, signal: stop.signal }]);

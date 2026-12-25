@@ -11,10 +11,12 @@ import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines
 
 const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
 const openInNewTab = vi.hoisted(() => vi.fn());
-const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), toast: vi.fn() }));
-vi.mock("../../features/remote-hosts/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null }));
+const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), status: vi.fn(async (_key: string, _status: string) => {}), toast: vi.fn(), archive: vi.fn() }));
+vi.mock("../../state/use-remote-change", async original => ({
+  ...await original<typeof import("../../state/use-remote-change")>(), useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null,
+}));
 vi.mock("../../platform/bridge/remote-host-bridge", async original => ({
-  ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ renameWorkspace: names.rename, activity: () => null }),
+  ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ renameWorkspace: names.rename, setWorkspaceStatus: names.status, activity: () => null }),
 }));
 vi.mock("../../shared/ui/primitives/elements", async original => {
   const real = await original<typeof import("../../shared/ui/primitives/elements")>();
@@ -45,6 +47,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   // jsdom has neither.
   Element.prototype.getAnimations ??= () => [];
+  Element.prototype.checkVisibility ??= () => true;
   window.matchMedia ??= (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
@@ -53,7 +56,7 @@ afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; vi.us
 const show = (props: Partial<SidebarWorkspaceRowProps> = {}) => {
   const onSelect = vi.fn();
   act(() => root.render(createElement(TooltipProvider, { children: createElement(SidebarWorkspaceRow, {
-    workspace: there, machine, repositoryLead: true, grouped: true, active: false, project: null, chatIds: NONE, onSelect, onPrefetch() {}, ...props,
+    workspace: there, machine, repositoryLead: true, grouped: true, active: false, project: null, chatIds: NONE, onSelect, onPrefetch() {}, onArchive: names.archive, ...props,
   }) })));
   return onSelect;
 };
@@ -77,12 +80,12 @@ it("shows a computer's workspace in the shared row, with its name, its computer 
   await wait(1_000);
   expect(git.gitChangeLineCounts).not.toHaveBeenCalled();
   await hover();
-  // No Archive. Its computer is asked for the changed lines once its details are open.
+  // No Archive, which a computer with an older Zeros doesn't have, and which isn't everybody's. Its computer is asked for the changed lines once its details are open.
   expect(row().querySelectorAll("button")).toHaveLength(1);
   expect(button().getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,web,web,3,1");
   expect(git.gitChangeLineCounts.mock.calls).toEqual([[key]]);
-  expect(await menu()).toEqual([]);
+  expect((await menu()).map(item => item.textContent)).toEqual(["Copy link"]);
   act(() => button().click());
   act(() => { button().dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
   expect(onSelect).toHaveBeenCalledTimes(2);
@@ -117,18 +120,15 @@ it("keeps all of it for a workspace of this computer", async () => {
 });
 
 it("offers Share… to the one who may, once its computer can answer", async () => {
-  show();
-  await menu();
-  expect(document.querySelector("[role=menu]")).toBeNull();
   show({ mayShare: true, machine: { ...machine, connected: false } });
-  const [greyed, ...more] = await menu();
-  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Share…", "true", []]);
+  const [link, greyed, ...more] = await menu();
+  expect([link?.textContent, greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Copy link", "Share…", "true", []]);
   act(() => greyed!.click());
   await wait(10);
   expect(document.querySelector("[data-share]")).toBeNull();
   show({ mayShare: true });
   await wait(0);
-  const share = document.querySelector<HTMLElement>("[role=menuitem]")!;
+  const share = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(item => item.textContent === "Share…")!;
   expect(share.getAttribute("aria-disabled")).not.toBe("true");
   act(() => share.click());
   await wait(10);
@@ -139,7 +139,8 @@ it("takes a new name for a computer's workspace in the row, from whoever may, an
   names.may = "not-connected";
   show({ machine: { ...machine, connected: false } });
   const [greyed, ...more] = await menu();
-  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Rename…", "true", []]);
+  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled")]).toEqual(["Rename…", "true"]);
+  expect(more.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["Set status", "true"], ["Copy link", null], ["Archive", "true"]]);
   act(() => greyed!.click());
   await wait(10);
   expect(row().querySelector("input")).toBeNull();
@@ -164,7 +165,50 @@ it("takes a new name for a computer's workspace in the row, from whoever may, an
   expect(names.toast).toHaveBeenCalledExactlyOnceWith("Couldn't rename workspace", { description: "You may not change names there now." });
 });
 
+it("archives a computer's workspace from its row and its menu, where that computer can and this person may", async () => {
+  const own = () => row().querySelector<HTMLElement>('[aria-label="Archive workspace boston"]'), item = async () => (await menu()).find(entry => entry.textContent === "Archive");
+  names.may = "not-connected";
+  show({ machine: { ...machine, connected: false } });
+  await hover();
+  expect(own()).toBeNull();
+  const greyed = await item();
+  expect(greyed?.getAttribute("aria-disabled")).toBe("true");
+  act(() => greyed!.click());
+  await wait(10);
+  expect(names.archive).not.toHaveBeenCalled();
+
+  names.may = "yes";
+  const onSelect = show();
+  await wait(0);
+  act(() => own()!.click());
+  expect([names.archive.mock.calls, onSelect.mock.calls]).toEqual([[[there]], []]);
+  act(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(entry => entry.textContent === "Archive")!.click());
+  await wait(10);
+  expect(names.archive).toHaveBeenCalledTimes(2);
+});
+
 it("says nothing of when, for a computer that doesn't say", () => {
   show();
   expect(row().querySelector("[data-sidebar-row-time]")?.textContent).toBe("");
+});
+
+it("sets the status of a computer's workspace on that computer, and says why when it doesn't take it", async () => {
+  names.may = "yes";
+  const choose = async (status: string) => {
+    show({ workspace: { ...there, status: "in-progress" } });
+    const item = (await menu()).find(entry => entry.textContent === "Set status")!;
+    act(() => { item.focus(); item.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+    await wait(300);
+    const choices = [...document.querySelectorAll<HTMLElement>("[role=menu]")].at(-1)!.querySelectorAll<HTMLElement>("[role=menuitem]");
+    act(() => [...choices].find(entry => entry.textContent === status)!.click());
+    await wait(300);
+  };
+  await choose("In review");
+  expect(names.status).toHaveBeenCalledExactlyOnceWith(key, "in-review");
+  // The one it has already asks nobody.
+  await choose("In progress");
+  expect(names.status).toHaveBeenCalledOnce();
+  names.status.mockRejectedValueOnce(new RemoteRefusedError("capability-not-granted"));
+  await choose("Done");
+  expect(names.toast).toHaveBeenLastCalledWith("You may not change the status there now.");
 });

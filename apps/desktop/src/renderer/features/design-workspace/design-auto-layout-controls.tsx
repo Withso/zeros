@@ -1,5 +1,11 @@
 import React, { useState } from "react";
 import {
+  AlignHorizontalJustifyCenter,
+  AlignHorizontalJustifyEnd,
+  AlignHorizontalJustifyStart,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignVerticalJustifyStart,
   FlowColumn,
   FlowRow,
   Columns3,
@@ -20,6 +26,7 @@ import {
 } from "./design-icons";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -34,17 +41,22 @@ import {
 } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
 import {
+  DesignCardRow,
   InspectorCheckboxRow,
   InspectorGlyph,
   InspectorGroup,
   InspectorIconButton,
+  InspectorSegmented,
   InspectorSelect,
   type InspectorGlyphName,
+  type InspectorOption,
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
   inspectorSegmentedArrowKeyDown,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
+import { DesignPanelAddRow, DesignPanelGroup, DesignPanelMark, DesignPanelRare, DesignPanelSwitch } from "./design-style-panel";
 import {
   type DesignLayoutAction,
   type DesignLayoutAxis,
@@ -59,17 +71,22 @@ import {
   designAutoLayoutFlow,
   designGridTrackCount,
   designSizingMode,
+  type DesignAutoLayoutFlow,
 } from "./design-auto-layout-values";
 import { designStylePropertyAffectsLayout, readDesignComputedStyle } from "./design-style-values";
 import { designLayerHasMargin } from "./design-style-advanced";
-import { designValuesMixed } from "./design-style-mixed";
+import { designStyleMixed, designValuesMixed } from "./design-style-mixed";
 import { useDesignLivePreviewStyles } from "./state/design-live-preview";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 
 interface Props {
   details: DesignRuntimeNodeDetails;
-  /** Only W, H, their sizing menus and limits. */
-  only?: "size";
+  /** Only W, H, their sizing menus and limits; the rows of the small card; or
+   * the full panel's Layout and Size, or its Size alone. */
+  only?: "size" | "card" | "card-size" | "panel" | "panel-size";
+  /** At a heading of the full panel: what arranges the children, and Resize
+   * to fill for every layer. */
+  arrange?: React.ReactNode;
   /** An axis a control drives shows that control instead of its raw field. */
   boundSize?: { x?: React.ReactNode; y?: React.ReactNode };
   livePreviewOwner?: { workspaceId: string; frame: string; nodeId: string };
@@ -119,6 +136,18 @@ function customSizingWord(value: string): string {
   const unit = /^-?\d*\.?\d+([a-z]+)$/i.exec(value)?.[1];
   return unit && unit.length <= 3 ? unit : "CSS";
 }
+
+/** The flows as the small card names them. */
+export const DESIGN_CARD_FLOWS: readonly InspectorOption<DesignAutoLayoutFlow>[] = [
+  { value: "none", label: "Free" },
+  { value: "column", label: "Column" },
+  { value: "row", label: "Row" },
+  { value: "grid", label: "Grid" },
+];
+
+/** What the full panel's Align offers, across and down. */
+const ACROSS = [["left", AlignHorizontalJustifyStart], ["center", AlignHorizontalJustifyCenter], ["right", AlignHorizontalJustifyEnd]] as const;
+const DOWN = [["top", AlignVerticalJustifyStart], ["middle", AlignVerticalJustifyCenter], ["bottom", AlignVerticalJustifyEnd]] as const;
 
 const FLOWS = [
   ["none", "None", FlowNone],
@@ -193,8 +222,84 @@ function TrackCount({
   );
 }
 
+/** The gap of a layout as rows of the small card: one number, or one for the
+ * columns and one for the rows where a grid or a wrapped row has both. */
+export function DesignCardGap({ details, disabled, renderField, onCommit }: {
+  details: DesignRuntimeNodeDetails;
+  disabled: boolean;
+  renderField: Props["renderField"];
+  onCommit: Props["onCommit"];
+}) {
+  const value = (property: string) => {
+    const read = readDesignComputedStyle(details.styles, property);
+    return !read || read === "normal" ? "0px" : read;
+  };
+  const { auto, column, grid } = designAutoLayoutAlignment(details);
+  if (grid || !["", "nowrap"].includes(readDesignComputedStyle(details.styles, "flex-wrap")))
+    return (
+      <DesignCardRow label="Gap">
+        {([["Column gap", "column-gap", "gap"], ["Row gap", "row-gap", "gap-y"]] as const).map(([label, property, icon]) => (
+          <React.Fragment key={property}>
+            {renderField(label, property, value(property), { whole: true, compact: true, icon })}
+          </React.Fragment>
+        ))}
+      </DesignCardRow>
+    );
+  if (auto)
+    return (
+      <DesignCardRow label="Gap">
+        <Tooltip label="Use a fixed gap">
+          <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label="Gap: Auto"
+            onClick={() => onCommit({ "justify-content": "flex-start" })}>Auto</Button>
+        </Tooltip>
+      </DesignCardRow>
+    );
+  const main = column ? "row-gap" : "column-gap";
+  return renderField("Gap", main, value(main), { whole: true, compact: true, row: true });
+}
+
+/** Padding or margin in the full panel: left and right together, top and
+ * bottom together, or each side for itself. */
+export function DesignSideRows({ name, property, value, disabled, field }: {
+  name: string;
+  property: "padding" | "margin";
+  value: (property: string, fallback?: string) => string;
+  disabled: boolean;
+  field: (label: string, property: string, fallback?: string, linked?: string[], icon?: InspectorGlyphName, mixed?: boolean) => React.ReactNode;
+}) {
+  const [asked, setAsked] = useState<boolean | null>(null);
+  const read = (side: string) => value(`${property}-${side}`, "0px");
+  const across = read("left") !== read("right"), down = read("top") !== read("bottom");
+  const each = asked ?? (across || down);
+  const lower = name.toLocaleLowerCase();
+  const one = (side: "left" | "right" | "top" | "bottom") => (
+    <React.Fragment key={side}>
+      {field(`${side[0]!.toLocaleUpperCase()}${side.slice(1)} ${lower}`, `${property}-${side}`, "0px", undefined, `padding-${side}`)}
+    </React.Fragment>
+  );
+  const together = (
+    <InspectorIconButton label={`Independent ${lower}`} tooltip={each ? `Linked ${lower}` : `Each side for itself`} pressed={each} disabled={disabled} onClick={() => setAsked(!each)}>
+      <InspectorGlyph name="corners" />
+    </InspectorIconButton>
+  );
+  if (!each) return (
+    <DesignCardRow label={name}>
+      {field(`Horizontal ${lower}`, `${property}-left`, "0px", [`${property}-right`], "padding-x", across)}
+      {field(`Vertical ${lower}`, `${property}-top`, "0px", [`${property}-bottom`], "padding-y", down)}
+      {together}
+    </DesignCardRow>
+  );
+  return (
+    <>
+      <DesignCardRow label={name}>{one("left")}{one("top")}{together}</DesignCardRow>
+      <DesignCardRow label=""><>{one("right")}{one("bottom")}<span className="w-6 shrink-0" aria-hidden="true" /></></DesignCardRow>
+    </>
+  );
+}
+
 export function DesignAutoLayoutControls({
   only,
+  arrange,
   boundSize,
   details: confirmedDetails,
   livePreviewOwner,
@@ -208,6 +313,9 @@ export function DesignAutoLayoutControls({
   disabled,
   active = true,
 }: Props) {
+  const popoverSide = useDesignPopoverSide();
+  const cardRows = only === "card" || only === "card-size";
+  const panelRows = only === "panel" || only === "panel-size";
   const liveStyles = useDesignLivePreviewStyles(
     livePreviewOwner?.workspaceId ?? "",
     livePreviewOwner?.frame ?? "",
@@ -278,7 +386,8 @@ export function DesignAutoLayoutControls({
   const clipped = ["overflow", "overflow-x", "overflow-y"].some((property) =>
     ["hidden", "clip"].includes(value(property)),
   );
-  const frameClips = designFrameAlwaysClips(details, frameSelected);
+  const frameClipsNote = designFrameAlwaysClips(details, frameSelected)
+    ? "The canvas always clips a frame at its edges. This sets the frame's own overflow." : undefined;
   const hasLimit = (property: string) =>
     addedLimits.includes(property) ||
     !["", "0px", "auto", "none"].includes(value(property));
@@ -317,7 +426,7 @@ export function DesignAutoLayoutControls({
   /** W or H, ending in the word for its sizing (px, %, Hug, Fill), which opens
    * that axis's sizing menu. The field shows the measured number in every
    * mode; typing one makes the size fixed. */
-  const resize = (axis: DesignLayoutAxis) => {
+  const resize = (axis: DesignLayoutAxis, name?: string) => {
     const dimension = axis === "x" ? "width" : "height";
     const measuredMode = designSizingMode(details, axis);
     // The canvas sizes a frame root, so a custom root size reads as px, and
@@ -336,16 +445,33 @@ export function DesignAutoLayoutControls({
     const label = axis === "x" ? "W" : "H";
     const relativeValue =
       (axis === "x" ? details.layout?.widthValue : details.layout?.heightValue) ?? "";
+    const presentation = { whole: true, compact: true, ...(panelRows ? { shortLabel: "" } : name ? { row: true, shortLabel: name } : null) };
+    const number = mode === "relative"
+      ? renderField(label, dimension, relativeValue, presentation)
+      : renderField(label, dimension, value(dimension), { ...presentation, geometry: true });
+    if (panelRows) {
+      const choices = [
+        ...(mode === "custom" ? [{ value: "custom" as const, label: /^(px|CSS)$/.test(sizingWord(mode, axis)) ? "As written" : sizingWord(mode, axis), disabled: true }] : []),
+        { value: "fixed" as const, label: SIZING_LABELS.fixed },
+        ...(relativeAllowed || mode === "relative" ? [{ value: "relative" as const, label: SIZING_LABELS.relative, disabled: !relativeAllowed }] : []),
+        ...(hugAllowed || mode === "hug" ? [{ value: "hug" as const, label: SIZING_LABELS.hug, disabled: !hugAllowed }] : []),
+        ...(fillAllowed || mode === "fill" ? [{ value: "fill" as const, label: SIZING_LABELS.fill, disabled: !fillAllowed }] : []),
+      ];
+      return (
+        <DesignCardRow label={name!} data-design-size-axis={axis}>
+          {choices.length > 1 ? (
+            <InspectorSelect label={`${name} sizing`} value={modeMixed ? "" : mode} placeholder="Mixed" disabled={disabled} options={choices}
+              onChange={(next) => next !== "custom" && next !== mode && onAction({ type: "sizing", axis, mode: next })} />
+          ) : null}
+          {number}
+        </DesignCardRow>
+      );
+    }
     return (
       <div className="zd-size-control relative min-w-0" data-design-size-axis={axis}>
-        {mode === "relative"
-          ? renderField(label, dimension, relativeValue, { whole: true, compact: true })
-          : renderField(label, dimension, value(dimension), {
-              whole: true,
-              compact: true,
-              geometry: true,
-            })}
-        <DropdownMenu>
+        {number}
+        {/* The card names a sizing only where it isn't a plain number. */}
+        {cardRows && !modeMixed && sizingWord(mode, axis) === SIZING_WORDS.fixed ? null : <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
@@ -423,7 +549,7 @@ export function DesignAutoLayoutControls({
               );
             })}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
     );
   };
@@ -450,6 +576,40 @@ export function DesignAutoLayoutControls({
         }
       : null;
 
+  const reversed = value("flex-direction").endsWith("reverse");
+  const alignItemsSelect = (
+    <InspectorSelect
+      label="Alignment"
+      value={value("align-items", "normal")}
+      disabled={disabled}
+      options={[
+        { value: "normal", label: "Default" },
+        { value: "flex-start", label: "Start" },
+        { value: "center", label: "Center" },
+        { value: "flex-end", label: "End" },
+        { value: "stretch", label: "Stretch" },
+        { value: "baseline", label: "Text baseline" },
+      ]}
+      onChange={(next) => onCommit({ "align-items": next })}
+    />
+  );
+  const spacingSelect = (
+    <InspectorSelect
+      label="Spacing"
+      value={value("justify-content", "flex-start")}
+      disabled={disabled}
+      options={[
+        { value: "normal", label: "Packed" },
+        { value: "flex-start", label: "Packed at start" },
+        { value: "center", label: "Packed at center" },
+        { value: "flex-end", label: "Packed at end" },
+        { value: "space-between", label: "Space between" },
+        { value: "space-around", label: "Space around" },
+        { value: "space-evenly", label: "Space evenly" },
+      ]}
+      onChange={setSpacing}
+    />
+  );
   const layoutSettingsTrigger = autoLayout ? (
     <PopoverTrigger asChild>
       <InspectorIconButton
@@ -465,7 +625,7 @@ export function DesignAutoLayoutControls({
     <PopoverContent
       data-design-popover=""
       onOpenAutoFocus={focusDesignPopoverSurface}
-      side="left"
+      side={popoverSide}
       align="start"
       sideOffset={8}
       padding="none"
@@ -478,51 +638,20 @@ export function DesignAutoLayoutControls({
         </div>
         <div className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-2">
           <span className="zd-row-label">Align items</span>
-          <InspectorSelect
-            label="Alignment"
-            value={value("align-items", "normal")}
-            disabled={disabled}
-            options={[
-              { value: "normal", label: "Default" },
-              { value: "flex-start", label: "Start" },
-              { value: "center", label: "Center" },
-              { value: "flex-end", label: "End" },
-              { value: "stretch", label: "Stretch" },
-              { value: "baseline", label: "Text baseline" },
-            ]}
-            onChange={(next) => onCommit({ "align-items": next })}
-          />
+          {alignItemsSelect}
           {flow !== "grid" ? (
             <>
               <span className="zd-row-label">Spacing</span>
-              <InspectorSelect
-                label="Spacing"
-                value={value("justify-content", "flex-start")}
-                disabled={disabled}
-                options={[
-                  { value: "normal", label: "Packed" },
-                  { value: "flex-start", label: "Packed at start" },
-                  { value: "center", label: "Packed at center" },
-                  { value: "flex-end", label: "Packed at end" },
-                  { value: "space-between", label: "Space between" },
-                  { value: "space-around", label: "Space around" },
-                  { value: "space-evenly", label: "Space evenly" },
-                ]}
-                onChange={setSpacing}
-              />
+              {spacingSelect}
             </>
           ) : null}
         </div>
         {flow !== "grid" ? (
           <InspectorCheckboxRow
             label="Reverse order"
-            checked={value("flex-direction").endsWith("reverse")}
+            checked={reversed}
             disabled={disabled}
-            onChange={() =>
-              onCommit({
-                "flex-direction": `${flow}${value("flex-direction").endsWith("reverse") ? "" : "-reverse"}`,
-              })
-            }
+            onChange={() => onCommit({ "flex-direction": `${flow}${reversed ? "" : "-reverse"}` })}
           />
         ) : null}
       </div>
@@ -588,6 +717,136 @@ export function DesignAutoLayoutControls({
       ) : null}
     </>
   );
+  if (cardRows) {
+    const paddings = ["padding-top", "padding-right", "padding-bottom", "padding-left"];
+    const paddingEven = paddings.every((property) => value(property, "0px") === value("padding-top", "0px"));
+    const inBox = (label: string, property: string, icon: InspectorGlyphName, linked?: string[], mixed = false) =>
+      <React.Fragment key={property}>{field(label, property, "0px", linked, icon, mixed)}</React.Fragment>;
+    const ownRow = (label: string, property: string, linked?: string[]) =>
+      renderField(label, property, value(property, "0px") === "normal" ? "0px" : value(property, "0px"),
+        { linkedProperties: linked, whole: true, compact: true, row: true });
+    return (
+      <>
+        {boundSize?.x}
+        {boundSize?.y}
+        {textLayer && only === "card" ? boundSize?.x ? null : resize("x", "Width") : boundSize?.x && boundSize?.y ? null : (
+          <DesignCardRow label="Size">
+            {boundSize?.x ? null : resize("x")}
+            {boundSize?.y ? null : resize("y")}
+          </DesignCardRow>
+        )}
+        {only === "card" && container ? (
+          <DesignCardRow label="Layout">
+            <InspectorSelect
+              label="Layout"
+              value={flowMixed ? "" : flow}
+              placeholder="Mixed"
+              disabled={disabled}
+              options={DESIGN_CARD_FLOWS}
+              onChange={(next) => onAction({ type: "auto-layout", flow: next })}
+            />
+          </DesignCardRow>
+        ) : null}
+        {only === "card" && autoLayout ? (
+          <>
+            <DesignCardGap details={details} disabled={disabled} renderField={renderField} onCommit={onCommit} />
+            {paddingEven ? ownRow("Padding", "padding-top", paddings.slice(1)) : (
+              <DesignCardRow label="Padding">
+                {inBox("Horizontal", "padding-left", "padding-x", ["padding-right"], horizontalMixed)}
+                {inBox("Vertical", "padding-top", "padding-y", ["padding-bottom"], verticalMixed)}
+              </DesignCardRow>
+            )}
+          </>
+        ) : null}
+      </>
+    );
+  }
+  if (panelRows) {
+    const limit = (label: string, properties: readonly [string, string], none: string) => {
+      const set = properties.filter(hasLimit);
+      if (!set.length)
+        return <DesignPanelAddRow key={label} label={label} disabled={disabled} onAdd={() => setAddedLimits((limits) => [...limits, ...properties])} />;
+      return (
+        <DesignCardRow key={label} label={label} data-design-layout-limits={label.toLocaleLowerCase()}>
+          {properties.map((property, index) => (
+            <React.Fragment key={property}>
+              {renderField(`${label} ${index ? "height" : "width"}`, property, value(property, none), { whole: true, compact: true, shortLabel: index ? "H" : "W" })}
+            </React.Fragment>
+          ))}
+          <DesignPanelMark kind="remove" label={label} disabled={disabled} onClick={() => {
+            setAddedLimits((limits) => limits.filter((entry) => !properties.includes(entry)));
+            const written = set.filter((property) => !["", none].includes(value(property)));
+            // One that comes from a class goes only by saying there is none.
+            if (written.length) onCommit(Object.fromEntries(written.map((property) => {
+              const own = details.authoredStyles?.[property];
+              return [property, own && (own.declared === undefined || own.replaced) ? none : null];
+            })));
+          }} />
+        </DesignCardRow>
+      );
+    };
+    const mixed = (property: string | readonly string[]) => designStyleMixed(layoutParents ?? [details], selectionCount, property);
+    const paddingRows = <DesignSideRows name="Padding" property="padding" value={value} disabled={disabled} field={field} />;
+    const places = (axis: "x" | "y") => (axis === "x" ? ACROSS : DOWN).map(([name, Icon], index) => ({ value: `${index}`, label: `Align children ${name}`, icon: <Icon /> }));
+    return (
+      <>
+        {only === "panel" && container ? (
+          <DesignPanelGroup title="Layout" actions={arrange} data-design-auto-layout="">
+            <DesignCardRow label="Direction">
+              <InspectorSegmented label="Auto layout" value={flowMixed ? null : flow} disabled={disabled} qualifiedNames
+                options={FLOWS.map(([key, label, Icon]) => ({ value: key, label, tooltip: key === "none" ? "No auto layout" : label, icon: <Icon /> }))}
+                onChange={(next) => next !== flow && onAction({ type: "auto-layout", flow: next })} />
+            </DesignCardRow>
+            {flow === "grid" ? ([["Columns", "grid-template-columns", Columns3], ["Rows", "grid-template-rows", Rows3]] as const).map(([label, property, Icon]) => (
+              <DesignCardRow key={property} label={label}>
+                <TrackCount label={label} icon={<Icon className="size-3.5" />} value={designGridTrackCount(value(property))} disabled={disabled}
+                  onCommit={(count) => onCommit({ [property]: `repeat(${count}, minmax(0, 1fr))` })} />
+              </DesignCardRow>
+            )) : null}
+            {autoLayout ? (
+              <>
+                <DesignCardRow label="Align">
+                  {/* Spread out, the children fill that direction by themselves. */}
+                  <InspectorSegmented label="Align children across" value={alignment.auto && !alignment.column ? null : `${alignment.x}`}
+                    disabled={disabled || (alignment.auto && !alignment.column)} options={places("x")} onChange={(next) => alignAt(Number(next), alignment.y)} />
+                  <InspectorSegmented label="Align children down" value={alignment.auto && alignment.column ? null : `${alignment.y}`}
+                    disabled={disabled || (alignment.auto && alignment.column)} options={places("y")} onChange={(next) => alignAt(alignment.x, Number(next))} />
+                </DesignCardRow>
+                <DesignCardGap details={details} disabled={disabled} renderField={renderField} onCommit={onCommit} />
+                {flow === "grid" ? null : (
+                  <>
+                    <DesignPanelSwitch label="Spread evenly" checked={alignment.auto} disabled={disabled} onChange={(on) => setSpacing(on ? "space-between" : "flex-start")} />
+                    <DesignPanelSwitch label="Wrap" checked={wrapped} mixed={mixed("flex-wrap")} disabled={disabled} onChange={(on) => onCommit({ "flex-wrap": on ? "wrap" : "nowrap" })} />
+                    <DesignPanelSwitch label="Reverse order" checked={reversed} mixed={mixed("flex-direction")} disabled={disabled} onChange={(on) => onCommit({ "flex-direction": `${flow}${on ? "-reverse" : ""}` })} />
+                  </>
+                )}
+              </>
+            ) : null}
+            {paddingRows}
+            <DesignPanelSwitch label="Clip content" checked={clipped} mixed={mixed(["overflow-x", "overflow-y"])} disabled={disabled} title={frameClipsNote} onChange={() => onAction({ type: "clip" })} />
+            {autoLayout ? (
+              <DesignPanelRare of="Layout" used={value("align-items") === "baseline" || ["space-around", "space-evenly"].includes(value("justify-content"))}>
+                <DesignCardRow label="Line up">{alignItemsSelect}</DesignCardRow>
+                {flow === "grid" ? null : <DesignCardRow label="Spacing">{spacingSelect}</DesignCardRow>}
+              </DesignPanelRare>
+            ) : null}
+          </DesignPanelGroup>
+        ) : null}
+        <DesignPanelGroup title="Size" actions={only === "panel" && !container ? arrange : undefined} data-design-size-section="">
+          {boundSize?.x ?? resize("x", "Width")}
+          {boundSize?.y ?? resize("y", "Height")}
+          {/* The size of a copy is all it has of its own. */}
+          {only === "panel" ? (
+            <>
+              {limit("Smallest", ["min-width", "min-height"], "0px")}
+              {limit("Largest", ["max-width", "max-height"], "none")}
+            </>
+          ) : null}
+          {only === "panel" && !container ? paddingRows : null}
+        </DesignPanelGroup>
+      </>
+    );
+  }
   const sizeGroup = <InspectorGroup label="Size">{sizeFields}</InspectorGroup>;
   if (only === "size") return <div data-design-auto-layout className="flex flex-col gap-2">{sizeFields}</div>;
   return (
@@ -913,7 +1172,7 @@ export function DesignAutoLayoutControls({
           label="Clip content"
           checked={clipped}
           disabled={disabled}
-          title={frameClips ? "The canvas always clips a frame at its edges. This sets the frame's own overflow." : undefined}
+          title={frameClipsNote}
           onChange={() => onAction({ type: "clip" })}
         />
       ) : null}

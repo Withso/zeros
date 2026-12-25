@@ -1,11 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import { remoteScopedId } from "../remote-host";
-import { ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, WorkspaceToolError, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
 
 const COMPUTER = "44444444-4444-4444-8444-444444444444";
 const backend = (extra: Partial<WorkspaceBackend> = {}): WorkspaceBackend => ({ placement: "local", writable: true, sessionId: "me", workspaceId: "ws", run: vi.fn(async () => ({ sessionId: "s", workspaceId: "ws", name: "n", agent: "claude", link: "l" })), ...extra });
 const start = { computer: COMPUTER, repository: "web", agent: "claude", text: "Run the tests" };
 const create = (host: WorkspaceBackend, input: object, requestId: string | undefined = "one") => executeWorkspaceTool(host, { operation: "session.create", input, ...(requestId ? { requestId } : {}) });
+
+it("tells the host of a fault that nobody foresaw, and of nothing else", async () => {
+  const lost = new TypeError("no such method"), fault = vi.fn(), stop = new AbortController();
+  const run = vi.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockRejectedValueOnce(new WorkspaceToolError("NOT_FOUND", "No such session.")).mockImplementationOnce(() => { stop.abort(); throw lost; });
+  const host = backend({ run, fault }), send = { operation: "message.send", input: { sessionId: "s", text: "go" }, requestId: "one" };
+  expect(await executeWorkspaceTool(host, send)).toMatchObject({ ok: false, error: { code: "OUTCOME_UNKNOWN" } });
+  expect(await executeWorkspaceTool(host, { operation: "session.status", input: { sessionId: "s" } })).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(await executeWorkspaceTool(host, send)).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+  // The turn is over: nothing failed.
+  expect(await executeWorkspaceTool(host, send, stop.signal)).toMatchObject({ ok: false });
+  expect(await executeWorkspaceTool(host, { operation: "no.such", input: {} })).toMatchObject({ ok: false, error: { code: "USAGE" } });
+  expect(run).toHaveBeenCalledTimes(4);
+  expect(fault.mock.calls).toEqual([["message.send", lost], ["session.status", lost]]);
+});
 
 describe("tools for another computer", () => {
   it("say nothing about other computers to anyone who has none", async () => {
@@ -37,12 +51,29 @@ describe("tools for another computer", () => {
       { ...status("idle"), timedOut: false }, { ...status("error"), timedOut: false }, { ...status("archived"), timedOut: false },
       { ...status("needs_answer"), timedOut: true, note: "The person has to answer a question there first. Tell them so, then wait again." },
       { ...status("working"), timedOut: true, note: "It still works. Wait again, or tell the person that it goes on without you." }]);
+    expect(elsewhereWaited(status("working"), true).note).toBe("It still works. Wait again, or end your turn: you'll be told when it's done.");
+    expect([elsewhereWaited(status("idle"), true), elsewhereWaited(status("needs_answer"), true)]).toEqual([elsewhereWaited(status("idle")), elsewhereWaited(status("needs_answer"))]);
     expect(elsewhereWaited({ ...status("working"), note: ELSEWHERE_QUEUED })).toMatchObject({ timedOut: true, note: ELSEWHERE_QUEUED });
     const run = vi.fn(async (_action: unknown) => elsewhereWaited(status("needs_answer"))), host = backend({ run }), wait = (sessionId: string, timeoutMs?: number) => executeWorkspaceTool(host, { operation: "session.wait", input: { sessionId, timeoutMs } });
     for (const sessionId of [remoteScopedId({ hostId: COMPUTER, workspaceId: COMPUTER }, "there"), "cloud:ws:there"]) expect(await wait(sessionId, 600_000), sessionId).toMatchObject({ ok: true, data: { timedOut: true, note: expect.stringContaining("Tell them so") } });
     expect(await wait("here", 600_000)).toMatchObject({ ok: false, error: { code: "USAGE" } });
     await wait("here", 7);
     expect(run.mock.calls.map(([action]) => (action as unknown as { input: object }).input)).toMatchObject([{ timeoutMs: 25_000 }, { timeoutMs: 25_000 }, { sessionId: "here", timeoutMs: 7 }]);
+  });
+
+  it("say after a start or a message there how its answer is heard, and nothing of it for a session here", async () => {
+    const there = remoteScopedId({ hostId: COMPUTER, workspaceId: COMPUTER }, "there"), row = { sessionId: there, workspaceId: COMPUTER, name: "n", agent: "claude", link: null };
+    const sent = (delivery: string) => vi.fn(async () => ({ sessionId: there, messageId: "m", delivery })), note = async (host: WorkspaceBackend, operation: string, input: object) => {
+      const reply = await executeWorkspaceTool(host, { operation, input, requestId: "one" });
+      return reply.ok ? (reply.data as { note?: string }).note : reply.error;
+    };
+    expect(ELSEWHERE_BEGUN).toMatch(/session\.wait.* message\.list/);
+    expect(await note(backend({ elsewhere: vi.fn(async () => row) }), "session.create", start)).toBe(ELSEWHERE_BEGUN);
+    expect(await note(backend({ elsewhere: vi.fn(async () => ({ ...row, note: "Its own word." })) }), "session.create", start)).toBe("Its own word.");
+    for (const sessionId of [there, "cloud:ws:there"]) expect(await note(backend({ run: sent("delivered") }), "message.send", { sessionId, text: "go" }), sessionId).toBe(ELSEWHERE_BEGUN);
+    expect(await note(backend({ run: sent("queued") }), "message.send", { sessionId: there, text: "go" })).toBe(ELSEWHERE_QUEUED);
+    expect(await note(backend({ run: sent("queued") }), "message.send", { sessionId: "here", text: "go" })).toBeUndefined();
+    expect(await note(backend(), "session.create", { workspaceId: "ws", agent: "claude", text: "go" })).toBeUndefined();
   });
 
   it("take a start there only with what it needs, and never send it here", async () => {

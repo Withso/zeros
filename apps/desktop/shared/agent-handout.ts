@@ -13,8 +13,10 @@ export const HANDOUT_LIMITS = Object.freeze({
   /** Questions of one person that wait for an answer at once. */
   cards: 8,
   cardMs: 30 * 60_000,
-  /** How long the slowest app may take to say which computers it reaches. */
-  placesMs: 3_000,
+  /** How long a computer waits for an app that doesn't say at all which places it reaches. Each app limits what it reads for it. */
+  placesMs: 25_000,
+  /** And for the others in all, once one of them has said it. */
+  restMs: 8_000,
   /** With a new workspace of a large repository. */
   sendMs: 6 * 60_000,
   /** How long a computer holds a question about work that an agent waits for: less than an app waits for any answer of it. */
@@ -83,10 +85,12 @@ const failed = z.strictObject({ state: z.literal("failed"), message: z.string().
 /** `elsewhere`: this app doesn't reach that computer. `unknown`: it may have begun there. */
 const sent = z.union([HandoverAnswerSchema, HandoverInCloudSchema, failed, z.strictObject({ state: z.literal("elsewhere") }), z.strictObject({ state: z.literal("unknown") })]);
 export type HandoutSent = z.infer<typeof sent>;
-/** `away`: this app doesn't reach that computer now. */
+/** `away`: this app doesn't reach that computer now, or can't say now which places it reaches. */
 export const HandoutAnswerSchema = z.union([
   z.strictObject({ places: HANDOVER_RESULTS.computers.max(200) }), z.strictObject({ sent }),
   z.strictObject({ standing: HandoutStandingSchema.nullable() }), z.strictObject({ stop: z.enum(HANDOUT_STOPS).nullable() }), z.strictObject({ away: z.literal(true) }),
+  /** To `places`: Zeros' list of this person's computers doesn't have the one that asks, so its agents hand nothing on. */
+  z.strictObject({ unlisted: z.literal(true) }),
   /** Null: Cloud doesn't have it, or not for whoever's computer asks. */
   z.strictObject({ chat: HANDOVER_RESULTS.read.nullable() }),
 ]);
@@ -105,12 +109,14 @@ export type HandoutRead = keyof typeof HANDOUT_READS;
 /** A question that the person answers in this app, with the names that this app has for the other computer and its repository.
  * `hostId`: the connected computer with the chat that asks, or null for a chat in Cloud. `refused`: why the other computer didn't
  * take their last answer to it. `always`: the name of the project that they can allow there for good. `owner`: the organization in
- * Cloud that it goes to. */
+ * Cloud that it goes to. `goesOn`: the chat that asks goes on by itself once the work is over. */
 export interface HandoutCard {
   askId: string; hostId: string | null; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; owner?: string | undefined; until: number;
-  refused?: AgentHandoverAnswerRefusal; always?: string;
+  refused?: AgentHandoverAnswerRefusal; always?: string; goesOn?: "cloud";
 }
 export type ComputerHandoutCard = HandoutCard & { hostId: string };
+/** A chat in Cloud whose agents have gone on `times` without the person. It goes on when they say so, by `askId` as on a card. */
+export interface HandoutGoOn { askId: string; workspaceId: string; chatId: string; times: number }
 /** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
 export interface HandoutElsewhere { workspaceId: string; chatId: string; computer: string }
 /** What a press came to. `over`: it no longer waited. `again`: no answer came, and it still waits. `paused`: Zeros has paused connections. */
@@ -129,7 +135,7 @@ export function handoutHandover({ beganIn, from: { workspaceId, chatId, ...sende
 }
 
 /** As much of a chat as one answer may bring: whole messages, the first one cut when it alone is too long. */
-export function handoutChat(chat: HandoverChat): HandoverChat {
+export function handoutChat({ endedAt: _endedAt, stopped: _stopped, results: _results, ...chat }: HandoverChat): HandoverChat {
   const messages: HandoverChat["messages"] = []; let left: number = HANDOUT_LIMITS.chatBytes;
   for (const message of chat.messages) {
     const { text, cut } = agentHandoverResult(message.text), bytes = new TextEncoder().encode(text).length;

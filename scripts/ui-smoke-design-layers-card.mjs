@@ -54,7 +54,9 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await shown();
   await page.waitForTimeout(400);
   const covered = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("[data-design-card]"), rest);
-  check("nothing is pointed at below a card", covered && await pointed() === null, `${covered} ${await pointed()}`);
+  // The browser tells a still pointer in its own time what is under it now.
+  await expect.poll(pointed).toBe(null);
+  check("nothing is pointed at below a card", covered, String(covered));
 
   await open("newDesignTab&panelClosed");
   await surface(page, "view", { zoom, panX, panY });
@@ -157,6 +159,8 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await shown();
   await page.waitForTimeout(400);
   check("with nothing selected it lists every frame, at the left edge", (await rows.allInnerTexts()).some((text) => text.includes("Pricing")) && (await box(card)).x < 60);
+  const listed = await rows.count(), framesThere = await page.locator("[data-design-frame]").count();
+  check("one row each, also for the frame that stood open before", framesThere > 1 && listed === framesThere, `${listed} of ${framesThere}`);
   check("clear of the frames", (await frame()).x >= (await box(card)).right, JSON.stringify([await frame(), await box(card)]));
   await rows.filter({ hasText: "Pricing" }).first().click();
   await expect.poll(async () => (await surface(page, "read")).selectedFrame).toBe("pricing.html");
@@ -168,14 +172,14 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await surface(page, "view", { zoom: 0.25, panX: 64, panY: 96 });
   await surface(page, "select", { frame: "home.html" });
   await canvas.focus();
-  await page.keyboard.press("s");
+  await page.keyboard.press("Shift+S");
   await expect.poll(async () => (await surface(page, "read")).propertiesOpen).toBe(true);
   await page.keyboard.press("l");
   await shown();
   const narrow = (await surface(page, "read")).propertiesOpen;
-  await page.keyboard.press("s");
+  await page.keyboard.press("Shift+S");
   await expect(card).toHaveCount(0);
-  check("in a narrow tab the card and the style take turns", !narrow && (await surface(page, "read")).propertiesOpen);
+  check("in a narrow tab the card and the full panel take turns", !narrow && (await surface(page, "read")).propertiesOpen);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   const deleteFirst = async () => {

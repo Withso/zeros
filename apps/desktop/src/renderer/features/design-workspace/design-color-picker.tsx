@@ -3,7 +3,6 @@ import { Pipette } from "./design-icons";
 
 import {
   Popover,
-  PopoverContent,
   PopoverTrigger,
   Select,
   SelectContent,
@@ -14,10 +13,11 @@ import {
 import { cn } from "../../shared/ui/cn";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import {
+  DesignCardContext,
   InspectorIconButton,
   InspectorSegmented,
   keepDesignPopoverWhileEditing,
-  focusDesignPopoverSurface,
+  DesignPropertyPopover,
   InspectorPopoverAnchor,
 } from "./design-inspector-kit";
 import { designColorTokenValue } from "./design-color-tokens";
@@ -63,6 +63,8 @@ interface DesignColorPickerProps extends DesignColorCallbacks {
   tokenName?: string;
   /** False keeps only Custom, for a color inside a composed value. */
   tokenPicker?: boolean;
+  /** In the style card: takes the paint off the layer again. */
+  onRemove?: () => void;
   /** The property a just-added paint row requested to open on mount. */
   openOnRequest?: string;
 }
@@ -863,6 +865,9 @@ const DESIGN_COLOR_SOURCES = [
   { value: "custom", label: "Custom" },
 ] as const satisfies readonly { value: DesignColorSource; label: string }[];
 
+/** The style card says what the list holds. */
+const CARD_COLOR_SOURCES = [{ value: "theme", label: "Tokens" }, DESIGN_COLOR_SOURCES[1]] as const;
+
 const NO_COLOR_TOKENS: readonly DesignTokenListGroup[] = [];
 
 interface DesignColorPickerBodyProps extends DesignColorCallbacks {
@@ -892,6 +897,7 @@ export function DesignColorPickerBody({
   onCancelPreview,
   onCommit,
 }: DesignColorPickerBodyProps) {
+  const inCard = useContext(DesignCardContext);
   const catalog = useDesignTokens();
   const offered = useMemo(
     () => designTokenListGroups(designTokenGroups(catalog, ["color"])),
@@ -930,7 +936,7 @@ export function DesignColorPickerBody({
         <InspectorSegmented
           label="Color source"
           value={shownSource}
-          options={DESIGN_COLOR_SOURCES}
+          options={inCard ? CARD_COLOR_SOURCES : DESIGN_COLOR_SOURCES}
           disabled={disabled}
           onChange={selectSource}
         />
@@ -976,6 +982,7 @@ export function DesignColorPicker({
   tokenName,
   tokenPicker,
   openOnRequest,
+  onRemove,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -1008,38 +1015,32 @@ export function DesignColorPicker({
         </button>
       </PopoverTrigger>
       {side === "left" ? <InspectorPopoverAnchor /> : null}
-      <PopoverContent
-        data-design-popover=""
-        onOpenAutoFocus={focusDesignPopoverSurface}
+      <DesignPropertyPopover
+        title={label}
         side={side}
         align={align}
-        sideOffset={8}
-        padding="none"
         size="sm"
+        disabled={disabled}
+        onRemove={onRemove}
         onEscapeKeyDown={(event) => {
           if (keepDesignPopoverWhileEditing(event)) return;
           escapedRef.current = true;
           panelRef.current?.cancel();
         }}
       >
-        <div className="zd-popover">
-          <div className="zd-popover-header">
-            <span className="zd-popover-title">{label}</span>
-          </div>
-          <DesignColorPickerBody
-            value={value}
-            label={label}
-            disabled={disabled}
-            tokenName={tokenName}
-            tokenPicker={tokenPicker}
-            panelRef={panelRef}
-            onSampled={() => setOpen(false)}
-            onPreview={onPreview}
-            onCancelPreview={onCancelPreview}
-            onCommit={onCommit}
-          />
-        </div>
-      </PopoverContent>
+        <DesignColorPickerBody
+          value={value}
+          label={label}
+          disabled={disabled}
+          tokenName={tokenName}
+          tokenPicker={tokenPicker}
+          panelRef={panelRef}
+          onSampled={() => setOpen(false)}
+          onPreview={onPreview}
+          onCancelPreview={onCancelPreview}
+          onCommit={onCommit}
+        />
+      </DesignPropertyPopover>
     </Popover>
   );
 }
@@ -1082,6 +1083,8 @@ interface DesignColorFieldProps extends DesignColorCallbacks {
   className?: string;
   /** Replaces the default picker swatch (e.g. the fill-type popover). */
   swatch?: React.ReactNode;
+  /** In the style card: takes the paint off the layer again. */
+  onRemove?: () => void;
   /** The CSS property this color edits, exposed for tooling and tests. */
   property?: string;
   /** A design token the winning declaration reads, shown in place of the hex
@@ -1131,6 +1134,8 @@ export function DesignColorValueInputs({
 >) {
   const [typingOverToken, setTypingOverToken] = useState(false);
   const [hexFocused, setHexFocused] = useState(false);
+  const [alphaFocused, setAlphaFocused] = useState(false);
+  const inCard = useContext(DesignCardContext);
   const overlays = useDesignFieldOverlays();
   const previewOwner = useDesignColorPreviewOwner();
   const [acceptedValue, setAcceptedValue] = useState(value);
@@ -1364,7 +1369,8 @@ export function DesignColorValueInputs({
         onKeyDown={keyDown(() => setHexDraft(displayHex))}
       />
       )}
-      {parsed && !showMixed ? (
+      {/* The small card names an opacity only where there is one. */}
+      {parsed && !showMixed && !(inCard && parsed.a === 1 && !alphaFocused) ? (
         <>
           <span className="bg-border2 h-4 w-px shrink-0" aria-hidden="true" />
           <input
@@ -1382,9 +1388,13 @@ export function DesignColorValueInputs({
             }}
             onFocus={(event) => {
               alphaDirtyRef.current = false;
+              setAlphaFocused(true);
               event.currentTarget.select();
             }}
-            onBlur={commitAlpha}
+            onBlur={() => {
+              setAlphaFocused(false);
+              commitAlpha();
+            }}
             onKeyDown={keyDown(() => setAlphaDraft(displayAlpha))}
           />
           <span className="zd-field-suffix pl-0.5">%</span>
@@ -1407,6 +1417,7 @@ export function DesignColorField({
   mixed = false,
   tokenMissing,
   onDetachToken,
+  onRemove,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -1436,6 +1447,7 @@ export function DesignColorField({
           tokenName={tokenName}
           tokenPicker={tokenPicker}
           openOnRequest={property}
+          onRemove={onRemove}
           onPreview={onPreview}
           onCancelPreview={onCancelPreview}
           onCommit={onCommit}

@@ -1315,6 +1315,91 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_handovers ADD COLUMN goal TEXT CHECK (goal IS NULL OR json_valid(goal));
     `,
   },
+  {
+    version: 32,
+    name: "GitHub for git and gh in a person's name",
+    sql: `
+      -- A person's word for one repository, as their device signed it. Zeros' server decides at each use whether it still counts.
+      CREATE TABLE host_github_standing (
+        project    TEXT PRIMARY KEY COLLATE NOCASE,
+        device_key TEXT NOT NULL CHECK (length(device_key) = 43),
+        payload    TEXT NOT NULL CHECK (json_valid(payload)),
+        signature  TEXT NOT NULL,
+        signed_at  INTEGER NOT NULL,
+        answer     TEXT
+      );
+    `,
+  },
+  {
+    version: 33,
+    name: "the permission mode each person last chose for an agent",
+    sql: `
+      CREATE TABLE host_person_modes (
+        account_id TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        mode_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, provider)
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 34,
+    name: "what people allowed their agents for longer than once",
+    sql: `
+      CREATE TABLE host_kept_approvals (
+        approval_id   TEXT PRIMARY KEY,
+        account_id    TEXT NOT NULL,
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        provider      TEXT NOT NULL,
+        -- Only in this chat, whose workspace is named too. Without them, in the whole repository.
+        workspace_id  TEXT,
+        chat_id       TEXT,
+        rule          TEXT NOT NULL CHECK (json_valid(rule)),
+        -- What it allows, as the person sees it when they look.
+        shown         TEXT NOT NULL,
+        -- The device they said it on.
+        controller_id TEXT NOT NULL,
+        kept_at       INTEGER NOT NULL,
+        CHECK ((workspace_id IS NULL) = (chat_id IS NULL))
+      );
+      CREATE INDEX host_kept_approvals_of ON host_kept_approvals (account_id, repository_id, provider);
+      -- It lasts no longer than the full terminal of that device, which ends with the device, the workspace of its chat, or the repository.
+      CREATE TRIGGER host_kept_approvals_consent AFTER DELETE ON host_device_consents WHEN OLD.consent = 'full-terminal'
+        BEGIN DELETE FROM host_kept_approvals WHERE controller_id = OLD.controller_id; END;
+      CREATE TRIGGER host_kept_approvals_workspace AFTER INSERT ON remote_workspace_retirements
+        BEGIN DELETE FROM host_kept_approvals WHERE workspace_id = NEW.workspace_id; END;
+      CREATE TRIGGER host_kept_approvals_repository AFTER UPDATE OF retired_at ON host_repositories WHEN NEW.retired_at IS NOT NULL
+        BEGIN DELETE FROM host_kept_approvals WHERE repository_id = NEW.repository_id; END;
+    `,
+  },
+  {
+    version: 35,
+    name: "the effort and speed a waiting message was sent with",
+    sql: `
+      -- NULL is as its provider starts the model.
+      ALTER TABLE host_prompt_queue ADD COLUMN effort TEXT;
+      ALTER TABLE host_prompt_queue ADD COLUMN speed TEXT CHECK (speed IN ('fast', 'ultrafast'));
+      DROP TRIGGER host_prompt_queue_fixed;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.effort IS NOT OLD.effort OR NEW.speed IS NOT OLD.speed
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+    `,
+  },
+  {
+    version: 36,
+    name: "the codes an invitation gave",
+    sql: `
+      ALTER TABLE host_relay_routes ADD COLUMN offers INTEGER NOT NULL DEFAULT 0 CHECK (offers >= 0);
+      CREATE TRIGGER host_relay_offers_counted BEFORE UPDATE OF offers ON host_relay_routes
+        WHEN NEW.offers < OLD.offers
+        BEGIN SELECT RAISE(ABORT, 'An invitation cannot give a code again'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

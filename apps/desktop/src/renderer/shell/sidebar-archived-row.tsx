@@ -9,13 +9,15 @@ import { formatCompactAge } from "../features/agent/format-age";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import type { Project } from "../state/projects-store";
+import { NOT_CONNECTED } from "../features/remote-hosts/remote-chat-words";
+import type { RemoteMachine } from "../features/remote-hosts/remote-workspaces-sync";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "../shared/ui/loading";
 import { Button } from "../shared/ui/primitives/button";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { prMarkGroups, prMarkLayout, workspacePullRequests } from "./sidebar-view-model";
-import { SIDEBAR_ROW_META_TEXT_CLS, SidebarPlacementIcon, SidebarPrMarks, SidebarWorkspaceRowMeta } from "./sidebar-workspace-row-meta";
+import { SIDEBAR_ROW_META_TEXT_CLS, SidebarPlacementIcon, machineAway, SidebarPrMarks, SidebarWorkspaceRowMeta } from "./sidebar-workspace-row-meta";
 import {
   COMPACT_PR_END_CLS,
   GLYPH_BOX_CLS,
@@ -40,7 +42,9 @@ const ARCHIVED_NAME_CLS =
 
 export function SidebarArchivedWorkspaceRow({
   workspace,
+  machine,
   project,
+  repositoryName,
   active,
   grouped,
   compact,
@@ -51,7 +55,11 @@ export function SidebarArchivedWorkspaceRow({
   onUnarchive,
 }: {
   workspace: Workspace;
+  /** The other computer it is on, which can bring it back only while it is connected. */
+  machine?: RemoteMachine;
   project: Project | null;
+  /** Its repository's name there, for one that no project here stands for. */
+  repositoryName?: string;
   /** Its history is the open view. */
   active: boolean;
   grouped: boolean;
@@ -70,7 +78,7 @@ export function SidebarArchivedWorkspaceRow({
   const pulls = workspacePullRequests(workspace);
   const groups = prMarkGroups(pulls);
   const at = workspace.archivedAt ?? workspace.lastActiveAt ?? workspace.createdAt;
-  const projectName = showProjectName && twoLine ? (workspace.project?.name ?? project?.name ?? null) : null;
+  const projectName = showProjectName && twoLine ? (workspace.project?.name ?? project?.name ?? repositoryName ?? null) : null;
   const lead = isLocalMainWorkspace(workspace)
     ? <Folder className="size-3.5" strokeWidth={1.25} />
     : workspace.kind === "design"
@@ -89,15 +97,15 @@ export function SidebarArchivedWorkspaceRow({
       data-compact={compact}
       data-sidebar-archived={workspace.id}
       data-workspace-id={workspace.id}
-      onPointerEnter={() => onWarm(workspace)}
-      onFocus={() => onWarm(workspace)}
+      onPointerEnter={() => { if (!machine) onWarm(workspace); }}
+      onFocus={() => { if (!machine) onWarm(workspace); }}
     >
       <Button
         type="button"
         variant="ghost"
         className={SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS}
         aria-current={active ? "page" : undefined}
-        aria-label={`${label}, archived`}
+        aria-label={machine ? `${label}, archived, ${machine.name}` : `${label}, archived`}
         onClick={() => onOpen(workspace)}
       />
       <span className={cn(SIDEBAR_WORKSPACE_CONTENT_CLS, twoLine && "h-auto items-start")}>
@@ -105,9 +113,9 @@ export function SidebarArchivedWorkspaceRow({
         <span className={twoLine ? "flex min-w-0 flex-1 flex-col gap-0.5" : "contents"}>
           <span className={twoLine ? "flex h-4.5 min-w-0 items-center gap-2" : "contents"}>
             <span className={ARCHIVED_NAME_CLS} data-sidebar-archived-name>{label}</span>
-            {compact && localWorkShowsEverywhere() && (
+            {compact && (!!machine || localWorkShowsEverywhere()) && (
               <span className="text-fg3 inline-flex shrink-0">
-                <SidebarPlacementIcon cloud={cloud} cloudStatus={null} />
+                <SidebarPlacementIcon cloud={cloud} cloudStatus={null} machine={!!machine} />
               </span>
             )}
             {compact && (
@@ -118,7 +126,7 @@ export function SidebarArchivedWorkspaceRow({
                   </span>
                 )}
                 <span className={pulls.length > 0 ? COMPACT_PR_END_CLS : "contents"}>
-                  <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")}>{formatCompactAge(at)}</span>
+                  <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")}>{machineAway(machine) ?? formatCompactAge(at)}</span>
                 </span>
               </span>
             )}
@@ -126,6 +134,7 @@ export function SidebarArchivedWorkspaceRow({
           {twoLine && (
             <SidebarWorkspaceRowMeta
               workspace={workspace}
+              machine={machine}
               pulls={pulls}
               status={null}
               cloud={cloud}
@@ -145,13 +154,14 @@ export function SidebarArchivedWorkspaceRow({
           restoring && "opacity-100",
         )}
       >
-        <Tooltip label="Unarchive" side="right">
+        <Tooltip label={machine && !machine.connected ? NOT_CONNECTED : "Unarchive"} side="right">
           <IconButton
             type="button"
             size="compact"
             className="pointer-events-auto shrink-0"
             label={`Unarchive ${label}`}
             disabled={restoring}
+            aria-disabled={machine && !machine.connected ? true : undefined}
             onClick={(event) => {
               event.stopPropagation();
               onUnarchive(workspace);

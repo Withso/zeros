@@ -9,7 +9,7 @@ vi.mock("../../../shared/ui/primitives/elements", async original => ({
 }));
 
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
+import { activeRemoteHostBridge, RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { registerShellTabsActions } from "../../../shell/shell-tabs-actions";
 import { resolveSidebarDestination } from "../../../shell/sidebar-navigation-history";
@@ -20,7 +20,7 @@ import { useWorkspaceStore } from "../../../state/store";
 import { peekLiveWorkspaceUnion } from "../../../state/use-projects";
 import { findProjectForFolder } from "../../../state/workspace-resolution";
 import { BLANK, useSessionsStore } from "../../agent/sessions-store";
-import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, openRemoteWorkspace } from "../open-remote-workspace";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, openRemoteLink, openRemoteWorkspace } from "../open-remote-workspace";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../remote-workspaces-sync";
 import { gated } from "../../../platform/bridge/__tests__/main-gate";
 
@@ -42,6 +42,7 @@ const row = { workspaceId: WS, branch: "zeros/fix", title: "Fix it", status: "re
 
 const read = vi.fn(async (_host: string, operation: string): Promise<{ ok: boolean; reason?: string; result?: unknown }> => operation === "workspace.get" ? { ok: true, result: row }
   : { ok: true, result: { chats: CHATS.map((chatId, n) => ({ chatId, title: `Chat ${n}`, agentId: "codex", updatedAt: n + 1 })) } });
+const answers = read.getMockImplementation()!;
 const commands = {
   list: async () => ({ enabled: true, hosts: [host()] }), open: async () => ({ ok: true, result: { scope } }), read, operations: async () => ({ ok: false, reason: "not-available" }),
   resync: async () => ({ ok: true }), connect: vi.fn(),
@@ -227,6 +228,53 @@ it("takes a forgotten computer's workspaces out of the window, and every one whe
   gone();
 });
 
+it("keeps what is written and not sent through signing out and a forgotten computer, for that person alone, and drops it with its chat", async () => {
+  setRemoteRouter(null);
+  let deliver!: (message: RemoteHostsMessage) => void, person = "ada";
+  // What main keeps, for each account.
+  const kept: Record<string, string | undefined> = {};
+  const prompts = vi.fn(async ({ chatId }: { chatId: string }, action: { do: string; text?: string }) => {
+    if (action.do === "keep-draft") kept[`${person} ${chatId}`] = action.text || undefined;
+    return { ok: true, result: { text: kept[`${person} ${chatId}`] ?? null } };
+  });
+  const start = () => startRemoteWorkspaces({
+    commands: { ...commands, prompts } as RemoteHostCommands, pairing: {} as RemoteWorkspacesRuntime["pairing"], report: async () => ({ enabled: true }), active: () => gate.active,
+    listen: async handler => { deliver = handler; return () => {}; },
+  });
+  const show = async () => {
+    deliver({ kind: "hosts", enabled: true, hosts: [host()] });
+    expect(await openRemoteWorkspace(key)).toBe(true);
+    const { drafts } = activeRemoteHostBridge()!.queues;
+    await drafts.load(chatKey(1));
+    return drafts;
+  };
+  const texts = () => ({ ...kept }), mine = { [`ada ${CHATS[1]}`]: "Half a thought" };
+  let stop = start();
+  const drafts = await show();
+  drafts.set(chatKey(1), "Half a thought");
+  await drafts.save();
+  expect(texts()).toEqual(mine);
+  // Signed out, and the next one has the same computer.
+  deliver({ kind: "hosts", enabled: false, hosts: [] });
+  expect(remoteChats()).toEqual([]);
+  person = "ben";
+  expect((await show()).get(chatKey(1))).toBeUndefined();
+  deliver({ kind: "hosts", enabled: false, hosts: [] });
+  person = "ada";
+  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  // The computer is taken out, or the feature goes off.
+  deliver({ kind: "hosts", enabled: true, hosts: [] });
+  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  stop();
+  expect(texts()).toMatchObject(mine);
+  stop = start();
+  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  // Closed by hand.
+  useWorkspaceStore.getState().dispatch({ type: "DELETE_CHAT", id: chatKey(1) });
+  await vi.waitFor(() => expect(texts()[`ada ${CHATS[1]}`]).toBeUndefined());
+  stop();
+});
+
 it("names an open chat once its computer does, and brings back none that was closed", async () => {
   await openRemoteWorkspace(key);
   expect(remoteChats().map(chat => chat.title).sort()).toEqual(["Chat 0", "Chat 1"]);
@@ -237,4 +285,60 @@ it("names an open chat once its computer does, and brings back none that was clo
   read.mockClear();
   await nameRemoteChats(bridge, remoteWorkspaceKey({ hostId: HOST, workspaceId: HOST }));
   expect(read).not.toHaveBeenCalled();
+});
+
+describe("from a computer link", () => {
+  const link = (destination: string, current = () => true) => openRemoteLink(destination, current);
+  // The sidebar's list, as this device has it.
+  const lists = (keys: string[]) => vi.spyOn(bridge.rows, "view").mockReturnValue(keys.map(at => ({ key: at, saved: [] })) as never);
+  let changed: () => void;
+  beforeEach(() => { vi.useFakeTimers(); read.mockImplementation(answers); vi.spyOn(bridge.rows, "subscribe").mockImplementation(listener => { changed = listener; return () => {}; }); });
+  afterEach(() => vi.useRealTimers());
+
+  it("opens what this device lists, and asks no computer about anything else", async () => {
+    lists([key]);
+    expect(await link(chatKey(0))).toBe(true);
+    expect(useWorkspaceStore.getState().activeChatId).toBe(chatKey(0));
+    vi.clearAllMocks();
+    lists([]);
+    const other = link(key);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await other).toBe(false);
+    expect([gate.toast.mock.calls, read.mock.calls, opened.mock.calls]).toEqual([[["That chat or workspace couldn't be found."]], [], []]);
+    expect(commands.connect).not.toHaveBeenCalled();
+  });
+
+  it("says at once that a computer isn't one of this device's", async () => {
+    lists([]);
+    expect(await link(remoteWorkspaceKey({ hostId: WS, workspaceId: WS }))).toBe(false);
+    expect([gate.toast.mock.calls, read.mock.calls]).toEqual([[["That chat or workspace couldn't be found."]], []]);
+  });
+
+  it("waits for an app that has only just started, until the computer that connects by itself is back", async () => {
+    setRemoteRouter(null);
+    const opening = link(key);
+    await vi.advanceTimersByTimeAsync(1_000);
+    lists([]);
+    setRemoteRouter(bridge);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] });
+    lists([key]);
+    changed();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(opened).not.toHaveBeenCalled();
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [host()] });
+    expect(await opening).toBe(true);
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it("ends quietly once the person went somewhere else", async () => {
+    let here = true;
+    lists([]);
+    const opening = link(key, () => here);
+    here = false;
+    changed();
+    expect(await opening).toBe(false);
+    lists([key]);
+    changed();
+    expect([opened.mock.calls, gate.toast.mock.calls]).toEqual([[], []]);
+  });
 });

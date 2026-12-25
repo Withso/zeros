@@ -26,6 +26,7 @@ import {
   deleteDesignPageCached,
   renameDesignPageCached,
 } from "./state/design-workspace-cache";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import {
   bindDesignWorkspacePages,
   captureDesignPageOwner,
@@ -229,6 +230,17 @@ export function DesignPagePicker({
     if (ids.length) setDeletion(confirmed);
     else void remove(confirmed);
   };
+  const startRename = () => {
+    renameCancelled.current = false;
+    setRename({ page, draft: page.title });
+  };
+  const canAdd = !pending && pages.length < DESIGN_MAX_PAGES;
+  const canDelete = !pending && pages.length > 1 && !(remote && (page.frameIds?.length || page.items?.length));
+  useOfferedDesignCommands(active, () => [
+    ...(canAdd ? [{ id: "page-new", label: "New page", keywords: ["add", "create"], run: () => void create() }] : []),
+    ...(pending ? [] : [{ id: "page-rename", label: "Rename page", keywords: ["name", "title"], run: startRename }]),
+    ...(canDelete ? [{ id: "page-delete", label: "Delete page", keywords: ["remove"], run: requestDelete }] : []),
+  ]);
   return (
     <>
       {rename ? (
@@ -272,7 +284,7 @@ export function DesignPagePicker({
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="h-7"
-            disabled={pending || pages.length >= DESIGN_MAX_PAGES}
+            disabled={!canAdd}
             onSelect={() => void create()}
           >
             New page
@@ -280,16 +292,13 @@ export function DesignPagePicker({
           <DropdownMenuItem
             className="h-7"
             disabled={pending}
-            onSelect={() => {
-              renameCancelled.current = false;
-              setRename({ page, draft: page.title });
-            }}
+            onSelect={startRename}
           >
             Rename page…
           </DropdownMenuItem>
           <DropdownMenuItem
             className="text-red-text focus:text-red-text h-7"
-            disabled={pending || pages.length === 1 || (!!remote && !!(page.frameIds?.length || page.items?.length))}
+            disabled={!canDelete}
             onSelect={requestDelete}
           >
             Delete page…

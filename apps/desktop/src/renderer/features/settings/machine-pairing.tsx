@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { z } from "zod";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { RemotePairingError, type RemotePairRequest, type RemotePendingPairing } from "../../platform/bridge/remote-host-pairing";
@@ -62,25 +62,31 @@ export function AddMachine({ onClose }: Close) {
   const field = useRef<HTMLTextAreaElement>(null);
   const active = useRef<Attempt | null>(null);
   const answered = useRef<string | null>(null);
+  const open = useRef(true);
   const [attempt, setAttempt] = useState<Attempt>();
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<RemotePendingPairing>();
   const [problem, setProblem] = useState<string>();
   const [filled, setFilled] = useState(false);
+  /** What programs on the added computer may use from now on. */
+  const [added, setAdded] = useState<{ hostId: string; projects: string[] }>();
+  /** Typed over there, and its list isn't here yet. */
+  const [settling, setSettling] = useState<{ code: string } | null>(null);
+  const last = useRef<{ code: string } | null>(null);
   const progress = snapshot.pairings.find(p => p.pairingId === attempt?.id)?.progress;
-  const code = progress?.step === "confirm-code" || progress?.step === "waiting" ? progress.code : null;
+  const code = progress?.step === "confirm-code" || progress?.step === "waiting" ? progress.code : null, typed = code ?? settling, list = useId();
   const name = attempt?.name ?? (pending && machineName(pending.name));
 
   useEffect(() => {
     if (!client) { toast.error(unavailable); return; }
-    let live = true;
+    let live = open.current = true;
     void client.refresh().then(() => {
       if (!live) return;
       setPending(client.snapshot().pending.find(row => "carrier" in row && row.carrier === "relay" && row.expiresAt > Date.now()));
       setReady(true);
     }, error => { if (live) toast.error(error instanceof RemotePairingError ? failure(error.reason) : unavailable); });
     return () => {
-      live = false;
+      live = open.current = false;
       const id = active.current?.id;
       active.current = null;
       if (id) void client.cancel(id).catch(() => {});
@@ -94,16 +100,25 @@ export function AddMachine({ onClose }: Close) {
       active.current = null;
       client.dismiss(id);
       if (progress.step === "approved") {
+        const { hostId } = progress.host;
         machineAdded();
-        onClose();
+        setSettling(last.current);
+        // Its list comes once it connected. Nothing of it counts before the person has seen it here.
+        void nativeInvoke<string[]>("remote_hosts_github", { action: "added", hostId }).catch(() => []).then(projects => {
+          if (!open.current) return;
+          if (projects.length) setAdded({ hostId, projects });
+          else onClose();
+        });
       } else {
         setAttempt(undefined);
         // It stays in sight where the next invitation goes.
         if (REFUSED.has(progress.reason)) setProblem(`${attempt.name} refused this Mac. Run the command there again.`);
         else toast.error(failure(progress.reason));
       }
-    } else if (progress.step === "confirm-code" && answered.current !== id) {
+    } else if (progress.step === "waiting") last.current = progress.code;
+    else if (progress.step === "confirm-code" && answered.current !== id) {
       answered.current = id;
+      last.current = progress.code;
       void client.answer(id, true).catch(() => {
         if (active.current !== attempt) return;
         active.current = null;
@@ -127,6 +142,10 @@ export function AddMachine({ onClose }: Close) {
     }, Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [client, code?.expiresAt, pending?.expiresAt]);
+
+  useEffect(() => {
+    if (added) void nativeInvoke("remote_hosts_github", { action: "shown", hostId: added.hostId }).catch(() => undefined);
+  }, [added]);
 
   const cancel = () => {
     if (field.current) field.current.value = "";
@@ -167,21 +186,34 @@ export function AddMachine({ onClose }: Close) {
     send(label, { carrier: "relay", source: "copied-text", label, invitation });
   };
   const disabled = !ready || (!pending && !filled) || !!attempt;
+  if (added) return (
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+      <DialogContent className="max-w-md" onSubmitShortcut={onClose} aria-describedby={list}>
+        <DialogHeader><DialogTitle><bdi>{name}</bdi> is added</DialogTitle></DialogHeader>
+        <DialogBody>
+          <ul id={list} className="text-fg2 m-0 flex max-h-56 list-none flex-col gap-1.5 overflow-y-auto p-0 text-xs">
+            {added.projects.map(project => <li key={project} className="break-words">Uses <bdi className="text-fg1">{project}</bdi> on GitHub as you</li>)}
+          </ul>
+        </DialogBody>
+        <DialogFooter><Button variant="primary" onClick={onClose}>Done</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
   return (
     <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
       <DialogContent className="max-w-md" onSubmitShortcut={start} submitDisabled={disabled}>
         <DialogHeader>
-          <DialogTitle>{code ? <>Type this code on <bdi>{name}</bdi></> : "Add machine"}</DialogTitle>
+          <DialogTitle>{typed ? <>Type this code on <bdi>{name}</bdi></> : "Add machine"}</DialogTitle>
           <DialogDescription>
-            {code ? "It asks for the code before this Mac gets access." : pending ? <>Continue adding <bdi>{name}</bdi>?</>
+            {typed ? "It asks for the code before this Mac gets access." : pending ? <>Continue adding <bdi>{name}</bdi>?</>
               : "Run this on the other computer, then paste what it shows."}
           </DialogDescription>
         </DialogHeader>
         {!pending && (
           <DialogBody>
-            {code ? (
+            {typed ? (
               <div className="bg-bg2 text-fg1 flex h-16 items-center justify-center rounded-lg font-mono text-lg font-medium">
-                {code.code.slice(0, 3)}&nbsp;{code.code.slice(3)}
+                {typed.code.slice(0, 3)}&nbsp;{typed.code.slice(3)}
               </div>
             ) : (
               <>
@@ -200,9 +232,9 @@ export function AddMachine({ onClose }: Close) {
           </DialogBody>
         )}
         <DialogFooter>
-          {code && <span role="status" className="text-fg3 mr-auto self-center text-xs">Waiting for <bdi>{name}</bdi>…</span>}
+          {typed && <span role="status" className="text-fg3 mr-auto self-center text-xs">Waiting for <bdi>{name}</bdi>…</span>}
           <Button variant="secondary" onClick={cancel}>Cancel</Button>
-          {!code && <Button variant="primary" disabled={disabled} loading={!!attempt} onClick={start}>Continue</Button>}
+          {!typed && <Button variant="primary" disabled={disabled} loading={!!attempt} onClick={start}>Continue</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

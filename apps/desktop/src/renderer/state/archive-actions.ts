@@ -49,7 +49,7 @@ import { closeShellTabsForWorkspace, openShellWorkspace, type ReopenTabs } from 
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
 import { forgetDesignLayerDisclosure } from "../features/design-workspace/state/design-layer-disclosure";
-import { closeDesignLayersCard } from "../features/design-workspace/state/design-layers-card";
+import { forgetDesignCards } from "../features/design-workspace/state/design-cards";
 import { forgetDesignRuntimeWorkspace } from "../features/design-workspace/state/design-runtime-store";
 import { forgetDesignFramePreviews } from "../features/design-workspace/state/use-design-frame-previews";
 import { forgetDesignReviewCache } from "./read-caches";
@@ -65,6 +65,12 @@ import {
   usePendingWorkspacesStore,
 } from "./pending-workspaces";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { openRemoteWorkspace, readRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { workingThere } from "../features/remote-hosts/remote-chat-words";
+import type { RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
+import { archiveRemoteWorkspace, ownRemoteAgentWorks, RemoteArchiveAsks, restoreRemoteWorkspace } from "./remote-archive";
+import { isRemoteDestinationValue } from "./remote-destination";
+import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import {
   cloudWorkspaceLifecycleTask,
   isCloudWorkspaceArchiveUndone,
@@ -112,11 +118,14 @@ import { forgetWorkspaceVisibility } from "../features/dashboard/workspace-visib
 
 const WORKSPACE_FAILURE_FALLBACK = "Refresh the workspace list, then try again.";
 
+/** In Cloud or on another computer, where advice about this Mac doesn't help. */
+const isElsewhere = ({ placement }: Workspace) => placement === "cloud" || placement === "remote";
+
 /** A restore or unarchive failure in plain words: the engine's remediation or
  * a known Git failure's next step, with the raw text (which can name ids and
  * paths) in the log and in what the toast's Copy icon copies. */
 function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace): void {
-  const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
+  const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: isElsewhere(workspace) });
   console.warn(`[workspaces] ${title}: ${failure.detail}`);
   toast.error(title, {
     description: failure.summary,
@@ -266,7 +275,7 @@ function detachWorkspaceRuntimeState(
   forgetDesignReviewCache(workspace.id);
   // Layer disclosure names runtime nodes that just went away with the frames.
   forgetDesignLayerDisclosure(workspace.id);
-  closeDesignLayersCard(workspace.id);
+  forgetDesignCards(workspace.id);
 }
 
 /** If we just archived/deleted the workspace whose chat is the active target,
@@ -509,6 +518,8 @@ interface ArchiveFeedbackOptions {
   onDeferred?: () => void;
   confirmedUnpushedHead?: string;
   confirmedSubmodules?: string[];
+  /** What another computer asked, and the person said yes to. */
+  confirmed?: string[];
   mergedPullRequest?: { number: number; head: string };
   label?: string;
   /** Runs in the same React batch that moves the confirmed row into Archived. */
@@ -665,6 +676,8 @@ export async function archiveWorkspaceWithFeedback(
   const running = archiveFlights.get(workspace.id);
   if (running ? running.desired === "archived" : isWorkspaceArchiving(workspace.id)) return;
   const flight: ArchiveFlight = running ?? { desired: "archived", phase: "archive", dispatch };
+  // On another computer an Unarchive says that it is over only at its end.
+  if (running && workspace.placement === "remote") running.restoreOpts?.onSettled?.();
   Object.assign(flight, { desired: "archived", dispatch, opts });
   archiveFlights.set(workspace.id, flight);
   if (!opts?.mergedPullRequest) {
@@ -696,6 +709,11 @@ function leaveArchiving(workspace: Workspace, flight: ArchiveFlight, reopenTabs:
 
 /** Reopen the tabs an archive closed, and with `show` the workspace too. */
 function putArchivedBack(workspace: Workspace, reopenTabs: ReopenTabs | null, show: boolean): void {
+  // The window let go of another computer's when that one said it was gone.
+  if (workspace.placement === "remote" && (reopenTabs || show) && !openRemoteWorkspaceKeys().includes(workspace.path)) {
+    void readRemoteWorkspace(workspace.path).then((there) => { if (there) putArchivedBack(workspace, reopenTabs, show); });
+    return;
+  }
   if (reopenTabs) reopenTabs(show ? workspace : undefined);
   else if (show) openShellWorkspace(workspace);
 }
@@ -754,7 +772,7 @@ function askToArchive(
   name: string,
   title: string,
   description: string,
-  actions: (again: (opts: ArchiveFeedbackOptions) => void) => ReactNode,
+  actions: (again: (opts: ArchiveFeedbackOptions) => void, cancel: () => void) => ReactNode,
 ): void {
   const flight = archiveFlights.get(workspace.id);
   const undone = flight?.desired === "live";
@@ -771,15 +789,49 @@ function askToArchive(
       // would take that toast along.
       if (!shared) toast.dismiss(id);
       void archiveWorkspaceWithFeedback(workspace, flight?.dispatch ?? useWorkspaceStore.getState().dispatch, { ...flight?.opts, ...opts });
-    }),
+    }, () => toast.dismiss(id)),
   });
 }
+
+function askAboutSubmodules(workspace: Workspace, first: string, more: number, yes: ArchiveFeedbackOptions): void {
+  askToArchive(
+    workspace,
+    "submodules",
+    `Archive workspace with unsaved work in ${first}${more ? ` and ${more} more` : ""}?`,
+    "An archive can't keep files or commits that exist only in a submodule.",
+    (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"),
+  );
+}
+
+function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedbackOptions): void {
+  askToArchive(
+    workspace,
+    "branch",
+    "Archive workspace with unpushed commits?",
+    `This branch has unpushed commits. ${kept}`,
+    (again) => createElement(Fragment, null,
+      createElement(Button, { variant: "secondary", onClick: () => again({ ...yes, keepBranch: true }) }, "Archive and keep branch"),
+      createElement(Button, { variant: "primary", onClick: () => again({ ...yes, keepBranch: false }) }, "Archive and delete branch")),
+  );
+}
+
+/** A computer takes a yes by the name of its question, and forgets none of them until the workspace is archived. */
+function askAsThatComputer(workspace: Workspace, question: RemoteArchiveQuestion, before: readonly string[] = []): void {
+  const yes = { confirmed: [...before, question.confirm].slice(-MOST_CONFIRMED) };
+  if (question.kind === "submodules") askAboutSubmodules(workspace, question.names[0]!, question.names.length - 1 + question.more, yes);
+  else if (question.kind === "unpushed") askAboutBranch(workspace, "The archive keeps a recovery snapshot on that computer.", yes);
+  else askToArchive(workspace, "people", `${workingThere(question.people)} Archive anyway?`, `Archiving "${workspaceDisplayLabel(workspace)}" ends that work.`,
+    (again, cancel) => createElement(Fragment, null,
+      createElement(Button, { variant: "secondary", onClick: cancel }, "Cancel"),
+      createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive")));
+}
+const MOST_CONFIRMED = 8;
 
 /** Unarchive a workspace from a notification and open it. */
 export function unarchiveAndOpenWorkspace(workspace: Workspace): void {
   void restoreWorkspaceWithFeedback(archivedRowsForUndo.get(workspace.id) ?? workspace, {
     label: workspaceDisplayLabel(workspace),
-    onRestored: (result) => openShellWorkspace(result.workspace),
+    onRestored: (result) => workspace.placement === "remote" ? void openRemoteWorkspace(workspace.path) : openShellWorkspace(result.workspace),
   });
 }
 
@@ -792,7 +844,7 @@ function workspaceIsOpen(workspace: Workspace): boolean {
 async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
   const opts = archiveFlights.get(workspace.id)?.opts;
   try {
-    const result = await workspaceArchive({
+    const result: Awaited<ReturnType<typeof archiveRemoteWorkspace>> = workspace.placement === "remote" ? await archiveRemoteWorkspace(workspace, opts) : await workspaceArchive({
       ...(opts?.keepBranch ? { keepBranch: true } : {}),
       ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
       ...(opts?.confirmedSubmodules ? { confirmedSubmodules: opts.confirmedSubmodules } : {}),
@@ -814,8 +866,16 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
       toast.warning(`Archive script failed for "${opts?.label ?? workspaceDisplayLabel(workspace)}"`, {
         action: { label: "Copy details", onClick: () => copyToClipboard(detail) },
       });
+    } else if (result.script) {
+      const label = opts?.label ?? workspaceDisplayLabel(workspace);
+      toast.warning(result.script === "failed" ? `Archive script failed for "${label}"` : `The archive script didn't run for "${label}"`,
+        result.script === "failed" ? undefined : { description: "You can't run scripts in that workspace." });
     }
   } catch (err) {
+    if (err instanceof RemoteArchiveAsks) {
+      askAsThatComputer(workspace, err.question, opts?.confirmed);
+      return;
+    }
     if (opts?.mergedPullRequest && !isWorkspaceOpStillRunning(err)) {
       if (isGitErrorShape(err) && err.context?.archiveInUse === true) opts.onDeferred?.();
       settleArchiveLive(workspace, null);
@@ -823,30 +883,12 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     }
     const submodules = isGitErrorShape(err) ? err.context?.unsavedSubmodules : null;
     if (Array.isArray(submodules) && submodules.length) {
-      const more = submodules.length - 1;
-      askToArchive(
-        workspace,
-        "submodules",
-        `Archive workspace with unsaved work in ${submodules[0]}${more ? ` and ${more} more` : ""}?`,
-        "An archive can't keep files or commits that exist only in a submodule.",
-        (again) => createElement(Button, {
-          variant: "primary",
-          onClick: () => again({ confirmedSubmodules: submodules as string[] }),
-        }, "Archive anyway"),
-      );
+      askAboutSubmodules(workspace, submodules[0] as string, submodules.length - 1, { confirmedSubmodules: submodules as string[] });
       return;
     }
     const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
     if (typeof head === "string") {
-      askToArchive(
-        workspace,
-        "branch",
-        "Archive workspace with unpushed commits?",
-        "This branch has unpushed commits. The archive keeps a local recovery snapshot.",
-        (again) => createElement(Fragment, null,
-          createElement(Button, { variant: "secondary", onClick: () => again({ keepBranch: true, confirmedUnpushedHead: head }) }, "Archive and keep branch"),
-          createElement(Button, { variant: "primary", onClick: () => again({ keepBranch: false, confirmedUnpushedHead: head }) }, "Archive and delete branch")),
-      );
+      askAboutBranch(workspace, "The archive keeps a local recovery snapshot.", { confirmedUnpushedHead: head });
       return;
     }
     // A concurrent device permanently deleted the row after this renderer
@@ -879,7 +921,7 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
       settleArchiveLive(workspace, null);
       return;
     }
-    const plain = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
+    const plain = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: isElsewhere(workspace) });
     console.warn(`[workspaces] Couldn't archive workspace: ${plain.detail}`);
     settleArchiveLive(workspace, {
       title: "Couldn't archive workspace",
@@ -894,13 +936,14 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
  * stays live; else the row moves into Archived for good. */
 function settleArchived(original: Workspace, archived: Workspace): void {
   const flight = archiveFlights.get(original.id);
-  if (flight?.desired === "live") {
+  if (flight?.desired === "live" && original.placement !== "remote") {
     void restoreUndoneArchive(original, archived, flight);
     return;
   }
   archiveFlights.delete(original.id);
   if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
   else commitConfirmedArchive(original, archived, useWorkspaceStore.getState().dispatch);
+  if (flight?.desired === "live") void restoreWorkspaceWithFeedback(archived, flight.restoreOpts);
 }
 
 /** The archive ended with the workspace live: it failed, its folder was
@@ -927,6 +970,10 @@ function settleArchiveLive(
   if (!toastId) toast.dismiss(archivedToastId(workspace.id));
   notifyWorkspacesChanged(workspace.repoSlug);
   flight?.putBack?.(peekLiveWorkspaceUnion().find((row) => row.id === workspace.id) ?? workspace);
+  if (workspace.placement === "remote" && flight?.desired === "live") {
+    sayStillLive(workspace, flight.restoreOpts);
+    flight.restoreOpts?.onSettled?.();
+  }
   if (!failure) return;
   trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });
   if (reported) {
@@ -1039,9 +1086,22 @@ function workspaceDisplayLabel(workspace: Workspace): string {
   return workspace.title?.trim() || branchDisplayName(workspace.branch);
 }
 
+function sayStillLive(live: Workspace, opts?: RestoreFeedbackOptions): void {
+  opts?.onRestored?.({
+    workspace: live,
+    path: live.path,
+    branch: live.branch,
+    restoredAt: Date.now(),
+    conflicts: [],
+    adaptations: [],
+  });
+}
+
 /** Unarchive a workspace whose archive is still running. The row is live again
  * at once, with no busy state; Local restores once the engine has archived it,
  * and cloud clears the mark while the machine stops, without waking it.
+ * Another computer's says at any moment that it is gone, so it stays under
+ * Archived until it is back.
  * Returns false when no archive is in flight. */
 export function undoArchiveInFlight(
   workspace: Pick<Workspace, "id" | "path">,
@@ -1049,6 +1109,11 @@ export function undoArchiveInFlight(
 ): boolean {
   const flight = archiveFlights.get(workspace.id);
   if (!flight) return false;
+  if (isRemoteDestinationValue(workspace.path)) {
+    if (flight.desired === "live") opts?.onSettled?.();
+    else Object.assign(flight, { desired: "live", restoreOpts: opts, putBack: undefined });
+    return true;
+  }
   if (flight.desired === "archived") {
     flight.desired = "live";
     flight.restoreOpts = opts;
@@ -1056,16 +1121,7 @@ export function undoArchiveInFlight(
     revertWorkspaceArchivePresentation(workspace.id);
     if (flight.phase === "archive") void undoCloudArchive(workspace, flight);
     const live = peekLiveWorkspaceUnion().find((row) => row.id === workspace.id);
-    if (live) {
-      opts?.onRestored?.({
-        workspace: live,
-        path: live.path,
-        branch: live.branch,
-        restoredAt: Date.now(),
-        conflicts: [],
-        adaptations: [],
-      });
-    }
+    if (live) sayStillLive(live, opts);
   }
   opts?.onSettled?.();
   return true;
@@ -1120,6 +1176,7 @@ export function useArchiveWorkspace(): (
  * on another Mac while the machine is awake. */
 function workspaceAgentWorking(workspace: Workspace): boolean {
   if (isLocalMainWorkspace(workspace)) return false;
+  if (workspace.placement === "remote") return ownRemoteAgentWorks(workspace.path);
   const rows = peekLiveWorkspaceUnion();
   const listed = rows.some((row) => row.id === workspace.id) ? rows : [...rows, workspace];
   const chats = sidebarChatIdsByWorkspace(useWorkspaceStore.getState().chats, listed, { includeClosedSideChats: true })
@@ -1377,10 +1434,10 @@ export async function restoreWorkspaceWithFeedback(
     return;
   }
   restoringIds.add(workspace.id);
-  const label = opts?.label ?? workspace.branch;
+  const label = opts?.label ?? (workspace.placement === "remote" ? workspaceDisplayLabel(workspace) : workspace.branch);
   let settlementDeferred = false;
   try {
-    const res = await (
+    const res = workspace.placement === "remote" ? await restoreRemoteWorkspace(workspace) : await (
       workspace.archivedAt == null ? workspaceRecover : workspaceRestore
     )({ workspaceId: workspace.id });
     const restoredWorkspace: Workspace = res.workspace ?? {

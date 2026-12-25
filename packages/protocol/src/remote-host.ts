@@ -363,7 +363,7 @@ export function authorizeRemoteResume(
  * host filesystem browsing (fs.listDir), file.* operations, branch renaming of
  * an existing workspace (workspace.proposeBranchName), chat deletion (it also
  * drops turn history and snapshot refs), pull (fetch plus a checkout
- * mutation), workspace archive/delete, settings, MCP and project administration.
+ * mutation), workspace deletion, settings, MCP and project administration.
  */
 export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteCapability>,
@@ -377,7 +377,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
-    'chats.list': 'read', 'chats.queue': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
+    'chats.list': 'read', 'chats.queue': 'read', 'chats.agent': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
     'git.diff': 'read', 'git.show': 'read', 'git.blame': 'read', 'git.log': 'read', 'git.branches': 'read',
@@ -385,7 +385,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 
     'git.stage': 'edit', 'git.unstage': 'edit', 'git.stageHunk': 'edit', 'git.unstageHunk': 'edit',
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
-    'workspace.rename': 'edit',
+    // Also needs the workspace to be this person's own, or an administrator, which only the host knows (remote-archive.ts).
+    'workspace.rename': 'edit', 'workspace.setStatus': 'edit', 'workspace.archive': 'edit', 'workspace.restore': 'edit',
 
     'workspace.create': 'create-workspace', 'workspace.createFromBranch': 'create-workspace',
     'workspace.prepareCreate': 'create-workspace',
@@ -433,6 +434,10 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'agent.handoverState': 'own-automation', 'agent.handoverStop': 'own-automation',
     // remote-host-automation.ts
     'hostAutomation.show': 'own-automation', 'hostAutomation.set': 'own-automation',
+    // remote-host-github.ts. Each names repositories where the host also requires `push-publish`.
+    'hostGithub.show': 'own-automation', 'hostGithub.allow': 'own-automation', 'hostGithub.end': 'own-automation',
+    // remote-host-approvals.ts
+    'hostApprovals.list': 'own-automation', 'hostApprovals.remove': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',
     'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',

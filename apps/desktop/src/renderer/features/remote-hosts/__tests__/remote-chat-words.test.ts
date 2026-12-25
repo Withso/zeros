@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { waitingHere } from "../remote-chat-words";
+import { archiveRefusal, restoredOn, restoreRefusal, waitingHere, workingThere } from "../remote-chat-words";
 
 const view = (state: string, change: object = {}) => ({ messages: [{ operationId: "a", text: "Go", state, ...change }], failed: [], problem: undefined }) as never;
 
@@ -15,5 +15,35 @@ describe("a message that waits on this device", () => {
     expect(waitingHere(view("unsent"), "studio-linux", false, {})).toBe("Sends when you connect studio-linux again");
     // Nothing of it once the message is there, or the computer is.
     expect([waitingHere(view("waiting"), "studio-linux", false), waitingHere(view("unsent"), "studio-linux", true)]).toEqual([undefined, undefined]);
+  });
+
+  it("says that other agents come first, and what holds this device's own before that", () => {
+    const behind = (state: string, change?: object) => ({ ...view(state, change) as object, waitsForOthers: true }) as never;
+    expect(waitingHere(behind("waiting"), "studio-linux", true)).toBe("Starts when other agents on studio-linux are done.");
+    expect(waitingHere(behind("unsent", { held: "workspace-changed" }), "studio-linux", true)).toBe("This workspace changed. Remove this message and send it again.");
+  });
+});
+
+describe("an archive on another computer", () => {
+  const person = (name: string | null, agent: boolean) => ({ person: { accountId: "a", name }, agent }) as never;
+  it("names whose work it would stop", () => {
+    expect([
+      [person("Priya", true)], [person("Priya", false)], [person(null, true)], [person("Priya", true), person("Sam", false)],
+      [person("Priya", true), person(null, true)], [person("Priya", true), person("Sam", false), person("Kim", true)],
+    ].map(workingThere)).toEqual([
+      "Priya’s agent is working here.", "Priya is working here.", "Somebody’s agent is working here.", "Priya and Sam are working here.",
+      "Priya and somebody else are working here.", "Priya and 2 others are working here.",
+    ]);
+  });
+  it("says on which branch it came back, where that isn't the old one", () => {
+    expect([restoredOn("in-use", "zeros/fix", "zeros/fix-2"), restoredOn("in-use", "", "zeros/fix-2"), restoredOn("missing", "zeros/fix", "zeros/fix")]).toEqual([
+      'Branch "zeros/fix" is in use in another workspace there, so this one is on a new branch "zeros/fix-2".',
+      'Its branch is in use in another workspace there, so this one is on a new branch "zeros/fix-2".',
+      'Branch "zeros/fix" was missing, so it was made again from its last commit.',
+    ]);
+  });
+  it("doesn't call it failed when nobody heard the answer", () => {
+    for (const reason of ["uncertain", "host-changed"]) expect([archiveRefusal(reason), restoreRefusal(reason)]).toEqual(["No answer came back. The workspace may have been archived.", "No answer came back. The workspace may be back already."]);
+    expect([archiveRefusal("not-connected"), archiveRefusal("capability-not-granted")]).toEqual(["Connect to that computer first.", "You may not archive or restore workspaces there now."]);
   });
 });

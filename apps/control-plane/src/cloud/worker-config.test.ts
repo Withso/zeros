@@ -148,6 +148,10 @@ it("keeps device pairing off until a deployment enables it, and refuses ambiguou
   expect(loadConfig(base).cloudV2?.agentHandovers).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVERS: "on" }).cloudV2?.agentHandovers).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVERS: "1" })).toThrow("CLOUD_V2_AGENT_HANDOVERS must be off or on");
+  // On unless it says off: it does nothing without the switch before it.
+  expect(loadConfig(base).cloudV2?.agentHandoverResults).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVER_RESULTS: " Off " }).cloudV2?.agentHandoverResults).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVER_RESULTS: "no" })).toThrow("CLOUD_V2_AGENT_HANDOVER_RESULTS must be off or on");
 });
 it("keeps file links off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");

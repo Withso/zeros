@@ -11,11 +11,13 @@ import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
  * and the search folder) show the checkout as `.` and the home folder as `~`.
  * Every field is escaped before the lines are joined, so no value can add a
  * line, move the cursor or reorder the text, and the result is cut last.
+ * `plan`: the agent's own request to leave planning.
  */
 export function permissionText(
   request: RequestPermissionRequest,
   roots: { checkout: string; home: string; platform?: NodeJS.Platform },
   max: number,
+  plan = false,
 ): string {
   const project = hostPathProjector(roots);
   const { toolCall } = request;
@@ -26,11 +28,12 @@ export function permissionText(
   const kind = actionKind(toolCall.kind ?? null, toolName);
   const label = visible(request.mcpTool ? `${request.mcpTool.server} · ${request.mcpTool.tool}` : toolName ?? KIND_LABEL[kind] ?? "Tool");
 
-  const action = describe(kind, raw, toolCall.locations ?? [], project);
+  // A finished plan reads as such, and not as the tool's input. The chat shows it too (agent-updates.ts).
+  const action = plan && string(raw?.plan)?.trim() || describe(kind, raw, toolCall.locations ?? [], project);
   const first = action ? `${label}: ${visible(action)}` : raw && Object.keys(raw).length ? `${label}: ${visible(stableJson(raw))}` : label;
 
   const details: string[] = [];
-  const cwd = string(raw?.cwd);
+  const cwd = commandFolder(raw);
   if (cwd && kind === "execute") details.push(`In: ${visible(project(cwd))}`);
   // Built by the provider adapter from the native request: network hosts and extra file access.
   for (const item of request.contextItems ?? []) if (item.trim()) details.push(visible(item.trim()));
@@ -42,7 +45,9 @@ export function permissionText(
     details.push(`Agent's description: ${visible(value)}`);
   }
   const rest = bounded(details.join("\n"), Math.min(1024, Math.floor(max / 4)));
-  return rest ? `${bounded(first, max - rest.length - 1)}\n${rest}` : bounded(first, max);
+  // An app shows what begins like this as a plan to approve. A title or a server's name can be anybody's words.
+  const shown = plan || !first.startsWith("ExitPlanMode") ? first : `Tool ${first}`;
+  return rest ? `${bounded(shown, max - rest.length - 1)}\n${rest}` : bounded(shown, max);
 }
 
 /** A label that only repeats the action, such as Codex's "Run: <command, shortened>". */
@@ -93,6 +98,9 @@ function describe(kind: Kind, raw: Record<string, unknown> | null, locations: Ar
   if (kind === "web_search" && string(raw?.query)) return string(raw?.query)!;
   return unique.length ? unique.join(", ") : null;
 }
+
+/** Where a command runs. OpenCode names a folder the model chose `workdir`, and its own one `cwd`. */
+export const commandFolder = (raw: Record<string, unknown> | null): string | undefined => string(raw?.workdir) ?? string(raw?.cwd);
 
 /** A command string as given, or an argument vector quoted so each argument reads unambiguously. */
 function commandText(value: unknown): string | null {

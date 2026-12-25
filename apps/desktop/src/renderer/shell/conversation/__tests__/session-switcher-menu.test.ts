@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
@@ -18,7 +18,7 @@ vi.mock("../../../features/agent/sessions-hooks", async original => ({
   ...await original<typeof import("../../../features/agent/sessions-hooks")>(), useAgentSessions: () => ({}), useOptionalAgentSessions: () => null,
 }));
 const remote = vi.hoisted(() => ({ rename: null as string | null }));
-vi.mock("../../../features/remote-hosts/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? remote.rename : null }));
+vi.mock("../../../state/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? remote.rename : null }));
 vi.mock("../../../state/cloud-chat-edits", () => ({ editChat: vi.fn() }));
 import type { Workspace } from "../../../platform/git";
 
@@ -135,6 +135,27 @@ describe("rename row", () => {
     key(input, "Enter");
     expect(editChat).toHaveBeenCalledTimes(1);
     expect(vi.mocked(editChat).mock.calls[0]?.[2]).toEqual({ title: "New name" });
+  });
+
+  it("keeps the new name when the menu closes in the moment it is saved", () => {
+    const names: unknown[] = [];
+    // The chat has its new name, and the menu is gone before the field was drawn with it.
+    function Header() {
+      const [title, setTitle] = useState("Old"), [open, setOpen] = useState(true);
+      useLayoutEffect(() => { if (title !== "Old") setOpen(false); }, [title]);
+      vi.mocked(editChat).mockImplementation((_dispatch, _id, change) => { names.push(change); if ("title" in change) setTitle(change.title); });
+      return open ? createElement(DropdownMenu, { open: true }, createElement(DropdownMenuTrigger, null, "open"),
+        createElement(DropdownMenuContent, null, createElement(RenameRow, { chat: chat("c1", { title }) }))) : null;
+    }
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(createElement(Header)));
+    const input = document.querySelector<HTMLInputElement>("[data-session-rename]")!;
+    act(() => input.focus());
+    type(input, "New name");
+    key(input, "Enter");
+    vi.mocked(editChat).mockReset();
+    expect(document.querySelector("[data-session-rename]")).toBeNull();
+    expect(names).toEqual([{ title: "New name" }]);
   });
 
   it("Escape discards the draft", () => {

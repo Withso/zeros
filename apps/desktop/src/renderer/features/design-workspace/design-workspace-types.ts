@@ -18,6 +18,9 @@ import {
   type Workspace,
 } from "../../platform/git";
 import type { DesignAgentBrief } from "./design-agent-brief";
+import type { DesignCanvasRect } from "./design-canvas-math";
+import type { DesignOpenFile } from "./design-show-code";
+import type { DesignRoomKind } from "./state/design-cards";
 
 
 // --- TYPES ---
@@ -29,8 +32,8 @@ export interface DesignWorkspaceColumnProps {
   folder: string | null;
   /** Hidden retained shells must not read, poll, focus, or attach shortcuts. */
   surfaceActive: boolean;
-  /** Open a Design-directory file in Files. */
-  onOpenFile?: (path: string) => void;
+  /** Open a Design-directory file in Files, at a line when one is known. */
+  onOpenFile?: DesignOpenFile;
 }
 
 export interface DesignCanvasProps {
@@ -52,12 +55,14 @@ export interface DesignCanvasProps {
   allowPassiveSelection: boolean;
   /** Concrete workspace-owned color, or the resolved --design-canvas-bg default. */
   canvasBackground: string;
-  onDeleteFrame: (frame: DesignCanvasFrameWire) => Promise<void>;
+  onDeleteFrame: (...frames: Pick<DesignCanvasFrameWire, "file">[]) => Promise<void>;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** The Design toolbar slot for tools whose state the canvas owns. */
   headerActions?: HTMLElement | null;
   /** Open a workspace file in Files; a link card's only destination. */
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: DesignOpenFile;
+  onAskAgent?: (brief: DesignAgentBrief) => void;
+  onOpenDesignSystem?: () => void;
 }
 
 export interface DesignInspectorProps {
@@ -88,6 +93,9 @@ export interface DesignInspectorProps {
   onAskAgent?: (brief: DesignAgentBrief) => void;
   /** The side panel is shown; a hidden one mounts no Options rows. */
   panelVisible?: boolean;
+  /** Shown as the small card beside the selected frame, with only what the
+   * selection uses. */
+  card?: boolean;
   /** The panel shows its Layers tab in place of the inspector's own. */
   layersShown?: boolean;
   onLayersShownChange?: (shown: boolean) => void;
@@ -105,10 +113,11 @@ export interface DesignCanvasZoomActions {
   zoomToFit(): void;
   /** Fit the selection, or the selected frame (Shift+2). */
   zoomToSelection(): void;
-  /** Bring frames into view, switching to their page first. */
-  revealFrames?(target: { files: readonly string[]; pageId?: string }): void;
-  /** Moves the canvas right for a card that opens left of a frame, and back
+  /** Bring frames, or places on the canvas, into view, switching to their page
+   * first. */
+  revealFrames?(target: { files: readonly string[]; rects?: readonly DesignCanvasRect[]; pageId?: string }): void;
+  /** Moves the canvas sideways for a card that opens beside a frame, and back
    * when it closes. */
-  makeRoom?(distance: number, instant: boolean): void;
-  giveRoomBack?(instant: boolean): void;
+  makeRoom?(card: DesignRoomKind, distance: number, instant: boolean): void;
+  giveRoomBack?(card: DesignRoomKind, instant: boolean): void;
 }

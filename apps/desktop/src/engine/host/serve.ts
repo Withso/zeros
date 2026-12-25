@@ -1,4 +1,5 @@
 import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state";
+import { HostArchives } from "./archives";
 import { HostScripts } from "./scripts";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
@@ -16,6 +17,8 @@ import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostEnrollments } from "./enrollment";
 import { HostAutomationChoices } from "./automation";
+import { HostKeptApprovals } from "./kept-approvals";
+import { HostPersonModes } from "./person-modes";
 import { askHandoversAt, HandoverRequests, type AskHandovers, type HandoverRequestsOptions } from "./handover-requests";
 import { HostHandouts } from "./handouts";
 import { HostSentWork } from "./sent-work";
@@ -24,6 +27,8 @@ import { hostSigned } from "./named-room";
 import { ServerHandovers } from "./server-handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { askGithubAt, HostGithubAccess } from "./github-access";
+import { HostGithub } from "./github-commands";
+import { HostGithubStanding, standingDevice } from "./github-standing";
 import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
@@ -83,9 +88,11 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts">>;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts" | "recoverArchives">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
   update?: Pick<HostUpdate, "stop">;
+  /** GitHub for `git` and `gh`. Present only on an enrolled host. */
+  github?: Pick<HostGithub, "changed" | "stop"> | null;
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
   /** Present only on an enrolled host that takes work agents hand over through Zeros. */
@@ -174,6 +181,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     if (transportStarted && services) await services.transport.stop();
     await services?.adapter.stopScripts?.();
     await services?.port?.stopTurns?.();
+    await services?.github?.stop();
     // A controlled edit runs on after the request that raised it: it settles
     // (and is recorded) before its Git, databases or profile are released.
     if (services) await services.adapter.drainEdits();
@@ -196,6 +204,11 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
     steps.beforeWork?.(profile);
+    await services.adapter.recoverArchives?.();
+    // Also for one that came back only now.
+    await services.port?.keepCheckouts?.();
+    // Before any agent starts, so that each has them.
+    await services.github?.changed();
     services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();
     services.handoverRequests?.start();
@@ -381,7 +394,8 @@ export function composeHostServices(
     } catch { /* A failed notification cannot undo the owner's choice. */ }
   };
   directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
-    isolatedTerminal: forSpace => port.terminalIsolation?.(forSpace) ?? "none", isolatedRan: native => getWorkspaceMeta(native, ISOLATED_RAN) !== null }) : null;
+    isolatedTerminal: forSpace => port.terminalIsolation?.(forSpace) ?? "none", isolatedRan: native => getWorkspaceMeta(native, ISOLATED_RAN) !== null,
+    archived: native => bindings.archived(native) }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
   const access = options.access ?? directory ?? undefined;
@@ -398,15 +412,27 @@ export function composeHostServices(
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
+  const archives: HostArchives | undefined = port instanceof RealHostEnginePort ? new HostArchives({
+    identity: { hostId: options.hostId, profileId: options.profileId }, bindings, checkouts: port.checkouts,
+    end: native => adapter.endIn(native), endScripts: () => scripts?.endArchives(),
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native) || spaces?.uses(native) === true,
+  }) : undefined;
   let heard = () => false;
-  const adapter = sink.adapter = new HostAdapter({
-    update,
+  // Not on Windows yet.
+  const github = directory && signer && port.useGithub && process.platform !== "win32" ? new HostGithub(new HostGithubStanding({
+    db, signer, hostId: options.hostId, profileId: options.profileId, now, ask: askGithubAt(directory.origin, undefined, "github-use"),
+    deviceKey: id => controllers.deviceKey(id), device: key => standingDevice(controllers.device(key), directory!), repositories: () => repositories.githubCheckouts(),
+  }), { personal: () => directory!.machine?.kind === "personal", use: commands => { port.useGithub!(commands); if (scripts) scripts.github = commands; } }) : null;
+  if (github && detector) github.standing.onAccess = (name, token) => detector.setSource?.(name, [token]);
+  const adapter: HostAdapter = sink.adapter = new HostAdapter({
+    update, archives,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     scripts,
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),
     }) : undefined,
+    standing: github?.standing,
     grant: controllerId => controllers.grant(controllerId),
     noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
@@ -414,7 +440,7 @@ export function composeHostServices(
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), personModes: new HostPersonModes(db), keptApprovals: new HostKeptApprovals(db, now), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
@@ -434,11 +460,11 @@ export function composeHostServices(
       },
     } : {}),
   });
-  bindings.onChange = workspaceId => {
+  bindings.onChange = (workspaceId, everybody) => {
     adapter.workspaceChanged();
     if (directory) try {
       const binding = bindings.get(workspaceId);
-      transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
+      transport.workspaceChanged(workspaceId, binding && !everybody ? bindings.creator(binding) : undefined);
     } catch { /* A failed notification cannot undo a committed workspace change. */ }
   };
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
@@ -450,8 +476,10 @@ export function composeHostServices(
     catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
   };
   updates();
+  controllers.onChange(() => void github?.changed());
   if (directory) directory.onTaken = () => {
     updates();
+    void github?.changed();
     // The new list decides already, and refuses what can't be ended here. Everything else about it goes on.
     try { adapter.elsewhereChecked(); }
     catch { console.error("This host could not end what waits here from agents elsewhere. Check its free space and permissions."); }
@@ -479,7 +507,7 @@ export function composeHostServices(
   }
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
-    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native) || archives?.busyIn(native) === true,
     endCommands: native => port.endAgentsIn(native),
   }) : null;
   const enrollment = new HostEnrollments(db, now, directory);
@@ -509,7 +537,7 @@ export function composeHostServices(
     for (const { nativeWorkspaceId, workspaceId } of bindings.list(options.hostId, options.profileId)) if (nativeWorkspaceId === native) transport.workspaceChanged(workspaceId);
   }) : undefined;
   return {
-    adapter, transport, controllers, repositories, port, pairings, update, names,
+    adapter, transport, controllers, repositories, port, pairings, update, names, github,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
     handoverRequests: handoverRequests || null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),

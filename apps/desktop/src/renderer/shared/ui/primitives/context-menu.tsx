@@ -18,6 +18,7 @@ import {
 import { suppressPointerRefocus } from "@/renderer/shared/ui/overlay-focus";
 import { useOverlayEscape } from "@/renderer/shared/ui/overlay-escape";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
+import { KbdKeys } from "./kbd";
 import { Tooltip } from "./tooltip";
 import {
   createMenuAnchor,
@@ -406,6 +407,11 @@ const ContextMenuSeparator = React.forwardRef<
 ));
 ContextMenuSeparator.displayName = ContextMenuPrimitive.Separator.displayName;
 
+/** The keys of a row, at its end, as in DropdownMenuShortcut. */
+const ContextMenuShortcut = ({ className, children, ...props }: Omit<React.HTMLAttributes<HTMLSpanElement>, "children"> & { children: string }) =>
+  <KbdKeys keys={children} className={cn("ml-auto", className)} {...props} />;
+ContextMenuShortcut.displayName = "ContextMenuShortcut";
+
 export {
   ContextMenu,
   ContextMenuTrigger,
@@ -413,6 +419,7 @@ export {
   ContextMenuItem,
   ContextMenuLabel,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuGroup,
   ContextMenuPortal,
   ContextMenuSub,

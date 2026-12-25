@@ -56,13 +56,15 @@ async function app({ paired = true, feature = true, project = true }: Options = 
     const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected: true, state: null,
       grant: { repositories: { web: ["read", "edit", "run-agent"], tools: ["read"] } }, pairing: "first", organizationId: null }] : [];
     const github: Record<string, string | null> = { web: "acme/web", tools: null };
+    const archived = new Map<string, number>(), priya = { kind: "people", people: [{ person: { accountId: ids[8], name: "Priya" }, agent: true }], confirm: "a".repeat(64) };
     const rows = [workspace(1, "web", "boston"), workspace(2, "tools", "lisbon")];
     let chatTitle = "Fix the menu";
-    const read = (operation: string, destination: { workspaceId?: string } | undefined) => {
-      const row = rows.find(entry => entry.workspaceId === destination?.workspaceId);
+    const read = (operation: string, destination: { workspaceId?: string } | undefined, asked: { archived?: true }) => {
+      const row = rows.find(entry => entry.workspaceId === destination?.workspaceId && !archived.has(entry.workspaceId));
       if (operation === "session.operations") return { operations: ["workspace.get", "workspace.list", "chats.list"].map(name => ({ operation: name, revision: 1, state: "available" }))
-        .concat({ operation: "workspace.access", revision: 2, state: "available" }, ...["workspace.rename", "chats.rename"].map(name => ({ operation: name, revision: 1, state: "available" }))) };
-      if (operation === "workspace.list") return { workspaces: rows };
+        .concat({ operation: "workspace.access", revision: 2, state: "available" }, ...["workspace.rename", "chats.rename", "workspace.archive", "workspace.restore"].map(name => ({ operation: name, revision: 1, state: "available" }))) };
+      if (operation === "workspace.list") return { workspaces: rows.filter(row => !archived.has(row.workspaceId)).map(row => asked.archived ? { ...row, mayArchive: true } : row), ...(asked.archived && { archived:
+        rows.filter(row => archived.has(row.workspaceId)).map(({ status: _, ...row }) => ({ ...row, archivedAt: archived.get(row.workspaceId), mayRestore: true })) }) };
       if (operation === "workspace.get" && row) return row;
       if (operation === "chats.list") return { chats: [{ chatId: ids[9], title: chatTitle, agentId: "opencode", updatedAt: 5 }] };
       if (operation === "workspace.access" && row) return { workspaceId: row.workspaceId, accessRevision: "r1", github: github[row.repository.repositoryId] ?? null, sharing: null,
@@ -79,11 +81,19 @@ async function app({ paired = true, feature = true, project = true }: Options = 
         workspaceId: params.workspaceId, bindingGeneration: 1, accessRevision: "r1", chatId: ids[9],
         accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web" } } }),
       remote_hosts_read: params => {
-        const result = read(String(params.operation), params.destination as never);
+        const result = read(String(params.operation), params.destination as never, (params.params ?? {}) as never);
         return result === undefined ? { ok: false, reason: "not-available" } : { ok: true, result };
       },
       remote_hosts_operate: params => {
-        const { title } = params.params as { title: string }, { workspaceId } = params.destination as { workspaceId: string };
+        const { title, confirmed } = params.params as { title: string; confirmed?: string[] }, { workspaceId } = params.destination as { workspaceId: string };
+        if (params.operation === "workspace.archive") {
+          if (!confirmed) return { ok: true, result: { workspaceId, ask: priya } };
+          archived.set(workspaceId, Date.now());
+          // It says that it is gone before it answers.
+          for (const listener of listeners) listener({ kind: "access", hostId: HOST, changed: [], removed: [workspaceId] });
+          return { ok: true, result: { workspaceId, archivedAt: archived.get(workspaceId) } };
+        }
+        if (params.operation === "workspace.restore") { archived.delete(workspaceId); return { ok: true, result: { workspaceId, branch: "zeros/boston", conflicts: 0 } }; }
         if (params.operation === "workspace.rename") rows.find(row => row.workspaceId === workspaceId)!.title = title;
         if (params.operation === "chats.rename") chatTitle = title;
         return { ok: true, result: params.operation === "workspace.rename" ? { workspaceId, title } : params.params };
@@ -195,6 +205,76 @@ it("renames one from its row and from the header, and its chat from the list of 
     expect((await remoteCalls(page)).filter(call => String(call).endsWith(".rename"))).toEqual(["workspace.rename", "chats.rename", "workspace.rename"]);
   } finally { await page.close(); }
 }, 60_000);
+
+it("archives one from its menu after the question that its computer asks, and brings it back", async () => {
+  const page = await app();
+  const picture = async (name: string) => {
+    if (!process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) return;
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(theme => document.documentElement.setAttribute("data-theme", theme), theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, `${name}-${theme}.png`) });
+    }
+  };
+  const asked = async () => (await page.evaluate(() => (window as unknown as { calls: { op: string; params: { operation?: string; params?: unknown } }[] }).calls.filter(call => call.op === "remote_hosts_operate").map(call => [call.params.operation, call.params.params])));
+  const away = page.locator("[data-sidebar-archived]"), item = page.getByRole("menuitem", { name: "Archive" });
+  try {
+    await page.evaluate(`import("${src}/state/sidebar-list-preferences.ts").then(({ setSidebarView }) => setSidebarView({ showArchived: true }))`);
+    const row = page.getByRole("button", { name: "Open workspace boston, studio-linux" });
+    await row.click();
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+    // This person may only read in the other one's repository.
+    await page.getByRole("button", { name: "Open workspace lisbon, studio-linux" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy link" }).waitFor({ timeout: 10_000 });
+    expect(await item.count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await row.click({ button: "right" });
+    await item.waitFor({ timeout: 10_000 });
+    await picture("remote-archive-menu");
+    await item.press("Enter");
+    const question = page.getByText("Priya’s agent is working here. Archive anyway?");
+    await question.waitFor({ timeout: 10_000 });
+    await row.waitFor({ timeout: 10_000 });
+    expect(await away.count()).toBe(0);
+    await picture("remote-archive-question");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await question.waitFor({ state: "detached", timeout: 10_000 });
+    expect(await asked()).toEqual([["workspace.archive", {}]]);
+
+    await row.click({ button: "right" });
+    await item.press("Enter");
+    await page.getByRole("button", { name: "Archive", exact: true }).click({ timeout: 10_000 });
+    await away.getByText("boston").waitFor({ timeout: 10_000 });
+    await row.waitFor({ state: "detached", timeout: 10_000 });
+    await page.getByText('Archived "boston"').waitFor({ timeout: 10_000 });
+    expect(await away.innerText()).toContain("studio-linux");
+    await picture("remote-archive-undo");
+    await page.getByRole("button", { name: "Undo" }).click();
+    await row.waitFor({ timeout: 10_000 });
+    await expect.poll(() => away.count(), { timeout: 10_000 }).toBe(0);
+    await page.getByText('Archived "boston"').waitFor({ state: "detached", timeout: 10_000 });
+
+    // From the list it comes back too, but only while its computer is there.
+    await row.click({ button: "right" });
+    await item.press("Enter");
+    await page.getByRole("button", { name: "Archive", exact: true }).click({ timeout: 10_000 });
+    await away.getByText("boston").waitFor({ timeout: 10_000 });
+    const falls = (silent: boolean) => page.evaluate(silent => (window as unknown as { falls(silent: boolean): void }).falls(silent), silent);
+    await falls(true);
+    await away.getByText("Offline").waitFor({ timeout: 10_000 });
+    await picture("remote-archived-offline");
+    const before = (await asked()).length;
+    await page.getByRole("button", { name: "boston, archived, studio-linux" }).click();
+    await page.getByText("Connect to that computer first.").waitFor({ timeout: 10_000 });
+    expect(await asked()).toHaveLength(before);
+    await falls(false);
+    await away.getByText("Offline").waitFor({ state: "detached", timeout: 10_000 });
+    await page.getByRole("button", { name: "boston, archived, studio-linux" }).click();
+    await row.waitFor({ timeout: 10_000 });
+    await expect.poll(() => row.getAttribute("aria-current"), { timeout: 10_000 }).toBe("page");
+    expect((await asked()).at(-1)).toEqual(["workspace.restore", {}]);
+  } finally { await page.close(); }
+}, 90_000);
 
 it("closes the peeked sidebar once one is opened from it, as every other row does", async () => {
   const page = await app();

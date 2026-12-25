@@ -69,7 +69,7 @@ export function MachinePermissionDialog({ request, onAnswer }: {
           <DialogTitle>{request.kind === "terminal" ? "Allow a full terminal?" : "Show untracked files?"}</DialogTitle>
           <DialogDescription>
             {request.kind === "terminal"
-              ? <><bdi>{request.device}</bdi> could run any command as you, use the network and read every file on this Mac.</>
+              ? <><bdi>{request.device}</bdi> could run any command as you, use the network and read every file on this Mac. Its agents could do the same without asking.</>
               : "Paired devices see only files Git tracks. Untracked files can hold passwords and keys, such as .env."}
           </DialogDescription>
         </DialogHeader>

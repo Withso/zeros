@@ -13,11 +13,11 @@ import {
   Pill,
   Popover,
   PopoverAnchor,
-  PopoverContent,
 } from "../../shared/ui/primitives";
 import { DesignColorSwatch } from "./design-color-swatch";
 import {
-  focusDesignPopoverSurface,
+  DesignCardContext,
+  DesignPropertyPopover,
   InspectorPopoverAnchor,
 } from "./design-inspector-kit";
 import {
@@ -158,6 +158,13 @@ export function DesignTokenRows({
   onChoose: (name: string) => void;
 }) {
   const searchRef = React.useRef<HTMLInputElement | null>(null);
+  const rowsRef = React.useRef<HTMLDivElement | null>(null);
+  // In the style card a token is one line, and the list starts at the one set.
+  const inCard = React.useContext(DesignCardContext);
+  React.useLayoutEffect(() => {
+    const list = rowsRef.current, set = inCard && list?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (set) list!.scrollTop = set.offsetTop - list!.offsetTop - (list!.clientHeight - set.offsetHeight) / 2;
+  }, [inCard]);
   const shown = filterDesignTokenListGroups(groups, query);
   const noun = kind === "text" ? "text styles" : `${kind} tokens`;
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -212,8 +219,9 @@ export function DesignTokenRows({
         onChange={(event) => onQueryChange(event.currentTarget.value)}
       />
       <div
+        ref={rowsRef}
         data-design-token-rows=""
-        className="-mx-1 flex max-h-72 min-w-0 flex-col gap-1 overflow-y-auto px-1"
+        className={cn("-mx-1 flex min-w-0 flex-col gap-1 overflow-y-auto px-1", inCard ? "zd-card-list" : "max-h-72")}
       >
         {shown.length === 0 ? (
           <p className="text-fg3 px-1 py-2 text-xs" data-design-token-empty="">
@@ -236,7 +244,8 @@ export function DesignTokenRows({
                     aria-pressed={active}
                     data-design-token-option={row.name}
                     data-design-color-token={row.glyph && row.glyph !== "text" ? row.name : undefined}
-                    className="text-fg2 aria-pressed:bg-selected-bg h-auto min-h-10 w-full justify-start gap-2.5 py-1 font-normal"
+                    className={cn("text-fg2 aria-pressed:bg-selected-bg w-full justify-start font-normal",
+                      inCard ? "h-7 gap-2 px-1.5" : "h-auto min-h-10 gap-2.5 py-1")}
                     onClick={() => onChoose(row.name)}
                   >
                     {row.glyph === "text" ? (
@@ -246,8 +255,8 @@ export function DesignTokenRows({
                     ) : row.glyph ? (
                       <DesignColorSwatch value={row.glyph.color} className="size-4.5" />
                     ) : null}
-                    <span className="flex min-w-0 flex-1 flex-col text-left">
-                      <span className="text-fg1 truncate text-xs">{row.name.replace(/^--/, "")}</span>
+                    <span className={cn("flex min-w-0 flex-1 text-left", inCard ? "items-center justify-between gap-2" : "flex-col")}>
+                      <span className={cn("text-fg1 truncate text-xs", inCard && "max-w-full shrink-0")}>{row.name.replace(/^--/, "")}</span>
                       <span className="text-fg3 truncate text-3xxs">{row.summary}</span>
                     </span>
                     {active ? <Check className="text-fg1 size-3.5" aria-hidden="true" /> : null}
@@ -258,7 +267,7 @@ export function DesignTokenRows({
           ))
         )}
       </div>
-      {footer ? (
+      {footer && !inCard ? (
         <p className="text-fg3 border-border2 -mx-3 -mb-3 border-t px-3.5 py-2 text-3xxs" data-design-token-footer="">
           {kind === "text"
             ? "A text field lists text styles only."
@@ -314,8 +323,10 @@ export function designFieldEdgeAnchor(
     current: {
       getBoundingClientRect: () => {
         const rect = element.getBoundingClientRect();
-        const left = panel ? panel.getBoundingClientRect().left : rect.left - 12;
-        return new DOMRect(left, rect.top, 0, rect.height);
+        const side = panel?.getBoundingClientRect();
+        // Beside the small card either side may have the room.
+        const width = panel?.closest("[data-design-card]") ? side!.width : 0;
+        return new DOMRect(side ? side.left : rect.left - 12, rect.top, width, rect.height);
       },
     },
   };
@@ -369,11 +380,10 @@ export function DesignTokenPicker({
       }}
     >
       {edge ? <PopoverAnchor virtualRef={edge} /> : <InspectorPopoverAnchor />}
-      <PopoverContent
-        data-design-popover=""
+      <DesignPropertyPopover
+        title={label}
         data-design-token-picker=""
         aria-label={`${label} token`}
-        onOpenAutoFocus={focusDesignPopoverSurface}
         onInteractOutside={(event) => {
           // The trigger's own click toggles the picker closed.
           if (event.target instanceof Node && trigger?.current?.contains(event.target)) {
@@ -392,31 +402,22 @@ export function DesignTokenPicker({
           event.preventDefault();
           setQuery("");
         }}
-        side="left"
-        align="start"
-        sideOffset={8}
-        padding="none"
         size="md"
       >
-        <div className="zd-popover">
-          <div className="zd-popover-header">
-            <span className="zd-popover-title">{label}</span>
-          </div>
-          <DesignTokenPickerRows
-            accepts={accepts}
-            rows={rows}
-            kind={kind ?? designTokenKindLabel(accepts)}
-            activeName={activeName}
-            query={query}
-            disabled={disabled}
-            onQueryChange={setQuery}
-            onChoose={(name) => {
-              onChoose(name);
-              onOpenChange(false);
-            }}
-          />
-        </div>
-      </PopoverContent>
+        <DesignTokenPickerRows
+          accepts={accepts}
+          rows={rows}
+          kind={kind ?? designTokenKindLabel(accepts)}
+          activeName={activeName}
+          query={query}
+          disabled={disabled}
+          onQueryChange={setQuery}
+          onChoose={(name) => {
+            onChoose(name);
+            onOpenChange(false);
+          }}
+        />
+      </DesignPropertyPopover>
     </Popover>
   );
 }

@@ -28,7 +28,7 @@ beforeEach(() => {
 describe("a deletion a person confirms", () => {
   it("deletes exactly the layers it asked about, while their owner and selection stand", async () => {
     const pending = captureDesignPendingDeletion("local")!;
-    expect(pending).toMatchObject({ frame: "a.html", sourceVersion: frame.sourceVersion, nodeIds: ["nested"] });
+    expect(pending).toMatchObject({ frame: "a.html", selected: JSON.stringify([["a.html", "nested", frame.sourceVersion]]) });
     expect(designPendingDeletionCurrent(pending)).toBe(true);
     await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete", expect: pending });
     expect(mocks.edit).toHaveBeenCalledWith("local", frame, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, undefined);

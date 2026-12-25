@@ -2,10 +2,12 @@
 // utilities and component style the layer, and what changed on it. A row
 // narrows the panel to the properties that source sets.
 
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { ChevronDown, ChevronRight } from "./design-icons";
 
+import { cn } from "../../shared/ui/cn";
 import { Button, ListRow } from "../../shared/ui/primitives";
+import { DesignCardContext } from "./design-inspector-kit";
 import type { DesignStyledBy, DesignStyledByGroup } from "./design-style-origins";
 
 /** What the filter note says the properties are: from a source, whose name
@@ -30,6 +32,8 @@ export function DesignStyledByLine({
   onFilter: (key: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // The full panel has no lines between its parts.
+  const line = !useContext(DesignCardContext) && "border-border1 border-b";
   const count = filter?.properties.length ?? 0;
   const note = filter ? filterNote(filter) : null;
   return (
@@ -40,7 +44,7 @@ export function DesignStyledByLine({
         data-design-state-control=""
         aria-label="What styles this layer"
         aria-expanded={open}
-        className={open ? "text-fg2" : "border-border1 text-fg3 border-b"}
+        className={open ? "text-fg2" : cn("text-fg3", line)}
         onClick={() => setOpen((value) => !value)}
       >
         <span className="min-w-0 flex-1 truncate" data-design-styled-by-summary="">
@@ -53,7 +57,7 @@ export function DesignStyledByLine({
         )}
       </ListRow>
       {open ? (
-        <div className="border-border1 flex flex-col gap-px border-b px-1.5 pb-2" role="group" aria-label="Sources">
+        <div className={cn("flex flex-col gap-px px-1.5 pb-2", line)} role="group" aria-label="Sources">
           {styledBy.groups.map((group) => {
             const on = filter?.key === group.key;
             return (
@@ -81,7 +85,7 @@ export function DesignStyledByLine({
         </div>
       ) : null}
       {filter && note ? (
-        <div className="border-border1 text-fg3 flex min-h-7 items-center gap-2 border-b py-0.5 pr-2 pl-3 text-3xxs leading-4">
+        <div className={cn("text-fg3 flex min-h-7 items-center gap-2 py-0.5 pr-2 pl-3 text-3xxs leading-4", line)}>
           <span className="min-w-0 flex-1" data-design-styled-by-note="">
             Showing{" "}
             <b className="text-fg2 font-medium">

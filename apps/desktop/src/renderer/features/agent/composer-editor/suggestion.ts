@@ -352,6 +352,8 @@ export interface ComposerSuggestionsOptions {
   onMentionOpen: () => void;
   /** Prepare native session commands without submitting the draft. */
   onSlashOpen: () => void;
+  /** False where "/", "@" and "#" are letters like any other. */
+  enabled: () => boolean;
   prEnabled: () => boolean;
   onPickMention: (editor: Editor, range: Range, item: MentionItem) => void;
   onPickSlash: (editor: Editor, range: Range, item: AvailableCommand) => void;
@@ -376,6 +378,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
       getStatus: (): SuggestionStatus => "ready",
       onMentionOpen: noop,
       onSlashOpen: noop,
+      enabled: () => true,
       prEnabled: () => false,
       onPickMention: noop,
       onPickSlash: noop,
@@ -397,6 +400,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         shouldShow: ({ query }) => !/^\s/.test(query),
         shouldResetDismissed: ({ match, transaction }) => transaction.docChanged && o.store.shouldReopenMention(match.query),
         pluginKey: mentionKey,
+        allow: () => o.enabled(),
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>
           o.onPickMention(editor, range, props),
@@ -408,7 +412,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         pluginKey: slashKey,
         startOfLine: false,
         allowedPrefixes: [" ", "\t", "\n"],
-        allow: ({ state, range }) => !state.doc.textBetween(range.from + 1, range.to).includes("/"),
+        allow: ({ state, range }) => o.enabled() && !state.doc.textBetween(range.from + 1, range.to).includes("/"),
         items: ({ query }) => o.getSlashItems(query),
         command: ({ editor, range, props }) =>
           o.onPickSlash(editor, range, props),
@@ -418,7 +422,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         editor: this.editor,
         char: "#",
         pluginKey: prKey,
-        allow: () => o.prEnabled(),
+        allow: () => o.enabled() && o.prEnabled(),
         items: ({ query }) => o.getPrItems(query),
         command: ({ editor, range, props }) =>
           o.onPickPr(editor, range, props),

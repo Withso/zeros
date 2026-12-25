@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
-import type { HandoverQuestion } from "../../../../shared/agent-handover";
+import { GO_ON, GO_ON_NOT, type HandoverQuestion } from "../../../../shared/agent-handover";
 import type { AgentGatewayEvents } from "../types";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../adapters/shared/constants";
 import type { McpToolApprovalRequest, McpToolDecision } from "./callers";
@@ -58,7 +58,7 @@ export function goOnAskRequest(executionId: string, title: string, permissionId:
   return {
     sessionId: executionId, executionId,
     toolCall: { toolCallId: `go-on-ask:${permissionId}`, title, kind: "other", status: "pending" },
-    options: [{ optionId: ALLOW_ONCE, name: "Continue", kind: "allow_once" }, { optionId: DENY, name: "Stop here", kind: "reject_once" }],
+    options: [{ optionId: ALLOW_ONCE, name: GO_ON, kind: "allow_once" }, { optionId: DENY, name: GO_ON_NOT, kind: "reject_once" }],
     title, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true, ownAnswers: true,
   };
 }

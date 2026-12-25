@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentHandoverSchema, type AgentHandover } from "@zeros/protocol/agent-handover";
-import { handoverFrom, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverSent, type HandoverStopped } from "../../../shared/agent-handover";
+import { HANDOVER_RESULTS, handoverFrom, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverSent, type HandoverStopped } from "../../../shared/agent-handover";
 import { AgentHandoverControl, type HandoverHosts, handoverAlways } from "../agent-handover-control";
 
 const ACCOUNT = randomUUID(), THIS = randomUUID(), HOST = randomUUID(), AWAY = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), ORGANIZATION = randomUUID();
@@ -65,6 +65,52 @@ describe("a stop on another computer", () => {
       expect([said?.data, said?.refused]).toEqual([undefined, expect.stringContaining(words)]);
       expect(hosts.read).toHaveBeenCalledTimes(answers.length);
     }
+  });
+});
+
+describe("the model that an agent names", () => {
+  const models = (hosts: HandoverHosts, list: unknown) => vi.mocked(hosts.read).mockImplementation(async (_host, operation) => operation === "agents.list" && list ? { ok: true, result: { checkedAt: 1, agents: [
+    { provider: "codex", models: [{ id: "haiku", name: "Not Claude's" }] }, { provider: "claude", ...(list as object) }] } } as never : { ok: false, reason: "not-available" });
+  const has = { models: [{ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }, { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" }] };
+  const named = (model: string | null, more: object = {}) => { const { to } = draft(); return { action: "send", agreed: false, draft: draft({ to: { ...to, model } as never }), ...more }; };
+
+  it("has to be one of that computer's own before the person is asked, by its exact ID", async () => {
+    const { ask, hosts } = setup(); models(hosts, has);
+    for (const model of ["haiku", "claude-haiku", "Claude-Haiku-5-5", "claude-haiku-5-5[1m]"]) expect((await ask(named(model)))?.data).toEqual({ state: "failed",
+      message: `Claude on Server has no model "${model}". It has: claude-haiku-5-5, claude-haiku-4-5. Without a model it takes its default.` });
+    expect(hosts.operate).not.toHaveBeenCalled();
+    expect(vi.mocked(hosts.read).mock.calls.filter(([, operation]) => operation === "agents.list")).toEqual(Array(4).fill([HOST, "agents.list", undefined, { models: true }]));
+    expect((await ask(named("claude-haiku-5-5")))?.data).toMatchObject({ state: "ask", computer: "Server", model: "Claude Haiku 5.5" });
+  });
+
+  it("takes only an effort of that model there, and says which there are before the person is asked", async () => {
+    const { ask, hosts } = setup(), [first, second] = has.models; models(hosts, { models: [{ ...first, efforts: ["low", "high"] }, second] });
+    const said = async (model: string | null, effort: string) => (await ask({ action: "send", agreed: false, draft: draft({ to: { ...draft().to, model, effort } as never }) }))?.data;
+    expect(await said("claude-haiku-5-5", "max")).toEqual({ state: "failed", message: '"claude-haiku-5-5" on Server has no effort "max". It has: low, high. Without an effort it takes its default.' });
+    expect(await said("claude-haiku-4-5", "low")).toMatchObject({ state: "failed", message: expect.stringContaining("no effort to choose") });
+    expect(await said(null, "low")).toMatchObject({ state: "failed", message: expect.stringContaining("Name the model too") });
+    expect(await said("haiku", "low")).toMatchObject({ state: "failed", message: expect.stringContaining('has no model "haiku"') });
+    expect(hosts.operate).not.toHaveBeenCalled();
+    expect(await said("claude-haiku-5-5", "high")).toMatchObject({ state: "ask", model: "Claude Haiku 5.5" });
+    expect(vi.mocked(hosts.operate).mock.calls[0]![3]).toMatchObject({ handover: { to: { model: "claude-haiku-5-5", effort: "high" } } });
+    // Nobody here knows its efforts, so that computer decides.
+    models(hosts, null);
+    expect(await said("claude-haiku-5-5", "max")).toMatchObject({ state: "ask" });
+  });
+
+  it("holds for work that this app carries for another computer too", async () => {
+    const { control, hosts } = setup(); models(hosts, has);
+    const handover = (model: string) => handoverFrom(named(model).draft, { accountId: ACCOUNT, name: null }, AWAY)!;
+    expect(await control.deliver(handover("haiku"), false, { own: true })).toMatchObject({ state: "failed", message: expect.stringContaining('has no model "haiku"') });
+    expect(await control.deliver(handover("claude-haiku-4-5"), false, { own: true })).toMatchObject({ state: "ask", model: "Claude Haiku 4.5" });
+  });
+
+  it("is left to a computer that has no list or doesn't answer, and nobody is asked about none or after the yes", async () => {
+    const { ask, hosts } = setup();
+    for (const list of [null, {}, { models: [] }]) { models(hosts, list); expect((await ask(named("haiku")))?.data).toEqual({ state: "ask", computer: "Server", repository: "website" }); }
+    models(hosts, has); vi.mocked(hosts.read).mockClear();
+    expect((await ask(named(null)))?.data).not.toHaveProperty("model"); await ask(named("haiku", { agreed: true }));
+    expect(vi.mocked(hosts.read).mock.calls.filter(([, operation]) => operation === "agents.list")).toEqual([]);
   });
 });
 
@@ -166,6 +212,37 @@ describe("the way from the engine to another computer", () => {
     expect((await ask({ action: "computers" }))?.data).toMatchObject([{ takesWork: "no" }, { takesWork: "no" }]);
     vi.mocked(hosts.read).mockRejectedValue(new Error("private")); vi.mocked(hosts.takes).mockRejectedValue(new Error("private"));
     expect((await ask({ action: "computers" }))?.data).toMatchObject([{ takesWork: "no", agents: [] }, {}]);
+  });
+
+  it("answers with all of them after five seconds when one never does, and says which one that was", async () => {
+    vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+    const { ask, control, hosts } = setup(), [server] = hosts.list(), SLOW = randomUUID(), read = vi.mocked(hosts.read), before = read.getMockImplementation()!;
+    hosts.list = () => [server!, { ...server!, hostId: SLOW, name: "Lab" }, { ...server!, hostId: AWAY, name: "Tower" }];
+    read.mockImplementation((host, ...rest) => host === SLOW ? new Promise(() => {}) : before(host, ...rest));
+    const listed = ask({ action: "computers" }), carried = control.computers({ own: true, may: () => true, cloud: { organization: null } }), at = Date.now();
+    let after = 0; void listed.then(() => { after = Date.now() - at; });
+    await vi.advanceTimersByTimeAsync(4_999); expect(after).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    const note = "It didn't answer just now. Try again in a moment.", three = [{ name: "Server", takesWork: "asks", agents: ["claude"] }, { computer: SLOW, name: "Lab", online: true, takesWork: "no", agents: [], note }, { name: "Tower", takesWork: "asks" }];
+    expect([(await listed)?.data, after]).toMatchObject([three, 5_000]); expect(await carried).toMatchObject(three);
+    expect(HANDOVER_RESULTS.computers.safeParse(await carried).success).toBe(true);
+  });
+
+  it("doesn't take a computer that can't be read now for an older one", async () => {
+    const { ask, hosts } = setup(); vi.mocked(hosts.takes).mockResolvedValue(null);
+    expect((await ask({ action: "computers" }))?.data).toMatchObject([{ name: "Server", takesWork: "no", note: "It didn't answer just now. Try again in a moment." }, { name: "Mac mini" }]);
+    expect((await ask({ action: "send", draft: draft(), agreed: true }))?.data).toEqual({ state: "failed", message: "Server didn't answer. Nothing was started there." });
+    expect(hosts.operate).not.toHaveBeenCalled();
+    vi.mocked(hosts.takes).mockResolvedValue(false); expect(((await ask({ action: "computers" }))?.data as HandoverComputer[])[0]).not.toHaveProperty("note");
+  });
+
+  it("says of Cloud too that it didn't answer, since an agent would take a list without it for a no", async () => {
+    const { ask, cloud, control } = setup(), row = { computer: "cloud", name: "Cloud", online: true, takesWork: "no", repositories: [], agents: [], note: "It didn't answer just now. Try again in a moment." };
+    cloud.row.mockRejectedValue(new Error("offline"));
+    expect(((await ask({ action: "computers" }))?.data as HandoverComputer[]).at(-1)).toEqual(row);
+    expect(await control.computers({ own: false, may: () => false, cloud: { organization: ORGANIZATION } })).toEqual([row]);
+    // Without a way there it still isn't named.
+    cloud.row.mockResolvedValue(null); expect((await ask({ action: "computers" }))?.data).toHaveLength(2);
   });
 
   it("tells an agent what the person chose there, and still that a computer asks when it can't say", async () => {
@@ -272,6 +349,107 @@ describe("the way from the engine to another computer", () => {
     for (const end of [{ kind: "done", stopReason: "interrupted" }, { kind: "gap", missing: 1 }]) { entries.push({ seq: 6, turnId, recordedAt: at, ...end }); expect((await read(false)).state).toBe("error"); }
   });
 
+  it("lets chats here go on by themselves where there is another place, until Zeros says no", async () => {
+    const said: [boolean, boolean][] = [], { hosts, cloud } = setup();
+    const control = new AgentHandoverControl({ hosts, cloud, entitled: () => true, any: (...now) => { said.push(now); }, person: () => ({ accountId: ACCOUNT, name: null }), computerId: () => THIS, write: () => true });
+    control.results(false); control.results(true);
+    await control.reaches(true); control.results(true); control.results(false); await control.reaches(true); control.results(true); await control.reaches(null);
+    expect(said).toEqual([[false, false], [false, false], [true, true], [true, false], [true, false], [true, true], [false, false]]);
+  });
+
+  it("asks Zeros before a chat goes on only when it hasn't been heard for five minutes, and goes on without an answer", async () => {
+    vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+    const { hosts, cloud } = setup(), lines: { data?: unknown }[] = []; let entitled = true;
+    const control = new AgentHandoverControl({ hosts, cloud, entitled: () => entitled, any: () => {}, person: () => ({ accountId: ACCOUNT, name: null }), computerId: () => THIS, write: line => { lines.push(JSON.parse(line)); return true; } });
+    const may = async () => { await control.receive({ type: "handover.request", requestId: randomUUID(), action: "results" }); return [lines.at(-1)!.data, cloud.row.mock.calls.length]; };
+    cloud.row.mockRejectedValueOnce(new Error("No answer")); expect(await may()).toEqual([true, 1]);
+    expect(cloud.row.mock.calls[0]).toEqual([{}, 4_000]);
+    cloud.row.mockImplementationOnce(async () => { control.results(false); return null; }); expect(await may()).toEqual([false, 2]);
+    vi.advanceTimersByTime(5 * 60_000 - 1); expect(await may()).toEqual([false, 2]);
+    cloud.row.mockImplementationOnce(async () => { control.results(true); return null; }); vi.advanceTimersByTime(1); expect(await may()).toEqual([true, 3]);
+    entitled = false; vi.advanceTimersByTime(60 * 60_000); expect(await may()).toEqual([true, 3]);
+  });
+
+  it("knows that a person stopped the work there: by that computer's word, or by an older one's last entry", async () => {
+    const { ask, hosts } = setup(), turnId = randomUUID(), work = randomUUID();
+    let state: string | null | undefined, stopReason = "end_turn";
+    vi.mocked(hosts.read).mockImplementation(async (_host, operation) => operation === "agent.handoverState" ? state === undefined ? { ok: false, reason: "unknown-operation" }
+      : { ok: true, result: { standing: state && { state, reason: null, chat: null, result: null } } } as never : { ok: true, result: operation === "chats.queue" ? { chatId: CHAT, waiting: [], paused: null } : { entries: [{ seq: 2, turnId, recordedAt: 9, kind: "done", stopReason }] } });
+    const read = async (more: object = { work }) => { const { state: now, stopped } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: false, ...more }))!.data as HandoverChat; return [now, stopped]; };
+    // Stopped, never begun, or unknown there: nothing to tell. A turn that failed is something to tell.
+    for (state of ["stopped", "refused", "denied", "no-answer", "dropped", null]) expect(await read(), String(state)).toEqual(["idle", true]);
+    state = "done"; expect(await read()).toEqual(["idle", undefined]);
+    state = "failed"; expect(await read()).toEqual(["error", undefined]);
+    // This work was done, and the person stopped a turn of their own after it.
+    stopReason = "cancelled"; state = "done"; expect(await read()).toEqual(["idle", undefined]);
+    // Or that turn failed.
+    stopReason = "failed"; expect(await read()).toEqual(["idle", undefined]);
+    stopReason = "cancelled";
+    state = undefined; expect(await read()).toEqual(["idle", true]); expect(await read({})).toEqual(["idle", true]);
+    stopReason = "end_turn"; expect(await read()).toEqual(["idle", undefined]);
+  });
+
+  it("asks a computer whether this work is over once the turn there has ended, and takes its word", async () => {
+    const { ask, hosts } = setup(), turnId = randomUUID(), work = randomUUID();
+    const entries = [{ seq: 1, turnId, recordedAt: 5, kind: "user", text: "Test it" }, { seq: 2, turnId, recordedAt: 9, kind: "done", stopReason: "end_turn" }];
+    let standing: unknown = { ok: true, result: { standing: { state: "running", reason: null, chat: null, result: null } } };
+    vi.mocked(hosts.read).mockImplementation(async (_host, operation) => operation === "agent.handoverState" ? standing as never : { ok: true, result: operation === "chats.queue" ? { chatId: CHAT, waiting: [], paused: null } : { entries } });
+    const read = async (more: object = { work }) => { const { state, endedAt } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: false, ...more }))!.data as HandoverChat; return [state, endedAt]; };
+    // Its agent handed something on, and the answer will start another turn there.
+    expect(await read()).toEqual(["working", null]);
+    expect(vi.mocked(hosts.read).mock.calls.at(-1)).toEqual([HOST, "agent.handoverState", { kind: "host", hostId: HOST }, { handoverId: work, from: THIS, known: null, waitMs: 0 }]);
+    standing = { ok: true, result: { standing: { state: "done", reason: null, chat: null, result: { text: "Done.", cut: false } } } }; expect(await read()).toEqual(["idle", 9]);
+    // An older one, one that no longer knows it, and nobody who answers: as the turn there says.
+    for (standing of [{ ok: false, reason: "unknown-operation" }, { ok: true, result: { standing: null } }, { ok: false, reason: "no-answer" }]) expect(await read()).toEqual(["idle", 9]);
+    expect(await read({})).toEqual(["idle", 9]);
+    // While the turn runs nobody has to be asked.
+    entries.pop(); vi.mocked(hosts.read).mockClear();
+    expect([await read(), vi.mocked(hosts.read).mock.calls.some(([, operation]) => operation === "agent.handoverState")]).toEqual([["working", null], false]);
+  });
+
+  it("reads a real agent's words, which its computer records among its steps", async () => {
+    const { ask, hosts } = setup(), turnId = randomUUID();
+    const says = (messageId: string, text: string, more: object = {}) => ({ sessionUpdate: "agent_message_chunk", messageId, text, ...more });
+    const steps: object[] = [says("a", "I'll "), { sessionUpdate: "agent_thought_chunk", messageId: "t", text: "Which system?" }, says("a", "look."),
+      { sessionUpdate: "tool_call", toolCallId: "tool", title: "Running uname -a", kind: "execute", status: "completed" }, says("s", "From a subagent", { parentToolId: "tool" }), says("b", "It runs "), says("b", "Linux."), says("c", "Nothing is left running.")];
+    const entries: object[] = [{ seq: 1, turnId, recordedAt: 5, kind: "user", text: "Which system runs there?" }, ...steps.map((update, at) => ({ seq: at + 2, turnId, recordedAt: 5, kind: "update", update })), { seq: 10, turnId, recordedAt: 5, kind: "done", stopReason: "end_turn" }];
+    vi.mocked(hosts.read).mockImplementation(async (_host, operation) => ({ ok: true, result: operation === "chats.queue" ? { chatId: CHAT, waiting: [], paused: null } : { entries, hasMore: false } }));
+    const { state, messages } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true }))?.data as { state: string; messages: { id: string; role: string; text: string }[] };
+    expect([state, messages.map(({ id, role, text }) => [id, role, text])]).toEqual(["idle", [["1", "user", "Which system runs there?"], ["2", "assistant", "I'll look."], ["7", "assistant", "It runs Linux."], ["9", "assistant", "Nothing is left running."]]]);
+    // What an entry that couldn't be kept held in between is unknown, so the rest never reads as one sentence.
+    entries.splice(1, entries.length, ...[says("a", "It is not "), null, says("a", "ready.")].map((update, at) => ({ seq: at + 2, turnId, recordedAt: 5, ...(update ? { kind: "update", update } : { kind: "gap", missing: 1 }) })));
+    const cut = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true }))?.data as { messages: { text: string }[] };
+    expect(cut.messages.slice(1).map(({ text }) => text)).toEqual(["It is not ", "ready."]);
+  });
+
+  it("reads as far back as an answer begins, or as the message the agent has read", async () => {
+    const { ask, hosts } = setup(), [first, second] = [randomUUID(), randomUUID()], words = Array.from({ length: 450 }, (_, at) => `w${at} `);
+    const says = (turnId: string, text: string) => ({ turnId, kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "a", text } });
+    const all: { seq: number; [key: string]: unknown }[] = [{ turnId: first, kind: "user", text: "Look" }, ...words.map(word => says(first, word)), { turnId: first, kind: "done", stopReason: "end_turn" },
+      { turnId: second, kind: "user", text: "Explain" }, ...words.map(word => says(second, word)), { turnId: second, kind: "done", stopReason: "end_turn" }].map((row, at) => ({ seq: at + 1, recordedAt: 5, ...row }));
+    // As a computer answers: the newest 200 before the one given.
+    const read = async (after?: string) => {
+      vi.mocked(hosts.read).mockImplementation(async (_host, operation, _at, params) => {
+        if (operation === "chats.queue") return { ok: true, result: { chatId: CHAT, waiting: [], paused: null } };
+        const { before = Infinity, limit = 200 } = params as { before?: number; limit?: number }, older = all.filter(row => row.seq < before);
+        return { ok: true, result: { entries: older.slice(-limit), hasOlder: older.length > limit } };
+      });
+      const { messages } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true, ...(after && { after }) }))?.data as { messages: { id: string; text: string }[] };
+      return messages.map(({ id, text }) => [id, text]);
+    };
+    const answer = words.join("");
+    expect(await read()).toEqual([["453", "Explain"], ["454", answer]]);
+    expect(await read("1")).toEqual([["2", answer], ["453", "Explain"], ["454", answer]]);
+    expect(await read("453")).toEqual([["454", answer]]);
+    // A turn too long for that: its newest messages, never one that is cut, and nothing when that is all.
+    const long = Array.from({ length: 3_000 }, () => says(first, "x")), tool = { turnId: first, kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t", title: "Run", kind: "execute", status: "completed" } };
+    const end = { turnId: first, kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "b", text: "Done." } };
+    all.splice(1, all.length, ...[...long, tool, end].map((row, at) => ({ seq: at + 2, recordedAt: 5, ...row })));
+    for (const seen of [undefined, "1"]) expect(await read(seen)).toEqual([["3003", "Done."]]);
+    all.splice(-2);
+    expect(await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true })).toMatchObject({ refused: "The other computer's answer is too long." });
+  });
+
   it("hands work for Cloud to Zeros' server as this person's, and never what it only carries", async () => {
     const { ask, cloud, hosts, control } = setup(), { to } = draft();
     if (to.kind !== "new-chat") throw new Error("Expected a new chat");
@@ -292,7 +470,7 @@ describe("the way from the engine to another computer", () => {
     const carried = { own: false, may: () => false, cloud: { organization: ORGANIZATION } };
     expect((await control.computers(carried)).map(({ computer }) => computer)).toEqual(["cloud"]);
     expect(await control.deliver(work, true, carried)).toMatchObject({ state: "started" });
-    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[ORGANIZATION, 2_000]], [work, true, ORGANIZATION]]);
+    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[{ organization: ORGANIZATION }, 10_000]], [work, true, { organization: ORGANIZATION }]]);
     expect(control.carriedCloud()).toBe(cloud); expect(hosts.operate).not.toHaveBeenCalled();
   });
 

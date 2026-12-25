@@ -99,6 +99,8 @@ import { githubAuthSnapshotKey } from "./github-auth-prefetch";
 import { useSharedGithub, type GithubSettingsOwner } from "./use-shared-github";
 import { SettingsGroup, SettingsList, SettingsRow } from "./settings-ui";
 import { GithubWorkspaceMethod, workspaceMethodNames, type GithubPlace } from "./github-workspace-method";
+import { GithubOwnComputers } from "./github-own-computers";
+import { machineGithubMoved } from "./machine-github-store";
 import { cloudGithubAccountLabel, cloudGithubHealthCopy } from "./cloud-github-health";
 
 const METHODS = ["gh-cli", "github-app", "pat"] as const;
@@ -234,7 +236,8 @@ export function GitHubSection({
   accountId?: string;
 }) {
   const shared = useSharedGithub(owner, surfaceActive);
-  const invalidateCloud = shared.invalidate;
+  const invalidateShared = shared.invalidate;
+  const invalidateCloud = useCallback(() => { invalidateShared(); machineGithubMoved(); }, [invalidateShared]);
   const authKey = githubAuthSnapshotKey(accountId);
   const [setup, setSetup] = useState<{
     method: GithubAuthMethod;
@@ -810,6 +813,7 @@ export function GitHubSection({
             disabled={!cloud || !!shared.read.readError || busyMethod !== null || appWaiting}
             onChoose={method => void selectMethod(method, "cloud")}
             onClear={cloud?.workspaceSelection ? () => void clearCloud() : undefined} />}
+          <GithubOwnComputers surfaceActive={surfaceActive} />
         </SettingsGroup>
       )}
       {firstRun && !onboarding ? (

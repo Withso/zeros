@@ -108,7 +108,9 @@ describe("design workspace interaction wiring", () => {
     const inspector = readSection("design-inspector.tsx");
     expect(inspector).toContain("get active() { return styleActiveNow && !selectionSettlingRef?.current; },");
     expect(inspector).toContain("get editable() { return styleEditableNow && !selectionSettlingRef?.current; },");
-    expect(workspace).toContain("timer = window.setTimeout(() => setPresentedInspectorSelectionKey(inspectorSelectionKey), 0);");
+    expect(workspace).toContain("const present = () => { if (!gone) setPresentedInspectorSelectionKey(inspectorSelectionKey); };");
+    // Only the style card waits longer, for the layer around the new one.
+    expect(workspace).toMatch(/timer = window\.setTimeout\(\(\) => \{\s+const reading = readCardAheadRef\.current\(\);\s+if \(reading\) void reading\.then\(present\);\s+else present\(\);\s+\}, 0\);/);
     expect(workspace).not.toContain("useDeferredValue");
     expect(workspace).toContain("details={inspectorSelection.details}");
     expect(workspace).toContain("selectedNodeId={inspectorSelection.selectedNodeId}");
@@ -120,7 +122,7 @@ describe("design workspace interaction wiring", () => {
     // engine's reply can restore the selection remembered for its generation.
     expect(inspector).toContain(`beginDesignHistorySelection(workspaceId);
       void applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)`);
-    expect(inspector).toContain("settleDesignHistorySelection(workspaceId, result.historySelection === undefined ? result.historyFrame ?? null : null);");
+    expect(inspector).toContain("settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null);");
   });
 
   it("creates drawn frames and canvas text on whole canvas pixels", () => {
@@ -276,7 +278,7 @@ describe("design workspace interaction wiring", () => {
   it("presents authored names while retaining the type-based layer icons", () => {
     expect(layersSource).toContain("designFrameDisplayName(frame)");
     expect(layersSource).toContain("designLayerDisplayName(frame, layer.node, mainTitle)");
-    expect(layersSource).toContain("<DesignLayerRowIcon kind={kind} node={layer.node} />");
+    expect(layersSource).toContain('<DesignLayerRowIcon kind={nested ? "instance" : kind} node={layer.node} />');
     expect(layersSource).toContain("designRuntimeLayerLabel(node)");
     expect(layersSource).not.toContain("frame.title}");
     expect(layersSource).not.toContain("layer.node.name.trim()");

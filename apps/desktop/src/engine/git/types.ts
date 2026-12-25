@@ -344,6 +344,9 @@ export interface CreateWorkspaceOptions {
    *  this create serves, stored with the row and its create journal in one
    *  transaction so recovery can prove which operation made the workspace. */
   hostOperation?: { operationId: string; workspaceId: string };
+  /** Ends the branch's name with six characters of the workspace's id. The
+   *  person's other computers count from one too, and publish to one place. */
+  uniqueBranch?: true;
 }
 
 export interface CreatedWorkspace {
@@ -373,6 +376,9 @@ export interface ArchiveOptions {
   /** Submodules whose unsaved work the person agreed to lose. */
   confirmedSubmodules?: string[];
   mergedPullRequest?: { number: number; head: string; branch?: string };
+  /** On a host: how the archive script runs for the person who archives. Null: they may not run scripts, so it is left out,
+   *  and a required one stops the archive. Without it the script runs as in Local. */
+  runScript?: ((script: { command: string; timeoutMs: number }) => Promise<void>) | null;
   workspaceId: string;
   /** Legacy flag. Archive now ALWAYS captures the working tree into a durable
    *  per-workspace snapshot ref (uncommitted + untracked), since the snapshot is
@@ -395,6 +401,8 @@ export interface ArchiveResult {
   workspace: Workspace;
   /** An optional archive script failed and the archive went ahead: its error. */
   archiveScriptError?: string;
+  /** There is an archive script, and `runScript` left it out. */
+  archiveScriptSkipped?: true;
 }
 
 export interface RestoreResult {

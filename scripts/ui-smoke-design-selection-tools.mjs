@@ -64,18 +64,20 @@ async function crowded({ page, check, tools, panel, back, shot }) {
   for (let step = 1; step <= 3; step += 1) {
     await page.mouse.move(field.x - 8 + step * 6, field.y + field.height / 2);
     await page.waitForTimeout(450);
-    steady.push(await tools.getAttribute("data-aside") === "" && await page.locator(SIZES).first().isVisible());
+    steady.push(await tools.getAttribute("data-aside") === "" && !await page.locator(SIZES).first().isVisible());
   }
   await page.keyboard.press("s");
-  check("a value pulled slowly keeps them away and shows the size, and S waits", steady.every(Boolean) && await panel.isVisible(), JSON.stringify(steady));
+  check("a value pulled slowly keeps them and the size away, and S waits", steady.every(Boolean) && await panel.isVisible(), JSON.stringify(steady));
   await page.mouse.up();
   await back();
 
-  await page.locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Code$/ }).first().click();
+  await page.keyboard.press("Shift+S");
+  await expect(page.locator('[data-design-inspector][data-design-inspector-view="card"]')).toHaveCount(0);
+  const tabs = await page.locator('[data-design-inspector] [role="tab"]:visible').count();
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("s");
-  await expect(page.locator('[data-design-inspector] [role="tab"][aria-selected="true"]:visible', { hasText: /^Code$/ })).toHaveCount(0);
-  check("S turns the panel from the code to the style", await panel.isVisible());
+  await expect(page.locator('[data-design-inspector][data-design-inspector-view="card"]')).toBeVisible();
+  check("the full panel has no code to switch to, and S turns it into the card", tabs === 0 && await panel.isVisible());
   await page.keyboard.press("s");
   await expect(panel).toBeHidden();
 
@@ -222,7 +224,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     check("on a closed menu too", await layers.isVisible());
     await width.focus();
     await page.keyboard.press("Shift+ArrowUp");
-    check("a step in a field shows the size instead", await away() && await page.locator(SIZES).first().isVisible());
+    check("a step in a field puts them and the size away", await away() && !await page.locator(SIZES).first().isVisible());
     await back();
     await width.focus();
     selected = await outline();
@@ -236,6 +238,10 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await page.keyboard.press("s");
     await expect(panel).toBeHidden();
     await page.keyboard.press("Shift+S");
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Shift+S");
+    await expect(panel).toBeHidden();
+    await tools.getByRole("button", { name: "Style", exact: true }).click();
     await expect(panel).toBeVisible();
     await tools.getByRole("button", { name: "Style", exact: true }).click();
     await expect(panel).toBeHidden();

@@ -31,9 +31,12 @@ export const HandoverRequestSchema = z.discriminatedUnion("action", [
    * computer from now on. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("send"), draft, agreed: z.boolean(), always: z.boolean().optional() }),
   /** `messages`: false for the state alone. An agent that waits asks for it every few seconds. `after`: the last one it has read.
-   * `known`: the state it has. Cloud then answers once there is another one, a computer at once. */
+   * `known`: the state it has. Cloud then answers once there is another one, a computer at once. `work`: the number of the newest
+   * work that this Mac sent there. A computer alone knows whether that is over: what its agent handed on may still wake it. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("read"), hostId: place, workspaceId: uuid, chatId: uuid, messages: z.boolean(),
-    after: id.optional(), known: z.enum(HANDOVER_CHAT_STATES).optional() }),
+    after: id.optional(), known: z.enum(HANDOVER_CHAT_STATES).optional(), work: uuid.optional() }),
+  /** Whether a chat may go on by itself now, right before it does: whoever hasn't heard from Zeros for a while asks once. */
+  z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("results") }),
   /** Ends what a chat there does for the chats that handed it work. All of theirs, by number, the newest first. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("stop"), hostId: place, handoverIds: z.array(uuid).min(1).max(HANDOVER_STOPS_AT_ONCE) }),
 ]);
@@ -60,8 +63,9 @@ const reachedAt = reached.extend({ organizationId: uuid.optional() });
 export const HandoverAnswerSchema = z.union([z.strictObject({ state: z.literal("ask") }), z.strictObject({ state: z.literal("refused"), reason: refusal }), reached]);
 const sent = z.discriminatedUnion("state", [
   /** `repository`: its name there, for a new chat. `owner`: the organization in Cloud that it goes to. `always`: the name of the
-   * project for which the person can let that computer take work without a question from now on. */
-  z.strictObject({ state: z.literal("ask"), computer: z.string(), repository: z.string().nullable(), owner: z.string().optional(), always: z.string().min(1).optional() }),
+   * project for which the person can let that computer take work without a question from now on. `model`: what that computer calls
+   * the one that was named. */
+  z.strictObject({ state: z.literal("ask"), computer: z.string(), repository: z.string().nullable(), owner: z.string().optional(), always: z.string().min(1).optional(), model: z.string().optional() }),
   z.strictObject({ state: z.literal("refused"), reason: refusal }),
   /** The computer or this app said no before anything began. */
   z.strictObject({ state: z.literal("failed"), message: z.string() }),
@@ -71,8 +75,9 @@ const sent = z.discriminatedUnion("state", [
 ]);
 export type HandoverSent = z.infer<typeof sent>;
 const chat = z.strictObject({
-  /** `waiting`: something was sent there and hasn't begun, with nothing at work in that chat or behind what works there. `more`: there are later messages than these. `cut`: only the beginning of that one. */
-  state: z.enum(HANDOVER_CHAT_STATES), waiting: z.enum(["first", "behind"]).optional(), revision: z.string(), more: z.boolean().optional(),
+  /** `waiting`: something was sent there and hasn't begun, with nothing at work in that chat or behind what works there. `more`: there are later messages than these. `endedAt`: when its last turn ended, null while it works. `stopped`: a person stopped it, or it never
+   * began, so there is nothing to tell. `results`: Zeros has switched off that a chat goes on by itself. None of the three is ever sent to a computer: an older one refuses what it doesn't know. `cut`: only the beginning of that one. */
+  state: z.enum(HANDOVER_CHAT_STATES), waiting: z.enum(["first", "behind"]).optional(), revision: z.string(), more: z.boolean().optional(), endedAt: z.number().nullable().optional(), stopped: z.literal(true).optional(), results: z.literal(false).optional(),
   messages: z.array(z.strictObject({ id: z.string(), role: z.enum(["user", "assistant"]), text: z.string(), createdAt: z.number(), cut: z.literal(true).optional() })),
 });
 export type HandoverChat = z.infer<typeof chat>;
@@ -80,7 +85,7 @@ export type HandoverChat = z.infer<typeof chat>;
 export const HANDOVER_STOPS = ["ended", "person-since", "over"] as const;
 const stopped = z.strictObject({ result: z.enum(HANDOVER_STOPS) });
 export type HandoverStopped = z.infer<typeof stopped>;
-export const HANDOVER_RESULTS = { computers: z.array(computer), send: sent, read: chat, stop: stopped } as const;
+export const HANDOVER_RESULTS = { computers: z.array(computer), send: sent, read: chat, stop: stopped, results: z.boolean() } as const;
 export type HandoverResults = { [K in keyof typeof HANDOVER_RESULTS]: z.infer<(typeof HANDOVER_RESULTS)[K]> };
 export const HandoverResponseSchema = z.strictObject({
   type: z.literal("host.handover.response"), requestId, data: z.unknown().optional(), refused: z.string().max(1000).optional(),
@@ -94,19 +99,26 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
   return whole.success ? whole.data : null;
 }
 
+/** Whether agents may go on without the person, the same question on this Mac and in Cloud. `passed`: "50 times". */
+export const goOnQuestion = (passed: string) => `Agents passed work on ${passed} without you. Continue?`;
+export const GO_ON = "Continue", GO_ON_NOT = "Stop here";
+
 /** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. `owner`: the organization in
- * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. */
-export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
+ * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. `model`: the name that the place which
+ * runs it has for the model. `goesOn`: where the asking chat is, if it goes on by itself once the work is over. */
+export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; model?: string | undefined; goesOn?: "here" | "cloud" | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
 /** `always`: the name of the choice between the two, where the card offers it. */
 export interface HandoverQuestion { computer: string; title: string; text: string; details: string[]; always?: string }
 /** What the person reads before they say yes: who asks is the chat itself; where, which agent, model and effort, and whose sign-in pays. */
-export function handoverQuestion({ computer, repository, chat, owner, mode, always, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string, modelName: (provider: string, id: string) => string | undefined = () => undefined): HandoverQuestion {
+export function handoverQuestion({ computer, repository, chat, owner, mode, always, model, goesOn, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string, modelName: (provider: string, id: string) => string | undefined = () => undefined): HandoverQuestion {
   const at = repository ? ` in ${repository}` : "", whose = owner ? ` · ${owner}` : "", cloud = (to.kind === "chat" ? to.chat : to.at).at === "cloud";
   const details = to.kind === "chat" ? [`${chat ? `In the chat “${chat}”` : "In an earlier chat"}${whose}`]
-    : [[agentName(to.provider), to.model ? (modelName(to.provider, to.model) ?? to.model).replace(/^claude\s+/i, "") : "Default model", modelSettingsText({ effort: to.effort ?? undefined })].filter(Boolean).join(" · "), `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
-  // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step.
-  const alone = cloud && mode !== "full" && !(to.kind === "new-chat" && to.mode === "plan");
+    : [[agentName(to.provider), to.model ? (model ?? modelName(to.provider, to.model) ?? to.model).replace(/^claude\s+/i, "") : "Default model", modelSettingsText({ effort: to.effort ?? undefined })].filter(Boolean).join(" · "), `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
+  // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step, and "Always"
+  // holds for their chats that do.
+  const alone = cloud && (mode !== "full" || !!always) && !(to.kind === "new-chat" && to.mode === "plan");
   return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details,
     !cloud ? `Uses the sign-in on ${computer}` : to.kind === "chat" ? "Uses your sign-in in Cloud" : `Uses your ${agentName(to.provider)} sign-in in Cloud`,
-    ...(alone ? ["Works on its own machine in Cloud without asking"] : [])], ...(always && { always: `Always allow in ${always}` }) };
+    ...(alone ? ["Works on its own machine in Cloud without asking"] : []),
+    ...(goesOn ? [`This chat goes on by itself when the work is done${goesOn === "cloud" ? ", and wakes its machine" : ""}`] : [])], ...(always && { always: `Always allow in ${always}` }) };
 }

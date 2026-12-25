@@ -52,8 +52,15 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.continue': 2,
   /** Rebase as well as merge, cherry-pick and revert. */
   'git.abort': 2,
-  /** `modeId` and `modelId`, so a waiting message keeps the ones it was sent with. */
-  AGENT_PROMPT: 2,
+  /** `modeId` and `modelId`, so a waiting message keeps the ones it was sent with. 3: `effort` and `speed` too.
+   * 4: `replaces`, one's own waiting message, whose place it takes. */
+  AGENT_PROMPT: 4,
+  /** `replaces`: the message was waiting, and leaves the queue once the turn has it. */
+  AGENT_STEER: 2,
+  /** `effort` and `speed`. */
+  AGENT_SET_MODEL: 2,
+  /** `speeds`: how fast each model can answer, which an earlier app can't parse. */
+  'agents.list': 2,
   /** `carried`: the app only carries it for another computer. */
   'agent.handover': 2,
   'agent.handoverApart': 2,
@@ -69,16 +76,21 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,
+  /** 2: `published`, the branch's own name on GitHub. From then on a fetch, a push and a merge take it as `branch`.
+   * 3: `tracking`, how far it and the workspace are apart, and whether agents there can push it. */
+  'git.target': 3,
   /** `path`: one file's change, so a large file never hides another. */
   'git.diff': 2,
   /** `offset` and `limit`; `includeUntracked`, only for a device its owner allowed them. */
   'git.status': 3,
   /** `staged` removes a reviewed addition from the index and the worktree together. */
   'git.clean': 2,
-  /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. */
-  'chats.queue': 2,
+  /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. 3: `includeEffort`, its effort and speed with them. 4: `includeReason`. 5: `whole`. */
+  'chats.queue': 5,
   /** `candidates`: who the workspace's owner could share it with. */
   'workspace.access': 2,
+  /** `archived`: those as well, and which ones this person may archive or restore (remote-archive.ts). */
+  'workspace.list': 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */

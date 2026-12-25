@@ -132,7 +132,8 @@ describe("running composer submit controls", () => {
     const attributes = Object.fromEntries(stopTooltipOpening.attributes.properties
       .filter((property): property is ts.JsxAttribute => ts.isJsxAttribute(property))
       .map(property => [property.name.getText(chatBoxAst), property.initializer?.getText(chatBoxAst)]));
-    expect(attributes).toEqual({ label: '"Stop"', shortcut: "{STOP_TURN_SHORTCUT}" });
+    // A place that can't stop the turn from here now says why instead.
+    expect(attributes).toEqual({ label: '{place.stopBlocked ?? "Stop"}', shortcut: "{place.stopBlocked ? undefined : STOP_TURN_SHORTCUT}" });
     expect(STOP_TURN_SHORTCUT).toBe("⇧⌘⌫");
     expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
     expect(stop.getText(chatBoxAst)).toContain('size="compact"');

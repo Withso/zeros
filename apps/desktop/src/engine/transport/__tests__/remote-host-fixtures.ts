@@ -45,6 +45,7 @@ export const sha256 = (input: string) => createHash("sha256").update(input).dige
 /** An engine whose agent the test drives: turns start and wait, and the test emits their activity. */
 export class ScriptedPort implements HostEnginePort {
   terminalIsolation: HostEnginePort["terminalIsolation"];
+  useGithub?: HostEnginePort["useGithub"];
   terminal?: NonNullable<HostEnginePort["terminal"]>;
   emit: (event: HostAgentEvent) => void = () => undefined;
   workspaces = new Map<string, { repositoryId: string }>();
@@ -315,6 +316,8 @@ export async function startHarness(
     directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
     sharedTurns?: boolean;
+    /** GitHub for programs on a person's own computer. */
+    github?: (deps: { db: Database.Database; signer: RemoteDeviceSigner; hostId: string; profileId: string; controllers: HostControllers }, directory: import("../../host/host-directory").HostDirectory) => Pick<ConstructorParameters<typeof HostAdapter>[0], "github" | "standing">;
     accessFrames?: ConstructorParameters<typeof RemoteHostTransport>[0]["directory"];
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
@@ -355,6 +358,7 @@ export async function startHarness(
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
     promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts, sentWork,
     access: directory ?? options.access,
+    ...(directory && options.github?.({ db, signer: hostSigner!, hostId, profileId: PROFILE, controllers }, directory)),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);

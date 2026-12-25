@@ -3,7 +3,6 @@ import { Image as ImageIcon } from "./design-icons";
 
 import {
   Popover,
-  PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
@@ -20,7 +19,7 @@ import {
   InspectorSegmented,
   InspectorSelect,
   keepDesignPopoverWhileEditing,
-  focusDesignPopoverSurface,
+  DesignPropertyPopover,
   InspectorPopoverAnchor,
 } from "./design-inspector-kit";
 import { parseDesignColor } from "./design-color-values";
@@ -55,6 +54,8 @@ interface DesignFillEditorProps {
   /** The selected layers' fills differ: the row reads "Mixed" behind a
    * neutral swatch; a fill chosen in the popover or typed sets all of them. */
   mixed?: boolean;
+  /** In the style card: takes the fill off the layer again. */
+  onRemove?: () => void;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string | null>) => void;
@@ -135,6 +136,7 @@ export function DesignFillEditor({
   tokenMissing,
   onDetachToken,
   mixed = false,
+  onRemove,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -170,6 +172,7 @@ export function DesignFillEditor({
       resolvedGradient={resolvedGradient}
       resolvedImage={image}
       tokenName={tokenName}
+      onRemove={onRemove}
       onPreview={onPreview}
       onCancelPreview={onCancelPreview}
       onCommit={onCommit}
@@ -243,6 +246,7 @@ function DesignFillPopover({
   tokenName,
   trigger,
   triggerWide = false,
+  onRemove,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -429,13 +433,10 @@ function DesignFillPopover({
         </button>
       </PopoverTrigger>
       <InspectorPopoverAnchor />
-      <PopoverContent
-        data-design-popover=""
-        onOpenAutoFocus={focusDesignPopoverSurface}
-        side="left"
-        align="start"
-        sideOffset={8}
-        padding="none"
+      <DesignPropertyPopover
+        cardTitle="Fill"
+        disabled={disabled}
+        onRemove={onRemove}
         size="sm"
         onEscapeKeyDown={(event) => {
           if (keepDesignPopoverWhileEditing(event)) return;
@@ -445,246 +446,244 @@ function DesignFillPopover({
           onCancelPreview?.();
         }}
       >
-        <div className="zd-popover">
-          <InspectorSegmented
-            label="Fill type"
-            value={type}
-            options={FILL_TYPES}
+        <InspectorSegmented
+          label="Fill type"
+          value={type}
+          options={FILL_TYPES}
+          disabled={disabled}
+          onChange={selectType}
+        />
+
+        {type === "solid" ? (
+          <DesignColorPickerBody
+            value={color}
+            label="Fill"
             disabled={disabled}
-            onChange={selectType}
+            tokenName={tokenName}
+            panelRef={panelRef}
+            onPreview={(next) => {
+              edited();
+              onPreview?.({ "background-color": next });
+            }}
+            onCancelPreview={onCancelPreview}
+            onCommit={(next) => {
+              edited();
+              onCommit({
+                "background-color": next,
+                "background-image": "none",
+              });
+            }}
           />
+        ) : null}
 
-          {type === "solid" ? (
-            <DesignColorPickerBody
-              value={color}
-              label="Fill"
-              disabled={disabled}
-              tokenName={tokenName}
-              panelRef={panelRef}
-              onPreview={(next) => {
-                edited();
-                onPreview?.({ "background-color": next });
-              }}
-              onCancelPreview={onCancelPreview}
-              onCommit={(next) => {
-                edited();
-                onCommit({
-                  "background-color": next,
-                  "background-image": "none",
-                });
-              }}
-            />
-          ) : null}
-
-          {type === "gradient" ? (
-            <>
-              <div className="grid grid-cols-[minmax(0,1fr)_76px] gap-2">
-                <InspectorSelect
-                  label="Gradient type"
-                  value={gradient.type}
-                  options={GRADIENT_TYPES}
-                  disabled={disabled || unsupportedGradient}
-                  onChange={(next) => updateGradient({ type: next }, true)}
-                />
-                <div className="zd-field">
-                  <span className="zd-field-label w-6" aria-hidden="true">
-                    ∠
-                  </span>
-                  <input
-                    inputMode="decimal"
-                    value={String(gradient.angle)}
-                    disabled={
-                      disabled ||
-                      unsupportedGradient ||
-                      gradient.type === "radial"
-                    }
-                    aria-label="Gradient angle value"
-                    onChange={(event) => {
-                      const angle = Number.parseFloat(
-                        event.currentTarget.value,
-                      );
-                      edited();
-                      setGradient({
-                        ...gradient,
-                        angle: Number.isFinite(angle) ? angle : 0,
-                      });
-                    }}
-                    onBlur={() =>
-                      commitOnBlur({
-                        "background-image": formatDesignGradient(gradient),
-                      })
-                    }
-                    onKeyDown={commitFieldOnEnter}
-                  />
-                  <span className="zd-field-suffix">°</span>
-                </div>
-              </div>
-              <div
-                className="relative h-7 rounded-md shadow-[inset_0_0_0_1px_var(--border2)]"
-                style={{
-                  backgroundImage: `linear-gradient(to right, ${gradient.start}, ${gradient.end})`,
-                }}
-              >
-                {(["start", "end"] as const).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-label={`${key === "start" ? "Start" : "End"} stop`}
-                    aria-pressed={stop === key}
-                    disabled={disabled || unsupportedGradient}
-                    className={cn(
-                      "absolute top-1/2 size-5 -translate-y-1/2 rounded-sm outline-none",
-                      key === "start" ? "left-1" : "right-1",
-                      stop === key
-                        ? "shadow-[0_0_0_2px_var(--bg3),0_0_0_3px_var(--accent)]"
-                        : "shadow-[0_0_0_2px_var(--bg3)]",
-                    )}
-                    onClick={() => setStop(key)}
-                  >
-                    <DesignColorSwatch
-                      value={gradient[key]}
-                      className="size-full"
-                    />
-                  </button>
-                ))}
-              </div>
-              {unsupportedGradient ? null : (
-                <DesignColorPanel
-                  key={stop}
-                  value={
-                    parseDesignColor(gradient[stop])
-                      ? gradient[stop]
-                      : (resolvedGradient?.[stop] ?? gradient[stop])
-                  }
-                  label={stop === "start" ? "Start stop" : "End stop"}
-                  disabled={disabled || gradient[stop].toLocaleLowerCase().includes("var(")}
-                  panelRef={panelRef}
-                  onPreview={(next) =>
-                    void updateGradient({ [stop]: next }, false)
-                  }
-                  onCancelPreview={onCancelPreview}
-                  onCommit={(next) =>
-                    void updateGradient({ [stop]: next }, true)
-                  }
-                />
-              )}
-            </>
-          ) : null}
-
-          {type === "image" ? (
-            <>
-              <div
-                className="bg-bg2 flex h-28 items-center justify-center rounded-md bg-center bg-no-repeat"
-                style={{
-                  backgroundImage: imageCss,
-                  backgroundSize: imageSize,
-                }}
-              >
-                {!imageUrl ? (
-                  <ImageIcon className="text-fg3 size-5" />
-                ) : null}
-              </div>
+        {type === "gradient" ? (
+          <>
+            <div className="grid grid-cols-[minmax(0,1fr)_76px] gap-2">
+              <InspectorSelect
+                label="Gradient type"
+                value={gradient.type}
+                options={GRADIENT_TYPES}
+                disabled={disabled || unsupportedGradient}
+                onChange={(next) => updateGradient({ type: next }, true)}
+              />
               <div className="zd-field">
+                <span className="zd-field-label w-6" aria-hidden="true">
+                  ∠
+                </span>
                 <input
-                  value={imageUrl}
-                  className="pl-2"
-                  placeholder="Image URL"
-                  aria-label="Image URL"
-                  spellCheck={false}
+                  inputMode="decimal"
+                  value={String(gradient.angle)}
+                  disabled={
+                    disabled ||
+                    unsupportedGradient ||
+                    gradient.type === "radial"
+                  }
+                  aria-label="Gradient angle value"
                   onChange={(event) => {
+                    const angle = Number.parseFloat(
+                      event.currentTarget.value,
+                    );
                     edited();
-                    setImageUrl(event.currentTarget.value);
+                    setGradient({
+                      ...gradient,
+                      angle: Number.isFinite(angle) ? angle : 0,
+                    });
                   }}
                   onBlur={() =>
                     commitOnBlur({
-                      "background-image": imageCss,
-                      "background-position": imagePosition,
-                      "background-size": imageSize,
-                      "background-repeat": imageRepeat,
+                      "background-image": formatDesignGradient(gradient),
                     })
                   }
                   onKeyDown={commitFieldOnEnter}
                 />
+                <span className="zd-field-suffix">°</span>
               </div>
-              <InspectorSegmented
-                label="Image fit"
-                value={imageMode(imageSize, imageRepeat)}
-                options={IMAGE_MODES}
-                disabled={disabled || !imageUrl}
-                onChange={setImageMode}
-              />
-              <div className="grid grid-cols-[64px_minmax(0,1fr)] items-start gap-2">
-                <div
-                  role="group"
-                  aria-label="Image position"
-                  className="bg-bg2 grid size-16 grid-cols-3 rounded-md p-1"
+            </div>
+            <div
+              className="relative h-7 rounded-md shadow-[inset_0_0_0_1px_var(--border2)]"
+              style={{
+                backgroundImage: `linear-gradient(to right, ${gradient.start}, ${gradient.end})`,
+              }}
+            >
+              {(["start", "end"] as const).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-label={`${key === "start" ? "Start" : "End"} stop`}
+                  aria-pressed={stop === key}
+                  disabled={disabled || unsupportedGradient}
+                  className={cn(
+                    "absolute top-1/2 size-5 -translate-y-1/2 rounded-sm outline-none",
+                    key === "start" ? "left-1" : "right-1",
+                    stop === key
+                      ? "shadow-[0_0_0_2px_var(--bg3),0_0_0_3px_var(--accent)]"
+                      : "shadow-[0_0_0_2px_var(--bg3)]",
+                  )}
+                  onClick={() => setStop(key)}
                 >
-                  {IMAGE_POSITIONS.map((nextPosition) => (
-                    <button
-                      key={nextPosition}
-                      type="button"
-                      className="hover:bg-bg2-hover relative rounded-sm"
-                      aria-label={`Position ${nextPosition}`}
-                      aria-pressed={imagePosition === nextPosition}
-                      disabled={disabled || !imageUrl}
-                      onClick={() => {
-                        edited();
-                        setImagePosition(nextPosition);
-                        const styles = { "background-position": nextPosition };
-                        onPreview?.(styles);
-                        onCommit(styles);
-                      }}
-                    >
-                      <span
-                        className={cn(
-                          "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full",
-                          imagePosition === nextPosition
-                            ? "bg-fg1 size-1.5"
-                            : "bg-fg3 size-1",
-                        )}
-                      />
-                    </button>
-                  ))}
+                  <DesignColorSwatch
+                    value={gradient[key]}
+                    className="size-full"
+                  />
+                </button>
+              ))}
+            </div>
+            {unsupportedGradient ? null : (
+              <DesignColorPanel
+                key={stop}
+                value={
+                  parseDesignColor(gradient[stop])
+                    ? gradient[stop]
+                    : (resolvedGradient?.[stop] ?? gradient[stop])
+                }
+                label={stop === "start" ? "Start stop" : "End stop"}
+                disabled={disabled || gradient[stop].toLocaleLowerCase().includes("var(")}
+                panelRef={panelRef}
+                onPreview={(next) =>
+                  void updateGradient({ [stop]: next }, false)
+                }
+                onCancelPreview={onCancelPreview}
+                onCommit={(next) =>
+                  void updateGradient({ [stop]: next }, true)
+                }
+              />
+            )}
+          </>
+        ) : null}
+
+        {type === "image" ? (
+          <>
+            <div
+              className="bg-bg2 flex h-28 items-center justify-center rounded-md bg-center bg-no-repeat"
+              style={{
+                backgroundImage: imageCss,
+                backgroundSize: imageSize,
+              }}
+            >
+              {!imageUrl ? (
+                <ImageIcon className="text-fg3 size-5" />
+              ) : null}
+            </div>
+            <div className="zd-field">
+              <input
+                value={imageUrl}
+                className="pl-2"
+                placeholder="Image URL"
+                aria-label="Image URL"
+                spellCheck={false}
+                onChange={(event) => {
+                  edited();
+                  setImageUrl(event.currentTarget.value);
+                }}
+                onBlur={() =>
+                  commitOnBlur({
+                    "background-image": imageCss,
+                    "background-position": imagePosition,
+                    "background-size": imageSize,
+                    "background-repeat": imageRepeat,
+                  })
+                }
+                onKeyDown={commitFieldOnEnter}
+              />
+            </div>
+            <InspectorSegmented
+              label="Image fit"
+              value={imageMode(imageSize, imageRepeat)}
+              options={IMAGE_MODES}
+              disabled={disabled || !imageUrl}
+              onChange={setImageMode}
+            />
+            <div className="grid grid-cols-[64px_minmax(0,1fr)] items-start gap-2">
+              <div
+                role="group"
+                aria-label="Image position"
+                className="bg-bg2 grid size-16 grid-cols-3 rounded-md p-1"
+              >
+                {IMAGE_POSITIONS.map((nextPosition) => (
+                  <button
+                    key={nextPosition}
+                    type="button"
+                    className="hover:bg-bg2-hover relative rounded-sm"
+                    aria-label={`Position ${nextPosition}`}
+                    aria-pressed={imagePosition === nextPosition}
+                    disabled={disabled || !imageUrl}
+                    onClick={() => {
+                      edited();
+                      setImagePosition(nextPosition);
+                      const styles = { "background-position": nextPosition };
+                      onPreview?.(styles);
+                      onCommit(styles);
+                    }}
+                  >
+                    <span
+                      className={cn(
+                        "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                        imagePosition === nextPosition
+                          ? "bg-fg1 size-1.5"
+                          : "bg-fg3 size-1",
+                      )}
+                    />
+                  </button>
+                ))}
+              </div>
+              <div className="flex min-w-0 flex-col gap-2">
+                <div className="zd-field">
+                  <input
+                    value={imagePosition}
+                    className="pl-2"
+                    aria-label="Background position"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      edited();
+                      setImagePosition(event.currentTarget.value);
+                    }}
+                    onBlur={() =>
+                      commitOnBlur({ "background-position": imagePosition })
+                    }
+                    onKeyDown={commitFieldOnEnter}
+                  />
                 </div>
-                <div className="flex min-w-0 flex-col gap-2">
-                  <div className="zd-field">
-                    <input
-                      value={imagePosition}
-                      className="pl-2"
-                      aria-label="Background position"
-                      spellCheck={false}
-                      onChange={(event) => {
-                        edited();
-                        setImagePosition(event.currentTarget.value);
-                      }}
-                      onBlur={() =>
-                        commitOnBlur({ "background-position": imagePosition })
-                      }
-                      onKeyDown={commitFieldOnEnter}
-                    />
-                  </div>
-                  <div className="zd-field">
-                    <input
-                      value={imageRepeat}
-                      className="pl-2"
-                      aria-label="Background repeat"
-                      spellCheck={false}
-                      onChange={(event) => {
-                        edited();
-                        setImageRepeat(event.currentTarget.value);
-                      }}
-                      onBlur={() =>
-                        commitOnBlur({ "background-repeat": imageRepeat })
-                      }
-                      onKeyDown={commitFieldOnEnter}
-                    />
-                  </div>
+                <div className="zd-field">
+                  <input
+                    value={imageRepeat}
+                    className="pl-2"
+                    aria-label="Background repeat"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      edited();
+                      setImageRepeat(event.currentTarget.value);
+                    }}
+                    onBlur={() =>
+                      commitOnBlur({ "background-repeat": imageRepeat })
+                    }
+                    onKeyDown={commitFieldOnEnter}
+                  />
                 </div>
               </div>
-            </>
-          ) : null}
-        </div>
-      </PopoverContent>
+            </div>
+          </>
+        ) : null}
+      </DesignPropertyPopover>
     </Popover>
   );
 }

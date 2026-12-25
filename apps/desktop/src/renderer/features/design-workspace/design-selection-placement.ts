@@ -31,8 +31,8 @@ interface Tools { width: number; height: number }
  * the middle under a frame, under the right end of a layer, or else above.
  * They stay clear of `marks`, the names and handles around them; without such
  * a place they move up into the selection, and only a selection too small for
- * them has them over a mark. `chrome` would cover them: it ends the area above
- * itself. Null while nothing of the selection is in view. */
+ * them has them over a mark. `chrome` would cover them: it ends the area beside
+ * or above itself. Null while nothing of the selection is in view. */
 export function placeDesignSelectionTools(
   selection: DesignCanvasRect,
   target: "frame" | "layer",
@@ -56,6 +56,13 @@ export function placeDesignSelectionTools(
     outside[0] ?? at(area.bottom - tools.height);
   const covering = chrome.filter((rect) => overlap(rect, place));
   if (!covering.length) return { x: place.x, y: place.y };
+  // A card beside the selection leaves room next to itself.
+  const before = covering.filter((rect) => rect.x + rect.width <= selection.x), after = covering.filter((rect) => rect.x >= selection.x + selection.width);
+  const between = { ...area,
+    left: Math.max(area.left, ...before.map((rect) => rect.x + rect.width + MARK_GAP)),
+    right: Math.min(area.right, ...after.map((rect) => rect.x - MARK_GAP)) };
+  if (before.length + after.length === covering.length && between.right - between.left >= tools.width)
+    return placeDesignSelectionTools(selection, target, tools, between, chrome, marks);
   return placeDesignSelectionTools(selection, target, tools,
     { ...area, bottom: Math.min(...covering.map((rect) => rect.y)) - FRAME_GAP }, chrome, marks);
 
@@ -120,4 +127,62 @@ export function designRoomForLayers(
     if (x >= 0 && distance > 0 && lost <= Math.max(0, covered)) return Math.round(distance);
   }
   return 0;
+}
+
+/** How far the canvas moves so that a frame and the cards beside it are all in
+ * view, by the width of the card at each side. Zero when they are already.
+ * Where they don't fit, only Layers asks for room: the style card then stands
+ * over the edge of the frame. */
+export function designRoomForCards(
+  frame: DesignCanvasRect,
+  selection: DesignCanvasRect,
+  cards: { left: number; right: number },
+  area: DesignPlacementArea,
+): number {
+  const left = cards.left && cards.left + CARD_GAP, right = cards.right && cards.right + CARD_GAP;
+  if (left + frame.width + right > area.right - area.left)
+    return cards.left ? designRoomForLayers(frame, selection, cards.left, area) : 0;
+  const start = frame.x - left, end = frame.x + frame.width + right;
+  if (start < area.left) return Math.round(area.left - start);
+  return end > area.right ? Math.round(area.right - end) : 0;
+}
+
+/** How much of what is in view of a frame a card at its right end may cover. */
+const COVERED_SHARE = 0.4;
+
+const shared = (a: DesignCanvasRect, b: DesignCanvasRect): number => overlap(a, b)
+  ? (Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * (Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+  : 0;
+
+const point = ({ x, y }: DesignCanvasRect) => ({ x, y });
+
+/** The style card stands right of its frame, level with the selection. Without
+ * that room it goes left of a narrow frame, or else to the right end of the
+ * area; and only when it would then cover the selection or Layers, beside,
+ * under or over the selection. */
+export function placeDesignStyleCard(
+  frame: DesignCanvasRect,
+  selection: DesignCanvasRect,
+  card: { width: number; height: number },
+  area: DesignPlacementArea,
+  layers: DesignCanvasRect | null = null,
+): { x: number; y: number } {
+  const lowest = Math.max(area.top, area.bottom - card.height), rightmost = Math.max(area.left, area.right - card.width);
+  const at = (x: number, y: number): DesignCanvasRect => ({ ...card, x: Math.round(x), y: Math.round(y) });
+  const level = Math.max(area.top, Math.min(selection.y, lowest));
+  const beside = frame.x + frame.width + CARD_GAP, before = Math.min(frame.x - CARD_GAP - card.width, rightmost);
+  let place = at(Math.max(area.left, Math.min(beside, rightmost)), level);
+  if (beside > rightmost && !layers && before >= area.left) {
+    const start = Math.max(frame.x, area.left), end = Math.min(frame.x + frame.width, area.right);
+    if (end - place.x > COVERED_SHARE * (end - start)) return point(at(before, level));
+  }
+  if (layers && overlap(place, layers) && layers.x + layers.width + 8 <= rightmost) place = at(layers.x + layers.width + 8, level);
+  const covers = (rect: DesignCanvasRect) => shared(rect, selection) + (layers ? shared(rect, layers) * 4 : 0);
+  if (!covers(place)) return point(place);
+  return point([
+    at(selection.x - CARD_GAP - card.width, level),
+    at(place.x, selection.y + selection.height + CARD_GAP),
+    at(place.x, selection.y - CARD_GAP - card.height),
+  ].find((candidate) => candidate.x >= area.left && candidate.y >= area.top && candidate.y <= lowest && !covers(candidate)) ??
+    [place, at(place.x, area.top), at(place.x, lowest)].reduce((best, candidate) => covers(candidate) < covers(best) ? candidate : best));
 }

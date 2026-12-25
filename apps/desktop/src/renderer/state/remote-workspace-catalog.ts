@@ -1,13 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import type { Project } from "./projects-store";
-import { isNewRemoteChat } from "./remote-new-chats";
+import { isNewRemoteChat, NEW_CHAT_TITLE, newRemotePicks, restoreNewRemoteChat } from "./remote-new-chats";
 import { loadRemotePlaces, remotePlaceOf, saveRemotePlaces } from "./remote-places";
 import type { ChatThread } from "./store";
 
 const project = (key: string, name: string): Project => ({ id: key, name, repoRoot: key, repoSlug: key, originUrl: null, addedAt: 0 });
 /** What was open when the app last ended. It has no names until its computer or this device's saved copy gives them. */
 const restored = loadRemotePlaces();
+for (const { started } of restored) for (const { id, picks } of started) restoreNewRemoteChat(id, picks);
 /** The remote workspaces this window has open. The host confirms each one
  * again, and a folder it no longer confirms has no project. */
 const projects = new Map<string, Project>(restored.map(({ folder }) => [folder, project(folder, "")]));
@@ -24,27 +25,30 @@ export function remoteProjectForFolder(folder: string): Project | null {
   return (key && projects.get(key)) || null;
 }
 
-/** Whether a restart may show this folder or chat again. One on another computer that isn't open here, or that its
- * computer doesn't have yet, is kept nowhere. */
+/** Whether a restart may show this folder or chat again. One on another computer that isn't open here is kept nowhere. */
 export function keepsDestination(value: unknown): boolean {
   if (!isRemoteDestinationValue(value)) return true;
   const key = remotePlaceOf(value);
-  return !!key && projects.has(key) && !isNewRemoteChat(value as string);
+  return !!key && projects.has(key);
 }
 
 /** A start brought it back by its id alone. It may well have a name. */
 export const remoteChatIsUnnamed = (chat: Pick<ChatThread, "folder" | "title" | "agentId">) => !chat.title && !chat.agentId && isRemoteDestinationValue(chat.folder);
 
-/** The chats that were open, without anything about them. */
-export const restoredRemoteChats = (): ChatThread[] => restored.flatMap(({ folder, chats }) => chats.map((id, n) => ({
-  id, folder, agentId: null, agentName: null, model: null, effort: "medium" as const, permissionMode: "auto" as const, title: "", createdAt: n, updatedAt: n,
-})));
+/** The chats that were open, without anything about them. One that its computer doesn't have yet comes last. */
+export const restoredRemoteChats = (): ChatThread[] => restored.flatMap(({ folder, chats, started }) => [
+  ...chats.map(id => ({ id, agentId: null, title: "" })), ...started.map(({ id, agentId }) => ({ id, agentId, title: NEW_CHAT_TITLE })),
+].map((chat, n) => ({ ...chat, folder, agentName: null, model: null, effort: "medium" as const, permissionMode: "auto" as const, createdAt: n, updatedAt: n })));
 
 /** Called with every change of the window's chats. */
 export function rememberRemotePlaces(chats: readonly ChatThread[]): void {
-  saveRemotePlaces([...projects.keys()].map(folder => ({ folder, chats: chats
-    .filter(chat => chat.folder === folder && !chat.archived && chat.kind !== "terminal" && !isNewRemoteChat(chat.id))
-    .sort((a, b) => a.createdAt - b.createdAt).map(chat => chat.id) })));
+  saveRemotePlaces([...projects.keys()].map(folder => {
+    const open = chats.filter(chat => chat.folder === folder && !chat.archived && chat.kind !== "terminal").sort((a, b) => a.createdAt - b.createdAt);
+    return {
+      folder, chats: open.filter(chat => !isNewRemoteChat(chat.id)).map(chat => chat.id),
+      started: open.filter(chat => isNewRemoteChat(chat.id)).map(({ id, agentId }) => ({ id, agentId, picks: newRemotePicks(id) })),
+    };
+  }));
 }
 
 export function openRemoteWorkspaceKeys(): string[] {

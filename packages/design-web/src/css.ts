@@ -173,7 +173,8 @@ function decodeCssEscapes(value: string): string {
   });
 }
 
-function inlineDeclarations(value: string): InlineDeclaration[] {
+/** The declarations of a style attribute, as they are written. */
+export function designInlineDeclarations(value: string): InlineDeclaration[] {
   const declarations: InlineDeclaration[] = [];
   let segmentStart = 0;
   let quote = "";
@@ -334,7 +335,7 @@ function inlineStyleForNode(
     content: attribute.content,
     after: attribute.after,
     quote: attribute.quote,
-    declarations: inlineDeclarations(attribute.content),
+    declarations: designInlineDeclarations(attribute.content),
   };
 }
 
@@ -395,7 +396,7 @@ function mutateInlineStyles(
   const attribute = styleAttributeContent(raw);
   if (!attribute) throw new Error("Malformed design style attribute.");
   let content = attribute.content;
-  const declarations = inlineDeclarations(content);
+  const declarations = designInlineDeclarations(content);
   const edits: SourceEdit[] = [];
   const additions: Array<[string, string]> = [];
   for (const [property, value] of styles) {

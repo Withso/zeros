@@ -7,7 +7,7 @@
 // USED IN: DesignInspector for the exact selected data-oid
 // ============================================
 
-import React, { useEffect, useState } from "react";
+import React, { useContext, useState } from "react";
 import { Blend, Minus, Plus } from "./design-icons";
 
 import type { DesignStyleClient } from "./design-workspace-client";
@@ -21,6 +21,9 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  Button,
+  Popover,
+  PopoverTrigger,
   toast,
 } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
@@ -30,20 +33,31 @@ import {
   DesignTransformSection,
 } from "./design-effect-editor";
 import { DesignAdvancedStyleSection } from "./design-advanced-style-section";
+import { DESIGN_OBJECT_FIT_TAGS } from "./design-style-advanced";
 import {
   DesignAddableSections,
   DesignAddPropertyRow,
+  useDesignAddedRow,
+  useDesignSectionHidden,
 } from "./design-addable-sections";
 import { DesignAutoLayoutControls } from "./design-auto-layout-controls";
 import { designAutoLayoutFlow } from "./design-auto-layout-values";
+import { designWorkspaceView } from "./state/design-workspace-ui";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import {
+  designArrangeCommands,
+  DesignArrangeRows,
   DesignLayoutArrangeMenu,
+  DesignPositionRows,
   DesignPositionSection,
 } from "./design-layout-controls";
 import { designLayoutChildrenSummary } from "./design-layout-children";
 import { designFillIsEmpty, DesignFillEditor } from "./design-fill-editor";
 import { parseDesignGradient } from "./design-fill-values";
 import {
+  DesignCardContext,
+  DesignCardRow,
+  DesignPropertyPopover,
   InspectorGlyph,
   InspectorGroup,
   InspectorIconButton,
@@ -62,14 +76,15 @@ import {
   isDesignRuntimeStylePropertyDirectlyAuthored,
   readDesignComputedStyle,
 } from "./design-style-values";
-import { DesignTypographySection } from "./design-typography-editor";
+import { DesignPanelAddRow, DesignPanelGroup, DesignPanelMark } from "./design-style-panel";
+import { DesignTypographyGroup, DesignTypographyRows, DesignTypographySection } from "./design-typography-editor";
 import { useDesignStyleToken } from "./design-style-provenance";
 import { useDesignLivePreviewValue } from "./state/design-live-preview";
 import {
   designStyleSectionOrder,
   type DesignStyleSectionId,
 } from "./design-style-sections";
-import { designStyleMixed } from "./design-style-mixed";
+import { designMixedSelect, designStyleMixed } from "./design-style-mixed";
 
 interface DesignLivePreviewOwner {
   workspaceId: string;
@@ -79,8 +94,9 @@ interface DesignLivePreviewOwner {
 
 interface DesignStyleEditorProps extends DesignStyleClient {
   details: DesignRuntimeNodeDetails;
-  /** Only the Size fields: an instance is sized from outside, never styled. */
-  only?: "size";
+  /** `size`: an instance is sized from outside, never styled. `look`: what
+   * layers in different frames share, so neither place nor size. */
+  only?: "size" | "look";
   /** An axis a control drives shows that control in Size. */
   boundSize?: { x?: React.ReactNode; y?: React.ReactNode };
   livePreviewOwner?: DesignLivePreviewOwner;
@@ -137,10 +153,12 @@ const EASINGS = [
   { value: "ease-in-out", label: "Ease in out" },
 ] as const;
 
-const OBJECT_FIT_TAGS = new Set(["img", "video", "canvas", "svg", "iframe"]);
-
 /** A new frame fill starts white, as in Figma. Authored CSS, not chrome. */
 const NEW_FILL_COLOR = "#FFFFFF"; // check:ui ignore-line -- authored CSS default
+const FILL = ["fill"] as const, NO_FILL: readonly "fill"[] = [];
+
+/** 0.2s as 200ms, as its own page shows it. */
+const milliseconds = (duration: string) => duration.replace(/(-?[\d.]+)s\b/g, (_, seconds: string) => `${Math.round(Number(seconds) * 1_000)}ms`);
 
 const CORNERS = [
   ["Top left", "border-top-left-radius", "radius-tl"],
@@ -205,6 +223,9 @@ export function DesignStyleEditor({
   disabled = false,
   active = true,
 }: DesignStyleEditorProps) {
+  // The small card has the rows of this kind of layer, and of the rest only
+  // what is in use; the full panel has them all.
+  const form = useContext(DesignCardContext), card = form === "card";
   const commit = (styles: Record<string, string | null>, label: string) => {
     // Selects and segmented controls do not emit a separate drag/change
     // preview. Mirror their choice into the mounted runtime immediately while
@@ -257,27 +278,24 @@ export function DesignStyleEditor({
     "transparent",
   );
   const textBackgroundToken = useDesignStyleToken(details, "background-color");
+  const textBackgroundSet =
+    details.authoredStyles?.["background-color"] !== undefined ||
+    isDesignRuntimeStylePropertyDirectlyAuthored(
+      details.authoredStyleProperties,
+      "background-color",
+    ) ||
+    !designFillIsEmpty(textBackgroundColor, "none");
   const textBackgroundVisible =
-    textLayer &&
-    details.textEditable === true &&
-    !textBackgroundMixed &&
-    (details.authoredStyles?.["background-color"] !== undefined ||
-      isDesignRuntimeStylePropertyDirectlyAuthored(
-        details.authoredStyleProperties,
-        "background-color",
-      ) ||
-      !designFillIsEmpty(textBackgroundColor, "none"));
+    textLayer && details.textEditable === true && !textBackgroundMixed && textBackgroundSet;
   const confirmedFillColor = styleValue(
     details,
     fillProperty,
     textLayer ? "currentColor" : "transparent",
   );
-  // An added fill is a row at once, as in Figma, while its save lands.
-  const [addedFill, setAddedFill] = useState<string | null>(null);
-  const fillAdding = !textLayer && addedFill === details.oid && designFillIsEmpty(confirmedFillColor, editableFillImage);
-  useEffect(() => {
-    if (addedFill && (addedFill !== details.oid || !designFillIsEmpty(confirmedFillColor, editableFillImage))) setAddedFill(null);
-  }, [addedFill, confirmedFillColor, details.oid, editableFillImage]);
+  const [pendingFill, showAddedFill] = useDesignAddedRow(
+    details.oid, designFillIsEmpty(confirmedFillColor, editableFillImage) ? NO_FILL : FILL,
+  );
+  const fillAdding = !textLayer && pendingFill !== null;
   const fillColor = fillAdding ? NEW_FILL_COLOR : confirmedFillColor;
   const fillMixed = designStyleMixed(
     selection,
@@ -310,6 +328,24 @@ export function DesignStyleEditor({
       );
     });
 
+  const addFill = () => {
+    if (fillEmpty) requestDesignPaintPicker("background-color");
+    const save = commit({ "background-color": NEW_FILL_COLOR }, "fill");
+    if (fillEmpty) showAddedFill("fill", save);
+  };
+
+  const removeFill = () => commit(designPaintRemovalStyles("fill", details.authoredStyleProperties), "fill");
+
+  // What the card leaves out is offered by the plus in its head.
+  const rows = card && only !== "size";
+  const radiusMixed = designStyleMixed(selection, selectionCount, CORNERS.map(([, property]) => property));
+  const radiusUnused = radii.every((radius) => radius === "0px") && !radiusMixed
+    && !isAuthored("border-top-left-radius") && !DESIGN_OBJECT_FIT_TAGS.has(details.tag);
+  const opacityUnused = styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity");
+  useDesignSectionHidden(rows && fillCanAdd ? { id: "fill", written: true, onAdd: addFill } : undefined, fillEmpty, "Fill");
+  const radiusHidden = useDesignSectionHidden(rows && !textLayer ? { id: "radius", field: "border-radius" } : undefined, radiusUnused, "Radius");
+  const opacityHidden = useDesignSectionHidden(rows ? { id: "opacity", field: "opacity" } : undefined, opacityUnused, "Opacity");
+
   const transitionDuration = styleValue(details, "transition-duration", "0s");
   const transitionActive =
     isAuthored("transition-property") ||
@@ -335,23 +371,227 @@ export function DesignStyleEditor({
       }),
     );
   };
+  // The panel shows one frame; what is selected in another one stays as it is.
+  const oneFrame = () => !livePreviewOwner || designWorkspaceView(livePreviewOwner.workspaceId).selectedTargets.every(({ frame }) => frame === livePreviewOwner.frame);
+  useOfferedDesignCommands(form !== false && active && !disabled && !only, () =>
+    (oneFrame() ? designArrangeCommands({ details, layoutParents, frameSelected }) : []).map(({ label, action }) => ({
+      id: `arrange-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, label, selection: true, keywords: ["arrange", "position"], run: () => layoutAction(action),
+    })));
+  const layoutProps = {
+    boundSize, details, livePreviewOwner, renderField, disabled, active, frameSelected, componentMainSelected, layoutParents, selectionCount,
+    onAction: layoutAction,
+  };
+  const arrangeMenu = (
+    <DesignLayoutArrangeMenu
+      details={details}
+      disabled={disabled}
+      frameSelected={frameSelected}
+      autoLayout={designAutoLayoutFlow(details) !== "none"}
+      childrenLayout={
+        layoutParents
+          ? designLayoutChildrenSummary(layoutParents)
+          : details.childrenLayout
+      }
+      canDistribute={layoutParents?.some(
+        (parent) => (parent.childrenLayout?.nodeIds.length ?? 0) >= 3,
+      )}
+      onAction={layoutAction}
+    />
+  );
+  const fitSelect = (
+    <InspectorSelect
+      label="Fit"
+      value={styleValue(details, "object-fit", "fill")}
+      disabled={disabled}
+      options={[
+        { value: "fill", label: "Stretch" },
+        { value: "contain", label: "Fit" },
+        { value: "cover", label: "Fill" },
+        { value: "none", label: "None" },
+        { value: "scale-down", label: "Scale down" },
+      ]}
+      onChange={(value) =>
+        commit({ "object-fit": value }, "object fit")
+      }
+    />
+  );
+  const removeTransition = () =>
+    commit(
+      {
+        "transition-property": null,
+        "transition-duration": null,
+        "transition-delay": null,
+        "transition-timing-function": null,
+      },
+      "transition",
+    );
+  const easingSelect = (
+    <InspectorSelect
+      label="Easing"
+      value={styleValue(details, "transition-timing-function", "ease")}
+      disabled={disabled}
+      options={EASINGS}
+      onChange={(value) =>
+        commit({ "transition-timing-function": value }, "easing")
+      }
+    />
+  );
+  const row = (label: string, property: string, fallback: string, options?: DesignLayoutFieldOptions) =>
+    renderField(label, property, styleValue(details, property, fallback), { compact: true, row: true, ...options });
+  const calm = {
+    details, selection, selectionCount, disabled, textLayer, renderField, card: true, onPreview: preview, onCancelPreview: cancelPreview, onCommit: commit,
+  };
+  const fillEditor = textLayer ? null : (
+    <DesignFillEditor color={fillColor} image={fillImage} editableImage={editableFillImage} {...fillToken}
+      position={styleValue(details, "background-position", "0% 0%")} size={styleValue(details, "background-size", "auto")}
+      repeat={styleValue(details, "background-repeat", "repeat")} disabled={disabled} mixed={fillMixed} onRemove={() => void removeFill()}
+      onPreview={preview} onCancelPreview={cancelPreview} onCommit={(styles) => commit(styles, "fill")} />
+  );
+  if (form === "panel") {
+    const layout = <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "panel-size" : "panel"} arrange={arrangeMenu} onCommit={(styles) => commit(styles, "layout")} />;
+    if (only === "size") return <div data-design-style-editor="" className="contents">{layout}</div>;
+    const blend = (property: string) => designMixedSelect<string>(designStyleMixed(selection, selectionCount, property), styleValue(details, property, "normal"),
+      BLEND_MODES.map(([value, label]) => ({ value, label })));
+    const text = <DesignTypographyGroup {...calm} isAuthored={isAuthored} />;
+    const corner = ([label, property, icon]: (typeof CORNERS)[number]) => (
+      <React.Fragment key={property}>{row(`${label} radius`, property, "0px", { whole: true, row: false, icon })}</React.Fragment>
+    );
+    const corners = (
+      <InspectorIconButton label="Independent corners" tooltip={independentCorners ? "One radius" : "Each corner for itself"} pressed={independentCorners} disabled={disabled}
+        onClick={() => {
+          if (cornersDiffer) commit({ "border-radius": radii[0] ?? "0px" }, "radius");
+          setCornersOpen(!independentCorners);
+        }}>
+        <InspectorGlyph name="corners" />
+      </InspectorIconButton>
+    );
+    return (
+      <div data-design-style-editor="" className="contents">
+        {selectionCount > 1 && !only ? <DesignArrangeRows selection={selection} disabled={disabled} onAction={layoutAction} /> : null}
+        {textLayer ? text : null}
+        {DESIGN_OBJECT_FIT_TAGS.has(details.tag) ? (
+          <DesignPanelGroup title="Picture">
+            <DesignCardRow label="Fit">{fitSelect}</DesignCardRow>
+            {row("Shows", "object-position", "50% 50%")}
+          </DesignPanelGroup>
+        ) : null}
+        {only ? null : (
+          <>
+            {layout}
+            <DesignPositionRows details={details} renderField={renderField} disabled={disabled} frameSelected={frameSelected} layoutParents={layoutParents} onAction={layoutAction} />
+          </>
+        )}
+        <DesignPanelGroup title="Look" data-design-appearance-section="">
+          {textLayer ? textBackgroundSet || textBackgroundMixed ? (
+            <DesignCardRow label="Background">
+              <DesignColorField value={textBackgroundColor} label="Background" property="background-color" disabled={disabled} mixed={textBackgroundMixed} {...textBackgroundToken}
+                onPreview={(color) => preview({ "background-color": color })} onCancelPreview={cancelPreview}
+                onCommit={(color) => commit({ "background-color": color }, "background")} />
+              <DesignPanelMark kind="remove" label="Background" disabled={disabled}
+                onClick={() => commit(designPaintRemovalStyles("background-color", details.authoredStyleProperties), "background")} />
+            </DesignCardRow>
+          ) : (
+            <DesignPanelAddRow label="Background" disabled={disabled} onAdd={() => {
+              requestDesignPaintPicker("background-color");
+              void commit({ "background-color": NEW_FILL_COLOR }, "background");
+            }} />
+          ) : fillEmpty ? <DesignPanelAddRow label="Fill" disabled={disabled || !fillCanAdd} onAdd={addFill} /> : (
+            <DesignCardRow label="Fill">
+              {fillEditor}
+              {/* A color can still go under a gradient. */}
+              {fillCanAdd && !fillAdding && !fillMixed ? <DesignPanelMark kind="add" label="Fill" disabled={disabled} onClick={addFill} /> : null}
+              <DesignPanelMark kind="remove" label="Fill" disabled={disabled} onClick={() => void removeFill()} />
+            </DesignCardRow>
+          )}
+          {!textLayer && blend("background-blend-mode").value !== "normal" ? (
+            <DesignCardRow label="Fill blend">
+              <InspectorSelect label="Fill blend" {...blend("background-blend-mode")} disabled={disabled} onChange={(value) => commit({ "background-blend-mode": value }, "fill blend")} />
+            </DesignCardRow>
+          ) : null}
+          {independentCorners ? (
+            <>
+              <DesignCardRow label="Radius">{CORNERS.slice(0, 2).map(corner)}{corners}</DesignCardRow>
+              <DesignCardRow label="">{CORNERS.slice(2).map(corner)}<span className="w-6 shrink-0" aria-hidden="true" /></DesignCardRow>
+            </>
+          ) : <DesignCardRow label="Radius">{row("Radius", "border-radius", "0px", { whole: true, row: false, shortLabel: "" })}{corners}</DesignCardRow>}
+          <DesignStrokeSection {...calm} />
+          <DesignEffectsSection {...calm} group="shadow" isAuthored={isAuthored} />
+          <DesignEffectsSection {...calm} group="blur" isAuthored={isAuthored} />
+          {row("Opacity", "opacity", "1", { percentage: true })}
+          <DesignCardRow label="Blend">
+            <InspectorSelect label="Blend mode" {...blend("mix-blend-mode")} disabled={disabled}
+              onChange={(value) => commit({ "mix-blend-mode": value }, "blend mode")} />
+          </DesignCardRow>
+        </DesignPanelGroup>
+        {textLayer ? null : text}
+        <DesignPanelGroup title="Motion">
+          <LiveTransformSection owner={livePreviewOwner} active={active} confirmed={styleValue(details, "transform", "none")} details={details} disabled={disabled}
+            isAuthored={isAuthored} renderField={renderField} onPreview={preview} onCancelPreview={cancelPreview} onCommit={commit} />
+          {transitionActive ? (
+            <DesignCardRow label="Transition" data-design-transition-section="">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label="Edit transition">{milliseconds(transitionDuration)}</Button>
+                </PopoverTrigger>
+                <DesignPropertyPopover title="Transition" rows onRemove={() => void removeTransition()} disabled={disabled}>
+                  {row("Property", "transition-property", "all")}
+                  {row("Duration", "transition-duration", "0s")}
+                  {row("Delay", "transition-delay", "0s")}
+                  <DesignCardRow label="Easing">{easingSelect}</DesignCardRow>
+                </DesignPropertyPopover>
+              </Popover>
+              <DesignPanelMark kind="remove" label="Transition" disabled={disabled} onClick={() => void removeTransition()} />
+            </DesignCardRow>
+          ) : <DesignPanelAddRow label="Transition" disabled={disabled} onAdd={() => void addTransition()} />}
+        </DesignPanelGroup>
+        <DesignAdvancedStyleSection details={details} renderField={renderField} onCommit={commit} disabled={disabled} />
+      </div>
+    );
+  }
+  if (card) {
+    return (
+      <div data-design-style-editor="" className="contents">
+        {selectionCount > 1 && !only ? <DesignArrangeRows selection={selection} disabled={disabled} onAction={layoutAction} /> : null}
+        {textLayer && only !== "size" ? <DesignTypographyRows {...calm} /> : null}
+        {only === "look" ? null : (
+          <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "card-size" : "card"} onCommit={(styles) => commit(styles, "layout")} />
+        )}
+        {only === "size" ? null : (
+          <>
+            {textLayer ? (
+              <DesignCardRow label="Color">
+                <DesignColorField value={fillColor} label="Color" property="color" disabled={disabled} {...fillToken} mixed={fillMixed}
+                  onPreview={(color) => preview({ color })} onCancelPreview={cancelPreview} onCommit={(color) => commit({ color }, "text fill")} />
+              </DesignCardRow>
+            ) : fillEmpty ? null : (
+              <DesignCardRow label="Fill">{fillEditor}</DesignCardRow>
+            )}
+            {textLayer || radiusHidden ? null
+              : cornersDiffer ? (
+                <DesignCardRow label="Radius">
+                  {CORNERS.map(([label, property]) => (
+                    <React.Fragment key={property}>
+                      {row(`${label} radius`, property, "0px", { whole: true, row: false, shortLabel: "" })}
+                    </React.Fragment>
+                  ))}
+                </DesignCardRow>
+              ) : row("Radius", "border-radius", "0px", { whole: true })}
+            <DesignStrokeSection {...calm} />
+            <DesignEffectsSection {...calm} group="shadow" isAuthored={isAuthored} />
+            <DesignEffectsSection {...calm} group="blur" isAuthored={isAuthored} />
+            {opacityHidden ? null : row("Opacity", "opacity", "1", { percentage: true })}
+          </>
+        )}
+      </div>
+    );
+  }
   if (only === "size") {
     return (
       <InspectorSection title="Size" data-design-size-section="">
         <DesignAutoLayoutControls
           only="size"
-          boundSize={boundSize}
-          details={details}
-          livePreviewOwner={livePreviewOwner}
-          renderField={renderField}
-          disabled={disabled}
-          active={active}
-          frameSelected={frameSelected}
-          componentMainSelected={componentMainSelected}
-          layoutParents={layoutParents}
-          selectionCount={selectionCount}
+          {...layoutProps}
           onCommit={(styles) => commit(styles, "size")}
-          onAction={layoutAction}
         />
       </InspectorSection>
     );
@@ -371,55 +611,15 @@ export function DesignStyleEditor({
       <InspectorSection
         title="Layout"
         data-design-layout-section=""
-        actions={
-          <DesignLayoutArrangeMenu
-            details={details}
-            disabled={disabled}
-            frameSelected={frameSelected}
-            autoLayout={designAutoLayoutFlow(details) !== "none"}
-            childrenLayout={
-              layoutParents
-                ? designLayoutChildrenSummary(layoutParents)
-                : details.childrenLayout
-            }
-            canDistribute={layoutParents?.some(
-              (parent) => (parent.childrenLayout?.nodeIds.length ?? 0) >= 3,
-            )}
-            onAction={layoutAction}
-          />
-        }
+        actions={arrangeMenu}
       >
         <DesignAutoLayoutControls
-          boundSize={boundSize}
-          details={details}
-          livePreviewOwner={livePreviewOwner}
-          renderField={renderField}
-          disabled={disabled}
-          active={active}
-          frameSelected={frameSelected}
-          componentMainSelected={componentMainSelected}
-          layoutParents={layoutParents}
-          selectionCount={selectionCount}
+          {...layoutProps}
           onCommit={(styles) => commit(styles, "layout")}
-          onAction={layoutAction}
         />
-        {OBJECT_FIT_TAGS.has(details.tag) ? (
+        {DESIGN_OBJECT_FIT_TAGS.has(details.tag) ? (
           <div className="grid grid-cols-2 gap-2">
-            <InspectorSelect
-              label="Fit"
-              value={styleValue(details, "object-fit", "fill")}
-              disabled={disabled}
-              options={[
-                { value: "fill", label: "Stretch" },
-                { value: "contain", label: "Fit" },
-                { value: "cover", label: "Fill" },
-                { value: "none", label: "None" },
-                { value: "scale-down", label: "Scale down" },
-              ]}
-              onChange={(value) =>
-                commit({ "object-fit": value }, "object fit")
-              }
-            />
+            {fitSelect}
             {renderField(
               "Object",
               "object-position",
@@ -561,15 +761,7 @@ export function DesignStyleEditor({
             <InspectorIconButton
               label="Add fill"
               disabled={disabled}
-              onClick={() => {
-                if (fillEmpty) {
-                  requestDesignPaintPicker("background-color");
-                  setAddedFill(details.oid);
-                }
-                void commit({ "background-color": NEW_FILL_COLOR }, "fill").catch(() =>
-                  setAddedFill(null),
-                );
-              }}
+              onClick={addFill}
             >
               <Plus />
             </InspectorIconButton>
@@ -617,15 +809,7 @@ export function DesignStyleEditor({
               <InspectorIconButton
                 label="Remove fill"
                 disabled={disabled}
-                onClick={() =>
-                  commit(
-                    designPaintRemovalStyles(
-                      "fill",
-                      details.authoredStyleProperties,
-                    ),
-                    "fill",
-                  )
-                }
+                onClick={removeFill}
               >
                 <Minus />
               </InspectorIconButton>
@@ -744,17 +928,7 @@ export function DesignStyleEditor({
             <InspectorIconButton
               label="Remove transition"
               disabled={disabled}
-              onClick={() =>
-                commit(
-                  {
-                    "transition-property": null,
-                    "transition-duration": null,
-                    "transition-delay": null,
-                    "transition-timing-function": null,
-                  },
-                  "transition",
-                )
-              }
+              onClick={removeTransition}
             >
               <Minus />
             </InspectorIconButton>
@@ -782,15 +956,7 @@ export function DesignStyleEditor({
             styleValue(details, "transition-delay", "0s"),
           )}
         </div>
-        <InspectorSelect
-          label="Easing"
-          value={styleValue(details, "transition-timing-function", "ease")}
-          disabled={disabled}
-          options={EASINGS}
-          onChange={(value) =>
-            commit({ "transition-timing-function": value }, "easing")
-          }
-        />
+        {easingSelect}
       </InspectorSection>
   );
   sections["more-styles"] = (

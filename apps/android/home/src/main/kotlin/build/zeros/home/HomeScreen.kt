@@ -200,8 +200,8 @@ internal fun HomeScreen(
 /** The way to a new workspace. */
 @Composable
 private fun Composer(onClick: () -> Unit) {
-    ZerosFieldBox(Modifier.readableWidth().padding(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 8.dp)) {
-        ZerosIconButton(R.drawable.ic_plus, stringResource(R.string.home_add), onClick)
+    ZerosFieldBox(Modifier.readableWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        ZerosIconButton(R.drawable.ic_plus, stringResource(R.string.home_add), onClick, size = 20.dp)
         Text(
             text = stringResource(R.string.home_composer),
             modifier =
@@ -215,7 +215,7 @@ private fun Composer(onClick: () -> Unit) {
             maxLines = 1,
             style = ZerosType.body,
         )
-        ZerosIconButton(R.drawable.ic_mic, stringResource(R.string.home_dictate), onClick, size = 21.dp)
+        ZerosIconButton(R.drawable.ic_mic, stringResource(R.string.home_dictate), onClick, size = 20.dp)
     }
 }
 

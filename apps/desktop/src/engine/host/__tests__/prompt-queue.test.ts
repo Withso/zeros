@@ -155,6 +155,66 @@ describe("host prompt queue", () => {
     expect(starts).toEqual(["first", "0"]);
   });
 
+  it("says when what waits in a chat only waits for other agents on the host, and tells who shows it each time that changes", () => {
+    let room: boolean | "others" = true, mayRun: boolean | "waiting" = true;
+    const starts: string[] = [], told = vi.fn();
+    const queue = new HostPromptQueue(new Store(), {
+      allowed: () => mayRun, available: () => room, interrupted: vi.fn(), publish: vi.fn(), newId: randomUUID, pauseChanged: told,
+      start: async (item, dispatch) => { if (!dispatch()) return false; starts.push(item.prompt); return true; },
+    });
+    const first = prompt("first"), next = prompt("next"), chat = first;
+    expect(queue.waitsForOthers(chat)).toBe(false);
+    queue.send(first);
+    queue.send(next);
+    room = "others";
+    queue.recheck();
+    // It waits for this chat's own turn.
+    expect([queue.waitsForOthers(chat), told.mock.calls.length]).toEqual([false, 0]);
+    queue.finish(first);
+    expect(starts).toEqual(["first"]);
+    expect([queue.waitsForOthers(chat), told.mock.calls.length]).toEqual([true, 1]);
+    queue.recheck();
+    expect(told).toHaveBeenCalledTimes(1);
+    // Not yet sure whether it may start at all.
+    mayRun = "waiting";
+    queue.recheck();
+    expect([queue.waitsForOthers(chat), told.mock.calls.length]).toEqual([false, 2]);
+    mayRun = true;
+    // Something else holds it back, such as somebody at the computer itself.
+    room = false;
+    queue.recheck();
+    expect([queue.waitsForOthers(chat), told.mock.calls.length]).toEqual([false, 2]);
+    room = "others";
+    queue.recheck();
+    expect([queue.waitsForOthers(chat), told.mock.calls.length]).toEqual([true, 3]);
+    queue.ownerAction(chat.chatId, "stop", sender("a", "mac"));
+    expect(queue.waitsForOthers(chat)).toBe(false);
+    queue.resume(chat);
+    room = true;
+    queue.recheck();
+    expect(starts).toEqual(["first", "next"]);
+    expect(queue.waitsForOthers(chat)).toBe(false);
+  });
+
+  it("tells it again for a chat whose earlier message was taken out while it waited so", () => {
+    let room = true;
+    const told = vi.fn();
+    const queue = new HostPromptQueue(new Store(), {
+      allowed: () => true, available: () => room || "others", interrupted: vi.fn(), publish: vi.fn(), newId: randomUUID, pauseChanged: told,
+      start: async (_, dispatch) => dispatch(),
+    });
+    for (const round of [1, 2]) {
+      const first = prompt("first"), next = prompt("next");
+      room = true;
+      queue.send(first);
+      queue.send(next);
+      room = false;
+      queue.finish(first);
+      expect(told).toHaveBeenCalledTimes(round);
+      expect(queue.remove(next, next.sender.operationId, next.sender, true)).toBe(true);
+    }
+  });
+
   it("keeps an accepted turn runnable when its live announcement fails", () => {
     const store = new Store();
     const start = vi.fn(async (_: unknown, dispatch: () => boolean) => dispatch());

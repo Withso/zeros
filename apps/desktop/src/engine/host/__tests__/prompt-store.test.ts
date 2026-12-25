@@ -60,6 +60,17 @@ it("gives the last answer of a turn that ended by itself, and all that one cut o
   expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false });
 });
 
+it("keeps the effort and speed a waiting message was sent with, and none for one sent without", () => {
+  const { db } = fixture(), choice = { modeId: "plan", modelId: "model-1" };
+  const queue = new HostPromptQueue(new SqlitePromptStore(db), { newId: () => id(41), allowed: () => true, publish() {}, interrupted() {}, start: async (_, dispatch) => dispatch() });
+  queue.send(message(1));
+  const sent = [{ ...choice, effort: "high", speed: "ultrafast" }, { ...choice, effort: "low" }, choice] as const;
+  for (const [at, choice] of sent.entries()) queue.send({ ...message(at + 2), choice });
+  expect(new SqlitePromptStore(db).load().flatMap(chat => chat.waiting.map(item => item.choice))).toEqual(sent);
+  for (const change of ["effort = 'max'", "effort = NULL", "speed = NULL"]) expect(() => db.prepare(`UPDATE host_prompt_queue SET ${change} WHERE operation_id = ?`).run(id(2))).toThrow("A waiting message keeps what was sent");
+  expect(() => db.prepare("UPDATE host_prompt_queue SET speed = 'slow'").run()).toThrow();
+});
+
 it("never reports a finished turn as interrupted after a crash between its transcript and queue writes", () => {
   const { db } = fixture();
   const store = new SqlitePromptStore(db);

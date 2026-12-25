@@ -85,6 +85,69 @@ export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number
   return designUniformRadiusStyles(`${value}px`);
 }
 
+/** Marks closer together than this, in screen pixels, are too many to tell apart. */
+const CROWDED_MARKS = 48;
+/** How near the pointer comes before a padding of zero shows its mark. */
+const NEAR_MARK = 28;
+
+/** Which marks stay out of sight in the new Design tab: of many gaps close
+ * together all but the one nearest to the pointer, and a padding of zero until
+ * the pointer is near. Places in the owner's own pixels. */
+export function designQuietSpacingMarks({ gaps, paddings, pointer, zoom }: {
+  gaps: readonly { key: string; property: string; x: number; y: number }[];
+  paddings: readonly { property: string; value: number; x: number; y: number }[];
+  pointer: { x: number; y: number } | null;
+  zoom: number;
+}): string[] {
+  const away = (mark: { x: number; y: number }) => pointer ? Math.hypot(mark.x - pointer.x, mark.y - pointer.y) * zoom : Infinity;
+  const quiet = paddings.filter(mark => mark.value < 1 && away(mark) >= NEAR_MARK).map(mark => mark.property);
+  for (const property of new Set(gaps.map(gap => gap.property))) {
+    const marks = gaps.filter(gap => gap.property === property);
+    if (!marks.some((gap, index) => index > 0 && Math.hypot(gap.x - marks[index - 1]!.x, gap.y - marks[index - 1]!.y) * zoom < CROWDED_MARKS)) continue;
+    const nearest = marks.reduce((best, gap) => away(gap) < away(best) ? gap : best);
+    quiet.push(...marks.filter(gap => gap !== nearest).map(gap => gap.key));
+  }
+  return quiet;
+}
+
+/** A typed spacing or radius: a number that isn't negative, with or without px. */
+export function designSpacingEntryValue(draft: string): number | null {
+  const match = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(?:px)?\s*$/i.exec(draft);
+  return match ? Number(match[1]) : null;
+}
+
+/** The radius as it is drawn: corners that don't fit their side together are
+ * all drawn smaller, so a pill written as 999 px is pulled from its real edge. */
+export function designDrawnRadius(corner: DesignRadiusCorner, radii: Record<DesignRadiusCorner, number>, width: number, height: number): number {
+  const share = (side: number, a: DesignRadiusCorner, b: DesignRadiusCorner) => side / Math.max(radii[a] + radii[b], 1e-6);
+  const fit = Math.min(1, share(width, "top-left", "top-right"), share(width, "bottom-left", "bottom-right"),
+    share(height, "top-left", "bottom-left"), share(height, "top-right", "bottom-right"));
+  return Math.round(radii[corner] * fit);
+}
+
+/** The corners one point changes: all four, with Option its own, with Shift
+ * the two above or below, with both the two on its side. */
+export function designCornersHeld(corner: DesignRadiusCorner, { alt, shift }: { alt: boolean; shift: boolean }): readonly DesignRadiusCorner[] {
+  if (!alt && !shift) return DESIGN_RADIUS_CORNERS;
+  const [row, side] = corner.split("-") as [string, string];
+  return DESIGN_RADIUS_CORNERS.filter(other =>
+    alt && shift ? other.endsWith(side) : shift ? other.startsWith(row) : other === corner);
+}
+
+/** Every corner by name, so that letting go of a key while pulling gives the
+ * other corners their own value back. */
+export function designCornerPreviewStyles(corners: readonly DesignRadiusCorner[], value: number, current: Record<DesignRadiusCorner, string>): Record<string, string> {
+  return Object.fromEntries(DESIGN_RADIUS_CORNERS.map(corner =>
+    [`border-${corner}-radius`, corners.includes(corner) ? `${value}px` : current[corner]]));
+}
+
+/** What a pull saves: only its corners, or one value once all four are the same. */
+export function designCornerStyles(corners: readonly DesignRadiusCorner[], value: number, current: Record<DesignRadiusCorner, string>): Record<string, string | null> {
+  const next = `${value}px`;
+  if (DESIGN_RADIUS_CORNERS.every(corner => corners.includes(corner) || current[corner] === next)) return designUniformRadiusStyles(next);
+  return Object.fromEntries(corners.map(corner => [`border-${corner}-radius`, next]));
+}
+
 /** A computed length in pixels, or null for anything that is not one (`auto`,
  * `normal`, a percentage the browser kept, an unresolved expression). */
 export function designLayoutPixels(value: string | undefined): number | null {

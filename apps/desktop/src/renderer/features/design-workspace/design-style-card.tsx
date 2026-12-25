@@ -5,6 +5,7 @@
 
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -12,11 +13,11 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { MessageSquarePlus, RotateCcw } from "./design-icons";
+import { Braces, MessageSquarePlus, RotateCcw } from "./design-icons";
 
 import { cn } from "../../shared/ui/cn";
 import { isKeyboardNavigationActive } from "../../shared/ui/focus-navigation";
-import { Button, Popover, PopoverAnchor, PopoverContent } from "../../shared/ui/primitives";
+import { Button, IconButton, Popover, PopoverAnchor, PopoverContent } from "../../shared/ui/primitives";
 import { KbdKeys } from "../../shared/ui/primitives/kbd";
 import { useTooltipDelay } from "../../shared/ui/primitives/tooltip";
 import type { DesignFieldOrigins } from "./design-field-origins";
@@ -29,6 +30,7 @@ import {
   type DesignFieldOverlaysApi,
   type DesignPickerRequest,
 } from "./design-field-overlays";
+import { DesignCardContext, useDesignPopoverSide } from "./design-inspector-kit";
 import { DesignTokenPicker, designFieldEdgeAnchor } from "./design-token-picker";
 
 // Radix HoverCard's close delay: long enough to cross from the field to the
@@ -103,6 +105,7 @@ export function DesignFieldOverlays({
   onChooseToken,
   onReset,
   onEditInCss,
+  onShowCode,
   onAskAgent,
   onOpenControls,
   apiRef,
@@ -125,6 +128,8 @@ export function DesignFieldOverlays({
   /** A computed value's card: show the CSS tab. Without one (a component's
    * layers have no CSS tab) the card asks the agent instead. */
   onEditInCss?: () => void;
+  /** Open the file at the declaration behind a value. */
+  onShowCode?: (property: string) => void;
   /** A forced value's card, or one a control sets: ask the agent. */
   onAskAgent?: (properties: readonly string[]) => void;
   /** A control's value on a main's root: show the Controls tab. */
@@ -135,6 +140,7 @@ export function DesignFieldOverlays({
 }) {
   const catalog = useDesignTokens();
   const delay = useTooltipDelay();
+  const smallCard = useContext(DesignCardContext) === "card";
   const [card, setCard] = useState<CardTarget | null>(null);
   const [picker, setPicker] = useState<DesignPickerRequest | null>(null);
   const [message, setMessage] = useState<{ field: HTMLElement; text: string; tone: DesignFieldMessageTone } | null>(null);
@@ -304,8 +310,13 @@ export function DesignFieldOverlays({
   useEffect(() => {
     const root = rootRef.current;
     if (!active || !root) return;
+    // A part with fields of another layer has overlays of its own.
+    const foreign = (target: EventTarget | null) => {
+      const owner = target instanceof Element ? target.closest("[data-design-fields-owner]") : null;
+      return owner !== null && owner !== root && root.contains(owner);
+    };
     const fieldOf = (target: EventTarget | null) =>
-      target instanceof Element ? target.closest<HTMLElement>(FIELD) : null;
+      target instanceof Element && !foreign(target) ? target.closest<HTMLElement>(FIELD) : null;
     const lockedOf = (target: EventTarget | null) => {
       const field = fieldOf(target);
       return field?.matches(LOCKED) ? field : null;
@@ -353,7 +364,8 @@ export function DesignFieldOverlays({
     const pointerOver = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
       const field = fieldOf(event.target);
-      if (!field || event.buttons !== 0) {
+      // Nothing opens by pointing in the small card, unless a value is locked.
+      if (!field || event.buttons !== 0 || (smallCard && !field.matches(LOCKED))) {
         scheduleClose();
         return;
       }
@@ -411,7 +423,7 @@ export function DesignFieldOverlays({
         if (event.key === "Enter" || event.key === " ") openNow(locked, event.target instanceof HTMLElement ? event.target : null);
         return;
       }
-      latestApiRef.current.fieldShortcut(event);
+      if (!foreign(event.target)) latestApiRef.current.fieldShortcut(event);
     };
     // The panel scrolled under an open card; a pending one checks the field
     // is still under the pointer when it opens. A long value scrolling inside
@@ -444,7 +456,7 @@ export function DesignFieldOverlays({
       clearTimers();
       setCard(null);
     };
-  }, [active, clearMessage, delay, rootRef]);
+  }, [active, clearMessage, delay, rootRef, smallCard]);
 
   return (
     <DesignFieldOverlaysContext.Provider value={api}>
@@ -488,6 +500,10 @@ export function DesignFieldOverlays({
             closeCard();
             onEditInCss?.();
           }}
+          onShowCode={onShowCode && (() => {
+            closeCard();
+            onShowCode(card.property);
+          })}
           onAskAgent={() => {
             closeCard();
             onAskAgent?.(fieldProperties(card.field));
@@ -574,16 +590,18 @@ const DesignStyleCardContent = React.forwardRef<
     /** Edit in Code has somewhere to go. */
     cssAvailable: boolean;
     onEditInCss: () => void;
+    onShowCode?: () => void;
     onAskAgent: () => void;
     onOpenControls: () => void;
   }
 >(function DesignStyleCardContent(
-  { id, target, panel, origins, catalog, disabled, readOnly, cssAvailable, onKeep, onLeave, onClose, onReset, onUseToken, onEditInCss, onAskAgent, onOpenControls },
+  { id, target, panel, origins, catalog, disabled, readOnly, cssAvailable, onKeep, onLeave, onClose, onReset, onUseToken, onEditInCss, onShowCode, onAskAgent, onOpenControls },
   ref,
 ) {
+  const popoverSide = useDesignPopoverSide();
   const { field, property } = target;
   const edge = useMemo(() => designFieldEdgeAnchor(field, panel), [field, panel]);
-  const content = designStyleCardContent(readDesignCardField(field, property), origins, catalog, readOnly, { css: cssAvailable });
+  const content = designStyleCardContent(readDesignCardField(field, property), origins, catalog, readOnly, { css: cssAvailable, code: onShowCode !== undefined });
   const detach = useDesignTokenDetach();
   const actions = detach ? content.actions : content.actions.filter((action) => action.kind !== "detach");
   return (
@@ -595,7 +613,7 @@ const DesignStyleCardContent = React.forwardRef<
         role="dialog"
         aria-label={`Where ${content.label} comes from`}
         data-design-style-card=""
-        side="left"
+        side={popoverSide}
         align="start"
         sideOffset={8}
         padding="none"
@@ -629,7 +647,11 @@ const DesignStyleCardContent = React.forwardRef<
               {/* Wraps rather than overflow when labels grow. */}
               {actions.length > 0 ? (
                 <span className="flex flex-wrap items-center justify-end gap-1.5">
-                  {actions.map((action) => (
+                  {actions.map((action) => action.kind === "code" ? (
+                    <IconButton key="code" size="compact" label={action.label} data-design-card-action="code" onClick={onShowCode}>
+                      <Braces />
+                    </IconButton>
+                  ) : (
                     <Button
                       key={action.kind}
                       type="button"
@@ -673,7 +695,7 @@ export interface DesignStyleCardText {
   rows: { key: string; text: string }[];
   notes: string[];
   foot?: string;
-  actions: { kind: "reset" | "clear" | "token" | "pick" | "detach" | "css" | "agent" | "controls"; label: string; keys?: string; shortcut?: string }[];
+  actions: { kind: "reset" | "clear" | "token" | "pick" | "detach" | "css" | "code" | "agent" | "controls"; label: string; keys?: string; shortcut?: string }[];
 }
 
 /** What a field shows that the card speaks to, read from its markup. */
@@ -739,9 +761,10 @@ export function designStyleCardContent(
    * could do about it. */
   readOnly = false,
   /** Whether the selection has a CSS tab; without one a computed value is
-   * the agent's to change. */
-  { css = true }: { css?: boolean } = {},
+   * the agent's to change. `code`: the file behind a value can be shown. */
+  { css = true, code = false }: { css?: boolean; code?: boolean } = {},
 ): DesignStyleCardText {
+  const showCode: DesignStyleCardText["actions"] = code && !readOnly && origins.written(property) ? [{ kind: "code", label: "Show the code" }] : [];
   const mixedRows = [{ key: "Value", text: "Mixed: the selected layers differ" }];
   const origin = origins.origin(property);
   const themeNotes = mixed ? [] : (origin?.card.themes ?? []).map((theme) => `${theme.label} uses ${theme.value}`);
@@ -755,7 +778,7 @@ export function designStyleCardContent(
     const actions: DesignStyleCardText["actions"] = readOnly
       ? []
       : [lock.kind === "computed" && css ? { kind: "css", label: "Edit in Code" } : { kind: "agent", label: "Ask agent to change" },
-          ...(lock.openControls ? [{ kind: "controls" as const, label: "Open in Controls" }] : [])];
+          ...(lock.openControls ? [{ kind: "controls" as const, label: "Open in Controls" }] : []), ...showCode];
     return { label, rows, notes, foot: origin?.card.foot, actions };
   }
   const notes: string[] = [...themeNotes];
@@ -789,5 +812,5 @@ export function designStyleCardContent(
     const forced = origin?.card.forcedBy ? [`Forced by ${origin.card.forcedBy}`] : [];
     return { label, rows, notes: forced, foot: origin?.card.foot, actions: [] };
   }
-  return { label, rows, notes, foot: origin?.card.foot, actions };
+  return { label, rows, notes, foot: origin?.card.foot, actions: [...actions, ...showCode] };
 }

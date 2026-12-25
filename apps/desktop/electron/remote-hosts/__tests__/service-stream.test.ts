@@ -65,6 +65,8 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 async function connected(options: {
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
   handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
+  github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"];
+  handedOn?: ConstructorParameters<typeof RemoteHostsService>[0]["handedOn"];
 } = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
@@ -94,7 +96,8 @@ async function connected(options: {
   });
   harnesses.push(h);
   const sent: Frame[] = [];
-  const hold = { type: null as string | null, ids: new Set<string>(), held: false };
+  /** `lose`: what is held never comes, and what follows it does. */
+  const hold = { type: null as string | null, ids: new Set<string>(), held: false, lose: false };
   const script: CarrierScript = {
     outbound: frame => {
       sent.push(frame);
@@ -103,7 +106,7 @@ async function connected(options: {
     inbound: frame => {
       if (frame.type === "result" && hold.ids.has(String(frame.id))) {
         hold.held = true;
-        return "hold";
+        return hold.lose ? [] : "hold";
       }
       return "pass";
     },
@@ -121,7 +124,9 @@ async function connected(options: {
   await update(permissions);
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
   const service: RemoteHostsService = new RemoteHostsService({
+    ...(options.handedOn && { handedOn: options.handedOn }),
     ...(options.handouts && { handouts: options.handouts(() => service, () => h.clock.now) }),
+    ...(options.github && { github: options.github }),
     notices: new RemoteNotices({
       show: notice => { alerts.push(notice); open.add(notice.chatId); },
       close: prefix => { for (const id of open) if (id.startsWith(prefix)) open.delete(id); },
@@ -179,6 +184,28 @@ describe("alerts for work on another computer", () => {
   });
 });
 
+it("says once in the app's log why it ended all connections, and nothing without any", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const { service } = await connected(), said = () => warn.mock.calls.flat();
+  service.setEnabled(OWNER, false); service.setEnabled(OWNER, true); service.contentsEnded(OWNER.contents);
+  expect(said()).toEqual(["[remote-hosts] connection ended here computer=all reason=turned-off"]);
+});
+
+it("says which chat there ended a turn, and each time the line is up again, for work that chats here handed on", async () => {
+  const heard: unknown[] = [], { service, h } = await connected({ handedOn: { ended: (...at) => { heard.push(["ended", ...at]); }, back: hostId => { heard.push(["back", hostId]); } } });
+  expect(heard).toEqual([["back", HOST]]);
+  const { workspaceId, chatId, turnId } = await startTurn(service);
+  await until(() => h.port.turns.has(turnId), "the provider start");
+  h.port.text(turnId, "Working"); await settle(20);
+  expect(heard).toHaveLength(1);
+  h.port.finish(turnId, "end_turn");
+  await until(() => heard.length === 2, "the end");
+  expect(heard[1]).toEqual(["ended", HOST, workspaceId, chatId]);
+  sessionOf(service).close();
+  await until(() => heard.length === 3, "the new connection");
+  expect(heard[2]).toEqual(["back", HOST]);
+});
+
 describe("work that an agent there wants to hand to another computer", () => {
   const TOWER = uuid(55), ME = uuid(34);
   const there: HandoverComputer = { computer: TOWER, name: "tower", online: true, takesWork: "asks", repositories: [], agents: [] };
@@ -213,6 +240,17 @@ describe("work that an agent there wants to hand to another computer", () => {
     expect(await done).toEqual({ state: "started", workspaceId: uuid(56), chatId: uuid(57) });
     expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false, true]);
     expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
+  });
+
+  it("tells a computer that can't be read now from one that doesn't know this", async () => {
+    const w = await world(), { asks, takes, carries } = w.service.handoverHosts(), read = vi.spyOn(w.service, "read");
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true }, true, true]);
+    for (const reason of ["no-answer", "revalidating", "not-connected"]) {
+      read.mockResolvedValue({ ok: false, reason } as never);
+      expect([await asks(HOST), await takes(HOST), await carries(HOST)], reason).toEqual([undefined, null, null]);
+    }
+    read.mockResolvedValue({ ok: false, reason: "not-available" } as never);
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([null, false, false]);
   });
 
   it("shows after a pause exactly what still waits", async () => {
@@ -625,7 +663,7 @@ describe("chats kept on this device", () => {
       const says = { answer };
       return { says, standing: vi.fn(async () => {
         if (!says.answer) throw new Error("offline");
-        return { gone: [], confirmed: [], projects: {}, ...says.answer };
+        return { gone: [], confirmed: [], projects: {}, names: {}, ...says.answer };
       }) };
     };
     const shown = async (service: RemoteHostsService) => (await service.savedWorkspaces(OWNER)).result as { hosts: { hostId: string; organizationId?: string | null; workspaces: { workspaceId: string }[] }[] };
@@ -981,6 +1019,28 @@ describe("the window's stream of a host's content", () => {
       expect(sessionOf(service)).not.toBe(lost);
       const texts = delivered().flatMap(event => JSON.stringify(event).match(/"(one |two)"/g) ?? []);
       expect(texts).toEqual(['"one "', '"two"']);
+    });
+
+    it("tries again by itself when no answer comes to what this app speaks, and the chat works", async () => {
+      timers();
+      const { h, service, hold, delivered } = await during(connected({ timeoutMs: 20_000 }));
+      Object.assign(hold, { type: "read", lose: true });
+      sessionOf(service).close();
+      await during(until(() => hold.ids.size === 2, "both announcements"));
+      hold.type = null;
+      await seconds(19);
+      // Not half connected meanwhile.
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false });
+      await seconds(1);
+      hold.ids.clear();
+      await seconds(3);
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: true });
+      // Only a connection that both sides agreed on has this list.
+      expect(await during(service.read(OWNER, HOST, REMOTE_OPERATION_CATALOG_READ, undefined, {}))).toMatchObject({ ok: true });
+      const { turnId } = await during(startTurn(service));
+      await during(until(() => h.port.turns.has(turnId), "the provider start"));
+      h.port.text(turnId, "written there");
+      await during(until(() => JSON.stringify(delivered()).includes("written there"), "its text"));
     });
 
     it("stays online for five quiet minutes, asked only as often as needed", async () => {
@@ -1389,6 +1449,18 @@ describe("following up an uncertain send from the window", () => {
   });
 });
 
+it("looks at a computer's repositories again after an Allow at Push, which counts for programs there too, and not after a Cancel", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => []), shown: vi.fn(async () => {}) };
+  const { service, h } = await connected({ shared: "enrolled", github }), { workspaceId } = await startTurn(service), project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  await until(() => github.connected.mock.calls.length > 0, "the connection");
+  github.connected.mockClear();
+  for (const [allowed, looks] of [[false, 0], [true, 1], [true, 1]] as const) {
+    await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId), { project, expectedHead: "a".repeat(40), expectedRemote: null }, async () => allowed);
+    expect(github.connected).toHaveBeenCalledTimes(looks);
+  }
+});
+
 it("asks once for simultaneous window pushes, remembers only Allow and never delivers a declined transfer", async () => {
   const { service, h, sent, c } = await connected({ shared: "enrolled" });
   const { workspaceId } = await startTurn(service);
@@ -1405,7 +1477,7 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(ask).not.toHaveBeenCalled();
   const both = Promise.all([send(), send()]);
   await until(() => ask.mock.calls.length > 0, "the GitHub question");
-  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project);
+  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project, false);
   await settle(50);
   expect(ask).toHaveBeenCalledOnce();
   answer(false);
@@ -1414,10 +1486,10 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(transfers()).toHaveLength(0);
   expect(c.controller.uncertainSends(HOST)).toEqual([]);
   ask.mockResolvedValue(true);
-  await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask);
+  await service.operate(OWNER, HOST, "git.fetch", dest, { branch: "fix-login" }, ask);
   await send();
   expect(ask).toHaveBeenCalledTimes(2);
-  expect(transfers()).toHaveLength(2);
+  expect(transfers().map(frame => frame.params)).toMatchObject([{ project, branch: "fix-login" }, push]);
   h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
   ask.mockResolvedValue(false);
   expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
@@ -1454,18 +1526,30 @@ it("signs an agent's pull request exactly as its person saw it, once they agreed
       ...(use === "pull-request" && { pullRequest: pullRequestDigest(pullRequest) }) });
   }
   expect(JSON.parse(publish.push.payload).operationId).not.toBe(JSON.parse(publish.pullRequest.payload).operationId);
-  // It shows no branch, so it signs only this workspace's own.
-  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login",
-    publish: { request: { project, pullRequest: { ...pullRequest, head: "zeros/" + crypto.randomUUID() }, files }, facts } });
+  // A branch under its own name, which the card then says.
+  const named = { ...pullRequest, head: "fix-login" };
+  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login", publish: { request: { project, pullRequest: named, files }, facts } });
   const second = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[1];
   await until(() => !!second(), "the second card");
-  expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask))
-    .toMatchObject({ ok: false, reason: "publish-refused" });
-  expect(answers()).toHaveLength(1);
+  expect(second()!.publish!.pullRequest.head).toBe("fix-login");
+  await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask);
+  expect(JSON.parse((answers()[1]!.request as { response: { publish: { pullRequest: { payload: string } } } }).response.publish.pullRequest.payload).pullRequest).toBe(pullRequestDigest(named));
   // Saying no needs no word about GitHub.
   await press({ decision: "deny" });
   expect((answers().at(-1)!.request as { response: object }).response).toEqual({ decision: "deny" });
   expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("counts a message as work in its repository, and nothing that the computer does by itself", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => []), shown: vi.fn(async () => {}) };
+  const { service } = await connected({ shared: "enrolled", github }), { workspaceId, chatId } = await startTurn(service), chat = { hostId: HOST, workspaceId, chatId };
+  await until(() => github.connected.mock.calls.length > 0, "the connection");
+  expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
+  github.used.mockClear();
+  expect(await service.devicePrompts(OWNER, chat, { do: "list" })).toMatchObject({ ok: true });
+  expect(github.used).not.toHaveBeenCalled();
+  expect(await service.devicePrompts(OWNER, chat, { do: "save", operationId: uuid(93), text: "later" })).toMatchObject({ ok: true });
+  expect(github.used.mock.calls).toEqual([[HOST, "web"]]);
 });
 
 it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {

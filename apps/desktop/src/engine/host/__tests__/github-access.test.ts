@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { remoteGithubSigned, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import { generateDeviceKey, nodeRemoteCrypto } from "../device-keys";
@@ -117,4 +117,35 @@ it("writes a line when a pull request isn't opened, and none when it is", async 
     expect(await f.access.openPullRequest(f.scope, { deviceKey: "k", payload: "{}", signature: "s" }, pull, () => true)).toBeNull();
   } finally { seconds.mockRestore(); }
   expect(f.lines).toEqual(["GitHub pull request stopped at open: pull-request-unavailable after 2 s"]);
+});
+
+it("pushes with the repository's own access only while that counts, wipes it, and has one that GitHub refused looked at again", async () => {
+  const f = fixture(), given = { state: "token" as const, token: f.secret, expiresAt: Date.now() + 60_000 };
+  const standing = { access: vi.fn(async (_project: string, _rejected?: string) => given as typeof given | { state: "none" }), projects: () => works }, push = () => f.access.pushStanding("web", standing, () => f.state.allowed, f.run);
+  let works = [f.project];
+  expect(await push()).toEqual({ result: true });
+  expect(f.run.mock.calls[0]![0].token.every(byte => byte === 0)).toBe(true);
+  // Each of these ends while Zeros is asked.
+  const meanwhile: [() => void, () => void][] = [[() => { f.state.allowed = false; }, () => { f.state.allowed = true; }], [() => { works = []; }, () => { works = [f.project]; }],
+    [() => { f.state.project = "owner/other"; }, () => { f.state.project = f.project; }]];
+  for (const [ends, back] of meanwhile) {
+    standing.access.mockImplementationOnce(async () => { ends(); return given; });
+    expect(await push()).toEqual({ refusal: "access-changed" });
+    back();
+  }
+  standing.access.mockResolvedValueOnce({ ...given, expiresAt: Date.now() - 1 });
+  expect(await push()).toEqual({ refusal: "access-changed" });
+  standing.access.mockResolvedValueOnce({ state: "none" });
+  expect(await push()).toEqual({ refusal: "github-unavailable" });
+  expect(f.run).toHaveBeenCalledOnce();
+
+  standing.access.mockClear();
+  f.run.mockRejectedValueOnce(new TransferStopped("github-denied", "push"));
+  expect(await push()).toEqual({ refusal: "github-denied" });
+  expect(standing.access.mock.calls).toEqual([[f.project], [f.project, createHash("sha256").update(f.secret).digest("hex")]]);
+  f.state.project = null;
+  expect(await push()).toEqual({ refusal: "github-not-set" });
+  // Zeros' server gives this access, not the one for a single push.
+  expect(f.ask).not.toHaveBeenCalled();
+  expect(f.lines.join("\n")).not.toMatch(new RegExp([f.secret, f.project].join("|")));
 });

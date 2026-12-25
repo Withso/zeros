@@ -9,7 +9,6 @@
 import {
   AlertTriangle,
   Component as ComponentGlyph,
-  Diamond,
   Download,
   ExternalLink,
   File,
@@ -17,7 +16,9 @@ import {
   Image as ImageIcon,
   SeveralLayers,
   Spline,
+  StylePanel,
   Type,
+  NewDesignIconsContext,
 } from "./design-icons";
 import React, {
   useCallback,
@@ -43,7 +44,6 @@ import {
   designFrameRuntime,
   waitForDesignFrameRuntime,
 } from "../../platform/bridge/design-frame-runtime";
-import { exportDesignPng } from "../../platform/design";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { openDesignFramePreview } from "../../platform/bridge/design-context-bridge";
 import { shellOpenUrl } from "../../platform/app";
@@ -54,6 +54,10 @@ import {
   IconButton,
   Input,
   Label,
+  PanelHeader,
+  PanelHeaderActions,
+  PanelHeaderTitle,
+  PopoverPages,
   ScrollArea,
   Select,
   SelectContent,
@@ -74,6 +78,7 @@ import {
   isNativeHistoryTarget,
   registerDesignHistoryCommand,
 } from "./state/design-history-commands";
+import { useDesignWordsStore } from "./state/design-words";
 import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
@@ -89,6 +94,7 @@ import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
 import { useDesignFramePlayback } from "./state/design-frame-playback";
+import { saveDesignPicture } from "./design-picture";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
 import {
@@ -107,6 +113,7 @@ import {
   type DesignFieldToken,
 } from "./design-token-picker";
 import { DesignFieldOverlays, readDesignCardField } from "./design-style-card";
+import { DesignShowCodeContext } from "./design-show-code";
 import { designInputResetsOnAltBackspace, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
 import { designComputedValueBrief, designControlBoundValueBrief, designCreateComponentBrief, designForcedValueBrief } from "./design-agent-brief";
 import { DesignStyledByLine } from "./design-styled-by";
@@ -140,6 +147,10 @@ import {
   type DesignStyleOriginLabel,
 } from "./design-style-provenance";
 import {
+  DesignCardContext,
+  DesignCardPagesContext,
+  DesignCardRow,
+  type DesignCalmForm,
   InspectorGlyph,
   InspectorSection,
   InspectorSelect,
@@ -172,6 +183,9 @@ import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesig
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
+import { DesignCardAround, designLayoutAround } from "./design-card-around";
+import { DesignPanelGroup } from "./design-style-panel";
+import { DesignAddableSections, DesignCardAdd } from "./design-addable-sections";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
   clampDesignStyleFieldValue,
@@ -198,6 +212,8 @@ import {
   scrubDesignSteppedValue,
   withDesignPositionContext,
 } from "./design-style-values";
+import { tellDesignValueChange } from "./design-value-change";
+import { designPullRange, type DesignPullRange } from "./design-value-pull";
 import { designFieldMixed, designValuesMixed } from "./design-style-mixed";
 import { dispatchDesignWorkspaceShortcut } from "./design-workspace-shortcuts";
 import {
@@ -217,7 +233,6 @@ import { designLayoutToolsKey, emphasizeDesignLayoutTools } from "./state/design
 import { DesignGesturePreview } from "./state/design-gesture-preview";
 import {
   beginDesignHistorySelection,
-  captureDesignRuntimeScreenshot,
   clearDesignNodeStylePreviewTransient,
   previewDesignNodeGeometry,
   selectDesignNode,
@@ -231,17 +246,19 @@ import { designComponentDisplayTitle, designComponentIdentityLabel, designCompon
   designComponentTextLock, designMissingComponentOf, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designBindingLayerId, designBoundControlsFor, designSizeAxisControls, designControlLabels, designGatedReadPending, designRuntimeBindingsVersion, readDesignGatedBindings, subscribeDesignRuntimeBindings, designLayerBoundStyles, designMainLayerControls, designPartControls, designRuntimeBoundStyles, designSizingTargets, designWithoutBoundStyles, rememberDesignRuntimeBindings } from "./state/design-component-bindings";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { PullTrack, pullPast, pullRate, pullReach } from "../../shared/ui/primitives/pull-track";
 import type { DesignComponentOptionsTarget } from "./design-component-options";
 import {
   applyDesignEditCached,
   hasPendingDesignRootSizing,
   trackDesignRootSizing,
   applyDesignHistoryCached,
+  designHistoryGroupStep,
   designWorkspaceSnapshotCache,
   saveDesigns,
   updateDesignFrameGeometryCached,
   updateDesignNodeStylesCached,
-  moveDesignComponentCached, hasPendingDesignEdits } from "./state/design-workspace-cache";
+  hasPendingDesignEdits } from "./state/design-workspace-cache";
 import {
   designWorkspaceView,
   captureDesignPageOwner,
@@ -250,6 +267,8 @@ import {
 } from "./state/design-workspace-ui";
 
 import { errorMessage } from "./design-workspace-error";
+import { DesignComponentSign } from "./design-component-sign";
+import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import {
   designInspectorPreviewOverlay,
   frameGeometry,
@@ -260,8 +279,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { registerDesignInspectorStyle } from "./design-inspector-style";
-import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignPanelClose, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -298,6 +316,7 @@ interface InspectorEditFieldProps {
   numericValue?: string;
   icon?: DesignLayoutFieldOptions["icon"];
   shortLabel?: string;
+  row?: boolean;
   /** Static trailing unit text for unit-less presentations ("°", "%", "ms"). */
   suffix?: string;
   percentage?: boolean;
@@ -318,6 +337,8 @@ interface InspectorEditFieldProps {
   /** Bounds a plain numeric value: typed, stepped or scrubbed input settles
    * on the nearest allowed value instead of failing on commit. */
   range?: { min: number; max: number };
+  /** In a row of the style card: a pull slides inside this range. */
+  pullRange?: DesignPullRange | null;
   compact?: boolean;
   /** A design token the winning declaration reads, shown as a pill in
    * place of the value while the field is unfocused and unedited. */
@@ -343,6 +364,12 @@ interface InspectorEditFieldProps {
     cancel: () => void;
   };
 }
+
+/** What a pull shows in the style card: a value with ends turns its row into a
+ * slider, one without shows a ruler that runs with the hand. */
+type InspectorPull =
+  | { kind: "slider"; from: number; value: number; min: number; max: number; past: number; leaving?: true }
+  | { kind: "ruler"; travel: number };
 
 interface InspectorFieldPresentation {
   text: string;
@@ -383,6 +410,11 @@ interface DesignGestureCommit {
   gesture?: boolean;
 }
 
+interface DesignLayoutCommit extends DesignGestureCommit {
+  /** The layers to lay out, where they are not the selected ones. */
+  nodeIds?: readonly string[];
+}
+
 interface DesignStylePreviewRequest {
   styles: Record<string, string | null>;
   perNode?: (nodeId: string) => Record<string, string | null>;
@@ -414,7 +446,9 @@ export function designStyleTargetNodeId({
     (details && details.oid === layoutRootId ? details.oid : null);
 }
 
+/** Where the keys go after a value: the text whose words it styles, else the canvas. */
 function inspectorCanvasViewport(from: Element): HTMLElement | null {
+  if (from.closest('[data-design-card="words"]')) return useDesignWordsStore.getState().edit?.field.element ?? null;
   return (from.closest("[data-design-workspace-surface]") ?? document.querySelector("[data-design-workspace-surface]:not([inert])"))
     ?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
 }
@@ -423,10 +457,20 @@ function focusInspectorCanvasViewport(from: Element): void {
   inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
 
+/** In a row of the style card the value has the box, not the whole field. */
+const FieldValue = ({ row, children }: { row: boolean; children: React.ReactNode }) =>
+  row ? <span className="zd-card-value" data-pull-value="">{children}</span> : <>{children}</>;
+
+/** Marks that run with the hand, under a value that has no end. */
+const PullRuler = ({ travel }: { travel: number }) => (
+  <span aria-hidden="true" className="zd-pull-ruler"><i style={{ transform: `translateX(${travel % 6}px)` }} /></span>
+);
+
 export function InspectorEditField({
   numericValue,
   icon,
   shortLabel,
+  row = false,
   suffix: fieldSuffix,
   percentage,
   label,
@@ -440,6 +484,7 @@ export function InspectorEditField({
   whole = false,
   measured = false,
   range,
+  pullRange = null,
   compact = false,
   token,
   tokenAccepts = null,
@@ -476,8 +521,12 @@ export function InspectorEditField({
   /** The value shown when this field took focus. */
   const focusValueRef = useRef(String(value));
   const skipCommitRef = useRef(false);
-  const historyStep = useDesignHistoryStep();
+  const adoptAfterStepRef = useRef<() => void>(() => {});
+  const historyStep = useDesignHistoryStep(() => adoptAfterStepRef.current());
+  const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
+  /** The keyboard, or an open menu, is at the unit rather than the number. */
+  const [unitHeld, setUnitHeld] = useState(false);
   const commitIntentRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
   const mixedScrubRef = useRef(false);
@@ -493,6 +542,7 @@ export function InspectorEditField({
   } | null>(null);
   const arrowSequenceRef = useRef<{ start: string } | null>(null);
   const [arrowStepping, setArrowStepping] = useState(false);
+  const [pull, setPull] = useState<InspectorPull | null>(null);
   const previewFrameRef = useRef<number | null>(null);
   /** The newest value asked for while this frame's preview already left. */
   const pendingPreviewRef = useRef<string | null>(null);
@@ -530,10 +580,10 @@ export function InspectorEditField({
     : [];
 
   /** A ranged value (opacity) settles inside its range. */
-  const withinBounds = (next: string) => {
-    const parts = range ? parseDesignStyleNumericParts(next) : null;
-    if (!range || !parts) return next;
-    const bounded = Math.min(range.max, Math.max(range.min, parts.number));
+  const withinBounds = (next: string, bounds: DesignPullRange | null | undefined = range) => {
+    const parts = bounds ? parseDesignStyleNumericParts(next) : null;
+    if (!bounds || !parts) return next;
+    const bounded = Math.min(bounds.max, Math.max(bounds.min, parts.number));
     return bounded === parts.number ? next : `${bounded}${parts.unit}`;
   };
   /** A scrub or arrow press also stops at zero where CSS takes no negative;
@@ -542,16 +592,16 @@ export function InspectorEditField({
     withinBounds(styleProperty ? clampDesignStyleFieldValue(styleProperty, next) : next);
   /** One pointer pixel or arrow press, in the value's own unit. */
   const scrubStepFor = (start: string, fine: boolean) => {
-    const scrubStep = whole
-      ? { step: 1, fine: null }
-      : designScrubStep(styleProperty, parseDesignStyleNumericParts(start)?.unit ?? "");
+    const scrubStep = designScrubStep(styleProperty, parseDesignStyleNumericParts(start)?.unit ?? "", whole);
     return fine && scrubStep.fine !== null ? scrubStep.fine : scrubStep.step;
   };
   const typedValue = (next: string, baseline: string) => {
     const resolved = styleProperty
       ? normalizeDesignStyleFieldInput(styleProperty, next, baseline)
       : resolveDesignNumericExpression(next, baseline);
-    return whole ? roundDesignLayoutValue(resolved) : resolved;
+    const rounded = whole ? roundDesignLayoutValue(resolved) : resolved;
+    // A frame's place and size are saved as plain numbers of pixels.
+    return whole && !styleProperty ? rounded.replace(/(?<=\d)px$/i, "") : rounded;
   };
   const resolveDraft = (next: string, baseline: string) => withinRange(typedValue(next, baseline));
   /** Why a typed value is not taken, in the words the field message shows. */
@@ -561,15 +611,17 @@ export function InspectorEditField({
     const maths = evaluateDesignNumericExpression(next, baseline);
     if (maths && "refused" in maths)
       return maths.refused === "mixed-units" ? "Use CSS for mixed units." : `Cannot divide by zero.${kept}`;
-    if (!styleProperty) return null;
     const typed = typedValue(next, baseline);
+    if (!styleProperty) return whole && typed.trim() !== "" && !Number.isFinite(Number(typed)) ? `${label} takes a number here.${kept}` : null;
     const refused = designStyleFieldRefusal(styleProperty, typed);
-    const unit = measured ? parseDesignStyleNumericParts(typed)?.unit : "";
+    const parts = measured ? parseDesignStyleNumericParts(typed) : null, unit = parts?.unit;
     const lost = unit && unit !== (styleProperty === "rotate" ? "deg" : "px");
-    if (refused === null && !lost) return null;
+    // "auto" or calc(…): nothing that could be measured.
+    const wordy = measured && !parts && typed.trim() !== "";
+    if (refused === null && !lost && !wordy) return null;
     const field = messageField();
     const name = field ? readDesignCardField(field, styleProperty).label : label;
-    if (refused === null) return `${name} takes ${styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
+    if (refused === null) return `${name} takes ${wordy ? "a number" : styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
     return refused === "negative" ? `${name} cannot be negative.${kept}` : `${name} does not take ${next.trim()}.${kept}`;
   };
   /** Steps a Mixed field's scrub or arrows have moved its layers. */
@@ -582,6 +634,17 @@ export function InspectorEditField({
     if (text && field) overlays.showFieldMessage(field, text, "info");
   };
   const mixed = Boolean(mixedSteps) && String(value) === "" && draft === "";
+
+  // A save and its undo can arrive as one: the value then never changes for
+  // React, and the field would keep what was typed. A draft that is not taken
+  // yet stays.
+  adoptAfterStepRef.current = () => {
+    if (scrubRef.current || pendingCommitRef.current !== null || draftRef.current !== baselineRef.current) return;
+    const next = String(value);
+    baselineRef.current = next;
+    if (document.activeElement === inputRef.current) focusValueRef.current = next;
+    setPresentedDraft(next);
+  };
 
   // Finish an unfocused incoming value in this commit. A passive state update
   // can land after the next focus/select-all and overwrite that user's draft.
@@ -777,7 +840,149 @@ export function InspectorEditField({
     }
   }, [disabled, revalidating, setPresentedDraft]);
 
-  const glyph =
+  /** Pulls the value from its name, or in the card from the number itself,
+   * where a press without a pull goes on to `onPress`. */
+  const beginScrub = (event: React.PointerEvent<HTMLElement>, onPress?: () => void) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    scrubCancelRef.current?.();
+    if (mixed && mixedSteps) {
+      event.preventDefault();
+      const originX = event.clientX;
+      let lastX = event.clientX;
+      let distance = 0;
+      let moved = false;
+      let sent = 0;
+      let fine = false;
+      mixedScrubRef.current = true;
+      const end = () => {
+        mixedScrubRef.current = false;
+        scrubCancelRef.current = null;
+        setPull(null);
+      };
+      scrubCancelRef.current = beginDesignPointerGesture({
+        target: event.currentTarget,
+        pointerId: event.pointerId,
+        cursor: "ew-resize",
+        onMove: (pointerEvent) => {
+          if (!moved && Math.abs(pointerEvent.clientX - originX) < 3) return;
+          moved = true;
+          if (inCard) setPull({ kind: "ruler", travel: pointerEvent.clientX - originX });
+          fine = pointerEvent.altKey;
+          distance += (pointerEvent.clientX - lastX) * (pointerEvent.shiftKey ? 10 : 1);
+          lastX = pointerEvent.clientX;
+          const steps = Math.round(distance);
+          if (steps === sent) return;
+          sent = steps;
+          mixedSteps.preview(steps, fine);
+        },
+        onFinish: () => {
+          end();
+          if (sent === 0) {
+            mixedSteps.cancel();
+            if (!moved) onPress?.();
+            return;
+          }
+          // Admitted now even while the layers read back, so an Undo
+          // pressed after the release reverts this scrub.
+          showMixedMessage(mixedSteps.commit(sent, fine));
+        },
+        onCancel: () => {
+          end();
+          mixedSteps.cancel();
+        },
+      });
+      return;
+    }
+    const resolvedDraft = resolveDraft(
+      draftRef.current,
+      baselineRef.current,
+    );
+    const startValue = parseDesignStyleNumericParts(resolvedDraft)
+      ? resolvedDraft
+      : (numericValue ?? resolvedDraft);
+    if (scrubDesignNumericValue(startValue, 0) === null) return;
+    event.preventDefault();
+    const scrub = {
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      startX: event.clientX,
+      startValue,
+      initialDraft: draftRef.current,
+      latestValue: startValue,
+      distance: 0,
+      moved: false,
+    };
+    scrubRef.current = scrub;
+    // The grip moves exactly as far as the hand.
+    const from = parseDesignStyleNumericParts(startValue)?.number ?? 0;
+    const bounds = inCard && row && pullRange
+      ? { min: Math.min(pullRange.min, from), max: Math.max(pullRange.max, from) }
+      : null;
+    const slide = bounds ? { ...bounds, rate: pullRate(messageField()?.clientWidth ?? 0, bounds.min, bounds.max) } : null;
+    let at = from;
+    const reach = (x: number) => slide ? pullReach(x - scrub.originX) : x - scrub.originX;
+    const letGo = () => {
+      scrubRef.current = null;
+      scrubCancelRef.current = null;
+      setPull((current) => current?.kind === "slider" ? { ...current, past: 0, leaving: true } : null);
+    };
+    const restore = () => {
+      letGo();
+      setPresentedDraft(scrub.initialDraft);
+      cancelPreview();
+    };
+    scrubCancelRef.current = beginDesignPointerGesture({
+      target: event.currentTarget,
+      pointerId: event.pointerId,
+      cursor: "ew-resize",
+      onMove: (pointerEvent) => {
+        if (!scrub.moved) {
+          if (Math.abs(pointerEvent.clientX - scrub.originX) < 3) return;
+          scrub.moved = true;
+        }
+        const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
+        const travel = reach(pointerEvent.clientX) - reach(scrub.startX);
+        scrub.startX = pointerEvent.clientX;
+        if (slide) {
+          at += travel * (pointerEvent.altKey ? 0.1 : 1) * slide.rate;
+          scrub.distance = at - from;
+        } else scrub.distance += travel * unitStep * (pointerEvent.shiftKey ? 10 : 1);
+        const next = scrubDesignSteppedValue(
+          scrub.startValue,
+          scrub.distance,
+          slide && pointerEvent.shiftKey ? unitStep * 10 : unitStep,
+        );
+        if (next === null) return;
+        const resolved = withinBounds(withinRange(next), slide);
+        if (slide) {
+          setPull({ kind: "slider", from, value: parseDesignStyleNumericParts(resolved)?.number ?? from,
+            min: slide.min, max: slide.max, past: pullPast(at, slide) });
+        } else if (inCard) setPull({ kind: "ruler", travel: pointerEvent.clientX - scrub.originX });
+        if (resolved === scrub.latestValue) return;
+        scrub.latestValue = resolved;
+        setPresentedDraft(resolved);
+        preview(resolved);
+      },
+      onFinish: () => {
+        // Merely pressing a label must not turn Hug/Fill/auto into a
+        // fixed number. Returning to the start is also a no-op.
+        if (
+          !scrub.moved ||
+          scrub.distance === 0 ||
+          scrub.latestValue === scrub.startValue
+        ) {
+          restore();
+          if (!scrub.moved) onPress?.();
+          return;
+        }
+        letGo();
+        void commitRef.current?.(scrub.latestValue);
+      },
+      onCancel: restore,
+    });
+  };
+
+  const glyph = row ? null :
     icon ?? (compact && label === "Rotation" ? ("rotation" as const) : null);
   const labelText = glyph ? null : (shortLabel ?? label);
   // Letters and glyphs sit in one square slot so values start on one line;
@@ -792,12 +997,18 @@ export function InspectorEditField({
         ? "°"
         : compact && percentage
           ? "%"
-          : null));
+          // Pixels go without saying; 1.5 of something else doesn't.
+          : inCard && compact && presentation.unit !== "px"
+            ? presentation.unit
+            : null));
   // A token reads as the value only while nothing is being edited.
   const tokenShown =
     Boolean(token) && !typingOverToken && !focused && draft === String(value);
-  const showUnit =
-    !compact && !tokenShown && Boolean(presentation.unit) && unitOptions.length > 0;
+  // In the full panel the unit is a menu as well. Pixels show it only while
+  // the value is edited.
+  const showUnit = !tokenShown && Boolean(presentation.unit) && (inCard === "panel"
+    ? !measured && !origin.lock && unitOptions.length > 1 && (presentation.unit !== "px" || focused || unitHeld)
+    : !compact && unitOptions.length > 0);
 
   return (
     <div
@@ -815,140 +1026,26 @@ export function InspectorEditField({
         data-design-theme-mark={origin.themed ? "" : undefined}
         aria-readonly={origin.lock ? true : undefined}
         data-design-layout-field={compact ? "" : undefined}
-        className="zd-field zd-inspector-field relative overflow-hidden"
+        data-design-pull={pull && !(pull.kind === "slider" && pull.leaving) ? pull.kind : undefined}
+        className={cn("zd-field zd-inspector-field relative", row ? "zd-card-field" : "overflow-hidden")}
       >
+        {pull?.kind === "slider" ? <PullTrack {...pull} onGone={() => setPull(null)} /> : null}
         <button
           type="button"
           disabled={disabled}
           tabIndex={-1}
           className={cn(
             "zd-field-label zd-field-scrub cursor-ew-resize focus-visible:outline-none disabled:cursor-default",
-            letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
+            row ? "zd-card-name" : letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
           )}
           aria-label={`Scrub ${label}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return;
-            scrubCancelRef.current?.();
-            if (mixed && mixedSteps) {
-              event.preventDefault();
-              const originX = event.clientX;
-              let lastX = event.clientX;
-              let distance = 0;
-              let moved = false;
-              let sent = 0;
-              let fine = false;
-              mixedScrubRef.current = true;
-              const end = () => {
-                mixedScrubRef.current = false;
-                scrubCancelRef.current = null;
-              };
-              scrubCancelRef.current = beginDesignPointerGesture({
-                target: event.currentTarget,
-                pointerId: event.pointerId,
-                cursor: "ew-resize",
-                onMove: (pointerEvent) => {
-                  if (!moved && Math.abs(pointerEvent.clientX - originX) < 3) return;
-                  moved = true;
-                  fine = pointerEvent.altKey;
-                  distance += (pointerEvent.clientX - lastX) * (pointerEvent.shiftKey ? 10 : 1);
-                  lastX = pointerEvent.clientX;
-                  const steps = Math.round(distance);
-                  if (steps === sent) return;
-                  sent = steps;
-                  mixedSteps.preview(steps, fine);
-                },
-                onFinish: () => {
-                  end();
-                  if (sent === 0) {
-                    mixedSteps.cancel();
-                    return;
-                  }
-                  // Admitted now even while the layers read back, so an Undo
-                  // pressed after the release reverts this scrub.
-                  showMixedMessage(mixedSteps.commit(sent, fine));
-                },
-                onCancel: () => {
-                  end();
-                  mixedSteps.cancel();
-                },
-              });
-              return;
-            }
-            const resolvedDraft = resolveDraft(
-              draftRef.current,
-              baselineRef.current,
-            );
-            const startValue = parseDesignStyleNumericParts(resolvedDraft)
-              ? resolvedDraft
-              : (numericValue ?? resolvedDraft);
-            if (scrubDesignNumericValue(startValue, 0) === null) return;
-            event.preventDefault();
-            const scrub = {
-              pointerId: event.pointerId,
-              originX: event.clientX,
-              startX: event.clientX,
-              startValue,
-              initialDraft: draftRef.current,
-              latestValue: startValue,
-              distance: 0,
-              moved: false,
-            };
-            scrubRef.current = scrub;
-            const restore = () => {
-              scrubRef.current = null;
-              scrubCancelRef.current = null;
-              setPresentedDraft(scrub.initialDraft);
-              cancelPreview();
-            };
-            scrubCancelRef.current = beginDesignPointerGesture({
-              target: event.currentTarget,
-              pointerId: event.pointerId,
-              cursor: "ew-resize",
-              onMove: (pointerEvent) => {
-                if (
-                  !scrub.moved &&
-                  Math.abs(pointerEvent.clientX - scrub.originX) < 3
-                ) return;
-                scrub.moved = true;
-                const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
-                scrub.distance +=
-                  (pointerEvent.clientX - scrub.startX) * unitStep * (pointerEvent.shiftKey ? 10 : 1);
-                scrub.startX = pointerEvent.clientX;
-                const next = scrubDesignSteppedValue(
-                  scrub.startValue,
-                  scrub.distance,
-                  unitStep,
-                );
-                if (next === null) return;
-                const resolved = withinRange(next);
-                if (resolved === scrub.latestValue) return;
-                scrub.latestValue = resolved;
-                setPresentedDraft(resolved);
-                preview(resolved);
-              },
-              onFinish: () => {
-                // Merely pressing a label must not turn Hug/Fill/auto into a
-                // fixed number. Returning to the start is also a no-op.
-                if (
-                  !scrub.moved ||
-                  scrub.distance === 0 ||
-                  scrub.latestValue === scrub.startValue
-                ) {
-                  restore();
-                  return;
-                }
-                scrubRef.current = null;
-                scrubCancelRef.current = null;
-                void commitRef.current?.(scrub.latestValue);
-              },
-              onCancel: restore,
-            });
-          }}
+          onPointerDown={(event) => beginScrub(event)}
         >
-          <Label htmlFor={id} className="pointer-events-none text-inherit">
+          <Label htmlFor={id} data-pull-name="" className="pointer-events-none text-inherit">
             {glyph ? <InspectorGlyph name={glyph} /> : labelText}
           </Label>
         </button>
+        <FieldValue row={row}>
         {tokenShown && token ? (
           <span className="flex min-w-0 flex-1 items-center pr-1">
             <DesignTokenPill
@@ -988,8 +1085,16 @@ export function InspectorEditField({
             applied ? "text-fg1" : "text-fg2",
             (suffix && !tokenShown) || showUnit ? "pr-1" : "pr-2",
           )}
-          onFocus={() => {
+          onPointerDown={(event) => {
+            // In the card the number pulls too; a press on it is there to type.
+            const input = event.currentTarget;
+            if (!inCard || disabled || origin.lock || event.ctrlKey || document.activeElement === input) return;
+            beginScrub(event, () => input.focus());
+          }}
+          onFocus={(event) => {
             setFocused(true);
+            // A small box: a click on it is there to replace the value.
+            if (inCard) event.currentTarget.select();
             historyStep.drop();
             baselineRef.current = String(value);
             focusValueRef.current = String(value);
@@ -1022,6 +1127,7 @@ export function InspectorEditField({
           }}
           onBlur={(event) => {
             setFocused(false);
+            setUnitHeld(unitMenuOpenRef.current || Boolean(event.relatedTarget && fieldRef.current?.contains(event.relatedTarget)));
             setTypingOverToken(false);
             if (
               unitMenuOpenRef.current ||
@@ -1116,12 +1222,15 @@ export function InspectorEditField({
               }
               const viewport = inspectorCanvasViewport(input);
               input.blur();
-              window.requestAnimationFrame(() => viewport?.focus({ preventScroll: true }));
+              // Not from a field that took the keys in the meantime.
+              window.requestAnimationFrame(() => {
+                if (document.activeElement === document.body) viewport?.focus({ preventScroll: true });
+              });
             }
           }}
         />
         )}
-        {suffix && !tokenShown ? <span className="zd-field-suffix">{suffix}</span> : null}
+        {suffix && !tokenShown && !showUnit ? <span className="zd-field-suffix">{suffix}</span> : null}
         {tokenShown && token && origin.lock?.kind !== "control" ? (
           <span
             className="zd-field-token-detach"
@@ -1182,9 +1291,12 @@ export function InspectorEditField({
               size="sm"
               className="zd-design-unit-trigger h-full w-auto shrink-0 gap-0 rounded-none border-0 bg-transparent py-0 pr-2 pl-1 text-3xxs shadow-none [&>svg]:hidden"
               aria-label={`Unit for ${label}`}
+              // Pixels come and go with the number, so Tab goes on to the next value.
+              tabIndex={inCard === "panel" && presentation.unit === "px" ? -1 : undefined}
               onPointerDown={() => {
                 unitMenuOpenRef.current = true;
               }}
+              onFocus={() => setUnitHeld(true)}
               onBlur={(event) => {
                 if (
                   unitMenuOpenRef.current ||
@@ -1192,12 +1304,18 @@ export function InspectorEditField({
                 ) {
                   return;
                 }
+                setUnitHeld(false);
                 void commit();
               }}
             >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="end" data-design-popover="" className="min-w-20">
+            <SelectContent align="end" data-design-popover="" className="min-w-20" onCloseAutoFocus={(event) => {
+              if (!inCard) return;
+              // Back to the number, whose menu may be gone by now.
+              event.preventDefault();
+              inputRef.current?.focus({ preventScroll: true });
+            }}>
               {unitOptions.map((unit) => (
                 <SelectItem key={unit} value={unit}>
                   {unit}
@@ -1206,6 +1324,8 @@ export function InspectorEditField({
             </SelectContent>
           </Select>
         ) : null}
+        {pull?.kind === "ruler" ? <PullRuler travel={pull.travel} /> : null}
+        </FieldValue>
       </div>
     </div>
   );
@@ -1389,23 +1509,39 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
     () => (details && !options?.geometry && !options?.percentage ? designLengthBasis(details, property, displayedValue) : undefined),
     [details, displayedValue, options?.geometry, options?.percentage, property],
   );
-  // As in a design tool, pointing at a padding or gap field shows that space
-  // on the canvas; the field's own state is untouched.
+  // As in a design tool, pointing at a padding, gap or radius field shows that
+  // space or corner on the canvas; the field's own state is untouched.
   const linkedKey = options?.linkedProperties?.join(" ") ?? "";
   const spaces = useMemo(
     () => [property, ...(linkedKey ? linkedKey.split(" ") : [])].filter((name) =>
-      name.startsWith("padding-") || name === "row-gap" || name === "column-gap"),
+      name.startsWith("padding-") || name.endsWith("-radius") || name === "row-gap" || name === "column-gap"),
     [linkedKey, property],
   );
   const emphasisKey = designLayoutToolsKey(workspaceId, frame, nodeId);
   const [emphasisOwner] = useState(() => ({}));
-  const pointedRef = useRef({ hovered: false, focused: false });
-  const point = (change: Partial<{ hovered: boolean; focused: boolean }>) => {
+  const pointedRef = useRef({ hovered: false, focused: false, pressed: false });
+  const point = (change: Partial<{ hovered: boolean; focused: boolean; pressed: boolean }>) => {
     Object.assign(pointedRef.current, change);
-    const { hovered, focused } = pointedRef.current;
-    emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, active && (hovered || focused) ? spaces : null);
+    const { hovered, focused, pressed } = pointedRef.current;
+    emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, active && (hovered || focused || pressed) ? spaces : null);
   };
-  useEffect(() => () => emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, null), [emphasisKey, emphasisOwner]);
+  const letGoRef = useRef<(() => void) | null>(null);
+  /** Pulling a value takes the pointer off its field. */
+  const hold = () => {
+    letGoRef.current?.();
+    const release = () => { letGoRef.current?.(); point({ pressed: false }); };
+    const ends = ["pointerup", "pointercancel", "blur"] as const;
+    for (const end of ends) window.addEventListener(end, release);
+    letGoRef.current = () => {
+      letGoRef.current = null;
+      for (const end of ends) window.removeEventListener(end, release);
+    };
+    point({ pressed: true });
+  };
+  useEffect(() => () => {
+    letGoRef.current?.();
+    emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, null);
+  }, [emphasisKey, emphasisOwner]);
   useEffect(() => {
     if (!active) emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, null);
   }, [active, emphasisKey, emphasisOwner]);
@@ -1438,9 +1574,11 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       value={displayedValue}
       icon={options?.icon}
       shortLabel={options?.shortLabel}
+      row={options?.row}
       suffix={options?.suffix}
       percentage={options?.percentage}
       range={options?.percentage ? DESIGN_PERCENTAGE_RANGE : undefined}
+      pullRange={!options?.row ? null : options.percentage ? DESIGN_PERCENTAGE_RANGE : designPullRange(property, displayedValue, details?.rect)}
       placeholder={options?.mixed ? "Mixed" : (options?.placeholder ?? "–")}
       styleProperty={property}
       linkedProperties={options?.linkedProperties}
@@ -1490,6 +1628,7 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       className="contents"
       onPointerEnter={() => point({ hovered: true })}
       onPointerLeave={() => point({ hovered: false })}
+      onPointerDown={hold}
       onFocus={() => point({ focused: true })}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) point({ focused: false });
@@ -1673,6 +1812,9 @@ export function rememberDesignInspectorTab(
   }
 }
 
+/** How long the small card shows the layer before while the next reads back. */
+const DESIGN_CARD_HANDOFF_MS = 150;
+
 /** What stands in for the Style editor while details are pending: the
  * frame's own geometry only when the frame itself is selected, otherwise a
  * disabled Size until the layers' details arrive. */
@@ -1722,13 +1864,13 @@ const DESIGN_INSPECTOR_TABS: Readonly<Record<DesignInspectorSelectionKind, reado
 };
 
 /** The panels a selection has, its default first. */
-export function designInspectorTabs(kind: DesignInspectorSelectionKind): readonly DesignInspectorTab[] {
-  return DESIGN_INSPECTOR_TABS[kind];
+export function designInspectorTabs(kind: DesignInspectorSelectionKind, code = true): readonly DesignInspectorTab[] {
+  return code ? DESIGN_INSPECTOR_TABS[kind] : DESIGN_INSPECTOR_TABS[kind].filter((tab) => tab !== "css");
 }
 
 /** A remembered tab the selection no longer has falls back to its default. */
-export function designInspectorActiveTab(kind: DesignInspectorSelectionKind, stored: DesignInspectorTab | null): DesignInspectorTab | null {
-  const tabs = designInspectorTabs(kind);
+export function designInspectorActiveTab(kind: DesignInspectorSelectionKind, stored: DesignInspectorTab | null, code = true): DesignInspectorTab | null {
+  const tabs = designInspectorTabs(kind, code);
   return stored && tabs.includes(stored) ? stored : tabs[0] ?? null;
 }
 
@@ -1783,10 +1925,12 @@ export const DesignInspector = React.memo(function DesignInspector({
   zoomActionsRef,
   onAskAgent,
   panelVisible = true,
+  card = false,
   layersShown = false,
   onLayersShownChange,
   selectionSettlingRef,
 }: DesignInspectorProps) {
+  const newDesignTab = React.useContext(NewDesignIconsContext);
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
   const playback = useDesignFramePlayback(workspaceId);
   const tokenCatalog = useDesignFrameTokenCatalog(workspaceId, frame?.file);
@@ -1905,6 +2049,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     rememberDesignInspectorSelectionTab(tabPreferencesRef.current, key, tabSimilarityKeyRef.current, value);
     setTabPreference({ key, value });
   }, []);
+  const [cardPages, setCardPages] = useState<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
@@ -1981,10 +2126,11 @@ export const DesignInspector = React.memo(function DesignInspector({
           // A frame-level step restores its own frame selection below; an
           // in-document step brings back the node selection of the state it
           // returns to.
-          settleDesignHistorySelection(workspaceId, result.historySelection === undefined ? result.historyFrame ?? null : null);
+          const together = designHistoryGroupStep(workspaceId, direction, result)?.selection;
+          settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null);
           void restoreDesignPageHistorySelection(workspaceId, owner, result, direction, (itemId, page) => {
             setDesignCanvasItemSelection(designCanvasItemOwner(workspaceId, owner.directoryId, page.id), itemId);
-          }).catch((selectionError: unknown) => {
+          }, together).catch((selectionError: unknown) => {
             toast.error("Couldn’t save the restored frame selection", {
               description: errorMessage(selectionError),
             });
@@ -2120,31 +2266,9 @@ export const DesignInspector = React.memo(function DesignInspector({
     // itself (or its authored root) exports the whole frame.
     const exportNodeId =
       selectedNodeId && selectedNodeId !== layoutRootId ? selectedNodeId : null;
-    try {
-      const screenshot = await captureDesignRuntimeScreenshot(
-        workspaceId,
-        folder,
-        frame.file,
-        frame.sourceVersion,
-        exportNodeId,
-        exportScale,
-      );
-      if (!screenshot) {
-        throw new Error("The selected frame is not ready to export yet.");
-      }
-      await exportDesignPng(
-        screenshot.dataUrl,
-        exportNodeId && elementDetails
-          ? `${frame.title} ${designRuntimeLayerLabel(elementDetails)}`
-          : frame.title,
-      );
-    } catch (exportError) {
-      toast.error("Couldn’t export the design", {
-        description: errorMessage(exportError),
-      });
-    } finally {
-      setFrameAction(null);
-    }
+    await saveDesignPicture({ workspaceId, folder, frame, nodeId: exportNodeId, scale: exportScale,
+      name: exportNodeId && elementDetails ? `${frame.title} ${designRuntimeLayerLabel(elementDetails)}` : frame.title });
+    setFrameAction(null);
   };
 
   const styleNodeIds = useMemo(
@@ -2192,8 +2316,19 @@ export const DesignInspector = React.memo(function DesignInspector({
   const selectionSubject: DesignSelectionSubject | null = frame && selectedNodeIds.length <= 1 && (frameSelected || selectedNodeId)
     ? { frame: frame.file, nodeId: frameSelected && !selectedNodeId ? null : selectedNodeId }
     : null;
+  // The small card is as high as its rows, so it keeps those of the layer
+  // before for the moment the next one takes to read back.
+  const [cardWaited, setCardWaited] = useState<string | null>(null);
+  const cardWaits = card && !!selectionSubject && !elementDetails && !confirmedStyleDetailsRef.current && cardWaited !== styleOwnerKey;
+  useEffect(() => {
+    if (!cardWaits) return;
+    const timer = setTimeout(() => setCardWaited(styleOwnerKey), DESIGN_CARD_HANDOFF_MS);
+    return () => clearTimeout(timer);
+  }, [cardWaits, styleOwnerKey]);
+  useEffect(() => () => setCardWaited(null), [styleOwnerKey]);
   const handed = !elementDetails && !confirmedStyleDetailsRef.current
-    ? designHandedSelectionPresentation(shownSubjectRef.current, selectionHandoff, selectionSubject)
+    ? designHandedSelectionPresentation(shownSubjectRef.current, selectionHandoff, selectionSubject) ??
+      (cardWaits && shownSubjectRef.current?.frame === selectionSubject.frame ? shownSubjectRef.current : null)
     : null;
   const presentedElementDetails = elementDetails ?? confirmedStyleDetailsRef.current?.details ?? handed?.details ?? null;
   // A handed-over panel already looks as it will once its target reads back:
@@ -2322,9 +2457,9 @@ export const DesignInspector = React.memo(function DesignInspector({
    * value a control sets: the agent changes the control on the main. A
    * computed value on a layer with no CSS tab: the agent edits its source. */
   const askAgentToChange = useCallback(
-    (properties: readonly string[]) => {
+    (properties: readonly string[], origins = fieldOriginsRef.current) => {
       const property = properties[0];
-      const lock = property ? fieldOriginsRef.current.lock(property) : null;
+      const lock = property ? origins.lock(property) : null;
       const { workspaceId: owner, frame: shown } = styleEditContextRef.current;
       const askAgent = askAgentRef.current;
       if (!askAgent || !property || !owner || !shown) return;
@@ -2436,6 +2571,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     ) => {
       const context = styleOwner.contextRef.current;
       if (currentStyleOwnerRef.current !== styleOwner) return;
+      if (context.workspaceId) tellDesignValueChange(context.workspaceId, "tried");
       const request: DesignStylePreviewRequest = { styles, perNode };
       const generation = context.active ? context.elementDetails?.sourceVersion ?? null : null;
       styleOwner.gesturePreview.ask(request, generation);
@@ -2641,12 +2777,14 @@ export const DesignInspector = React.memo(function DesignInspector({
    * the source was never written. A commit landing mid-cancel makes the runtime
    * reject the clear, and that must not surface as a page error. */
   const clearSelectedStylePreview = useCallback(async () => {
+    const { workspaceId } = styleOwner.contextRef.current;
+    if (workspaceId) tellDesignValueChange(workspaceId, "settled");
     try {
       await restoreSelectedStylePreview();
     } catch {
       // Speculative cleanup only.
     }
-  }, [restoreSelectedStylePreview]);
+  }, [restoreSelectedStylePreview, styleOwner]);
 
   const commitSelectedStyles = useCallback(
     (
@@ -2665,6 +2803,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       // prepares the rest at its turn. Other edits wait for current details.
       if (currentStyleOwnerRef.current !== styleOwner || !(context.active || (options?.gesture && context.editable)))
         return Promise.resolve();
+      if (context.workspaceId) tellDesignValueChange(context.workspaceId, "settled");
       styleOwner.gesturePreview.clear();
       // A held state is view only, answered or not: no value reaches the source.
       if (context.workspaceId && context.frame && designHeldStateHolds(context.workspaceId, context.frame.file, context.styleNodeIds))
@@ -2917,6 +3056,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       );
       const historyPending = () => (pendingHistoryByOwnerRef.current.get(historyOwnerKey) ?? 0) > 0;
       if (!isCurrentDesignPageOwner(owner) || historyPending()) return;
+      tellDesignValueChange(context.workspaceId, "tried");
       const intent = ++stylePreviewIntentRef.current;
       const runtimeState =
         useDesignRuntimeStore.getState().byWorkspace[context.workspaceId]
@@ -2960,7 +3100,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   );
 
   const commitLayoutAction = useCallback(
-    (action: DesignLayoutAction, options?: DesignGestureCommit): Promise<void> => {
+    (action: DesignLayoutAction, options?: DesignLayoutCommit): Promise<void> => {
       // As the style commit: a released gesture whose layers still read back
       // takes its save, prepared from confirmed measurements at its turn.
       const admissible = styleEditContextRef.current.active ||
@@ -2969,9 +3109,10 @@ export const DesignInspector = React.memo(function DesignInspector({
         return Promise.resolve();
       const currentContext = styleEditContextRef.current;
       const { workspaceId, frame, stateContext } = currentContext;
-      const styleNodeIds = [...currentContext.styleNodeIds];
+      const styleNodeIds = [...(options?.nodeIds ?? currentContext.styleNodeIds)];
       if (!workspaceId || !frame || styleNodeIds.length === 0)
         return Promise.resolve();
+      tellDesignValueChange(workspaceId, "settled");
       if (designHeldStateHolds(workspaceId, frame.file, styleNodeIds))
         return Promise.resolve();
       const capturedFrame = { ...frame };
@@ -3406,6 +3547,8 @@ export const DesignInspector = React.memo(function DesignInspector({
               : DESIGN_FRAME_POSITION_RANGE
           }
           compact={options?.compact}
+          shortLabel={options?.shortLabel}
+          row={options?.row}
           disabled={styleEditsDisabled || !styleActive}
           revalidating={!elementDetails && !editsDisabled && styleActive}
           applied
@@ -3702,22 +3845,21 @@ export const DesignInspector = React.memo(function DesignInspector({
   const storedTab = tabPreference?.key === inspectorTabKey
     ? tabPreference.value
     : designInspectorTabForSelection(tabPreferencesRef.current, inspectorTabKey, similarTabKey);
-  const inspectorTabs = designInspectorTabs(selectionKind);
-  const activeTab = designInspectorActiveTab(selectionKind, storedTab) ?? "style";
+  // With the way to the file itself there is no code in the panel.
+  const showCode = React.useContext(DesignShowCodeContext);
+  const inspectorTabs = designInspectorTabs(selectionKind, !showCode);
+  // The new Design tab has no tabs in here: the small card shows what a
+  // selection of this kind opens with, and the full panel everything, a main's
+  // controls first.
+  const form: DesignCalmForm = card ? "card" : newDesignTab ? "panel" : false, panelForm = form === "panel";
+  const controlsAbove = panelForm && selectionKind === "main-root";
+  const activeTab = controlsAbove ? "style" : designInspectorActiveTab(selectionKind, form ? null : storedTab, !showCode) ?? "style";
   // Under the Layers tab no inspector panel is shown, so none of them edits.
   const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
   // live while whichever panel holds them is shown.
   const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
   const cssActive = shownTab === "css";
-  const turnsToStyle = inspectorTabs.includes("style") && activeTab !== "style";
-  useEffect(() => {
-    if (!workspaceId) return;
-    return registerDesignInspectorStyle(workspaceId, () => {
-      if (turnsToStyle) selectInspectorTab("style");
-      return turnsToStyle;
-    });
-  }, [selectInspectorTab, turnsToStyle, workspaceId]);
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1
@@ -3736,24 +3878,11 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? "Component"
     : missingComponent ? "Missing component"
     : selectionTitle && selectionTitle !== selectionName ? selectionName : null;
-  const openMain = (file: string, part: string | null, pageId?: string) => {
-    if (!workspaceId || !folder) return;
-    const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    zoomActionsRef.current?.revealFrames?.({ files: [file], pageId: pageId ?? snapshot?.pages?.find((page) => page.frameFiles.includes(file))?.id });
-    // A part's layer on the main has the id the part was made from.
-    const nodeId = part ? part.replace(/#.*$/, "") : null;
-    void selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, ...(nodeId ? { nodeId } : {}) }] })
-      .catch((error) => toast.error("Couldn’t open the main component", { description: errorMessage(error) }));
-  };
-  // A components/ file is not on the canvas; moving it there makes it a main
-  // frame like any other, which Edit main then opens.
   const editMain = () => {
-    if (!workspaceId || !folder || !componentHeader || !instanceHost) return;
-    const { component, part } = componentHeader;
-    if (component.frame) return openMain(component.file, part);
-    void moveDesignComponentCached(workspaceId, instanceHost.component, activePageId ?? undefined)
-      .then((moved) => openMain(moved.frame.file, part, moved.frame.pageId))
-      .catch((error) => toast.error("Couldn’t move the main to the canvas", { description: errorMessage(error) }));
+    const main = designMainComponentOf(frame, componentHeader && (selectedNodeId ?? componentHeader.host));
+    if (!workspaceId || !folder || !main) return;
+    void openDesignMainComponent({ workspaceId, folder, main, pageId: activePageId ?? undefined,
+      reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
@@ -3809,8 +3938,11 @@ export const DesignInspector = React.memo(function DesignInspector({
   const playbackButton = (file: string, label: string, stop: boolean) => (
     <DesignPlaybackButton file={file} label={label} stop={stop} disabled={playback?.disabled} toggle={file => playback?.toggle(file)} />
   );
+  const componentSign = componentHeader ? "instance"
+    : optionsTarget?.kind === "main" ? shownVariant ? "variant" : "main"
+    : missingComponent ? "main" : null;
   const inspectorSelectionHeader = (
-    <section className="border-border1 shrink-0 border-b">
+    <section className={cn("shrink-0", !panelForm && "border-border1 border-b")}>
       <DesignSelectionHeader type={selectionName}
         component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
         {playing ? (
@@ -3831,11 +3963,9 @@ export const DesignInspector = React.memo(function DesignInspector({
             </span>
           </>
         ) : <>
-          {componentHeader || optionsTarget?.kind === "main" || missingComponent
-            ? componentHeader
-              ? <Diamond className="text-violet-text size-3.5 shrink-0" aria-hidden="true" />
-              : <ComponentGlyph className="text-violet-text fill-current size-3.5 shrink-0" aria-hidden="true" />
-            : <SelectionGlyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />}
+          {componentSign
+            ? <DesignComponentSign kind={componentSign} className="size-3.5" />
+            : panelForm ? null : <SelectionGlyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />}
           {componentHeader && headerInner ? (
             // The identity gives way first, so the layer's name always shows.
             <span data-design-inspector-title="" className="text-violet-text flex min-w-0 flex-1 gap-1 text-xs font-medium">
@@ -3864,7 +3994,7 @@ export const DesignInspector = React.memo(function DesignInspector({
               </span>
             )
           )}
-          {componentHeader ? (
+          {componentHeader ? panelForm ? null : (
             <Button type="button" variant="ghost" size="compact" data-design-edit-main="" disabled={!componentHeader.component.frame && !active} onClick={editMain}>
               {componentHeader.component.frame ? "Edit main" : "Move main to canvas"}
             </Button>
@@ -3889,7 +4019,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             <span data-design-hidden="ancestor" className="text-fg3 shrink-0 text-3xxs leading-4">In a hidden layer</span>
           ) : null}
           {playableFrame ? playbackButton(playableFrame.file, `Play ${playableFrame.title}`, false) : null}
-          {componentCandidate ? (
+          {componentCandidate && !panelForm ? (
             <Tooltip label="Create component">
               <IconButton
                 size="compact"
@@ -3903,9 +4033,11 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
+        {panelForm ? <DesignPanelClose workspaceId={workspaceId} /> : null}
       </DesignSelectionHeader>
-      {/* The frame's findings: one quiet row, not a chip beside the name. */}
-      {!playing && frame && workspaceId && folder ? (
+      {/* The frame's findings: one quiet row, not a chip beside the name. The
+       * small card leaves them to the full panel and ⌘K. */}
+      {!playing && !card && frame && workspaceId && folder ? (
         <DesignFrameLintBadge
           title={frame.title}
           violations={frameFindings}
@@ -3929,23 +4061,56 @@ export const DesignInspector = React.memo(function DesignInspector({
       ) : null}
     </section>
   );
+  const cardTitle = headerInner ? selectionTitle ?? selectionName
+    : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
+      ?? selectionTitle ?? selectionName;
+  const cardHead = (
+    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+      {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
+      <PanelHeaderTitle data-design-inspector-title=""
+        className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
+      <PanelHeaderActions>
+        <DesignCardAdd disabled={styleEditsDisabled || !!handed} />
+        <Tooltip label="All properties" shortcut="⇧S">
+          <IconButton label="All properties" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true })}>
+            <StylePanel />
+          </IconButton>
+        </Tooltip>
+      </PanelHeaderActions>
+    </PanelHeader>
+  );
+  const exportScaleSelect = (
+    <InspectorSelect
+      label="Export scale"
+      value={String(exportScale)}
+      options={[
+        { value: "0.5", label: "0.5x" },
+        { value: "1", label: "1x" },
+        { value: "2", label: "2x" },
+      ]}
+      onChange={(value) => setExportScale(Number(value))}
+    />
+  );
   const exportSection =
-    frame && folder && (frameSelected || selectedNodeId) ? (
+    !card && frame && folder && (frameSelected || selectedNodeId) ? panelForm ? (
+      <DesignPanelGroup title="Export" data-design-export-section="">
+        <DesignCardRow label="Picture">
+          {exportScaleSelect}
+          <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={frameAction !== null} aria-label="Export PNG" onClick={() => void exportPng()}>
+            {frameAction === "export" ? "Exporting…" : "Save PNG"}
+          </Button>
+        </DesignCardRow>
+        <DesignCardRow label="Preview">
+          <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={openingPreview || !active || !previewAllowed} aria-label="Open preview" onClick={() => void openPreview()}>Open</Button>
+        </DesignCardRow>
+      </DesignPanelGroup>
+    ) : (
       <InspectorSection title="Export" data-design-export-section="">
         <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active || !previewAllowed} onClick={() => void openPreview()}>
           <ExternalLink /> Open preview
         </Button>
         <div className="grid grid-cols-[76px_minmax(0,1fr)] gap-2">
-          <InspectorSelect
-            label="Export scale"
-            value={String(exportScale)}
-            options={[
-              { value: "0.5", label: "0.5x" },
-              { value: "1", label: "1x" },
-              { value: "2", label: "2x" },
-            ]}
-            onChange={(value) => setExportScale(Number(value))}
-          />
+          {exportScaleSelect}
           <Button
             type="button"
             variant="secondary"
@@ -3984,8 +4149,13 @@ export const DesignInspector = React.memo(function DesignInspector({
                 onChooseToken={chooseFieldToken}
                 onReset={resetField}
                 onEditInCss={inspectorTabs.includes("css") ? editInCss : undefined}
+                onShowCode={showCode && frame ? (property) => {
+                  const written = controlOrigins.written(property);
+                  if (written) showCode({ frame: frame.file, nodeId: written.nodeId, style: written });
+                } : undefined}
                 onAskAgent={askAgentToChange}
-                onOpenControls={selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
+                onOpenControls={controlsAbove ? () => inspectorRef.current?.querySelector("[data-design-panel-controls]")?.scrollIntoView({ block: "start" })
+                  : selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
               >
                 <DesignColorRevalidatingContext.Provider value={!elementDetails && !editsDisabled && styleActive}>
                 <DesignStyleEditor
@@ -4115,18 +4285,147 @@ export const DesignInspector = React.memo(function DesignInspector({
     : undefined;
   if (mainBoundSize) for (const name of [...mainSizeControls.width, ...mainSizeControls.height]) inPlaceRef.current.add(name);
 
+  // A shown state is about this layer, so what lies around it waits.
+  const aroundId = card && styleNodeIds.length === 1 && !frameSelected && !shownState && !holding
+    ? designLayoutAround(presentedElementDetails, frame)
+    : null;
+  const aroundPart = aroundId && workspaceId && folder && frame && presentedElementDetails ? (
+    <DesignStyleOriginLabelContext.Provider value={styleOriginLabel}>
+      <DesignTokenCatalogContext.Provider value={tokenCatalog}>
+        <DesignCardAround
+          key={`${frame.file}:${aroundId}`}
+          workspaceId={workspaceId}
+          folder={folder}
+          frame={frame}
+          parentId={aroundId}
+          selectedId={presentedElementDetails.oid}
+          frameName={aroundId === layoutRootId ? designFrameDisplayName(frame) : null}
+          originsContext={originsContext}
+          active={active}
+          disabled={styleEditsDisabled}
+          renderField={(field) => (
+            <InspectorStyleField key={field.property} workspaceId={workspaceId} frame={frame.file} active={active} originLabel={styleOriginLabel} {...field} />
+          )}
+          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow }, { nodeIds: [aroundId] })}
+          onAskAgent={askAgentToChange}
+          onSelect={() => void selectDesignTargets({ workspaceId, folder, targets: [{ frame: frame.file, ...(aroundId === layoutRootId ? {} : { nodeId: aroundId }) }] })
+            .catch((error) => toast.error("Couldn’t select that layer", { description: errorMessage(error) }))}
+        />
+      </DesignTokenCatalogContext.Provider>
+    </DesignStyleOriginLabelContext.Provider>
+  ) : null;
+
+  const frameFields = !frame || !workspaceId ? [] : (
+    [
+      ["X", "x", frame.x],
+      ["Y", "y", frame.y],
+      ["W", "w", frame.width],
+      ["H", "h", frame.height],
+    ] as const
+  ).map(([label, key, value]) => (
+      <InspectorFrameGeometryField
+        key={key}
+        active={active && styleActive}
+        workspaceId={workspaceId}
+        frame={frame.file}
+        geometryKey={key}
+        saved={value}
+        disabled={!active || !styleActive}
+        label={label}
+        compact
+        whole
+        range={
+          key === "w" || key === "h"
+            ? DESIGN_FRAME_SIZE_RANGE
+            : DESIGN_FRAME_POSITION_RANGE
+        }
+        applied
+        onPreview={(next) => {
+          const number = Number(next);
+          if (!Number.isFinite(number)) return;
+          const geometry = paintedDesignFrameGeometry(
+            workspaceId,
+            frame.file,
+            frameGeometry(frame),
+          );
+          paintDesignFrameGeometryPreview(
+            workspaceId,
+            frame.file,
+            { ...geometry, [key]: number },
+          );
+        }}
+        onCancelPreview={() =>
+          paintDesignFrameGeometryPreview(
+            workspaceId,
+            frame.file,
+            frameGeometry(frame),
+          )
+        }
+        onCommit={async (next) => {
+          const number = Number(next);
+          if (!Number.isFinite(number)) {
+            throw new Error("Enter a finite number.");
+          }
+          await updateDesignFrameGeometryCached(
+            workspaceId,
+            frame.file,
+            { ...frameGeometry(frame), [key]: number },
+            [key],
+          );
+        }}
+      />
+  ));
+  const styledByLine = !card && styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
+    <DesignStyledByLine
+      key={styleOwnerKey}
+      styledBy={defaultOrigins.styledBy}
+      filter={heldState ? null : defaultOrigins.filter}
+      inert={heldState !== null}
+      onFilter={(key) => setSourceFilter(key ? { owner: styleOwnerKey, key } : null)}
+    />
+  ) : null;
+  const optionsActive = controlsAbove ? stylePanel.active : optionsPanel.active;
+  const componentOptions = optionsFrame && controlsTarget && workspaceId ? (
+    <DesignTokenCatalogContext.Provider value={tokenCatalog}>
+      <React.Suspense fallback={null}>
+        <DesignComponentOptions
+          key={JSON.stringify([workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directoryId ?? "", optionsFrame.file,
+            controlsTarget.kind === "instance" ? [controlsTarget.nodeId, controlsTarget.host.component] : "main"])}
+          workspaceId={workspaceId}
+          frame={optionsFrame}
+          target={controlsTarget}
+          directory={designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? ""}
+          lint={lint}
+          active={active && optionsActive}
+          shownVariant={shownVariant}
+          disabled={!active || !optionsActive}
+          {...(layerControls ? { only: layerControls } : {})}
+          {...(instanceSizeControls.length ? { except: instanceSizeControls } : {})}
+          onAskAgent={onAskAgent}
+        >
+          {selectionKind === "instance" && form ? styleEditor("size", instanceBoundSize) : null}
+        </DesignComponentOptions>
+      </React.Suspense>
+    </DesignTokenCatalogContext.Provider>
+  ) : null;
+
   // Width, placement, and the popover boundary belong to the floating panel
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
+    <DesignCardContext.Provider value={form}>
+    <DesignCardPagesContext.Provider value={form ? cardPages : null}>
+    <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
       id={inspectorId}
       data-design-inspector=""
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
-      data-design-inspector-view={layersShown ? "layers" : undefined}
+      data-design-inspector-view={layersShown ? "layers" : form || undefined}
+      data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
+      {form ? <PopoverPages ref={setCardPages} /> : null}
       <Tabs
         value={shownTab ?? "layers"}
         onValueChange={(value) => {
@@ -4141,10 +4440,10 @@ export const DesignInspector = React.memo(function DesignInspector({
       >
         {/* S4: the selection's header first, then the tabs. Under Layers the
             tree starts right under the tabs, with no header above them. */}
-        {layersShown ? null : inspectorSelectionHeader}
+        {layersShown ? null : card ? cardHead : inspectorSelectionHeader}
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
-        {onLayersShownChange || inspectorTabs.length > 1 ? (
+        {!form && (onLayersShownChange || inspectorTabs.length > 1) ? (
           <DesignInspectorTabs
             workspaceId={workspaceId}
             options={inspectorTabs.includes("options")}
@@ -4169,35 +4468,16 @@ export const DesignInspector = React.memo(function DesignInspector({
         {shownState && frame && workspaceId && !layersShown ? (
           <DesignStateVariantNote state={shownState} onBack={() => showDesignComponentVariant(workspaceId, frame.file, null)} />
         ) : null}
-        {workspaceId && frame && inspectorTabs.includes("options") ? (
+        {workspaceId && frame && inspectorTabs.includes("options") && !controlsAbove ? (
           <InertTabsContent value="options" forceMount inert={optionsPanel.inert ? "" : undefined} aria-hidden={optionsPanel.ariaHidden}
             data-design-options-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
             <ScrollArea className="min-h-0 flex-1">
-              <div className="flex flex-col pb-6">
-              {selectionKind === "instance" ? styleEditor("size", instanceBoundSize) : null}
-              {optionsFrame && controlsTarget ? (
-                <DesignTokenCatalogContext.Provider value={tokenCatalog}>
-                  <React.Suspense fallback={null}>
-                    <DesignComponentOptions
-                      key={JSON.stringify([workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directoryId ?? "", optionsFrame.file,
-                        controlsTarget.kind === "instance" ? [controlsTarget.nodeId, controlsTarget.host.component] : "main"])}
-                      workspaceId={workspaceId}
-                      frame={optionsFrame}
-                      target={controlsTarget}
-                      directory={designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? ""}
-                      lint={lint}
-                      active={active && optionsPanel.active}
-                      shownVariant={shownVariant}
-                      disabled={!active || !optionsPanel.active}
-                      {...(layerControls ? { only: layerControls } : {})}
-                      {...(instanceSizeControls.length ? { except: instanceSizeControls } : {})}
-                      onAskAgent={onAskAgent}
-                    />
-                  </React.Suspense>
-                </DesignTokenCatalogContext.Provider>
-              ) : null}
+              <div className={form ? "zd-card-rows" : "flex flex-col pb-6"}>
+              {selectionKind === "instance" && !form ? styleEditor("size", instanceBoundSize) : null}
+              {componentOptions}
               {/* Export is the frame's: an instance offers it, its parts and slots do not. */}
               {selectionKind === "instance" ? exportSection : null}
+              {optionsPanel.active ? aroundPart : null}
               </div>
             </ScrollArea>
           </InertTabsContent>
@@ -4206,13 +4486,14 @@ export const DesignInspector = React.memo(function DesignInspector({
         <InertTabsContent value="style" forceMount inert={stylePanel.inert ? "" : undefined} aria-hidden={stylePanel.ariaHidden}
           data-design-style-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col pb-6" {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
+            <div className={form ? "zd-card-rows" : "flex flex-col pb-6"} {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
               {textLock?.kind === "option" ? (
               <p data-design-text-set-by="" className="border-border1 text-fg2 border-b px-3 py-2 text-3xxs leading-4">{textLock.message}</p>
             ) : null}
             {heldState && heldChanges ? (
               <DesignHeldStateNote state={heldState} count={heldChanges.count} onBack={() => pickLayerState(null)} />
             ) : null}
+            {controlsAbove ? <div data-design-panel-controls="" className="contents">{componentOptions}</div> : null}
             {mainLayerControls?.length && frame && workspaceId && mainComponent ? (
               <DesignTokenCatalogContext.Provider value={tokenCatalog}>
                 <React.Suspense fallback={null}>
@@ -4232,15 +4513,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 </React.Suspense>
               </DesignTokenCatalogContext.Provider>
             ) : null}
-            {styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
-              <DesignStyledByLine
-                key={styleOwnerKey}
-                styledBy={defaultOrigins.styledBy}
-                filter={heldState ? null : defaultOrigins.filter}
-                inert={heldState !== null}
-                onFilter={(key) => setSourceFilter(key ? { owner: styleOwnerKey, key } : null)}
-              />
-            ) : null}
+            {form ? null : styledByLine}
 
             {styleTargetNodeId && errors.length > 0 ? (
               <Tooltip label={`${errors[0]?.message} · ${firstBlockingReason}`}>
@@ -4265,7 +4538,13 @@ export const DesignInspector = React.memo(function DesignInspector({
                 onCancelPreview={cancelCanvasBackgroundPreview}
                 onCommit={commitCanvasBackground}
               />
-            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? (
+            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? form ? (
+              <DesignCardRow label="Size">
+                {(["W", "H"] as const).map((label) => (
+                  <Input key={label} className="zd-field" aria-label={label} placeholder={label} disabled />
+                ))}
+              </DesignCardRow>
+            ) : (
               <InspectorSection title="Size" data-design-size-section="" data-design-size-pending="">
                 <div className="grid grid-cols-2 gap-2">
                   {(["W", "H"] as const).map((label) => (
@@ -4273,73 +4552,17 @@ export const DesignInspector = React.memo(function DesignInspector({
                   ))}
                 </div>
               </InspectorSection>
-            ) : frame && workspaceId ? (
-              <InspectorSection title="Frame">
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      ["X", "x", frame.x],
-                      ["Y", "y", frame.y],
-                      ["W", "w", frame.width],
-                      ["H", "h", frame.height],
-                    ] as const
-                  ).map(([label, key, value]) => (
-                    <InspectorFrameGeometryField
-                      key={key}
-                      active={active && styleActive}
-                      workspaceId={workspaceId}
-                      frame={frame.file}
-                      geometryKey={key}
-                      saved={value}
-                      disabled={!active || !styleActive}
-                      label={label}
-                      compact
-                      whole
-                      range={
-                        key === "w" || key === "h"
-                          ? DESIGN_FRAME_SIZE_RANGE
-                          : DESIGN_FRAME_POSITION_RANGE
-                      }
-                      applied
-                      onPreview={(next) => {
-                        const number = Number(next);
-                        if (!Number.isFinite(number)) return;
-                        const geometry = paintedDesignFrameGeometry(
-                          workspaceId,
-                          frame.file,
-                          frameGeometry(frame),
-                        );
-                        paintDesignFrameGeometryPreview(
-                          workspaceId,
-                          frame.file,
-                          { ...geometry, [key]: number },
-                        );
-                      }}
-                      onCancelPreview={() =>
-                        paintDesignFrameGeometryPreview(
-                          workspaceId,
-                          frame.file,
-                          frameGeometry(frame),
-                        )
-                      }
-                      onCommit={async (next) => {
-                        const number = Number(next);
-                        if (!Number.isFinite(number)) {
-                          throw new Error("Enter a finite number.");
-                        }
-                        await updateDesignFrameGeometryCached(
-                          workspaceId,
-                          frame.file,
-                          { ...frameGeometry(frame), [key]: number },
-                          [key],
-                        );
-                      }}
-                    />
-                  ))}
-                </div>
-              </InspectorSection>
+            ) : frame && workspaceId ? form ? (
+              <>
+                <DesignCardRow label="Place">{frameFields.slice(0, 2)}</DesignCardRow>
+                <DesignCardRow label="Size">{frameFields.slice(2)}</DesignCardRow>
+              </>
+            ) : (
+              <InspectorSection title="Frame"><div className="grid grid-cols-2 gap-2">{frameFields}</div></InspectorSection>
             ) : null}
             {exportSection}
+            {panelForm ? styledByLine : null}
+            {stylePanel.active ? aroundPart : null}
           </div>
           </ScrollArea>
         </InertTabsContent>
@@ -4368,5 +4591,8 @@ export const DesignInspector = React.memo(function DesignInspector({
         ) : null}
       </Tabs>
     </aside>
+    </DesignAddableSections>
+    </DesignCardPagesContext.Provider>
+    </DesignCardContext.Provider>
   );
 });

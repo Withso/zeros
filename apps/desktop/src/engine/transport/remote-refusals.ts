@@ -30,15 +30,24 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
 }
 
 /** The forms of a request that only some apps know. */
-export interface RequestForms { publishRequests?: boolean; questions?: boolean }
+export interface RequestForms {
+  publishRequests?: boolean; questions?: boolean;
+  /** Whether this app knows the choices of a request, and its person may take more than once here. */
+  permissionOptions?: (workspaceId: string) => boolean;
+}
 
 /**
  * A request as this session's app knows it: without a pull request it can't sign for, whose Allow the host refuses,
- * and a question by its text alone. Null for several questions, which have no such text.
+ * without choices, which leaves yes and no for once, and a question by its text alone. Null for several questions, which
+ * have no such text.
  */
 function requestForSession<T extends object>(request: T, forms: RequestForms): T | null {
   if ("publish" in request && !forms.publishRequests) {
     const { publish: _publish, ...earlier } = request;
+    return earlier as T;
+  }
+  if ("options" in request && !forms.permissionOptions?.((request as unknown as { workspaceId: string }).workspaceId)) {
+    const { options: _options, ...earlier } = request;
     return earlier as T;
   }
   if ("questions" in request && !forms.questions) {
@@ -115,20 +124,25 @@ export function operationForSession(request: unknown, agentSessions: boolean, re
 }
 
 /** Fields of an `agents.list` row that only agent sessions know. */
-function rowForSession(row: Record<string, unknown>, agentSessions: boolean): Record<string, unknown> {
-  if (agentSessions) return row;
-  const { lastSignIn: _lastSignIn, ...earlier } = row;
-  return earlier;
+/** What an app from before `agent-modes` can ask for. It refuses to send any other. */
+const EARLIER_MODES: ReadonlySet<string> = new Set(["default", "plan", "ask", "read-only"]);
+
+function rowForSession(row: Record<string, unknown>, agentSessions: boolean, agentModes: boolean): Record<string, unknown> {
+  const { lastSignIn, startModeId, permissionModes, ...earlier } = row;
+  const modes = permissionModes as { id: string }[] | undefined, known = agentModes ? modes : modes?.filter(mode => EARLIER_MODES.has(mode.id));
+  return { ...earlier, ...(agentSessions && lastSignIn !== undefined && { lastSignIn }), ...(agentModes && startModeId !== undefined && { startModeId }),
+    // The first is the one that asks: without it there would be no way back to it.
+    ...(known?.length && known[0] === modes![0] && { permissionModes: known }) };
 }
 
 /** `messages.window` carries transcript entries, and `agents.list` rows may carry agent-session fields. */
-export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean, authority = false): HostResult {
+export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean, authority = false, agentModes = false): HostResult {
   if (!result.ok) return result;
   const operation = operationOf(request);
   if (operation === "agents.list") {
     const list = result.result as { agents?: unknown };
     if (!Array.isArray(list?.agents)) return result;
-    return { ...result, result: { ...list, agents: (list.agents as Record<string, unknown>[]).map(row => rowForSession(row, agentSessions)) } };
+    return { ...result, result: { ...list, agents: (list.agents as Record<string, unknown>[]).map(row => rowForSession(row, agentSessions, agentModes)) } };
   }
   if (operation === "messages.search" && !authority) {
     const search = result.result as { hits: { sender?: unknown }[] };

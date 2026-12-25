@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_COMES_BACK, ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { CloudElsewhere, type AgentHandoverCall } from "../handovers";
 import { WorkspaceAgentTools } from "../mcp/agent-tools";
@@ -151,9 +151,9 @@ it("goes on in that session: sends, reads, waits and stops", async () => {
   const done = begun({ state: "done", endedAt: 7_000, result: { text: "Nothing got slower", cut: false } }), runs = begun();
   const waits = begun({ state: "queued" }), f = agent({ "": [waits, waits, begun()], "/one/read": [waits, begun({ revision: 4 })], "/chat": [{ handovers: [done, runs] }] });
   const at = { sessionId: SESSION };
-  expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued" });
+  expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued", note: ELSEWHERE_QUEUED });
   // It was in the queue for a moment only.
-  expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered" });
+  expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered", note: ELSEWHERE_BEGUN });
   expect((await f.run("message.send", { ...at, text: "And last?" }, "four")).data).toMatchObject({ delivery: "delivered" });
   expect(f.asked.map(({ route }) => route)).toEqual(["/chat", "", "/one/read", "/chat", "", "/one/read", "/chat", ""]);
   expect(f.asked[1]!.body).toMatchObject({ computerId: COMPUTER, to: { kind: "chat", ...CHAT }, text: "And now?" });
@@ -199,12 +199,23 @@ it("says of work that stands behind other work that it hasn't started", async ()
     return data;
   };
   expect(await start(waits)).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
-  expect(await start(begun({ revision: 4 }))).not.toHaveProperty("note");
+  expect(await start(begun({ revision: 4 }))).toHaveProperty("note", ELSEWHERE_BEGUN);
   // It is there, so its session is named whatever comes of the second look.
   expect(await start(refused(429))).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
   const look = async (...handovers: object[]) => (await agent({ "/chat": [{ handovers }] }).run("session.status", at)).data;
   expect(await look(begun({ state: "done" }), waits)).toMatchObject({ state: "working", note: ELSEWHERE_QUEUED });
   for (const rows of [[begun(), waits], [begun({ state: "done" })]]) expect(await look(...rows)).not.toHaveProperty("note");
+});
+
+it("tells the agent that it may end its turn, only where the server says that the answer comes back", async () => {
+  const comes = (change = {}) => begun({ comesBack: true, ...change }), silent = begun({ comesBack: false });
+  const says = async (row: object) => {
+    const f = agent({ "": [row], "/one/read": [row], "/chat": [{ handovers: [row] }] });
+    return [(await f.start()).data.note, (await f.run("message.send", { sessionId: SESSION, text: "And now?" }, "two")).data.note];
+  };
+  expect(await says(comes())).toEqual([ELSEWHERE_COMES_BACK, ELSEWHERE_COMES_BACK]);
+  expect(await says(silent)).toEqual([ELSEWHERE_BEGUN, ELSEWHERE_BEGUN]);
+  expect(await says(comes({ state: "queued" }))).toEqual([ELSEWHERE_QUEUED, ELSEWHERE_QUEUED]);
 });
 
 it("asks once a second at most while the server answers at once and nothing is new", async () => {
@@ -227,10 +238,11 @@ it("waits through a question there, and hears nothing of one that is answered me
   expect(f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.after)).toEqual([4, 5]);
 });
 
-it.each([["needs_answer", "The person has to answer a question there first. Tell them so, then wait again."], ["running", "It still works. Wait again, or tell the person that it goes on without you."]])(
-  "says after ten minutes what to do about work that is %s", async (state, note) => {
+it.each([["needs_answer", "The person has to answer a question there first. Tell them so, then wait again."], ["running", "It still works. Wait again, or tell the person that it goes on without you."],
+  ["running", "It still works. Wait again, or end your turn: you'll be told when it's done.", true]])(
+  "says after ten minutes what to do about work that is %s: %s", async (state, note, comesBack = false) => {
     let now = 0;
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state });
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state, comesBack });
     onTestFinished(() => clock.mockRestore());
     const f = agent({ "/chat": [() => { now += 100; return { handovers: [row] }; }], "/one/read": [({ waitMs }) => { now += waitMs; return row; }] });
     expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: state === "running" ? "working" : state, timedOut: true, note });
@@ -244,10 +256,13 @@ it("stops what runs there, unless the user has written in that chat since", asyn
   const stops = cancel({ "/one/stop": [begun({ stop: "asked" })], "/one/read": [begun({ stop: "asked" }), begun({ state: "stopped", stop: "ended" })] });
   expect((await stops.run("session.cancel", { sessionId: SESSION })).data).toEqual({ sessionId: SESSION, outcome: "idle" });
   expect(stops.asked.map(({ route }) => route)).toEqual(["/chat", "/one/stop", "/one/read", "/one/read"]);
-  expect(await cancel({ "/one/stop": [begun({ stop: "person-since" })] }).run("session.cancel", { sessionId: SESSION })).toMatchObject({ error: { code: "UNAVAILABLE", message: "The user has written in that chat since, so it goes on. Only they can stop it." } });
+  expect(await cancel({ "/one/stop": [begun({ stop: "person-since" })] }).run("session.cancel", { sessionId: SESSION })).toMatchObject({ error: { code: "UNAVAILABLE", message: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." } });
   const idle = agent({ "/chat": [{ handovers: [begun({ state: "done" })] }] });
-  expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toMatchObject({ outcome: "idle" });
+  const over = { sessionId: SESSION, outcome: "idle", note: "That work had already ended. Read the chat for its answer." };
+  expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toEqual(over);
   expect(idle.asked).toHaveLength(1);
+  // It ended by itself just before the stop.
+  expect((await cancel({ "/one/stop": [begun({ state: "done" })] }).run("session.cancel", { sessionId: SESSION })).data).toEqual(over);
 });
 
 it("says why work ended that isn't done, beside what the agent there had written, and never parts the two", async () => {

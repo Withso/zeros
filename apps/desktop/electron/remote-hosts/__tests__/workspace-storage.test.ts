@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { createWorkspaceStorage } from "../workspace-storage";
+import { createWorkspaceStorage, forgetSaved } from "../workspace-storage";
 import { fixtureSealing } from "./controller-fixtures";
 
 const identity = {
@@ -145,9 +145,9 @@ describe("device prompt queue", () => {
   it("edits in order, durably cancels and claims once across competing clients and restart", async () => {
     const { queue, open } = fixture();
     const next = { operationId: randomUUID(), text: "second" };
-    // An edit names no mode or model, and keeps the ones it was written with.
-    const edited = { ...draft, text: "edited", modeId: "plan", modelId: null };
-    await queue.putUnsent(remote, { ...draft, modeId: "plan", modelId: null });
+    // An edit names none of what the message runs with, and keeps what it was written with.
+    const edited = { ...draft, text: "edited", modeId: "plan", modelId: "opus", effort: null, speed: "fast" as const };
+    await queue.putUnsent(remote, { ...edited, text: draft.text });
     await queue.putUnsent(remote, next);
     await queue.putUnsent(remote, { ...draft, text: "edited" });
     expect(await open().queue.list(remote)).toEqual([{ ...edited, state: "unsent" }, { ...next, state: "unsent" }]);
@@ -679,6 +679,49 @@ describe("encrypted history", () => {
     expect(readFileSync(target, "utf8")).toBe("untouched");
     chmodSync(dir, 0o755);
     await expect(cache.read(remote)).rejects.toThrow();
+  });
+});
+
+describe("a half-written message", () => {
+  const chat = (n: number) => ({ ...remote, chatId: `chat-${n}` });
+  it("is kept encrypted for one account, computer and chat, through a restart, until it is removed", async () => {
+    const { dir, queue, open, files } = fixture();
+    expect(await queue.draft(remote)).toBeNull();
+    await queue.keepDraft(remote, null);
+    expect(files()).toEqual([]);
+    await queue.keepDraft(remote, "half a ");
+    await queue.keepDraft(remote, "half a sentence");
+    expect(files().map(file => readFileSync(file, "utf8")).join()).not.toContain("half");
+    // Access that changed, or a computer added again, takes nobody's words away.
+    expect(await open().queue.draft({ ...remote, pairingId: randomUUID(), accessRevision: "v2" } as never)).toBe("half a sentence");
+    for (const other of [{ accountId: "account-two" }, { hostId: randomUUID() }, { chatId: "chat-two" }]) expect(await queue.draft({ ...remote, ...other })).toBeNull();
+    // Nor does signing out, or removing the computer: they have no other copy.
+    forgetSaved(dir, remote.accountId);
+    open().forgetHost({ accountId: remote.accountId, hostId: remote.hostId });
+    expect(await open().queue.draft(remote)).toBe("half a sentence");
+    expect([await queue.list(remote), await queue.chats(remote)]).toEqual([[], []]);
+    await queue.keepDraft(remote, null);
+    expect([await open().queue.draft(remote), files()]).toEqual([null, []]);
+  });
+
+  it("isn't written once its account has gone, and a damaged one is replaced", async () => {
+    const { queue, files } = fixture();
+    await expect(queue.keepDraft(remote, "late", () => false)).rejects.toMatchObject({ code: "unavailable" });
+    expect(files()).toEqual([]);
+    await queue.keepDraft(remote, "before");
+    writeFileSync(files()[0]!, "not sealed");
+    expect(await queue.draft(remote)).toBeNull();
+    await queue.keepDraft(remote, "after");
+    expect(await queue.draft(remote)).toBe("after");
+  });
+
+  it("is kept for the two hundred chats written in last", async () => {
+    const { queue, files } = fixture();
+    for (let n = 0; n < 200; n++) await queue.keepDraft(chat(n), `text ${n}`);
+    for (const file of files()) utimesSync(file, 1_000, 1_000);
+    await queue.keepDraft(chat(0), "text 0, longer");
+    await queue.keepDraft(chat(200), "text 200");
+    expect([files().length, await queue.draft(chat(0)), await queue.draft(chat(200))]).toEqual([200, "text 0, longer", "text 200"]);
   });
 });
 

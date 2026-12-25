@@ -10,15 +10,22 @@ import React from "react";
 
 import { cn } from "../../shared/ui/cn";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
+import type { PopoverContentProps } from "../../shared/ui/primitives/popover";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
-import { DesignGlyph } from "./design-icons";
+import { ArrowLeft, DesignGlyph, Minus } from "./design-icons";
 import type { InspectorGlyphName } from "./design-layout-values";
 import {
   useDesignSectionHidden,
   type DesignAddableSection,
 } from "./design-addable-sections";
 import {
+  IconButton,
+  PanelHeader,
+  PanelHeaderActions,
+  PanelHeaderTitle,
   PopoverAnchor,
+  PopoverClose,
+  PopoverContent,
   Select,
   SelectContent,
   SelectItem,
@@ -218,11 +225,17 @@ export function InspectorSelect<T extends string>({
     value && !options.some((option) => option.value === value)
       ? [{ value, label: value }, ...options]
       : options;
+  // A list opened with the pointer leaves no focus behind, also after Esc:
+  // the next letter is a tool of the canvas and not another choice here.
+  const byPointer = React.useRef(false);
   return (
     <Select
       value={value || undefined}
       disabled={disabled}
       onValueChange={(next) => onChange(next as T)}
+      onOpenChange={(open) => {
+        if (open) byPointer.current = getLastInputModality() === "pointer";
+      }}
     >
       <SelectTrigger
         aria-label={label}
@@ -245,7 +258,13 @@ export function InspectorSelect<T extends string>({
           <SelectValue placeholder={placeholder} />
         </span>
       </SelectTrigger>
-      <SelectContent data-design-popover="" className={cn("min-w-36", contentClassName)}>
+      <SelectContent
+        data-design-popover=""
+        className={cn("min-w-36", contentClassName)}
+        onCloseAutoFocus={(event) => {
+          if (byPointer.current) event.preventDefault();
+        }}
+      >
         {choices.map((option) => (
           <SelectItem
             key={option.value}
@@ -299,36 +318,41 @@ export function InspectorSegmented<T extends string>({
       className={cn("zd-segmented", className)}
     >
       {options.map((option, index) => (
-        <Tooltip
+        <InspectorSegment
           key={option.value}
-          label={
+          tooltip={
             option.icon ? (option.tooltip ?? option.label) : option.tooltip
           }
+          disabled={disabled || option.disabled}
+          label={qualifiedNames ? `${label}: ${option.label}` : option.label}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          onKeyDown={(event) =>
+            inspectorSegmentedArrowKeyDown(
+              event,
+              index,
+              options.length,
+              (next) => !disabled && !options[next]!.disabled,
+              (next) => onChange(options[next]!.value),
+            )
+          }
         >
-          <button
-            type="button"
-            className="zd-segment"
-            disabled={disabled || option.disabled}
-            aria-label={
-              qualifiedNames ? `${label}: ${option.label}` : option.label
-            }
-            aria-pressed={value === option.value}
-            onClick={() => onChange(option.value)}
-            onKeyDown={(event) =>
-              inspectorSegmentedArrowKeyDown(
-                event,
-                index,
-                options.length,
-                (next) => !disabled && !options[next]!.disabled,
-                (next) => onChange(options[next]!.value),
-              )
-            }
-          >
-            {option.icon ?? option.label}
-          </button>
-        </Tooltip>
+          {option.icon ?? option.label}
+        </InspectorSegment>
       ))}
     </div>
+  );
+}
+
+/** One button in a segmented ground: a choice, a toggle or something done once. */
+export function InspectorSegment({ label, tooltip, ...props }: {
+  label: string;
+  tooltip?: React.ReactNode;
+} & Omit<React.ComponentPropsWithoutRef<"button">, "type" | "className" | "aria-label">) {
+  return (
+    <Tooltip label={tooltip}>
+      <button type="button" className="zd-segment" aria-label={label} {...props} />
+    </Tooltip>
   );
 }
 
@@ -622,7 +646,106 @@ export function focusDesignPopoverSurface(event: Event): void {
  * renders it — the inspector's content edge, or a parent popover's — so
  * `side="left" align="start"` lands every popover 8px clear of the panel,
  * level with the row that opened it. */
+/** The calm rows of the new Design tab: its small style card, or the full
+ * panel at the side. False in today's panel. */
+export type DesignCalmForm = "card" | "panel" | false;
+export const DesignCardContext = React.createContext<DesignCalmForm>(false);
+
+/** The card's popovers open at its other side, away from the frame it stands
+ * at; the panel's over the canvas. */
+export const useDesignPopoverSide = (): "left" | "right" => React.useContext(DesignCardContext) === "card" ? "right" : "left";
+
+/** From the keyboard a page starts at its first value, not at the way back. */
+function focusDesignCardPage(event: Event): void {
+  focusDesignPopoverSurface(event);
+  if (event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
+  const first = event.target.querySelector<HTMLElement>('.zd-card-page :is(button, input, [tabindex="0"]):not(:disabled, [tabindex="-1"])');
+  if (!first) return;
+  event.preventDefault();
+  first.focus({ preventScroll: true });
+}
+
+/** Where the popovers of the calm rows open as pages in their place; null in
+ * today's panel. */
+export const DesignCardPagesContext = React.createContext<HTMLElement | null>(null);
+
+interface DesignPropertyPopoverProps extends Omit<PopoverContentProps, "title" | "surface" | "container" | "padding"> {
+  /** The property it edits. Without one the panel shows no header. */
+  title?: string;
+  /** Its name in the card, where a page always has a head. */
+  cardTitle?: string;
+  actions?: React.ReactNode;
+  /** In the card: what takes this property off the layer again. The panel has
+   * that beside the row. */
+  onRemove?: () => void;
+  disabled?: boolean;
+  /** In the card its children are rows like the card's own. */
+  rows?: boolean;
+}
+
+/** What a property opens: a popover beside the panel, or in the style card a
+ * page in the place of its rows, with the way back in its head. */
+export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignPropertyPopoverProps>(function DesignPropertyPopover(
+  { title, cardTitle = title, actions, onRemove, disabled, rows = false, side = "left", children, onInteractOutside, ...props }, ref,
+) {
+  const pages = React.useContext(DesignCardPagesContext);
+  const shared = { ref, "data-design-popover": "", onOpenAutoFocus: pages ? focusDesignCardPage : focusDesignPopoverSurface, ...props };
+  if (!pages) {
+    return (
+      <PopoverContent {...shared} side={side} align={props.align ?? "start"} sideOffset={8} padding="none" onInteractOutside={onInteractOutside}>
+        <div className="zd-popover">
+          {title ? (
+            <div className="zd-popover-header">
+              <span className="zd-popover-title">{title}</span>
+              {actions}
+            </div>
+          ) : null}
+          {children}
+        </div>
+      </PopoverContent>
+    );
+  }
+  return (
+    <PopoverContent {...shared} surface="page" container={pages} className={undefined} data-design-card-page="" aria-label={props["aria-label"] ?? cardTitle}
+      onInteractOutside={(event) => {
+        // The page a page opened is still part of it.
+        if (event.target instanceof Node && pages.contains(event.target)) event.preventDefault();
+        else onInteractOutside?.(event);
+      }}>
+      <PanelHeader size="panel" divider={false} className="pl-1.5">
+        <PopoverClose asChild>
+          <IconButton label="Back"><ArrowLeft /></IconButton>
+        </PopoverClose>
+        <PanelHeaderTitle>{cardTitle}</PanelHeaderTitle>
+        <PanelHeaderActions>
+          {actions}
+          {onRemove ? (
+            <Tooltip label="Remove">
+              <PopoverClose asChild>
+                <IconButton label={`Remove ${cardTitle?.toLocaleLowerCase()}`} disabled={disabled} onClick={onRemove}><Minus /></IconButton>
+              </PopoverClose>
+            </Tooltip>
+          ) : null}
+        </PanelHeaderActions>
+      </PanelHeader>
+      <div className={cn("zd-card-page", rows ? "zd-card-rows" : "zd-popover")}>{children}</div>
+    </PopoverContent>
+  );
+});
+
+/** A calm row: its name and one or more values. A single number
+ * is a field of its own with `row`, whose name scrubs. */
+export function DesignCardRow({ label, children, ...rest }: { label: string; children: React.ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div {...rest} className="zd-card-row" data-design-card-row={label}>
+      <span className="zd-card-name">{label}</span>
+      <div className="zd-card-values">{children}</div>
+    </div>
+  );
+}
+
 export function InspectorPopoverAnchor() {
+  if (React.useContext(DesignCardPagesContext)) return null;
   return (
     <PopoverAnchor asChild>
       <span aria-hidden="true" className="zd-popover-edge-anchor" />

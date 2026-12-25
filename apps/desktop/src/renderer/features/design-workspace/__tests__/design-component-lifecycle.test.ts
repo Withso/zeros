@@ -117,7 +117,7 @@ describe("an instance whose component is gone", () => {
     expect(panels).not.toContain("peekSnapshot(workspaceId).data?.frames");
     // An instance row carries the component mark and a slot row its own; a
     // part or slot row is hidden like any layer, never renamed.
-    expect(panels).toContain('kind === "instance") return <Diamond className="text-violet-text" data-design-layer-instance=""');
+    expect(panels).toContain('kind === "instance") return <DesignComponentSign kind="instance" data-design-layer-instance=""');
     expect(panels).toContain('kind === "slot") return <SquareDashed data-design-layer-slot=""');
     expect(panels).not.toContain('{kind === "part" ? null : <IconButton');
     expect(panels).toContain('["part", "slot"].includes(designLayerRowKind(row.frame, row.layer.node.oid))) return;');
@@ -167,7 +167,7 @@ describe("deleting a main component frame", () => {
       const root = createRoot(host);
       await act(async () => {
         root.render(createElement(DesignFrameDeleteDialog, {
-          usage: { component: "chip", title: "Chip", instances: 3, frames: 2 }, onCancel: () => {}, onDelete,
+          usage: [{ component: "chip", title: "Chip", instances: 3, frames: 2 }], onCancel: () => {}, onDelete,
         }));
       });
       const dialog = document.body.querySelector('[role="dialog"]')!;
@@ -176,6 +176,13 @@ describe("deleting a main component frame", () => {
       const button = [...dialog.querySelectorAll("button")].find((candidate) => candidate.textContent === "Delete")!;
       await act(async () => button.click());
       expect(onDelete).toHaveBeenCalledOnce();
+      await act(async () => {
+        root.render(createElement(DesignFrameDeleteDialog, { onCancel: () => {}, onDelete, usage: [
+          { component: "chip", title: "Chip", instances: 3, frames: 2 }, { component: "card", title: "Card", instances: 1, frames: 1 },
+        ] }));
+      });
+      expect(dialog.textContent).toContain("Delete 2 components?");
+      expect(dialog.textContent).toContain("3 instances in 2 frames use zd-chip, 1 instance in 1 frame uses zd-card; they show nothing without them.");
       await act(async () => root.unmount());
     });
   });

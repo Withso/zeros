@@ -43,8 +43,8 @@ export function finishInlineTextCommit<Edit extends object>(
   if (guard.activeKey === key) guard.activeKey = null;
 }
 
-/** The frame a committed text edit settles in: its own, at the committed
- * generation. Never the selection's, which falls back to the page's first
+/** The frame a committed text edit settles in: its own, at the generation that
+ * holds the committed words. Never the selection's, which falls back to the page's first
  * frame once nothing is selected. */
 export function inlineTextSettleFrame<Frame extends { file: string; sourceVersion: string }>(
   frames: readonly Frame[],

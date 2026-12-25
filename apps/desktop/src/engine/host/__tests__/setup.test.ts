@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
 import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
+import { zerosDataDir } from "../../db/paths";
 import { claimProfile } from "../../profile-owner";
 import { runCliAccount } from "../../../cli-account";
 import { accountVault } from "../../../cli-vault";
@@ -197,13 +198,19 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...world.deps(["", "y"]), invite: refused, out: line => said.push(line) })).toBe(1);
   });
 
-  it("knows whether the app runs by the folder that it holds", () => {
-    const folder = mkdtempSync(join(tmpdir(), "zeros-app-"));
-    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-    expect([appRuns(join(folder, "none")), appRuns(folder)]).toEqual([false, false]);
-    const app = claimProfile(folder, "service");
-    try { expect(appRuns(folder)).toBe(true); } finally { app.release(); }
-    expect(appRuns(folder)).toBe(false);
+  it("knows whether the app runs by the folder that the app itself holds", () => {
+    const home = mkdtempSync(join(tmpdir(), "zeros-app-"));
+    onTestFinished(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+    for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, home);
+    for (const name of ["APPDATA", "XDG_DATA_HOME", "ZEROS_DATA_DIR", "ZEROS_DEV", "ZEROS_INSTANCE", "ZEROS_RUNTIME_MODE"]) vi.stubEnv(name, undefined);
+    vi.stubEnv("ZEROS_CHANNEL", "alpha");
+    const held = zerosDataDir();
+    expect(held.startsWith(home)).toBe(true); expect(appRuns("alpha")).toBe(false);
+    const app = claimProfile(held, "sidecar");
+    // Setup is a program of its own, and keeps its host's data elsewhere.
+    vi.stubEnv("ZEROS_CHANNEL", undefined); vi.stubEnv("ZEROS_DATA_DIR", join(home, "host"));
+    try { expect(appRuns("alpha")).toBe(true); } finally { app.release(); }
+    expect(appRuns("alpha")).toBe(false);
   });
 
   it("goes on where it stopped, whatever step that was, and never makes a second computer", async () => {

@@ -60,7 +60,7 @@ type CreateWorkspace = {
   sourceRepositoryId?: string;
   initialPrompt?: CloudApiPrompt;
   /** Run in the creation's own transaction: before its first message is written, and last of all. */
-  within?: { before(tx: Tx): Promise<void>; after(): Promise<void> } | undefined;
+  within?: { before(tx: Tx): Promise<void>; after(tx: Tx): Promise<void> } | undefined;
   createdBySessionId?: string | null;
   env?: Record<string, string>;
   workspaceTokenCreate?: true;
@@ -728,6 +728,18 @@ async function replaceStoredMessages(tx: Tx, workspaceId: string, chatId: string
   return rows.slice(kept);
 }
 
+/** Called with a whole chat. A message that a person took back is missing from it, and what its turn handed to a computer is let
+ * go of as at a Stop. A chat that merely lost messages, with its machine, has no higher revision. */
+function letGoOfTakenBack(tx: Tx, workspaceId: string, chatId: string) {
+  return tx.query(`UPDATE agent_handovers h SET returns=h.returns AND h.told_at IS NOT NULL,
+      stop_requested_at=CASE WHEN h.state IN ('waiting','asking') THEN coalesce(h.stop_requested_at,clock_timestamp()) ELSE h.stop_requested_at END
+    FROM cloud_v2_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND h.workspace_id=$1 AND h.chat_id=$2
+      AND (h.returns AND h.told_at IS NULL OR h.state IN ('waiting','asking') AND h.stop_requested_at IS NULL)
+      AND (c.row->'historyState'->>'revision')::bigint>h.history_revision
+      AND NOT EXISTS (SELECT 1 FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id AND m.msg_id=h.sent_by::text)`,
+  [workspaceId, chatId]);
+}
+
 /** Creator-only paths remain closed to members even after shared execution
  * activates; those callers use the separate per-person admission. */
 function markActiveIn(tx: Tx, id: string) {
@@ -1033,7 +1045,7 @@ export class CloudV2Store {
     }
     await input.within?.before(tx);
     if (input.initialPrompt) await this.prompts.enqueueApi(row.id, input.creatorUserId, input.initialPrompt, tx, undefined, promptAdmission);
-    await input.within?.after();
+    await input.within?.after(tx);
     return workspace(row);
   }
 
@@ -3037,6 +3049,7 @@ export class CloudV2Store {
           })))],
         );
       }
+      if (batch?.digest) await letGoOfTakenBack(tx, workspaceId, batch.chatId);
       await acknowledgeCloudChatEdits(tx, workspaceId, input.chatEditAcks ?? []);
   }
 

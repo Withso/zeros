@@ -1,9 +1,10 @@
 import { AGENT_HANDOVER_REFUSALS, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
+import { AGENT_HANDOVER_OVER_ACTION, readAgentHandoverOver, type AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { LOCAL_ORCHESTRATION_TOOL_SERVER } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
 import { CLOUD } from "../../../../../shared/agent-handover";
 import { parseCloudSessionId } from "../../../../../shared/cloud-session-id";
-import type { AgentToolMessage } from "../use-agent-session";
+import type { AgentTextMessage, AgentToolMessage } from "../use-agent-session";
 import { toolRecord } from "./native-tool-presentation";
 import { productToolCall, toolResultText, workspaceToolCall } from "./workspace-tool-presentation";
 
@@ -20,6 +21,10 @@ export function elsewhere(value: unknown): { hostId: string; id: string } | null
   if (cloud) return { hostId: CLOUD, id: cloud.chatId };
   try { return parseRemoteScopedId(value); } catch { return null; }
 }
+
+/** The work elsewhere that a message says is over, or null for one that somebody sent. */
+export const workOver = (message: AgentTextMessage | null): AgentHandoverOver[] | null =>
+  message?.role === "user" && message.autoAction === AGENT_HANDOVER_OVER_ACTION ? readAgentHandoverOver(message.retryText ?? message.text) : null;
 
 const REASONS: Partial<Record<AgentHandoverRefusal, string>> = {
   busy: "8 chats already work there", "stopped-by-person": "You stopped that chat", "not-possible": "Not possible there",
