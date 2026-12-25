@@ -3,6 +3,7 @@ import { parseRemoteWorkspaceKey, remoteScopedId } from "@zeros/protocol/remote-
 import type { RemoteChatChoice } from "../platform/bridge/remote-chat-queues";
 import type { ChatThread } from "./store";
 
+export const NEW_CHAT_TITLE = "Untitled";
 /** Chats started in this window that their computer doesn't have: it gets one with its first message, so opening a workspace writes nothing there. */
 const started = new Set<string>();
 const listeners = new Set<() => void>();
@@ -21,7 +22,7 @@ export function newRemoteChat(folder: string): ChatThread {
   if (!target) throw new Error("Not a workspace on another computer");
   const id = remoteScopedId(target, crypto.randomUUID()), now = Date.now();
   started.add(id);
-  return { id, folder, agentId: null, agentName: null, model: null, effort: "medium", permissionMode: "auto", title: "Untitled", createdAt: now, updatedAt: now };
+  return { id, folder, agentId: null, agentName: null, model: null, effort: "medium", permissionMode: "auto", title: NEW_CHAT_TITLE, createdAt: now, updatedAt: now };
 }
 
 export const isNewRemoteChat = (id: string) => started.has(id);

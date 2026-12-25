@@ -45,7 +45,7 @@ describe("per-agent permission preferences", () => {
   it("remembers the exact native id independently across agents", () => {
     setPermissionPreference("claude", "accept-edits");
     setPermissionPreference("codex", "full-access");
-    setPermissionPreference("cursor", "plan");
+    setPermissionPreference("cursor", "agent");
 
     // Claude accept-edits and auto share a coarse posture, so the exact id is
     // load-bearing: a posture-only cache would silently restore the wrong mode.
@@ -58,8 +58,8 @@ describe("per-agent permission preferences", () => {
       permissionMode: "danger",
     });
     expect(resolvePermissionConfiguration("cursor")).toEqual({
-      modeId: "plan",
-      permissionMode: "plan",
+      modeId: "agent",
+      permissionMode: "danger",
     });
   });
 

@@ -1176,6 +1176,14 @@ export function displayNameForModelValue(
   return hit ? displayModelLabel(owner, hit.label) : id;
 }
 
+/** The catalog's name for exactly this ID, and nothing for a short word or another spelling. The catalog keeps some with `[1m]`,
+ * which a computer lists without. */
+export function catalogNameForModel(agentId: string, id: string): string | undefined {
+  const plain = (value: string) => value.replace(/\[1m\]$/i, "");
+  const hit = CURATED_FAMILIES[agentFamily(agentId)]?.find(model => plain(model.value) === plain(id));
+  return hit && displayModelLabel(agentId, hit.label);
+}
+
 /** Resolve the env var name for a model override. Agent's
  *  `_meta.modelEnvVar` wins when provided; else the curated family default. */
 export function modelEnvVarForAgent(

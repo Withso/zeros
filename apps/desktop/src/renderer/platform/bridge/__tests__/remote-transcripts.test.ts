@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import { metaForEvent } from "../../../features/agent/renderers/event-meta";
 import { groupMessagesIntoTurns } from "../../../features/agent/turn-grouping";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { setRemoteRouter } from "../remote-router";
@@ -390,6 +391,17 @@ it("shows an answer under its question, live and when opened again", async () =>
   expect(turns(await host.afresh())).toEqual(expected);
 });
 
+it("names the file an agent read as Local does, live and when opened again", async () => {
+  const host = setup();
+  await host.show();
+  host.message(1, "Look at the build", "running");
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read ./src/a.ts", kind: "read", status: "completed", locations: [{ path: "src/a.ts" }] } });
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t2", title: "Read two files", kind: "read", status: "completed", locations: [{ path: "a.ts" }, { path: "b.ts" }] } });
+  const files = (rows: unknown[]) => (rows as AgentMessage[]).flatMap(row => row.kind === "tool" ? [metaForEvent(row).filePath] : []);
+  expect(files(await host.show())).toEqual(["src/a.ts", undefined]);
+  expect(files(await host.afresh())).toEqual(["src/a.ts", undefined]);
+});
+
 it("keeps a message sent into a running turn in that turn, on every page", async () => {
   const host = setup();
   await host.show();
@@ -454,3 +466,18 @@ it.each<[string, Partial<RemoteHostView>]>([["no longer connects by itself", {}]
       expect(host.bridge.content(HOST)).toBeNull();
     }
   });
+
+it("shows a finished plan as Local does, and keeps it once the person has decided", async () => {
+  const host = setup(), plan = (status: string, text: string, title?: string) => ({ kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "p", ...(title && { title }), kind: "switch_mode", status, content: [{ type: "text", text }] } });
+  host.record(1, prompt("go"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode", status: "pending" } });
+  host.say(1, plan("pending", "# Plan\n\nAdd a line", "ExitPlanMode"));
+  host.say(1, plan("completed", "User has approved your plan.", "ExitPlanMode"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "q", title: "Creating plan", kind: "other", status: "completed", content: [{ type: "text", text: "Cursor's plan" }] } });
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "r", title: "Run", kind: "execute", status: "in_progress", content: [{ type: "text", text: "no plan" }] } });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(-2)).toMatchObject([{ rawInput: { plan: "Cursor's plan" } }, { content: [{ content: { text: "no plan" } }] }]);
+    expect(rows.at(-1)).not.toHaveProperty("rawInput.plan");
+    expect(rows.at(-3)).toMatchObject({ kind: "tool", toolKind: "switch_mode", title: "ExitPlanMode", status: "completed", rawInput: { plan: "# Plan\n\nAdd a line" } });
+  }
+});

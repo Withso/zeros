@@ -47,7 +47,9 @@ and `placement`. Check `ok` before using `data`. On failure inspect `error.code`
   an idle session. Local supports strict `steer` and `new_turn`. Cloud supports
   `steer_or_queue` and can wake a machine for a send. Both default to `auto`.
   Acceptance can precede execution. Check `session.status` or `session.wait`
-  for the current state. Cancel stops the target and drops queued Cloud sends.
+  for the current state. A wait for a session in another place ends with its
+  work, or after ten minutes with a `note` on what to do. Cancel stops the
+  target and drops queued Cloud sends.
 - **Retries.** Reuse the original ID, caller, target and payload for the same
   operation. A different payload can conflict. After `OUTCOME_UNKNOWN`, check
   the target before retrying. Never generate a fresh ID to retry a creation.

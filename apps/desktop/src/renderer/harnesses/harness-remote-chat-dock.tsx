@@ -1,4 +1,5 @@
 // Development-only fixture: the real dock and bridge over a computer that keeps a queue in memory.
+import "./stream-render-observer";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -6,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { useSessionsStore } from "../features/agent/sessions-store";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import type { RemoteChatChoice, RemotePromptAction } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
@@ -21,7 +23,7 @@ const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
 const chat = { hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT };
 type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null };
-const by = (controllerId: string, name: string | null) => ({ accountId: id(100), controllerId, name });
+const by = (controllerId: string, name: string | null) => ({ accountId: id(controllerId === PRIYA ? 101 : 100), controllerId, name });
 
 const there = {
   connected: true,
@@ -121,19 +123,25 @@ const announce = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts
 const chatKey = remoteScopedId(chat, CHAT);
 announce();
 
+let asked = 0;
 const fixture = {
   calls: there.calls,
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
-  ask() {
+  plan(plan: string) {
+    useSessionsStore.setState(({ sessions }) => ({ sessions: { ...sessions, [chatKey]: { ...sessions[chatKey], messages: [
+      { id: "plan", kind: "tool", toolCallId: "plan", toolKind: "switch_mode", title: "ExitPlanMode", status: "pending", createdAt: 1, rawInput: { plan } },
+    ] } } }) as never);
+  },
+  ask(title = "Run command: pnpm test") {
     const at = { workspaceId: WORKSPACE, chatId: CHAT, turnId: TURN };
     bridge.apply({
       kind: "sync", hostId: HOST, stream: id(20), seq: 0, mode: "resynced",
       snapshot: {
         order: { bootId: id(21), sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
       },
-      requests: [{ ...at, kind: "permission", requestId: id(22), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Run command: pnpm test" }],
+      requests: [{ ...at, kind: "permission", requestId: id(40 + asked++), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title }],
     });
   },
   lose(lost: boolean) { there.loseAnswer = lost; },

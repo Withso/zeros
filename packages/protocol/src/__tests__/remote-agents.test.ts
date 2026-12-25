@@ -8,7 +8,7 @@ import {
   remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
   type RemoteAgentRow, type RemotePermissionOption,
   RemoteAgentLinkProviderSchema, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema,
-  RemoteAgentModelSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
+  RemoteAgentChoiceSchema, RemoteAgentModelSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
 } from '../remote-agents';
 import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_EMPTY_GRANT_VERSION, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
 import { remoteOperationCapability, RemoteGrantSchema, type RemoteGrant, type RemotePrincipal } from '../remote-host';
@@ -199,6 +199,16 @@ describe('chat modes and models', () => {
     expect(RemoteAgentSetModelResultSchema.safeParse({ modelId: 'has space', appliesTo: 'next-turn' }).success).toBe(false);
     expect(RemoteAgentModelSchema.safeParse({ id: 'claude-opus', name: 'Opus', efforts: ['low', 'high'] }).success).toBe(true);
     expect(RemoteAgentModelSchema.safeParse({ id: 'claude-opus', name: '' }).success).toBe(false);
+  });
+
+  it('names how hard and how fast a model works, and reads a host that names neither', () => {
+    const model = { id: 'gpt-a', name: 'A', efforts: ['low', 'high'] }, choice = { modeId: 'plan', modelId: 'gpt-a' };
+    for (const entry of [model, { id: 'gpt-a', name: 'A' }, { ...model, speeds: ['fast'] }, { ...model, speeds: ['fast', 'ultrafast'] }]) expect(RemoteAgentModelSchema.parse(entry)).toEqual(entry);
+    for (const speeds of [[], ['off'], ['slow'], 'fast']) expect(RemoteAgentModelSchema.safeParse({ ...model, speeds }).success, JSON.stringify(speeds)).toBe(false);
+    for (const entry of [choice, { ...choice, effort: 'high' }, { ...choice, effort: 'high', speed: 'ultrafast' }]) expect(RemoteAgentChoiceSchema.parse(entry)).toEqual(entry);
+    for (const bad of [{ effort: 'very high' }, { effort: null }, { speed: 'slow' }]) expect(RemoteAgentChoiceSchema.safeParse({ ...choice, ...bad }).success, JSON.stringify(bad)).toBe(false);
+    expect(RemoteAgentsListParamsSchema.parse({ models: true, speeds: true })).toEqual({ models: true, speeds: true });
+    expect(RemoteAgentsListParamsSchema.safeParse({ speeds: false }).success).toBe(false);
   });
 });
 

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, vi } from "vitest";
-import { operation } from "../../transport/__tests__/remote-host-fixtures";
+import { operation, tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { HostCredentialTripwire } from "../credential-sources";
 import { peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
@@ -10,12 +10,12 @@ import { itDirectHost } from "./profile-fixtures";
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
-async function world() {
+async function world(personal = false) {
   const refresh = vi.spyOn(HostCredentialTripwire.prototype, "refresh").mockImplementation(() => {});
   cleanups.push(() => refresh.mockRestore());
-  const w = await peopleOnOneHost(["arun", "priya", "sam"], clean => cleanups.push(clean));
+  const w = await peopleOnOneHost(["arun", "priya", "sam"], clean => cleanups.push(clean), personal);
   const id = await w.workspace("arun");
-  await w.share("arun", id, "project");
+  if (!personal) await w.share("arun", id, "project");
   const start = (name: keyof typeof w.people, op = "workspace.startRun") => {
     const principal = w.principals[name];
     const sent = operation(principal, op, { kind: "workspace", hostId: w.hostId, workspaceId: id }, op === "workspace.startRun" ? { actionId: "run" } : {});
@@ -190,3 +190,27 @@ itDirectHost("needs both the directory's and this computer's yes for a full term
   admin.revokeController(controllerId);
   expect(() => admin.setFullTerminal(controllerId, true)).toThrow("unknown or revoked");
 }, 45_000);
+
+for (const personal of [true, false]) itDirectHost(`${personal ? "finds" : "never finds"} Zeros' git and gh in Run and setup on ${personal ? "a person's own" : "an organization's"} computer`, async () => {
+  const home = realpathSync(tempDir("zhs-"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("SHELL", "/bin/bash");
+  cleanups.push(() => vi.unstubAllEnvs());
+  // Whatever the person's own files do with the PATH.
+  writeFileSync(join(home, ".bash_profile"), "export PATH=/usr/bin:/bin\n");
+  const w = await world(personal), script = "command -v gh; git config --get include.path; echo over";
+  w.settings(`[scripts]\nrun="${script}"\nsetup="${script}"\n`);
+  if (personal) w.services.admin.setFullTerminal(w.principals.arun.controllerId, true);
+  else await w.permit();
+  const outputs = {
+    "workspace.startRun": async (operationId: string) => (await w.must<{ log: string }>(w.read("arun", "workspace.runLog", w.id, { actionId: "run", operationId }))).log,
+    "workspace.rerunSetup": async (operationId: string) => (await w.must<{ output: { log: string } }>(w.read("arun", "workspace.setupInfo", w.id, { operationId }))).output.log,
+  };
+  for (const [op, output] of Object.entries(outputs)) {
+    const run = w.start("arun", op);
+    expect(await run.send()).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await output(run.operationId)).toContain("over\n"), wait);
+    const ours = (await output(run.operationId)).split("\n").filter(line => line.includes(".local-zeros-git"));
+    expect(ours.map(line => line.replace(/^.*\/git-[^/]+\//, ""))).toEqual(personal ? ["bin/gh", "github.gitconfig"] : []);
+  }
+}, 30_000);

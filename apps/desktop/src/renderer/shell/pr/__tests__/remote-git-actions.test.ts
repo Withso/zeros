@@ -31,7 +31,7 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
-let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string | null; front: boolean };
+let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string | null; published?: string; front: boolean };
 const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -44,7 +44,7 @@ beforeEach(() => {
   c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [], operated: [], refuses: false, failing: "", agents: [CLAUDE], base: "main", front: true };
   const answers: Record<string, () => unknown> = {
     "git.hasChanges": () => ({ changed: c.changed }), "git.status": () => ({ operation: c.operation, files: [] }),
-    "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }), "git.target": () => ({ base: c.base }),
+    "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }), "git.target": () => ({ base: c.base, ...(c.published && { published: c.published }) }),
   };
   h.bridge = {
     accessKey: () => String(c.key), connected: () => c.connected, host: () => ({ name: "studio", organizationId: null }),
@@ -52,6 +52,7 @@ beforeEach(() => {
     operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
     queues: { subscribe: () => () => {}, view: () => ({ turnId: c.turnId, choice: { modeId: "plan", modelId: null } }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
     panelHost: () => ({
+      target: { hostId: HOST, workspaceId },
       publication: c.publication, supports: async (operation: string) => c.base !== null || !operation.includes("arget"), access: async () => ({ github: c.github, may: { agents: c.capabilities.includes("run-agent"), capabilities: c.capabilities } }),
       read: async (operation: string) => { if (c.fails || c.failing === operation) throw new Error("gone"); return answers[operation]!(); },
     }),
@@ -82,7 +83,7 @@ async function show() {
 it("offers the one thing the workspace needs: resolve, commit, pull, push, then Create PR", async () => {
   const row = await show();
   expect([row.text, row.off]).toEqual(["Push", null]);
-  Object.assign(c.publication, { project: "acme/web", sha: "a", newer: true });
+  Object.assign(c.publication, { ...published(), sha: "a", newer: true });
   await row.after({});
   expect(row.text).toBe("Pull");
   await row.after({ changed: true });
@@ -97,9 +98,28 @@ it("offers the one thing the workspace needs: resolve, commit, pull, push, then 
   expect(c.acts).toMatchObject([{ do: "save", text: "Open a pull request.", modeId: "plan" }]);
 });
 
-const PUSHED = { project: "acme/web", sha: "b", newer: false };
+/** GitHub has everything of this branch. */
+const published = () => ({ project: "acme/web", branch: "zeros/" + KEY.split("/").at(-1), sha: "b", newer: false });
+
+it("goes by the branch's own name where a computer says one", async () => {
+  Object.assign(c.publication, published());
+  h.look.mockImplementation(async ({ head }) => ({ pullRequest: head === "fix-login" ? { number: 12, state: "merged" } : null }));
+  const row = await show();
+  expect([row.text, row.pill]).toEqual(["Create PR", null]);
+  // It was renamed there: neither the commit nor the pull request of the other name counts for it.
+  await row.after({ published: "fix-login" });
+  await vi.waitFor(() => expect(row.pill?.[0]).toBe("#12"));
+  expect([row.text, h.look.mock.calls.map(([asked]) => asked.head)]).toEqual(["Push", ["zeros/" + KEY.split("/").at(-1), "fix-login"]]);
+  c.publication.branch = "fix-login";
+  await row.after({});
+  expect(row.text).toBe("");
+  // Without an answer it goes on under the name it knows.
+  await row.after({ failing: "git.target" });
+  expect([row.text, row.pill?.[0], h.look.mock.calls.at(-1)![0].head]).toEqual(["", "#12", "fix-login"]);
+});
+
 it("says why no pull request can be created yet", async () => {
-  Object.assign(c.publication, PUSHED);
+  Object.assign(c.publication, published());
   const row = await show(), why = async (change: Partial<typeof c>) => { const before = { ...c }; await row.after(change); const { text, off } = row; await row.press(); await row.after(before); return [text, off]; };
   expect(await why({ all: 0 })).toEqual(["Create PR", "Nothing to PR yet — this branch has no changes"]);
   expect(await why({ base: null })).toEqual(["Create PR", "Update Zeros on that computer to create a pull request."]);
@@ -111,7 +131,7 @@ it("says why no pull request can be created yet", async () => {
 });
 
 it("shows its pull request in place of the target and of Create PR, and keeps what it knew while GitHub or the computer is away", async () => {
-  Object.assign(c.publication, PUSHED);
+  Object.assign(c.publication, published());
   h.look.mockResolvedValue({ pullRequest: { number: 12, state: "draft" } });
   const row = await show();
   expect(h.look.mock.calls).toEqual([[{ hostId: HOST, project: "acme/web", head: "zeros/" + KEY.split("/").at(-1) }]]);
@@ -163,7 +183,7 @@ it("shows the badge soon after the press on the card, while its agent goes on", 
 });
 
 it("offers Create PR when the first look at GitHub fails, and nothing before", async () => {
-  Object.assign(c.publication, PUSHED);
+  Object.assign(c.publication, published());
   let fail = () => {};
   h.look.mockReturnValue(new Promise((_, reject) => { fail = () => reject(new Error("away")); }));
   const row = await show();
@@ -210,7 +230,7 @@ it("pushes and pulls directly, and asks the agent to commit or resolve with the 
   const row = await show();
   await row.press();
   expect(h.push).toHaveBeenCalledExactlyOnceWith({ workspaceId: KEY });
-  Object.assign(c.publication, { project: "acme/web", sha: "a", newer: true });
+  Object.assign(c.publication, { ...published(), sha: "a", newer: true });
   await row.after({});
   await row.press();
   expect(h.pull).toHaveBeenCalledExactlyOnceWith({ workspaceId: KEY });

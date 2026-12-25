@@ -23,7 +23,7 @@ export class HandoverLine {
   readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always = false) => this.ask("send", { draft, agreed, ...(always && { always }) }, signal);
   readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen: { after?: string | undefined; known?: HandoverChat["state"] | undefined } = {}) =>
     this.ask("read", { ...at, messages, ...seen }, signal);
-  readonly stop = (handoverId: string, signal?: AbortSignal) => this.ask("stop", { handoverId }, signal);
+  readonly stop = (hostId: string, handoverIds: readonly string[], signal?: AbortSignal) => this.ask("stop", { hostId, handoverIds }, signal);
 
   private ask<K extends keyof HandoverResults>(action: K, fields: object, signal?: AbortSignal): Promise<HandoverResults[K]> {
     signal?.throwIfAborted();

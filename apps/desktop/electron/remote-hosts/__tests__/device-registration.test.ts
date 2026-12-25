@@ -2,15 +2,19 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { remoteGithubSigned, RemoteGithubStandingSchema, RemoteGithubUseSchema } from "@zeros/protocol/remote-github";
 import { RemoteMachineDeviceSchema, remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
 import { nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
 import { askDirectoryAt, DirectoryRequests } from "../../../src/engine/host/directory-requests";
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
+import type { HostGithubAccess } from "../../../src/engine/host/github-access";
+import { HostGithubStanding, standingDevice } from "../../../src/engine/host/github-standing";
 import { HostDirectory } from "../../../src/engine/host/host-directory";
 import { HostRepositories } from "../../../src/engine/host/repositories";
 import { PROFILE, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { DeviceRegistrations, machineRequest, type MachineRequest, type RegisteredHost } from "../device-registration";
+import { GithubStandings } from "../github-standings";
 import { RemoteHostsService, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { pairWithHarness, socketCarrier, testController } from "./controller-fixtures";
 
@@ -221,12 +225,12 @@ describe("the app with an enrolled host", () => {
   const CALLER = { contents: 1, document: 1, appWindow: true };
 
   /** A real host, its directory asked over loopback HTTP, and the app's own service and controller. */
-  async function world(options: { enrolled: boolean; kind?: "personal" | "organization"; local?: true }) {
+  async function world(options: { enrolled: boolean; kind?: "personal" | "organization"; local?: true; github?: string }) {
     const dir = tempDir(), repo = tempDir(), project = randomUUID(), account = randomUUID(), { kind = "organization" } = options, own = kind === "personal";
     cleanups.push(() => { for (const at of [dir, repo]) rmSync(at, { recursive: true, force: true }); });
     execFileSync("git", ["init", "-q", repo]);
     let plane: Awaited<ReturnType<typeof loopbackDirectory>> | null = null, requests: DirectoryRequests | null = null;
-    const start = () => startHarness(dir, { device: signer ? { signer } : {}, sharedTurns: true, async directory(deps) {
+    const start = () => startHarness(dir, { device: signer ? { signer } : {}, sharedTurns: true, ...(options.github && { github: githubThere(options.github) }), async directory(deps) {
       if (!deps.db.prepare("SELECT 1 FROM host_repositories").get()) new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
       if (!enrolled) return undefined as never;
       if (!plane) {
@@ -246,6 +250,21 @@ describe("the app with an enrolled host", () => {
       await vi.waitFor(() => expect(directory.machine).not.toBeNull(), { timeout: 5_000 });
       return directory;
     } });
+    /** Zeros' part: only a word that a listed device signed for this computer gives an access. */
+    const uses: string[] = [], zeros = { enabled: true }, asked = vi.fn(async () => true);
+    const githubThere = (name: string): NonNullable<NonNullable<Parameters<typeof startHarness>[1]>["github"]> => ({ controllers, ...deps }, directory) => ({
+      github: { project: () => name } as unknown as HostGithubAccess,
+      standing: new HostGithubStanding({
+        ...deps, deviceKey: id => controllers.deviceKey(id), device: key => standingDevice(controllers.device(key), directory), repositories: () => [{ project: name, gitDir: repo + "/.git" }],
+        ask: async ({ payload }) => {
+          const { standing } = RemoteGithubUseSchema.parse(JSON.parse(payload)), word = RemoteGithubStandingSchema.parse(JSON.parse(standing.payload));
+          const counts = zeros.enabled && word.hostId === deps.hostId && plane!.facts.members[0]!.devices.includes(standing.deviceKey) &&
+            nodeRemoteCrypto.verify(standing.deviceKey, remoteGithubSigned("standing", standing.payload), standing.signature);
+          if (counts) uses.push(word.project);
+          return Buffer.from(JSON.stringify(counts ? { state: "token", token: "ghu_for_programs", expiresInMs: 500_000 } : { state: "refused", reason: "ended" }));
+        },
+      }),
+    });
     let heard: HostDirectory | null = null, enrolled = options.enrolled, signer: Harness["hostSigner"] = null;
     /** The host tells its sessions what changed for them, as `composeHostServices` has it. */
     const telling = (h: Harness) => { if (heard) { const before = heard.onChange; heard.onChange = ids => { before(ids); for (const id of ids) h.controllers.accessChanged(id); }; } return h; };
@@ -271,14 +290,22 @@ describe("the app with an enrolled host", () => {
       if (!member!.devices.includes(input.deviceKey)) plane!.publish({ members: [{ ...member!, devices: [...member!.devices, input.deviceKey] }] });
       return { status: 204, data: null };
     };
+    const github = new GithubStandings({
+      hosts: { connected: () => app.githubHosts().connected(), show: id => app.githubHosts().show(id), allow: (...input) => app.githubHosts().allow(...input), agreed: (...input) => app.githubHosts().agreed(...input) },
+      ask: () => asked, request: async (method, path) => {
+        if (path.endsWith("/connection")) return { status: 200, data: { connected: true } };
+        if (method !== "GET") zeros.enabled = method === "PUT";
+        return { status: 200, data: { enabled: zeros.enabled } };
+      },
+    });
     const events: RemoteHostsEvent[] = [];
     let member: Awaited<ReturnType<typeof loopbackDirectory>>["facts"]["members"][number] | undefined;
     const registrations = new DeviceRegistrations({ request, identity: () => identity });
     const app = new RemoteHostsService({ controller: id => id === account ? c.controller : null, identity: () => identity, authorizer: { entitled: () => true },
-      emit: (_owner, event) => events.push(event), registrations, setupName: () => "ip-172-16-0-2" });
+      emit: (_owner, event) => events.push(event), registrations, github, setupName: () => "ip-172-16-0-2" });
     cleanups.push(() => { registrations.stop(); app.contentsEnded(CALLER.contents); c.controller.shutdown(); });
     expect(app.setEnabled(CALLER, true)).toEqual({ enabled: true });
-    return { c, app, posted, account, events, registrations, refusal: () => heard!.refusal(c.store.list()[0]!.controllerId), session: () => identity!.session,
+    return { c, app, github, uses, asked, posted, account, events, registrations, refusal: () => heard!.refusal(c.store.list()[0]!.controllerId), session: () => identity!.session,
       signIn() {
         app.sessionRetired(identity!);
         identity = { account, session: randomUUID() };
@@ -296,7 +323,7 @@ describe("the app with an enrolled host", () => {
         for (const { devices } of plane!.facts.members) for (const device of devices) removed.add(device);
         plane!.publish({ members: there ? [{ ...row, devices: [] }] : [] });
       },
-      pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace"] }, undefined, options.local && PROFILE),
+      pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace", ...(options.github ? ["push-publish" as const] : [])] }, undefined, options.local && PROFILE),
       reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; },
       away: () => h.transport.stop(),
       async enrollNow() { await stopHost(); enrolled = true; h = telling(await start()); } };
@@ -414,6 +441,59 @@ describe("the app with an enrolled host", () => {
     expect(await connect(w)).toEqual({ ok: true });
     await vi.waitFor(() => expect(shown(w).name).toBe("Build box"));
   }, 30_000);
+
+  const allowed = async (w: Awaited<ReturnType<typeof world>>) => (await w.app.githubHosts().show(w.c.store.list()[0]!.hostId))?.map(({ project, until, answer }) => [project, until !== null, answer]);
+  const create = (w: Awaited<ReturnType<typeof world>>, hostId = w.c.store.list()[0]!.hostId) => w.app.operate(CALLER, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+
+  it("lets programs on the person's own computer use GitHub once they agreed, and ends it with the switch", async () => {
+    const w = await world({ enrolled: true, kind: "personal", github: "me/web" });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await allowed(w)).toEqual([["me/web", false, null]]));
+    await w.github.connected(w.c.store.list()[0]!.hostId);
+    expect([w.asked.mock.calls, w.uses]).toEqual([[], []]);
+    expect(await create(w)).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await allowed(w)).toEqual([["me/web", true, "works"]]));
+    expect(w.asked.mock.calls).toEqual([[w.c.store.list()[0]!.label, "web", "me/web", true]]);
+    expect(w.uses).toEqual(["me/web"]);
+    expect(w.app.uncertain(CALLER, w.c.store.list()[0]!.hostId)).toMatchObject({ ok: true, result: { sends: [] } });
+
+    expect(await w.github.set(false)).toEqual({ enabled: false, connected: true, login: null });
+    await vi.waitFor(async () => expect(await allowed(w)).toEqual([["me/web", false, null]]));
+    expect(await create(w)).toMatchObject({ ok: true });
+    expect(await w.github.set(true)).toMatchObject({ enabled: true });
+    await vi.waitFor(async () => expect(await allowed(w)).toEqual([["me/web", true, "works"]]));
+    expect(w.asked).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("asks nothing about this computer's own projects, and signs nothing for an organization's", async () => {
+    const own = await world({ enrolled: true, kind: "personal", local: true, github: "me/web" });
+    await own.pair();
+    expect(await connect(own)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await allowed(own)).toEqual([["me/web", true, "works"]]));
+    const other = await world({ enrolled: true, github: "acme/web" });
+    await other.pair();
+    expect(await connect(other)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await create(other)).toMatchObject({ ok: true }));
+    expect(await other.app.githubHosts().show(other.c.store.list()[0]!.hostId)).toBeNull();
+    expect([own.asked.mock.calls, other.asked.mock.calls, other.uses]).toEqual([[], [], []]);
+  }, 30_000);
+
+  it("goes on as before with an older computer, which keeps no such permission", async () => {
+    const w = await world({ enrolled: true, kind: "personal" });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    const { hostId } = w.c.store.list()[0]!;
+    await vi.waitFor(async () => expect(await w.app.githubHosts().show(hostId)).toBeNull());
+    expect(await w.github.first(hostId)).toEqual([]);
+    expect(await create(w)).toMatchObject({ ok: true });
+    await w.github.used(hostId, "web");
+    for (const on of [false, true]) expect(await w.github.set(on)).toMatchObject({ enabled: on });
+    expect(await w.app.githubHosts().allow(hostId, null)).toBe(false);
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(w.app.uncertain(CALLER, hostId)).toMatchObject({ ok: true, result: { sends: [] } });
+    expect(await list(w)).toMatchObject({ ok: true });
+  }, 20_000);
 
   it("leaves the name of another computer as it was added", async () => {
     const w = await world({ enrolled: true, kind: "personal" });

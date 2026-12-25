@@ -315,6 +315,8 @@ import {
   createDesignFrameAndRefresh,
   designFoundationCache,
   designFoundationKey,
+  designFrameVersionHolds,
+  designFrameVersionSince,
   designWorkspaceSnapshotCache,
   duplicateDesignFrameCached,
   fetchDesignFoundation,
@@ -2462,8 +2464,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // the same microtask, then unmount and persist selection independently.
   useLayoutEffect(() => {
     const edit = inlineTextEdit;
-    if (!workspaceId || !folder || !edit || edit.status !== "settling") return;
-    const editedFrame = inlineTextSettleFrame(frameViews.filter(isPreparedDesignFrame), edit);
+    if (!workspaceId || !folder || !edit?.frame || !edit.sourceVersion || edit.status !== "settling") return;
+    // A value changed right after typing makes a version of its own, and only
+    // that one is ever displayed.
+    const sourceVersion = designFrameVersionSince(workspaceId, edit.frame, edit.sourceVersion);
+    const editedFrame = inlineTextSettleFrame(frameViews.filter(isPreparedDesignFrame), { frame: edit.frame, sourceVersion });
     if (!editedFrame) return;
     const viewport = viewportRef.current;
     const frameElement = viewport?.querySelector<HTMLElement>(
@@ -2476,9 +2481,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const displayed = frameElement.querySelector<HTMLIFrameElement>(
         'iframe[data-design-document-buffer="displayed"]',
       );
-      if (
-        displayed?.dataset.designDocumentSourceVersion !== edit.sourceVersion
-      ) {
+      if (!designFrameVersionHolds(workspaceId, edit.frame!, edit.sourceVersion!, displayed?.dataset.designDocumentSourceVersion)) {
         return false;
       }
       settled = true;
@@ -2495,7 +2498,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!inlineTextKeepsSelection(designWorkspaceView(workspaceId), edit)) return true;
       const exactDetails =
         selectedNodeDetails?.oid === edit.nodeId &&
-        selectedNodeDetails.sourceVersion === edit.sourceVersion
+        selectedNodeDetails.sourceVersion === sourceVersion
           ? selectedNodeDetails
           : undefined;
       void selectDesignNode({
@@ -6599,14 +6602,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const shortcutFrame = workspaceId ? designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(frame => frame.file === shortcutView.selectedFrame) : undefined;
       const selectedNodeIsTarget = Boolean(shortcutFrame && shortcutView.selectedNodeId);
       const selectedFrameIsTarget = Boolean(shortcutFrame && shortcutView.frameSelected);
-      if (designSurfaceFocused && !editableTarget && shortcutFrame && selectedNodeDetails && canEditDesignNodeText(selectedNodeDetails) &&
-        selectedNodeDetails.oid === shortcutView.selectedNodeId && shortcutView.selectedNodeIds.length === 1 &&
-        !designCanvasStyleToolsBlocked(shortcutFrame, [selectedNodeDetails.oid]) &&
-        (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) {
+      const boldTarget = designSurfaceFocused && !editableTarget && shortcutFrame && shortcutView.selectedNodeIds.length === 1 &&
+        (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b") ? shortcutFrame : null;
+      if (boldTarget && selectedNodeDetails?.oid !== shortcutView.selectedNodeId) {
+        // The layer was just selected; whether it is a text isn't known yet.
+        event.preventDefault();
+        return;
+      }
+      if (boldTarget && selectedNodeDetails && canEditDesignNodeText(selectedNodeDetails) && !designCanvasStyleToolsBlocked(boldTarget, [selectedNodeDetails.oid])) {
+        // This key comes here before the workspace could refuse it (`claimBold`).
+        if (savedEditingSession && !savedEditingSession.enter()) return;
         event.preventDefault();
         if (!event.repeat) {
           const weight = selectedNodeDetails.styles.fontWeight;
-          void commitInlineSpacing(shortcutFrame, selectedNodeDetails, { "font-weight": weight === "bold" || Number(weight) >= 600 ? "400" : "700" });
+          void commitInlineSpacing(boldTarget, selectedNodeDetails, { "font-weight": weight === "bold" || Number(weight) >= 600 ? "400" : "700" });
         }
         return;
       }
@@ -7056,11 +7065,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const visibility = () => {
       if (document.visibilityState !== "visible") blur();
     };
+    // The window folds the sidebar with the key that makes a text bold, and hears it first.
+    const claimBold = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) keyDown(event);
+    };
+    window.addEventListener("keydown", claimBold, true);
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     window.addEventListener("blur", blur);
     document.addEventListener("visibilitychange", visibility);
     return () => {
+      window.removeEventListener("keydown", claimBold, true);
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("keyup", keyUp);
       window.removeEventListener("blur", blur);
@@ -7357,6 +7372,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     window.addEventListener("pointerover", hoverCovered, true);
     return () => window.removeEventListener("pointerover", hoverCovered, true);
   }, [hoverCovered]);
+  // Chromium does not always tell a still pointer either, so a card that
+  // comes in has what it covers looked up again.
+  useEffect(() => {
+    const surface = viewportRef.current?.closest(DESIGN_SURFACE_SELECTOR);
+    if (!surface) return;
+    const shown = new MutationObserver((changes) => {
+      if (changes.some(({ target }) => target instanceof Element && target.matches("[data-design-card]:not([data-aside])"))) hoverAtRest();
+    });
+    shown.observe(surface, { attributeFilter: ["data-aside"], subtree: true });
+    return () => shown.disconnect();
+  }, [hoverAtRest]);
 
   // Hand outlines nothing: a hover from before it goes at once, with any
   // sample still queued.

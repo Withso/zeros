@@ -39,6 +39,10 @@ export const DESIGN_DIRECTORY_ACTIVATE_OP = "design.directory.activate";
 /** Desktop-only lifecycle: Settings owns registration, adoption and folder changes for a repository. */
 const SETTINGS_LIFECYCLE = new Set(["design.previewExistingDirectory", "design.adoptDirectory", "design.removeDirectory", "design.renameDirectory"]);
 
+/** One socket carries every reply in order, so an edit's answer waits behind the pictures already on their way: at
+ * 10 Mbit/s for less than a second. */
+const PICTURE_REPLY_BYTES = 1024 * 1024;
+
 export interface DesignEngineOptions {
   /** The per-connection capability the desktop's `zeros-design://` resources carry, or null for srcDoc frames. */
   protocolCapability?(workspaceId: string): string | null;
@@ -92,6 +96,7 @@ export class DesignEngine {
           }
         }),
       previewJobs: this.previewJobs,
+      thumbnailReplyBytes: PICTURE_REPLY_BYTES,
       readDesignCatalog: (input, _remote, admission) => this.readDesignCatalog(input, admission),
       resolveDesignWorkspace: workspaceId => this.resolveDesignWorkspace(workspaceId),
       resolveReadCwd: workspaceId => this.resolveReadCwd(workspaceId),

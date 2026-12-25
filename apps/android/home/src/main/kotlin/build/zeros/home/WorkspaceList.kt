@@ -155,13 +155,13 @@ private fun GroupHeading(
                     true
                 }
                 if (isFolded) expand(action = turn) else collapse(action = turn)
-            }.heightIn(min = if (isPart) 40.dp else 48.dp)
-            .padding(start = if (isPart) 56.dp else 16.dp, end = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            }.heightIn(min = if (isPart) 36.dp else 40.dp)
+            .padding(start = if (isPart) 48.dp else 16.dp, end = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (key is GroupKey.Repository) {
-            Box(Modifier.width(24.dp), Alignment.Center) { RepositoryLogo(key.name) }
+            RepositoryLogo(key.name)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(

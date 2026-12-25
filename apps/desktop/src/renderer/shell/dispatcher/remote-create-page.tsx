@@ -79,7 +79,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     return ready.find(row => row.provider === picked.agent) ?? ready[0];
   };
   const agent = agentIn(agents), [asking, setAsking] = useState(false);
-  const choice: RemoteChatChoice = { modeId: null, modelId: null, ...(agent && choices[agent.provider]) };
+  const choice: RemoteChatChoice = { modeId: agent?.startModeId ?? null, modelId: null, ...(agent && choices[agent.provider]) };
 
   const scope = useMemo(() => ({ account, hostId, repositoryId: repository?.repositoryId ?? null }), [account, hostId, repository?.repositoryId]);
   const flow = createFor(scope), text = empty ? "" : createDrafts.get(scope)?.text ?? "";
@@ -122,19 +122,19 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     if (!active || busy || holding || off || !repository) return;
     const made = { scope: { ...scope, repositoryId: repository.repositoryId }, ...(branch && { baseBranch: branch }) };
     if (empty) return startCreate({ ...made, agentId: null, choice: {}, hold: false });
-    let agentId = agent?.provider;
-    if (!agentId) {
+    let starter = agent;
+    if (!starter) {
       // Its agents were not read yet, or couldn't be.
       setAsking(true);
       await lists?.refresh(hostId);
       if (!here.current) return;
       setAsking(false);
       const rows = lists?.view(hostId)?.agents;
-      agentId = agentIn(rows)?.provider;
+      starter = agentIn(rows);
       // With a list, the line under the box says that none can.
-      if (!agentId) return rows ? undefined : void toast.error(refusalText(undefined));
+      if (!starter) return rows ? undefined : void toast.error(refusalText(undefined));
     }
-    const choice = choices[agentId] ?? {};
+    const { provider: agentId, startModeId } = starter, choice = { ...(startModeId && { modeId: startModeId }), ...choices[agentId] };
     // Its workspace is there: another try is only for what is missing in it.
     if (flow?.snapshot().workspaceId) return retryCreate(flow, { agentId, choice, hold });
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);

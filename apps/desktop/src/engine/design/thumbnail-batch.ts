@@ -526,6 +526,8 @@ export async function renderDesignThumbnails(
   raw: unknown,
   deps: {
     signal?: AbortSignal;
+    /** Picture data one reply carries before the rest is deferred; its first picture always fits. */
+    replyBytes?: number;
     capture?: (request: DesignBatchCaptureRequest, signal?: AbortSignal) => Promise<DesignBatchCaptureReply>;
   } = {},
 ): Promise<DesignThumbnailsReply> {
@@ -539,9 +541,10 @@ export async function renderDesignThumbnails(
   const variant: DesignThumbnailVariant = { theme: input.theme, colorScheme: input.colorScheme, maxDimension: input.maxDimension };
   const pictures: DesignThumbnailsReply["pictures"] = [];
   const deferred: Frame[] = [];
-  let budget = DESIGN_THUMBNAILS_REPLY_DATA_BYTES;
+  const replyBytes = Math.min(deps.replyBytes ?? DESIGN_THUMBNAILS_REPLY_DATA_BYTES, DESIGN_THUMBNAILS_REPLY_DATA_BYTES);
+  let budget = replyBytes;
   const take = (frame: Frame, picture: { width: number; height: number; data: string }) => {
-    if (picture.data.length > budget) {
+    if (picture.data.length > budget && (budget <= 0 || pictures.length > 0)) {
       deferred.push(frame);
       budget = 0;
       return;
@@ -571,7 +574,7 @@ export async function renderDesignThumbnails(
     : await composeDesignThumbnailBatches(root, { ...input, frames: misses }, signal, takeStored);
   let pipeline: string | null = null;
   for (const batch of batches) {
-    if (budget === 0) {
+    if (budget <= 0) {
       deferred.push(...batch.frames.values());
       continue;
     }
@@ -585,7 +588,7 @@ export async function renderDesignThumbnails(
         // The host draws with another pipeline than the one named at launch,
         // so the stored pictures answered so far are not current: ask again.
         for (const picture of pictures.splice(0)) deferred.push({ file: picture.file, sourceVersion: picture.sourceVersion });
-        budget = DESIGN_THUMBNAILS_REPLY_DATA_BYTES;
+        budget = replyBytes;
       }
     }
     const answered = new Map(reply.items.map((item) => [item.id, item]));

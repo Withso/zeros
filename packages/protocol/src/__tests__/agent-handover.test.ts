@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentHandoverMessage, agentHandoverStartedBy,
+  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentHandoverMessage, agentHandoverStartedBy, agentModelMissing,
   decideAgentHandover, type AgentHandover, type AgentHandoverDestination, type RemoteAutomation,
 } from "../agent-handover";
 import { WorkspaceStartedBySchema } from "../workspace-delegation";
@@ -28,6 +28,17 @@ const decide = (work: Partial<AgentHandover> = {}, here: Partial<AgentHandoverDe
   const answer = decideAgentHandover(handover(work), destination(here));
   return answer.decision === "no" ? answer.reason : answer.decision;
 };
+
+it("names the models that a place has when it doesn't have the one that was named, within what an older app reads", () => {
+  expect(agentModelMissing("Claude", "on mac-a", "haiku", ["claude-haiku-5-5", "claude-sonnet-5-6"]))
+    .toBe('Claude on mac-a has no model "haiku". It has: claude-haiku-5-5, claude-sonnet-5-6. Without a model it takes its default.');
+  const many = Array.from({ length: 21 }, (_, at) => `m${at}`);
+  expect(agentModelMissing("OpenCode", "in Cloud", "x", many)).toContain("m18, m19 and more. Without");
+  expect(agentModelMissing("OpenCode", "in Cloud", "x", many.slice(0, 20))).toContain("m18, m19. Without");
+  const long = Array.from({ length: 128 }, (_, at) => `${at}-`.padEnd(200, "x")), said = agentModelMissing("OpenCode", "on mac-a", "y".repeat(256), long);
+  expect(said.length).toBeLessThanOrEqual(900);
+  expect([said.includes(long[2]!), said.includes(long[3]!), said.includes(" and more. "), said.includes("y".repeat(101))]).toEqual([true, false, true, false]);
+});
 
 describe("a handover between agents", () => {
   it("refuses a field it doesn't know, at every level, and any other version", () => {

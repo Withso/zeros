@@ -87,7 +87,10 @@ const reservationOf = (row: ReservationRow): WorkspaceReservation => ({
  * under the old mapping no longer match it.
  */
 export class HostWorkspaceBindings {
-  onChange?: (workspaceId: string) => void;
+  /** `everybody`: also the device that made the workspace, which otherwise knows it from its own answer. */
+  onChange?: (workspaceId: string, everybody?: true) => void;
+  /** Native ids of workspaces that are archived, or on their way there or back. */
+  private readonly away = new Map<string, "archived" | "returning">();
 
   /** `reserved` runs in the reservation's own transaction: if it throws, nothing is held and nothing is created. */
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
@@ -250,14 +253,39 @@ export class HostWorkspaceBindings {
     return removed;
   }
 
+  /** What archiving takes from everybody at once: `get` and `list` have the workspace only while it isn't away. */
+  setAway(binding: RemoteWorkspaceBinding, state: "archived" | "returning" | null): void {
+    const { nativeWorkspaceId: native, workspaceId } = binding, was = this.away.has(native);
+    if (state) this.away.set(native, state);
+    else this.away.delete(native);
+    if (was !== (state !== null)) this.onChange?.(workspaceId, true);
+  }
+
+  /** It counts for nobody's limit. One on its way back counts already. */
+  archived(nativeWorkspaceId: string): boolean { return this.away.get(nativeWorkspaceId) === "archived"; }
+
   /** Unreadable rows read as absent, which the acceptance boundary refuses. */
   get(workspaceId: string): RemoteWorkspaceBinding | undefined {
+    const binding = this.known(workspaceId);
+    return binding && this.away.has(binding.nativeWorkspaceId) ? undefined : binding;
+  }
+
+  /** The same for one that is away too: only to archive it, to bring it back, and to list it as archived. */
+  known(workspaceId: string): RemoteWorkspaceBinding | undefined {
     const row = this.db.prepare("SELECT * FROM active_remote_workspace_bindings WHERE workspace_id = ?").get(workspaceId) as BindingRow | undefined;
     return row ? bindingOf(row) : undefined;
   }
 
   /** Every readable binding of one host profile; unreadable rows are skipped. */
   list(hostId: string, profileId: string): RemoteWorkspaceBinding[] {
+    return this.all(hostId, profileId).filter(binding => !this.away.has(binding.nativeWorkspaceId));
+  }
+
+  listAway(hostId: string, profileId: string): RemoteWorkspaceBinding[] {
+    return this.away.size ? this.all(hostId, profileId).filter(binding => this.away.has(binding.nativeWorkspaceId)) : [];
+  }
+
+  private all(hostId: string, profileId: string): RemoteWorkspaceBinding[] {
     const rows = this.db.prepare(
       "SELECT * FROM active_remote_workspace_bindings WHERE host_id = ? AND profile_id = ? ORDER BY workspace_id",
     ).all(hostId, profileId) as BindingRow[];

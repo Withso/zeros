@@ -23,7 +23,7 @@ describe("the handover contract", () => {
   it("has the same names, limits and fields as the computer's", () => {
     // Only a computer cuts a result and names its repositories.
     const theirs: Module = Object.fromEntries(Object.entries(server).filter(([name]) => !["agentHandoverResult", "agentHandoverRepositories"].includes(name)));
-    for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS"]) theirs[name] = document[name];
+    for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS", "agentModelMissing"]) theirs[name] = document[name];
     expect(Object.keys(mirror).sort()).toEqual(Object.keys(theirs).sort());
     for (const [name, value] of Object.entries(mirror)) {
       if (typeof value === "function") expect(typeof theirs[name]).toBe("function");
@@ -42,6 +42,14 @@ describe("the handover contract", () => {
       expect(agentHandoverAnswerSigned(answer, work)).toBe(true);
       expect(agentHandoverAnswerSigned(answer, { ...work, text: `${work.text} ` })).toBe(false);
       expect(agentHandoverAnswerSigned({ ...answer, decision: "no" }, work)).toBe(false);
+    }
+  });
+
+  it("says which models there are in the words of a computer", () => {
+    const many = Array.from({ length: 128 }, (_, at) => `${at}-`.padEnd(60, "x"));
+    for (const [model, has] of [["haiku", ["claude-haiku-5-5"]], ["y".repeat(256), many], ["", many.slice(0, 20)]] as const) {
+      const [ours, theirs] = [mirror, document as typeof mirror].map(module => module.agentModelMissing("Claude", "in Cloud", model, has));
+      expect(ours).toBe(theirs);
     }
   });
 

@@ -46,6 +46,16 @@ describe("remote tool updates", () => {
     expect(remoteToolUpdate(tool({ toolCallId: "x".repeat(129) }), posix)).toBeNull();
   });
 
+  it("names the file of a read that the provider gives only in the tool's input, and nothing else of that input", () => {
+    const read = (rawInput: unknown, more: object = {}) => (remoteToolUpdate(tool({ kind: "read", rawInput, ...more }), posix) as { locations?: unknown }).locations;
+    expect(read({ file_path: "/home/ada/work/repo/src/a.ts", offset: 40, command: "cat src/a.ts" })).toEqual([{ path: "src/a.ts" }]);
+    expect(read({ path: "/home/ada/.config/x" })).toEqual([{ path: "~/.config/x" }]);
+    expect(read({ file_path: "/etc/passwd" })).toBeUndefined();
+    expect(read({ file_path: 7 })).toBeUndefined();
+    expect(read({ file_path: "/home/ada/work/repo/a.ts" }, { locations: [{ path: "b.ts", line: 3 }] })).toEqual([{ path: "b.ts", line: 3 }]);
+    expect(read({ file_path: "/home/ada/work/repo/a.ts" }, { kind: "execute" })).toBeUndefined();
+  });
+
   it("names a diff too large to send, counts what it leaves out, and drops output that can't fit", () => {
     const big = "x".repeat(REMOTE_AGENT_TEXT_LIMITS.diff + 1);
     const update = remoteToolUpdate(tool({
@@ -80,6 +90,19 @@ describe("remote tool updates", () => {
     expect(head!.length + Number(hidden) + tail!.length).toBe(output.length);
     expect(clipped("\u{1F600}".repeat(100), 60)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
     expect(clipped("short", 60)).toBe("short");
+  });
+
+  it("carries a finished plan while the person hasn't decided, and then what came of it", () => {
+    const plan = { kind: "switch_mode", rawInput: { plan: "# Plan\n\nLook at /srv/checkout/app.ts" } };
+    expect(remoteToolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "p", ...plan, status: "pending" } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true }))
+      .toEqual({ sessionUpdate: "tool_call_update", toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode", status: "pending", content: [{ type: "text", text: "# Plan\n\nLook at /srv/checkout/app.ts" }] });
+    expect(remoteToolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "p", ...plan, status: "completed", content: [{ type: "content", content: { type: "text", text: "Approved" } }] } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true }))
+      .toMatchObject({ status: "completed", content: [{ type: "text", text: "Approved" }] });
+    const other = (title: string) => remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: "o", title, kind: "other", status: "completed", rawInput: { plan: "Steps" } } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true });
+    expect([other("Creating plan"), other("Save")]).toMatchObject([{ title: "Creating plan", content: [{ type: "text", text: "Steps" }] }, {}]);
+    expect(other("Save")).not.toHaveProperty("content");
+    // Codex asks to widen its permissions under the same kind.
+    expect(remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: "c", title: "Expand permissions", kind: "switch_mode", rawInput: { reason: "network" } } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true })).not.toHaveProperty("content");
   });
 
   it("carries a plan's items and says how many it left out", () => {
