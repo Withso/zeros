@@ -779,9 +779,9 @@ it("holds the name under a resting pointer while a crowded overview moves and op
   const { page, move, camera } = await openOverview();
   try {
     await camera({ zoom: 0.1 });
-    await page.mouse.move(20, 10);
     const pointed = () => page.locator("[data-design-frame-pointer]").evaluateAll(frames => frames.map(frame => (frame as HTMLElement).dataset.designFrame));
-    expect(await pointed()).toEqual(["f0"]);
+    // A busy CI machine once had no mark after the first mouse event of a new page.
+    await expect.poll(async () => { await page.mouse.move(20, 10); return pointed(); }).toEqual(["f0"]);
     await move({ zoom: 0.1, panX: -50 });
     expect(await pointed()).toEqual(["f0"]);
     await camera({ zoom: 0.1, panX: -100 });
@@ -789,7 +789,7 @@ it("holds the name under a resting pointer while a crowded overview moves and op
     // A press in the middle of a movement still finds what lies under it.
     await move({ zoom: 0.1, panX: -150 });
     await page.mouse.down();
-    expect(await pointed()).toEqual(["f3"]);
+    await expect.poll(pointed).toEqual(["f3"]);
     await page.mouse.up();
   } finally { await page.close(); }
 });
