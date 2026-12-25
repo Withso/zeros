@@ -21,11 +21,11 @@ function database() {
   return join(dir, "zeros.db");
 }
 /** An app that also has these steps opens the database and does something there. */
-function as<T>(later: Migration[], file: string, use: (db: ReturnType<typeof openZerosDb>) => T, options?: { requireMigrationBackup: true }): T {
+function as<T>(later: Migration[], file: string, work: (db: ReturnType<typeof openZerosDb>) => T, options?: { requireMigrationBackup: true }): T {
   MIGRATIONS.length = released;
   MIGRATIONS.push(...later);
   setZerosDbPathForTesting(file);
-  try { return use(openZerosDb(options)); } finally { closeZerosDbStrict(); }
+  try { return work(openZerosDb(options)); } finally { closeZerosDbStrict(); }
 }
 const adds: Migration = { version: latest + 1, name: "made up", older: "works", up: "CREATE TABLE later (id TEXT PRIMARY KEY); ALTER TABLE chats ADD COLUMN later TEXT;" };
 const changes: Migration = { version: latest + 1, name: "made up", older: "refuses", up: "ALTER TABLE chats RENAME COLUMN title TO words;" };
