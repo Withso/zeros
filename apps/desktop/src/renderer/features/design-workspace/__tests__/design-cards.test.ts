@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { collapseDesignFrameLayers, designFrameDisclosure, resetDesignLayerDisclosureForTests, toggleDesignLayerExpanded } from "../state/design-layer-disclosure";
-import { forgetDesignCards, setDesignCardOutOfView, shownDesignCard, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
+import { bringDesignPanelsBack, designOnlyCanvas, forgetDesignCards, setDesignCardOutOfView, setDesignOnlyCanvas, shownDesignCard, toggleDesignFullPanel, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "../state/design-workspace-ui";
 
 const select = (frame: string, nodeId: string | null = null) =>
@@ -158,6 +158,44 @@ describe("the style card", () => {
     expect(style()).toBeNull();
     expect(panel()).toBe(true);
     toggleDesignStyleCard("ws");
+    expect(panel()).toBe(false);
+  });
+});
+
+describe("only the canvas", () => {
+  const panel = () => designWorkspaceView("ws").propertiesOpen;
+  beforeEach(() => {
+    forgetDesignCards("ws");
+    useDesignWorkspaceUiStore.getState().setPanels("ws", { propertiesOpen: false });
+    select("home.html");
+  });
+
+  it("puts the cards away without closing them", () => {
+    toggleDesignLayersCard("ws");
+    toggleDesignStyleCard("ws");
+    setDesignOnlyCanvas("ws", true);
+    expect([shown(), shownDesignCard("ws", "style")]).toEqual([null, null]);
+    expect(designOnlyCanvas("other")).toBe(false);
+    expect(bringDesignPanelsBack("ws")).toBe(true);
+    expect([shown(), shownDesignCard("ws", "style")]).toEqual([{ frame: "home.html" }, { frame: "home.html" }]);
+    expect(bringDesignPanelsBack("ws")).toBe(false);
+  });
+
+  it("comes back with the key of a card, which then stays open", () => {
+    toggleDesignLayersCard("ws");
+    setDesignOnlyCanvas("ws", true);
+    toggleDesignLayersCard("ws");
+    expect([designOnlyCanvas("ws"), shown()]).toEqual([false, { frame: "home.html" }]);
+    setDesignOnlyCanvas("ws", true);
+    toggleDesignStyleCard("ws");
+    expect(shownDesignCard("ws", "style")).not.toBeNull();
+    setDesignOnlyCanvas("ws", true);
+    toggleDesignFullPanel("ws");
+    expect(panel()).toBe(true);
+    setDesignOnlyCanvas("ws", true);
+    toggleDesignFullPanel("ws");
+    expect(panel()).toBe(true);
+    toggleDesignFullPanel("ws");
     expect(panel()).toBe(false);
   });
 });

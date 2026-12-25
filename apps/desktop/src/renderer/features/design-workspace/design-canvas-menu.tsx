@@ -37,14 +37,15 @@ export function designMenuTarget(input: {
 
 interface Row { label: string; Icon: ComponentType; shortcut?: string; run(): void }
 
-export function DesignCanvasMenu({ open, anchor, frame, layers, selected, count, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
+export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
   open: boolean;
   anchor: MenuAnchor;
   frame: { title: string };
   layers: readonly DesignCanvasMenuLayer[];
-  /** The selected layer, or null for the frame. */
-  selected: string | null;
-  count: number;
+  /** The selected layers of the frame; none for the frame itself. */
+  selected: readonly string[];
+  /** They can be wrapped in a frame. */
+  free: boolean;
   canvas: RefObject<HTMLElement>;
   /** The way from an instance to its main component. */
   main: { label: string; open(): void } | null;
@@ -53,25 +54,24 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, count,
   onSelectFrame(): void;
   onMakeComponent: (() => void) | null;
   onShowCode: (() => void) | null;
-  onDuplicateIndependent(): void;
+  onDuplicateIndependent: (() => void) | null;
 }) {
   const chosen = useRef<(() => void) | null>(null);
   const command = (id: string, Icon: Row["Icon"]): Row => {
     const { label, shortcut, press } = designCommand(id);
     return { label, shortcut, Icon, run: () => { if (canvas.current) pressDesignKeys(canvas.current, press); } };
   };
-  const one = count === 1;
   const groups: Row[][] = [
     [
       command("copy", Copy),
       command("duplicate", Duplicate),
-      ...(selected === null && one ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
+      ...(onDuplicateIndependent ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
     ],
     [
       ...(main ? [{ label: main.label, Icon: Component, run: main.open }] : []),
-      ...(onMakeComponent && one ? [{ label: "Make component", Icon: Component, run: onMakeComponent }] : []),
-      ...(selected !== null ? [command("frame-selection", Frame)] : []),
-      ...(onShowCode && one ? [{ label: "Show the code", Icon: Braces, run: onShowCode }] : []),
+      ...(onMakeComponent ? [{ label: "Make component", Icon: Component, run: onMakeComponent }] : []),
+      ...(free ? [command("frame-selection", Frame)] : []),
+      ...(onShowCode ? [{ label: "Show the code", Icon: Braces, run: onShowCode }] : []),
     ],
     [{ label: "All commands", shortcut: "⌘K", Icon: Search, run: () => { if (canvas.current) pressDesignKeys(canvas.current, { key: "k", meta: true }); } }],
   ];
@@ -80,31 +80,32 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, count,
       <ContextMenuContent data-design-controls data-design-canvas-menu="" aria-label="Design" className="w-64" loop
         onPointerDown={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
-          // A command is a key on the canvas, so the canvas has the keys first.
-          const run = chosen.current;
-          if (!run) return;
+          // A command is a key on the canvas, so the canvas has the keys
+          // first. A press elsewhere, as in the chat, has them already.
           event.preventDefault();
-          canvas.current?.focus({ preventScroll: true });
-          run();
+          const focused = document.activeElement;
+          if (chosen.current || !focused || focused === document.body || canvas.current?.contains(focused))
+            canvas.current?.focus({ preventScroll: true });
+          chosen.current?.();
         }}>
         <ContextMenuLabel>Layers here</ContextMenuLabel>
         <div className="max-h-56 overflow-y-auto overscroll-contain">
           {layers.map((layer) => {
             const Icon = LAYER_ICONS[layer.kind];
             return (
-              <ContextMenuItem key={layer.oid} data-design-menu-layer={layer.oid} aria-current={selected === layer.oid ? "true" : undefined}
+              <ContextMenuItem key={layer.oid} data-design-menu-layer={layer.oid} aria-current={selected.includes(layer.oid) ? "true" : undefined}
                 onSelect={() => { chosen.current = () => onSelectLayer(layer.oid); onClose(); }}>
                 {layer.instance ? <DesignComponentSign kind="instance" aria-hidden="true" /> : <Icon />}
                 <span className="min-w-0 flex-1 truncate">{layer.name}</span>
-                {selected === layer.oid ? <Check className="ml-auto" /> : null}
+                {selected.includes(layer.oid) ? <Check className="ml-auto" /> : null}
               </ContextMenuItem>
             );
           })}
-          <ContextMenuItem data-design-menu-layer="" aria-current={selected === null ? "true" : undefined}
+          <ContextMenuItem data-design-menu-layer="" aria-current={selected.length === 0 ? "true" : undefined}
             onSelect={() => { chosen.current = onSelectFrame; onClose(); }}>
             <Frame />
             <span className="min-w-0 flex-1 truncate">{frame.title}</span>
-            {selected === null ? <Check className="ml-auto" /> : null}
+            {selected.length === 0 ? <Check className="ml-auto" /> : null}
           </ContextMenuItem>
         </div>
         {groups.filter((rows) => rows.length > 0).map((rows) => [

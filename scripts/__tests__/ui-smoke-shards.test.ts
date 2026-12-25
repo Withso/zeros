@@ -87,6 +87,7 @@ const originalOrder = [
   "design-component-signs",
   "design-palette",
   "design-show-code",
+  "design-right-click",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

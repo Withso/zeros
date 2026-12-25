@@ -236,7 +236,7 @@ import { canEditDesignNodeText } from "./design-node-capabilities";
 import { designCreateComponentBrief } from "./design-agent-brief";
 import { designComponentCandidate } from "./design-component-candidate";
 import { DesignCanvasMenu, designMenuTarget, type DesignCanvasMenuLayer } from "./design-canvas-menu";
-import { useDesignPalette } from "./design-palette";
+import { designSelectionStandsFree, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import { designCanvasStyleToolsBlocked, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
@@ -9928,18 +9928,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         {hitStackMenu && newDesignTab ? (
           <DesignCanvasMenu open={active && hitStackMenu.workspaceId === workspaceId} anchor={hitStackMenu.anchor}
             frame={hitStackMenu.frame} layers={hitStackMenu.layers} canvas={viewportRef}
-            selected={view.selectedFrame === hitStackMenu.frame.file ? view.selectedNodeId : null} count={view.selectedTargets.length}
+            selected={view.selectedTargets.flatMap(({ frame, nodeId }) => nodeId && frame === hitStackMenu.frame.file ? [nodeId] : [])}
+            free={designSelectionStandsFree(hitStackMenu.workspaceId)}
             main={mainAction ? { label: mainAction, open: openSelectedMain } : null}
             onClose={() => setHitStackMenu(null)}
             onSelectLayer={(nodeId) => void selectMenuLayer(hitStackMenu.frame, nodeId)}
             onSelectFrame={() => void selectMenuLayer(hitStackMenu.frame, null)}
             onMakeComponent={menuCandidate && onAskAgent ? () => onAskAgent(designCreateComponentBrief(menuCandidate)) : null}
-            onShowCode={showCode ? () => showCode({ frame: hitStackMenu.frame.file, nodeId: view.selectedNodeId }) : null}
-            onDuplicateIndependent={() => {
+            onShowCode={showCode && view.selectedTargets.length === 1 ? () => showCode({ frame: hitStackMenu.frame.file, nodeId: view.selectedNodeId }) : null}
+            onDuplicateIndependent={view.selectedTargets.length === 1 && !view.selectedNodeId ? () => {
               void duplicateSelectedFrame("independent", { frame: hitStackMenu.frame, owner: captureDesignPageOwner(workspaceId!) }).catch((error) => {
                 toast.error("Couldn’t duplicate the frame independently", { description: errorMessage(error) });
               });
-            }} />
+            } : null} />
         ) : hitStackMenu ? (
           <ContextMenu
             open={active && hitStackMenu.workspaceId === workspaceId}

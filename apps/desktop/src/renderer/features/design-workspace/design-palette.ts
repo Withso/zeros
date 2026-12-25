@@ -27,8 +27,9 @@ interface DesignCommand {
   label: string;
   shortcut: string;
   press: DesignKeys;
-  /** What it needs: something, a layer, one text or one frame selected. */
-  needs?: "selection" | "layer" | "text" | "frame";
+  /** What it needs: something, a layer, layers that stand free in one parent,
+   * one text or one frame selected. */
+  needs?: "selection" | "layer" | "free" | "text" | "frame";
   first?: true;
   keywords?: readonly string[];
 }
@@ -42,8 +43,8 @@ const COMMANDS: readonly DesignCommand[] = [
   { id: "style", label: "Style", shortcut: "S", press: { key: "s" }, needs: "selection", keywords: ["card", "color", "size", "font"] },
   { id: "agent", label: "Ask agent", shortcut: "⌘L", press: { key: "l", meta: true }, keywords: ["chat", "prompt"] },
   { id: "auto-layout", label: "Add auto layout", shortcut: "⇧A", press: { key: "A", shift: true }, needs: "layer", keywords: ["flex", "row", "column", "stack"] },
-  { id: "group", label: "Group", shortcut: "⌘G", press: { key: "g", meta: true }, needs: "layer" },
-  { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "layer", keywords: ["wrap", "group"] },
+  { id: "group", label: "Group", shortcut: "⌘G", press: { key: "g", meta: true }, needs: "free" },
+  { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "free", keywords: ["wrap", "group"] },
   { id: "ungroup", label: "Ungroup", shortcut: "⇧⌘G", press: { key: "G", meta: true, shift: true }, needs: "layer" },
   { id: "bold", label: "Bold", shortcut: "⌘B", press: { key: "b", meta: true }, needs: "text", keywords: ["weight", "font"] },
   { id: "enter", label: "Select what is inside", shortcut: "↵", press: { key: "Enter" }, needs: "selection", keywords: ["child", "children"] },
@@ -67,6 +68,15 @@ const COMMANDS: readonly DesignCommand[] = [
 ];
 
 const DIGIT_CODES: Record<string, string> = { "!": "Digit1", "@": "Digit2", ")": "Digit0" };
+
+/** Whether the selected layers can be wrapped: a layer in a row or a column has
+ * its place from its parent. */
+export function designSelectionStandsFree(workspaceId: string): boolean {
+  const targets = designWorkspaceView(workspaceId).selectedTargets, frames = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
+  const layers = targets.map(({ frame, nodeId }) => nodeId ? frames?.[frame]?.detailsByNode[nodeId] : undefined), parent = layers[0]?.layout?.parentId;
+  return Boolean(parent) && layers.every((layer, index) => layer?.styles.position === "absolute" && layer.layout?.parentId === parent &&
+    targets[index]!.frame === targets[0]!.frame);
+}
 
 /** A command as the right-click menu shows it. */
 export function designCommand(id: string): DesignCommand {
@@ -149,6 +159,7 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
   const has = {
     selection: targets.length > 0,
     layer: Boolean(target?.nodeId),
+    free: designSelectionStandsFree(workspaceId),
     frame: targets.length === 1 && Boolean(target && !target.nodeId),
     text: targets.length === 1 && Boolean(node && designRuntimeLayerLabel(node) === "Text"),
   };
