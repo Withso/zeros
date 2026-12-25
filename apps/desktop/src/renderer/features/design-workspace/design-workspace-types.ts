@@ -18,6 +18,7 @@ import {
   type Workspace,
 } from "../../platform/git";
 import type { DesignAgentBrief } from "./design-agent-brief";
+import type { DesignCanvasRect } from "./design-canvas-math";
 import type { DesignCardKind } from "./state/design-cards";
 
 
@@ -109,8 +110,9 @@ export interface DesignCanvasZoomActions {
   zoomToFit(): void;
   /** Fit the selection, or the selected frame (Shift+2). */
   zoomToSelection(): void;
-  /** Bring frames into view, switching to their page first. */
-  revealFrames?(target: { files: readonly string[]; pageId?: string }): void;
+  /** Bring frames, or places on the canvas, into view, switching to their page
+   * first. */
+  revealFrames?(target: { files: readonly string[]; rects?: readonly DesignCanvasRect[]; pageId?: string }): void;
   /** Moves the canvas sideways for a card that opens beside a frame, and back
    * when it closes. */
   makeRoom?(card: DesignCardKind, distance: number, instant: boolean): void;
