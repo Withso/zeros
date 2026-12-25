@@ -325,6 +325,10 @@ describe("scrubbing lands on the field's step", () => {
     expect(designScrubStep("width", "px")).toEqual({ step: 1, fine: null });
     expect(designScrubStep("opacity", "")).toEqual({ step: 1, fine: null });
     expect(designScrubStep(undefined, "px")).toEqual({ step: 1, fine: null });
+    expect(designScrubStep("width", "%")).toEqual({ step: 1, fine: null });
+    expect(designScrubStep("padding-top", "rem")).toEqual({ step: 0.1, fine: 0.01 });
+    expect(designScrubStep("font-size", "em")).toEqual({ step: 0.1, fine: 0.01 });
+    expect(scrubDesignSteppedValue("5.5rem", 0.1, 0.1)).toBe("5.6rem");
   });
 
   it("keeps decimals for line height and letter spacing only", () => {
