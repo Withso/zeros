@@ -6,7 +6,7 @@ import type { Project } from "../state/projects-store";
 import type { RemoteMachine } from "../features/remote-hosts/remote-workspaces-sync";
 
 type MachineRow = {
-  key: string; pairing: string; label: string; updatedAt: number | null; mayShare: boolean;
+  key: string; pairing: string; label: string; branch: string; updatedAt: number | null; mayShare: boolean;
   /** "owner/name", as the computer's owner named it. The only thing that places a row under a project. */
   github: string | null;
   /** Its own name on that computer, for a row no project here stands for. */
@@ -53,7 +53,7 @@ export function machineRows(source: MachineWorkspaceList | undefined, machines: 
     const machine = byHost.get(target.hostId);
     if (!machine || machine.pairing !== row.pairing) continue;
     known.set(row.key, known.has(row.key) ? null : { ...row, machine, projectId: projectOf.get(repositoryOriginKey(row.github) ?? "") ?? null,
-      workspace: { ...remoteWorkspaceRow(target, { title: row.label, branch: "" }), lastActiveAt: row.updatedAt } });
+      workspace: { ...remoteWorkspaceRow(target, { title: row.label, branch: row.branch }), lastActiveAt: row.updatedAt } });
   }
   return [...known.values()].filter(row => row !== null);
 }

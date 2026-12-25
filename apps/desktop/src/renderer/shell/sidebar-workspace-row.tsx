@@ -65,6 +65,7 @@ import {
   SidebarPrMarks,
   SidebarRowAge,
   SidebarWorkspaceRowMeta,
+  machineAway,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
   sidebarRowLead,
@@ -339,17 +340,18 @@ export function SidebarWorkspaceRow({
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);
   const dispatch = useWorkspaceDispatch();
-  const changeLines = useWorkspaceChangeLines(
-    localFolder ? null : workspace,
-    surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
-  );
   const label = workspaceLabel(workspace);
   const hasDraft = useAnyChatHasDraft(draftChatIds);
   const showDraft = hasDraft && !active;
   const archiving = useWorkspaceArchiving(workspace.id);
   const preview = useSidebarWorkspacePreview(
     JSON.stringify([previewOwner, workspace.organizationId, workspace.id, workspace.path]),
-    surfaceActive && !machine && !archiving && !modeSwitching,
+    surfaceActive && !archiving && !modeSwitching,
+  );
+  const changeLines = useWorkspaceChangeLines(
+    localFolder ? null : workspace,
+    // Another computer is asked while its row's details are open.
+    machine ? preview.open && machine.connected : surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
   );
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
@@ -396,9 +398,10 @@ export function SidebarWorkspaceRow({
   // A parent's lead sits inside its child toggle; AppSidebar's list-level
   // status region announces its changes (sidebar-status-announcer.ts).
   const projectName = showProjectName && twoLine ? (workspace.project?.name ?? repositoryName ?? project?.name ?? null) : null;
+  const away = machineAway(machine);
   // unified-workspaces lists Local and cloud rows together. Compact rows carry
   // the placement beside the name; two-line rows on line 2.
-  const placementMark = compact && localWorkShowsEverywhere();
+  const placementMark = compact && (!!machine || localWorkShowsEverywhere());
   // Cloud agents and another computer's run remotely: their loader is not local activity.
   const localActivity = cloudRow || machine ? undefined : true;
   // One hover/focus action per row: Archive for a managed worktree, folder
@@ -496,8 +499,8 @@ export function SidebarWorkspaceRow({
         variant="ghost"
         className={SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS}
         aria-current={active ? "page" : undefined}
-        aria-haspopup={machine ? undefined : "dialog"}
-        aria-expanded={machine ? undefined : preview.open}
+        aria-haspopup="dialog"
+        aria-expanded={preview.open}
         aria-label={workspaceTabDescription({
           label,
           runActionRunning,
@@ -556,7 +559,7 @@ export function SidebarWorkspaceRow({
         )}
         {placementMark && (
           <span className="text-fg3 inline-flex shrink-0">
-            <SidebarPlacementIcon cloud={cloudRow} cloudStatus={cloudStatus} />
+            <SidebarPlacementIcon cloud={cloudRow} cloudStatus={cloudStatus} machine={!!machine} />
           </span>
         )}
         {/* The right end: Compact's PR marks, then the agent loader, else the
@@ -580,6 +583,8 @@ export function SidebarWorkspaceRow({
               <span className={TRAILING_SLOT_CLS} role="img" aria-label={statusDotLabel} data-sidebar-end-mark="dot">
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
               </span>
+            ) : compact && away ? (
+              <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0")} data-sidebar-row-time>{away}</span>
             ) : compact && sidebarCompactShowsTime({ working, statusDot: !!statusDot }) ? (
               <SidebarRowAge updatedAt={updatedAt} active={surfaceActive} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")} />
             ) : null}
@@ -627,7 +632,7 @@ export function SidebarWorkspaceRow({
         // Opened after the menu closes so its focus restore does not dismiss it.
         onShare={mayShare ? () => window.setTimeout(() => setSharing(true), 0) : undefined}
         shareDisabledReason={machine && !machine.connected ? NOT_CONNECTED : null}
-        onOpenRepositorySettings={project && !localFolder
+        onOpenRepositorySettings={project && !localFolder && !machine
           ? () => dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id, view: DEFAULT_REPO_SETTINGS_VIEW })
           : undefined}
       >
@@ -668,6 +673,7 @@ export function SidebarWorkspaceRow({
             chatIds={chatIds}
             changeLines={changeLines}
             activeAt={activeAt}
+            machine={machine}
             onSelect={() => { preview.close(); onSelect(workspace); }}
             onArchive={() => { preview.close(); onArchive?.(workspace); }}
             onMenuOpenChange={preview.setMenuOpen}

@@ -1066,7 +1066,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const renderMachine = (row: MachineWorkspace, grouped: boolean) => (
     <SidebarWorkspaceRow key={row.key} workspace={row.workspace} machine={row.machine} mayShare={row.mayShare}
       active={remote?.activeKey === row.key} grouped={grouped} surfaceActive={!hidden}
-      chatIds={EMPTY_WORKSPACE_CHAT_IDS} project={null} repositoryLead onPrefetch={() => {}} onSelect={() => {
+      compact={preferences.view.compact} chatIds={EMPTY_WORKSPACE_CHAT_IDS} repositoryLead
+      project={projects.find(project => project.id === row.projectId) ?? null} repositoryName={row.repository.name} onPrefetch={() => {}} onSelect={() => {
         if (remoteMachines().includes(row.machine) && remote?.organizationId === getActiveOrganizationIdSnapshot())
           remote.onOpen(row.key);
       }} />
