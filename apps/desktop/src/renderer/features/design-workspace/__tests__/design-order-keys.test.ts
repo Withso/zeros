@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DesignRuntimeNodeDetails, DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
-import { designLayersAreOrdered, designOrderMoves, designPlacesInTurn, type DesignOrderKey } from "../design-order-keys";
+import { designLayersAreOrdered, designOrderMoves, designPlaces, type DesignOrderKey } from "../design-order-keys";
 
 type Styles = Partial<DesignRuntimeNodeDetails["styles"]>;
 const layer = (oid: string, x: number, y: number, styles: Styles = {}, parentId: string | null = "row", size = [40, 40]) => ({
@@ -127,19 +127,20 @@ describe("arrow keys in a row, a column and a grid", () => {
 });
 
 describe("the places that are saved", () => {
-  it("ends in the wanted order, whoever moved first", () => {
+  it("ends in the wanted order, whatever the order was", () => {
     let seed = 3;
     const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
     for (let round = 0; round < 500; round++) {
       const start = [..."abcdefg"], turn = start.filter(() => random(2)).sort(() => random(3) - 1);
       const wanted = start.filter((id) => !turn.includes(id));
       for (const id of turn) wanted.splice(random(wanted.length + 1), 0, id);
-      const order = [...start];
-      for (const { nodeId, beforeId } of designPlacesInTurn(wanted, turn)) {
+      const order = [...start], places = designPlaces(wanted, new Set(turn));
+      for (const { nodeId, beforeId } of places) {
         order.splice(order.indexOf(nodeId), 1);
         order.splice(beforeId ? order.indexOf(beforeId) : order.length, 0, nodeId);
       }
       expect(order).toEqual(wanted);
+      expect(places.map(({ nodeId }) => nodeId).sort()).toEqual([...turn].sort());
     }
   });
 });
