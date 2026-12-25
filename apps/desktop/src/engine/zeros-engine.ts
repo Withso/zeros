@@ -344,6 +344,7 @@ import {
   clearChatMessages,
   flushStreamingChatMessages,
   queueStreamingChatMessages,
+  takenBackSince,
   upsertChatMessagesBulk,
   windowChatMessages,
   WINDOW_MAX_ROWS,
@@ -8568,6 +8569,7 @@ export class ZerosEngine {
 
     const finishLoopObservation = this.slowWorkspaceOperations?.beginEventLoopObservation?.();
     try {
+      const takenBack = takenBackSince(op, params);
       // Files-only keeps its existing cancellation behavior. Transcript reset
       // and Undo use the exact-chat lifecycle callback after service validation.
       if (op === "turns.reset" && params.mode === "filesOnly" && typeof params.chatId === "string") {
@@ -9028,6 +9030,7 @@ export class ZerosEngine {
           transcriptChat = r.chatId;
         }
       }
+      if (takenBack !== null) this.localOrchestration?.service.onTakenBack(params.chatId as string, takenBack);
       if (transcriptChat) {
         const contextReset = (op === "turns.reset" && params.mode !== "filesOnly") || op === "turns.undoReset";
         const notification = createMessage({
