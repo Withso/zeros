@@ -359,8 +359,10 @@ class RetiredDesignMeasurement extends Error {
 
 /** A local inspector edit may confirm while a grouping command is reading its
  * children. Only a renderer preflight refusal permits another measurement:
- * a submitted transaction or an unknown engine outcome cannot be replayed. */
-export async function runDesignMeasuredCommand(
+ * a submitted transaction or an unknown engine outcome cannot be replayed.
+ * An undo pressed while it still measures takes this command back, not the
+ * change before it. */
+export function runDesignMeasuredCommand(
   workspaceId: string,
   frame: DesignCanvasFrameWire,
   isCurrent: () => boolean,
@@ -372,12 +374,12 @@ export async function runDesignMeasuredCommand(
     const current = await prepareDesignMovementFrame(workspaceId, frame);
     if (isCurrent()) await measureAndApply(current);
   };
-  try {
-    await run();
-  } catch (error) {
+  const done = run().catch((error: unknown) => {
     if (!(error instanceof RetiredDesignMeasurement)) throw error;
-    if (isCurrent()) await run();
-  }
+    if (isCurrent()) return run();
+  });
+  holdDesignHistory(workspaceId, done);
+  return done;
 }
 
 /** Edits (not history steps) queued or running in each workspace's lane. An
@@ -3046,6 +3048,10 @@ export function holdDesignHistory(workspaceId: string, ready: Promise<unknown>):
 
 /** Each undo and redo pressed until now, with every step it takes. */
 export const designHistoryRunning = (workspaceId: string): Promise<void> | undefined => historyRunning.get(workspaceId);
+
+/** How an edit selects what it made, once that is saved. For an undo pressed
+ * during the save this is no newer choice: it still brings back its own. */
+export const designSelectsWhatItMade = (workspaceId: string): { explicit?: false } => designHistoryRunning(workspaceId) ? { explicit: false } : {};
 
 export function applyDesignHistoryCached(
   workspaceId: string,

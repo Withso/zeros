@@ -8,6 +8,7 @@ vi.mock("../state/design-workspace-cache", () => ({
   applyDesignEditCached: mocks.edit,
   designWorkspaceSnapshotCache: { peekSnapshot: (id: string) => ({ data: mocks.snapshots.get(id) }) },
   designHistoryRunning: () => mocks.undoing,
+  designSelectsWhatItMade: () => mocks.undoing ? { explicit: false } : {},
   holdDesignHistory: mocks.hold,
 }));
 vi.mock("../state/design-selection", () => ({ selectDesignNodes: mocks.selectNodes, selectDesignFrame: mocks.selectFrame }));
@@ -181,6 +182,18 @@ describe("canvas node commands", () => {
     expect(mocks.edit).toHaveBeenCalledTimes(1);
     release({ snapshot: { frames: [frame] } });
     await first;
+  });
+
+  it("selects the copies as no newer choice when an undo was asked for during the save", async () => {
+    let release!: (value: unknown) => void;
+    mocks.edit.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const copying = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "duplicate" });
+    await vi.waitFor(() => expect(mocks.edit).toHaveBeenCalled());
+    mocks.undoing = new Promise(() => {});
+    release({ snapshot: { frames: [frame] } });
+    await copying;
+    mocks.undoing = undefined;
+    expect(mocks.selectNodes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ explicit: false }));
   });
 
   it("counts as no new selection once it is saved, so an undo asked meanwhile selects the layers again", async () => {

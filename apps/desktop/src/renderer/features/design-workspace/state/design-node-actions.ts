@@ -8,7 +8,7 @@ import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { DesignComponentPartWriteError, isDesignComponentPartNodeId } from "./design-component-parts";
 import { useDesignRuntimeStore } from "./design-runtime-store";
 import { selectDesignFrame, selectDesignNodes } from "./design-selection";
-import { applyDesignEditCached, designHistoryRunning, designWorkspaceSnapshotCache, holdDesignHistory } from "./design-workspace-cache";
+import { applyDesignEditCached, designHistoryRunning, designSelectsWhatItMade, designWorkspaceSnapshotCache, holdDesignHistory } from "./design-workspace-cache";
 import { captureDesignPageOwner, designWorkspaceView, isCurrentDesignPageOwner, useDesignWorkspaceUiStore } from "./design-workspace-ui";
 
 interface NodeCommandLane {
@@ -208,7 +208,7 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
     const done = { copies: duplicateNodeIds, edit: { frame: frame.file, intent: edit.intent, before, after: versionIn(result.snapshot) ?? before } };
     if (!follows()) return done;
     const current = result.snapshot?.frames.find(candidate => candidate.file === frame.file) ?? frame;
-    if (action === "duplicate") void selectDesignNodes({ workspaceId, folder, frame: current, nodeIds: duplicateNodeIds, owner }).catch(() => {});
+    if (action === "duplicate") void selectDesignNodes({ workspaceId, folder, frame: current, nodeIds: duplicateNodeIds, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
     // Nothing new is selected here: an undo that was pressed during the save still brings the layers back selected.
     else void selectDesignFrame(workspaceId, current, { owner, removed: true, explicit: false }).catch(() => {});
     return done;
