@@ -12,5 +12,7 @@ export function workspaceNames(id: "id" | "canonical_id", from = "FROM workspace
 /** Moves with every write of this process and of any other. The change feed's own number stays where it is when a workspace is renamed. */
 export function written(): string {
   const db = openZerosDb();
-  return `${db.pragma("data_version", { simple: true })} ${db.prepare("SELECT total_changes()").pluck().get()}`;
+  const others = db.prepare("PRAGMA data_version").get() as { data_version: number };
+  const own = db.prepare("SELECT total_changes() AS n").get() as { n: number };
+  return `${others.data_version} ${own.n}`;
 }
