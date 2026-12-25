@@ -6,7 +6,7 @@ import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } 
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
 import { assertDesignCheckoutReadable, readDesignCheckoutStatus } from "@zeros/design-engine/checkout-status";
-import { discoverDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
+import { openableDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
 import { DEFAULT_DESIGN_DIRECTORY_NAME, withDesignDirectoryNameLease } from "@zeros/design-engine/directory-registry";
 import { designDirectoryNameFor, readDesignMutationSnapshot, readDesignNavigationSnapshot, readDesignWorkspaceSnapshot,
   type DesignWorkspaceSnapshot } from "@zeros/design-engine/document";
@@ -230,7 +230,7 @@ export class DesignEngine {
     const registered = designDirectoryNameFor(workspace.path);
     const live = (directory: string) => fs.existsSync(designDocumentMetadataPath(workspace.path, directory));
     const selected = pointer.configured && live(pointer.directory) ? pointer.directory : live(registered) ? registered : null;
-    const discovered = selected ? [] : await discoverDesignDirectories(workspace.path);
+    const discovered = selected ? [] : await openableDesignDirectories(workspace.path);
     const designDirectory = selected ?? (discovered.length === 1 ? discovered[0]! : null);
     if (!designDirectory) {
       throw new GitError({

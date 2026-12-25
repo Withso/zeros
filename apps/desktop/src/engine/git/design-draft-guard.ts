@@ -3,7 +3,7 @@ import {
   DESIGN_METADATA_PROTECTED_PATHS,
   isDesignMetadataRepoPath,
 } from "../design/metadata";
-import { designRegistryAtGitRef } from "../design/metadata-git";
+import { designRegistrationsAtGitRef } from "../design/metadata-git";
 import path from "node:path";
 
 import {
@@ -61,10 +61,10 @@ export async function designDirectoriesAtRef(
     ["ls-tree", "-r", "-z", "--name-only", ref],
     { readOnly: true },
   );
-  const registry = await designRegistryAtGitRef(cwd, ref);
+  const registered = await designRegistrationsAtGitRef(cwd, ref);
   return [
     ...new Set([
-      ...Object.values(registry?.directories ?? {}).map((entry) => entry.path),
+      ...registered.map((entry) => entry.path),
       ...stdout.split("\0").flatMap((markerPath) => {
         if (
           !markerPath ||
@@ -77,12 +77,10 @@ export async function designDirectoriesAtRef(
         );
         return candidate ? [candidate] : [];
       }),
-      ...(registry
+      ...(registered.length
         ? [
             ...DESIGN_METADATA_PROTECTED_PATHS,
-            ...Object.keys(registry.directories).map(
-              designDocumentMetadataDirectory,
-            ),
+            ...registered.map((entry) => designDocumentMetadataDirectory(entry.id)),
           ]
         : []),
     ]),

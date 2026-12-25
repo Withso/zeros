@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { renameSync, rmSync } from "node:fs";
+import { cpSync, renameSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -52,13 +52,14 @@ async function workspaceWithDesigns() {
   return { call, checkout, directory: snapshot.directory };
 }
 
-it.each(["renamed", "hidden", "renamed outside Zeros", "deleted outside Zeros"])(
+it.each(["renamed", "hidden", "renamed outside Zeros", "deleted outside Zeros", "copied outside Zeros"])(
   "stages, unstages and commits a Design folder that was %s",
   async (how) => {
     const { call, checkout, directory } = await workspaceWithDesigns();
     if (how === "renamed") await call("design.directory.change", { change: { kind: "rename", directory, name: "Renamed" } });
     else if (how === "hidden") await call("design.directory.change", { change: { kind: "hide", directory } });
     else if (how === "deleted outside Zeros") rmSync(path.join(checkout, directory), { recursive: true });
+    else if (how === "copied outside Zeros") cpSync(path.join(checkout, directory), path.join(checkout, "Copy"), { recursive: true });
     else renameSync(path.join(checkout, directory), path.join(checkout, "Renamed"));
     const paths = git(checkout, "status", "--porcelain", "-z", "-uall", "--no-renames").split("\0").filter(Boolean).map((line) => line.slice(3));
 
@@ -71,3 +72,15 @@ it.each(["renamed", "hidden", "renamed outside Zeros", "deleted outside Zeros"])
   },
   60_000,
 );
+
+it("keeps Design open when a rename is discarded", async () => {
+  const { call, checkout, directory } = await workspaceWithDesigns();
+  await call("design.directory.change", { change: { kind: "rename", directory, name: "Renamed" } });
+  const paths = git(checkout, "diff", "--name-only", "-z").split("\0").filter(Boolean);
+
+  await call("git.discard", { paths });
+
+  // Git writes the old folder again, beside the new one and with its ID.
+  expect(await call("design.listDirectories", {})).toMatchObject({ directories: ["Brand", "Renamed"], hidden: [directory] });
+  await call("design.snapshot", { directory: "Renamed" });
+}, 60_000);

@@ -1,5 +1,6 @@
 import {
   assertSafeDesignStoragePath,
+  designStorageFileChangedAt,
   readDesignStorageFile,
   designPrivateStorageDirectory,
   writePrivateDesignState,
@@ -281,10 +282,18 @@ export function readDirectoryDesignLayout(
 export function readDirectoryDesignManifest(workspace: string, directory: string) {
   return readDirectoryDesignLayout(workspace, directory)?.manifest ?? null;
 }
-export function readDesignDirectoryRegistry(
+export interface DesignRegistrations {
+  /** One folder for each ID: the others that have it too are its copies. */
+  registry: DesignDirectoryRegistry | null;
+  /** Folders whose ID belongs to another one, with that ID. They were copied,
+   * or Git brought them back after a rename. */
+  copies: Map<string, string>;
+}
+
+export function readDesignRegistrations(
   workspace: string,
   knownLayout?: ReturnType<typeof readDirectoryDesignLayout>,
-): DesignDirectoryRegistry | null {
+): DesignRegistrations {
   const raw = readDesignRegistrySource(workspace).source;
   const registry =
     raw === null
@@ -302,25 +311,79 @@ export function readDesignDirectoryRegistry(
     )
   )
     refreshDesignManifestDiscovery(workspace);
+  const registered = new Map<string, { directory: string; file: string }[]>();
   for (const file of manifestCandidates.get(key)!) {
     const source = readDesignStorageFile(workspace, file);
     const candidate = source === null ? null : parseDesignManifest(source);
     if (!candidate) continue;
     const { directory } = resolveDesignManifestLayout(file, candidate);
-    const manifest =
+    const { id } =
       knownLayout?.directory === directory
         ? knownLayout.manifest
         : readDirectoryDesignManifest(workspace, directory)!;
-    const existing = registry.directories[manifest.id];
-    if (existing && existing.path !== directory)
+    const folders = registered.get(id) ?? [];
+    if (!folders.some((folder) => folder.directory === directory))
+      registered.set(id, [...folders, { directory, file }]);
+  }
+  const copies = new Map<string, string>();
+  for (const [id, folders] of registered) {
+    const existing = registry.directories[id];
+    if (existing && folders.some(({ directory }) => directory !== existing.path))
       throw new Error(
         "Multiple Design folders have the same ID. Resolve the duplicate before editing.",
       );
-    registry.directories[manifest.id] = { path: directory };
+    const first =
+      folders.length > 1 ? firstRegistered(workspace, folders) : folders[0]!.directory;
+    registry.directories[id] = { path: first };
+    for (const { directory } of folders)
+      if (directory !== first) copies.set(directory, id);
   }
-  return Object.keys(registry.directories).length
-    ? designDirectoryRegistrySchema.parse(registry)
-    : null;
+  return {
+    registry: Object.keys(registry.directories).length
+      ? designDirectoryRegistrySchema.parse(registry)
+      : null,
+    copies,
+  };
+}
+
+const SAME_CHECKOUT_MS = 10_000;
+
+/** The one that was there first. A rename keeps the registration's change time,
+ * while a copy, or a folder Git brings back, is new. Git writes a whole
+ * checkout at once and in its own order, so there the name decides. */
+function firstRegistered(
+  workspace: string,
+  folders: readonly { directory: string; file: string }[],
+): string {
+  const changed = folders.map(({ file }) => designStorageFileChangedAt(workspace, file));
+  const oldest = Math.min(...changed);
+  return folders
+    .filter((_, index) => changed[index]! <= oldest + SAME_CHECKOUT_MS)
+    .map(({ directory }) => directory)
+    .sort((left, right) => left.localeCompare(right))[0]!;
+}
+
+export function readDesignDirectoryRegistry(
+  workspace: string,
+  knownLayout?: ReturnType<typeof readDirectoryDesignLayout>,
+): DesignDirectoryRegistry | null {
+  return readDesignRegistrations(workspace, knownLayout).registry;
+}
+
+export function copiedDesignDirectories(
+  workspace: string,
+): ReadonlyMap<string, string> {
+  return readDesignRegistrations(workspace).copies;
+}
+
+/** Every folder with a registration, copies too: what has to be protected, kept
+ * or listed as Design. */
+export function registeredDesignDirectories(workspace: string): string[] {
+  const { registry, copies } = readDesignRegistrations(workspace);
+  return [
+    ...Object.values(registry?.directories ?? {}).map((entry) => entry.path),
+    ...copies.keys(),
+  ];
 }
 
 /** Reads never migrate. Older branches keep their own registry and IDs. */
@@ -342,6 +405,9 @@ export function readDesignRegistrySource(workspace: string): {
 /** Resolve against THIS checkout. A missing ID never selects another folder. */
 export function legacyDesignDirectoryId(directory: string): string {
   return `design_legacy_${createHash("sha256").update(directory).digest("hex").slice(0, 24)}`;
+}
+export function newDesignDirectoryId(): string {
+  return `design_${randomUUID().replace(/-/g, "")}`;
 }
 export function designDirectoryFromSettings(
   workspace: string,
@@ -421,9 +487,13 @@ export function validateDesignSettings(
   );
   if (!selected) return;
   assertSafeDesignStoragePath(workspace, `${selected}/.zeros-validation`);
-  for (const [id, entry] of Object.entries(
-    readDesignDirectoryRegistry(workspace)?.directories ?? {},
-  )) {
+  const { registry, copies } = readDesignRegistrations(workspace);
+  const copied = copies.get(selected);
+  if (copied)
+    throw new Error(
+      `The Design folder "${selected}" has the same ID as "${registry!.directories[copied]!.path}". Give it an ID of its own before opening it.`,
+    );
+  for (const [id, entry] of Object.entries(registry?.directories ?? {})) {
     if (entry.path === selected)
       designDocumentMetadataRelativePath(workspace, id);
     else if (
@@ -601,8 +671,7 @@ export function ensureDesignPagesLayout(workspace: string, directory: string): s
   const recovered = recoverDesignPagesMigration(workspace, directory);
   if (recovered.length) invalidateDesignManifestDiscovery(workspace);
   const legacy = ensureDesignMetadataLayout(workspace, directory);
-  const directories = Object.values(readDesignDirectoryRegistry(workspace)?.directories ?? {}).map(entry => entry.path);
-  const migrated = migrateDesignDirectoryPages(workspace, directory, { directories });
+  const migrated = migrateDesignDirectoryPages(workspace, directory, { directories: registeredDesignDirectories(workspace) });
   if (migrated.length) invalidateDesignManifestDiscovery(workspace);
   return [...recovered, ...legacy, ...migrated];
 }
@@ -622,7 +691,7 @@ export function createDesignDirectoryPages(
   refreshDesignManifestDiscovery(workspace);
   const registry = readDesignDirectoryRegistry(workspace) ?? { version: 1 as const, directories: {} };
   const existing = Object.entries(registry.directories).find(([, entry]) => entry.path === directory);
-  const id = options.id ?? existing?.[0] ?? `design_${randomUUID().replace(/-/g, "")}`;
+  const id = options.id ?? existing?.[0] ?? newDesignDirectoryId();
   if (!DESIGN_DIRECTORY_ID_PATTERN.test(id) || (existing && existing[0] !== id))
     throw new Error("The restored Design identity conflicts with this folder.");
   if (registry.directories[id] && registry.directories[id].path !== directory)
@@ -632,7 +701,7 @@ export function createDesignDirectoryPages(
   const created = createDesignPagesLayout(workspace, directory, document, {
     ...options,
     id,
-    directories: Object.values(registry.directories).map((entry) => entry.path),
+    directories: [...registeredDesignDirectories(workspace), directory],
   });
   invalidateDesignManifestDiscovery(workspace);
   return created;
@@ -912,7 +981,7 @@ export function commitDesignMetadata(
     restoredId ??
     (legacyBefore !== null
       ? legacyDesignDirectoryId(directory)
-      : `design_${randomUUID().replace(/-/g, "")}`);
+      : newDesignDirectoryId());
   if (!existing && registry.directories[id])
     throw new Error(
       "A legacy Design directory conflicts with an existing identity.",
@@ -1044,7 +1113,7 @@ export function commitDesignMetadata(
   const ignoreBefore = readDesignStorageFile(workspace, ".gitignore");
   const ignoreAfter = designGitignoreSource(
     ignoreBefore,
-    Object.values(registry.directories).map((entry) => entry.path),
+    [...registeredDesignDirectories(workspace), directory],
   );
   if (Buffer.byteLength(ignoreAfter) > MAX_METADATA_BYTES)
     throw new Error(

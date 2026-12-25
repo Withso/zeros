@@ -3,12 +3,14 @@ import path from "node:path";
 import type { DesignDirectoryListing } from "@zeros/design-runtime/directories";
 import {
   discoverDesignDirectories,
+  openableDesignDirectories,
   previewDesignDirectoryForEnter,
   resolveDesignDirectoryPointerState,
 } from "./directory";
 import { designDirectoryNameFor } from "./directory-registry";
 import { parseDesignManifest } from "./manifest";
 import {
+  copiedDesignDirectories,
   designDocumentMetadataPath,
   hiddenDesignManifests,
   readDesignDirectoryRegistry,
@@ -27,9 +29,10 @@ function hasDocument(root: string, directory: string): boolean {
   return existsSync(designDocumentMetadataPath(root, directory));
 }
 
-/** Folders whose registration is set aside under its hidden name, with the ID they keep. */
+/** Folders whose registration is set aside under its hidden name, with the ID
+ * they keep, and copies of another folder, with the ID they share with it. */
 export function hiddenDesignDirectories(root: string): Map<string, string> {
-  const hidden = new Map<string, string>();
+  const hidden = new Map(copiedDesignDirectories(root));
   for (const file of hiddenDesignManifests(root)) {
     const directory = file.split("/").slice(0, -2).join("/");
     const source = readDesignStorageFile(root, file);
@@ -57,9 +60,9 @@ function isOnDisk(root: string, directory: string): boolean {
   });
 }
 
-/** The Design folders this checkout has now. Discovery also names the ones only HEAD or the index still holds. */
+/** The Design folders this checkout has now. Discovery also names the ones only HEAD or the index still holds, and copies. */
 export async function liveDesignDirectories(root: string): Promise<string[]> {
-  return (await discoverDesignDirectories(root)).filter((directory) => {
+  return (await openableDesignDirectories(root)).filter((directory) => {
     if (!isOnDisk(root, directory)) return false;
     try {
       return hasDocument(root, directory);

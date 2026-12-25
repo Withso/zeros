@@ -50,7 +50,7 @@ import {
 } from "@zeros/design-web";
 import { parse } from "parse5";
 import { zerosDataDir } from "./host/db-paths";
-import { discoverDesignDirectories } from "./directory";
+import { openableDesignDirectories } from "./directory";
 import { withDesignDirectoryNameLease } from "./directory-registry";
 import {
   withDesignWorkspaceMutation,
@@ -919,7 +919,8 @@ export async function recoverDesignStorageForArchive(
 ): Promise<void> {
   await withDesignWorkspaceMutation(workspacePath, async () => {
     recoverWorkspaceDesignMetadata(workspacePath);
-    for (const directory of await discoverDesignDirectories(workspacePath)) {
+    // An unfinished step is kept under the folder's ID, so it is not the copy's.
+    for (const directory of await openableDesignDirectories(workspacePath)) {
       if (!existsSync(path.join(workspacePath, directory))) continue;
       await withDesignDirectoryNameLease(workspacePath, directory, () =>
         recoverPendingDesignTransactionUnlocked(workspacePath),

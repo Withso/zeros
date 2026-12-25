@@ -20,16 +20,25 @@ import {
 type IndexEnv = Record<string, string | undefined>;
 const empty = (): DesignDirectoryRegistry => ({ version: 1, directories: {} });
 
+export interface DesignRegistration {
+  id: string;
+  path: string;
+}
+
 /** Read the exact regular blob Git will use, rejecting unresolved index stages
- * and symlink registry entries. Null ref means an unborn HEAD. */
-export async function designRegistryAtGitRef(
+ * and symlink registry entries. Null ref means an unborn HEAD. A folder that
+ * was copied has the ID of another one. */
+export async function designRegistrationsAtGitRef(
   cwd: string,
   ref: string | null,
   env?: IndexEnv,
-): Promise<DesignDirectoryRegistry | null> {
-  if (ref === null) return null;
-  const registry =
-    (await registrySnapshotAtGitRef(cwd, ref, env))?.registry ?? empty();
+): Promise<DesignRegistration[]> {
+  if (ref === null) return [];
+  const registered = new Map(
+    Object.entries(
+      (await registrySnapshotAtGitRef(cwd, ref, env))?.registry.directories ?? {},
+    ).map(([id, entry]) => [entry.path, id]),
+  );
   const listing = await runGit(
     cwd,
     ref === ":" ? ["ls-files", "--stage", "-z"] : ["ls-tree", "-r", "-z", ref],
@@ -37,7 +46,6 @@ export async function designRegistryAtGitRef(
   );
   const entries = listing.stdout.split("\0").filter(Boolean);
   const files = entries.map((entry) => entry.slice(entry.indexOf("\t") + 1));
-  const manifestIds = new Set<string>();
   const manifestRoots = new Set<string>();
   for (const entry of entries) {
     const file = entry.slice(entry.indexOf("\t") + 1);
@@ -65,22 +73,20 @@ export async function designRegistryAtGitRef(
     if (manifestRoots.has(directory))
       throw new Error("Competing root and meta Design manifests exist in Git.");
     manifestRoots.add(directory);
-    const previous = registry.directories[manifest.id];
-    if (
-      manifestIds.has(manifest.id) ||
-      (previous &&
-        previous.path !== directory &&
-        files.some((candidate) => candidate.startsWith(`${previous.path}/`)))
-    )
-      throw new Error("Multiple Design folders have the same ID in Git.");
     // git mv can finish before a legacy shared registry is cleaned up. When
     // its entire old source path is gone, the moved manifest owns that ID.
-    manifestIds.add(manifest.id);
-    registry.directories[manifest.id] = { path: directory };
+    for (const [previous, id] of registered)
+      if (
+        id === manifest.id &&
+        !files.some((candidate) => candidate.startsWith(`${previous}/`))
+      )
+        registered.delete(previous);
+    registered.set(directory, manifest.id);
   }
-  return Object.keys(registry.directories).length
-    ? designDirectoryRegistrySchema.parse(registry)
-    : null;
+  const directories: DesignDirectoryRegistry["directories"] = {};
+  for (const [path, id] of registered) directories[id] ??= { path };
+  designDirectoryRegistrySchema.parse({ version: 1, directories });
+  return [...registered].map(([path, id]) => ({ id, path }));
 }
 
 async function registrySnapshotAtGitRef(

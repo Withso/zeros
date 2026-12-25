@@ -30,7 +30,7 @@ import { GitError, isGitError } from "./errors";
 import { localWorkspaceCreationError } from "./local-workspace-policy";
 import {
   DESIGN_METADATA_PROTECTED_PATHS,
-  readDesignDirectoryRegistry,
+  registeredDesignDirectories,
 } from "../design/metadata";
 import { recoverDesignStorageForArchive } from "../design/document";
 import {
@@ -3384,9 +3384,7 @@ async function archiveWorkspaceInner(
     const archiveIncludePaths = [
       ...new Set([
         ...DESIGN_METADATA_PROTECTED_PATHS,
-        ...Object.values(
-          readDesignDirectoryRegistry(ws.path)?.directories ?? {},
-        ).map((entry) => entry.path),
+        ...registeredDesignDirectories(ws.path),
         ...scans.flatMap((s) => [...s.paths, ...s.deferredPaths]),
         // Explicit create-time copy/symlink paths can be outside today's repo
         // settings. Keep them durable for the workspace's whole lifetime so a
@@ -3582,9 +3580,7 @@ async function archiveWorkspaceInner(
       designRecoveryMs += Date.now() - designStartedAt;
       archiveIncludePaths.push(
         ...DESIGN_METADATA_PROTECTED_PATHS,
-        ...Object.values(
-          readDesignDirectoryRegistry(ws.path)?.directories ?? {},
-        ).map((entry) => entry.path),
+        ...registeredDesignDirectories(ws.path),
       );
     }
     backupWorkspaceSettings(ws.id, ws.path);
