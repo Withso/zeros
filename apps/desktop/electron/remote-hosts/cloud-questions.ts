@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { agentHandoverMessage, type AgentHandover } from "@zeros/protocol/agent-handover";
 import {
-  AGENT_HANDOVER_SERVER_PATHS, AgentHandoverQuestionsReplySchema, type AgentHandoverAnswer, type AgentHandoverAnswerRefusal, type AgentHandoverQuestion,
+  AGENT_HANDOVER_RESULTS_QUERY, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverQuestionsReplySchema, type AgentHandoverAnswer, type AgentHandoverAnswerRefusal, type AgentHandoverQuestion,
   type AgentHandoverQuestionsReply,
 } from "@zeros/protocol/agent-handover-server";
 import { handoutComputer, type HandoutCard, type HandoutElsewhere, type HandoutPressed } from "../../shared/agent-handout";
@@ -39,7 +39,7 @@ const soon = <T>(work: Promise<T>): Promise<T | null> => {
 const NOTHING: AgentHandoverQuestionsReply = { questions: [], elsewhere: [] };
 
 /** `key`: the document and the challenge together, so that nothing else can take this one's place. */
-type Asked = Pick<AgentHandoverQuestion, "handover" | "challenge" | "refused"> & {
+type Asked = Pick<AgentHandoverQuestion, "handover" | "challenge" | "refused" | "comesBack"> & {
   askId: string; key: string; until: number; ends: NodeJS.Timeout; sending: boolean; said?: AgentHandoverAnswer;
   /** The project that a yes can stand for from now on. Null: not offered. Undefined until that computer has answered. */
   always: string | null | undefined;
@@ -70,11 +70,11 @@ export class CloudQuestions {
 
   cards(): HandoutCard[] {
     const computers = this.deps.seat()?.computers ?? [];
-    return [...this.open.values()].flatMap(({ askId, handover: { from: { chat, title, depth, mode }, to, text }, until, refused, always }) => {
+    return [...this.open.values()].flatMap(({ askId, handover: { from: { chat, title, depth, mode }, to, text }, until, refused, always, comesBack }) => {
       // Another choice must not come under the pointer of somebody who is about to press.
       const there = always !== undefined && computers.find(row => row.hostId === handoutComputer({ to }));
       return there ? [{ askId, hostId: null, draft: { from: { workspaceId: chat.workspaceId, chatId: chat.chatId, title, depth, mode }, to, text }, computer: there.name,
-        repository: to.kind === "chat" ? null : there.labels[to.projectId] ?? to.projectId, until, ...(refused && { refused }), ...(always && { always }) }] : [];
+        repository: to.kind === "chat" ? null : there.labels[to.projectId] ?? to.projectId, until, ...(refused && { refused }), ...(always && { always }), ...(comesBack && { goesOn: "cloud" }) }] : [];
     });
   }
   elsewhere(): readonly HandoutElsewhere[] { return this.away; }
@@ -161,7 +161,7 @@ export class CloudQuestions {
     let waits = RETRY_MS, tried = 0;
     while (this.again && !signal.aborted) {
       this.again = false;
-      const number = ++this.reads, asked = this.deps.request("POST", AGENT_HANDOVER_SERVER_PATHS.questions, { deviceKeys: this.keys ? this.keys.split(",") : [] });
+      const number = ++this.reads, asked = this.deps.request("POST", `${AGENT_HANDOVER_SERVER_PATHS.questions}?${AGENT_HANDOVER_RESULTS_QUERY}`, { deviceKeys: this.keys ? this.keys.split(",") : [] });
       const reply = await asked.catch(() => null), listed = reply?.status === 200 ? AgentHandoverQuestionsReplySchema.safeParse(reply.data).data : undefined;
       if (signal.aborted) return;
       if (listed) { this.accept(listed, number); tried = 0; continue; }
@@ -180,12 +180,12 @@ export class CloudQuestions {
 
   private accept({ questions, elsewhere }: AgentHandoverQuestionsReply, number = 0): void {
     const account = this.deps.seat()?.account, before = this.shown(), open = new Map<string, Asked>(), listed = new Set<string>();
-    for (const { handover, challenge, leftMs, refused } of questions) {
+    for (const { handover, challenge, leftMs, refused, comesBack } of questions) {
       const { handoverId } = handover, key = `${createHash("sha256").update(agentHandoverMessage(handover)).digest("base64url")}.${challenge}`, held = this.open.get(handoverId);
       listed.add(key);
       if (handover.from.chat.at !== "cloud" || handover.startedBy.accountId !== account || open.has(handoverId) || (this.answered.get(key) ?? 0) >= number) continue;
       const same = held?.key === key && (!refused || held.sending || refused === held.refused);
-      open.set(handoverId, same ? held : this.asked({ handover, challenge, refused, key, until: this.now() + leftMs, always: held?.key === key ? held.always : undefined }));
+      open.set(handoverId, same ? held : this.asked({ handover, challenge, refused, comesBack, key, until: this.now() + leftMs, always: held?.key === key ? held.always : undefined }));
     }
     for (const [handoverId, asked] of this.open) if (open.get(handoverId) !== asked) clearTimeout(asked.ends);
     for (const [key, last] of this.answered) if (last < number && !listed.has(key)) this.answered.delete(key);
@@ -195,7 +195,7 @@ export class CloudQuestions {
   }
   private shown(): string { return JSON.stringify([[...this.open.values()].map(({ askId }) => askId), this.away]); }
 
-  private asked(question: Pick<Asked, "handover" | "challenge" | "refused" | "key" | "until" | "always">): Asked {
+  private asked(question: Pick<Asked, "handover" | "challenge" | "refused" | "comesBack" | "key" | "until" | "always">): Asked {
     const asked: Asked = { ...question, askId: randomUUID(), sending: false, ends: setTimeout(() => this.drop(asked), question.until - this.now()) };
     asked.ends.unref?.();
     if (asked.always === undefined) void soon(this.deps.always(asked.handover)).then(found => {
@@ -206,10 +206,10 @@ export class CloudQuestions {
   }
   /** Zeros itself didn't take it, for the same reason as that computer would have. */
   private refuse(asked: Asked, refused: AgentHandoverAnswerRefusal): HandoutPressed {
-    const { handover, challenge, key, until, always } = asked;
+    const { handover, challenge, comesBack, key, until, always } = asked;
     if (this.open.get(handover.handoverId) !== asked) return "over";
     clearTimeout(asked.ends);
-    this.open.set(handover.handoverId, this.asked({ handover, challenge, key, until, refused, always }));
+    this.open.set(handover.handoverId, this.asked({ handover, challenge, comesBack, key, until, refused, always }));
     this.deps.changed();
     return "taken";
   }
