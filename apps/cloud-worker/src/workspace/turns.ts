@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
@@ -129,6 +129,8 @@ export class TurnService {
           const stat = await handle.stat();
           if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
           await writeFile(index, await handle.readFile(), { mode: 0o600 });
+          // Git reads a file again that changed in the moment the index was written, and tells that by the index's own time.
+          await utimes(index, stat.mtime, stat.mtime);
         } finally { await handle.close(); }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
