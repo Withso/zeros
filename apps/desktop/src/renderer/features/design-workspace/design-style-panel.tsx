@@ -91,8 +91,9 @@ const watchRare = (listener: () => void) => {
 };
 
 /** The settings of a part that are seldom needed. They open in their place,
- * and stay open for every layer until they are folded again. */
-export function DesignPanelRare({ of, children }: { of: string; children: React.ReactNode }) {
+ * and stay open for every layer until they are folded again. Folded, a dot
+ * says that the layer uses one of them. */
+export function DesignPanelRare({ of, used = false, children }: { of: string; used?: boolean; children: React.ReactNode }) {
   const open = useSyncExternalStore(watchRare, () => rareOpen.has(of), () => false);
   const toggle = () => {
     if (!rareOpen.delete(of)) rareOpen.add(of);
@@ -100,8 +101,9 @@ export function DesignPanelRare({ of, children }: { of: string; children: React.
   };
   return (
     <>
-      <Button variant="ghost" size="compact" className="zd-panel-rare" aria-expanded={open} aria-label={`Rarely used: ${of}`} onClick={toggle}>
+      <Button variant="ghost" size="compact" className="zd-panel-rare" aria-expanded={open} aria-label={`Rarely used: ${of}${used && !open ? ", one is set" : ""}`} onClick={toggle}>
         Rarely used
+        {used && !open ? <span data-design-rare-used="" aria-hidden="true" className="bg-fg3 size-1 rounded-full" /> : null}
         <ChevronDown className={cn("text-fg3 transition-transform duration-base ease-move motion-reduce:transition-none", !open && "-rotate-90")} />
       </Button>
       {open ? children : null}

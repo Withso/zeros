@@ -522,6 +522,8 @@ export function InspectorEditField({
   const historyStep = useDesignHistoryStep();
   const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
+  /** The keyboard, or an open menu, is at the unit rather than the number. */
+  const [unitHeld, setUnitHeld] = useState(false);
   const commitIntentRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
   const mixedScrubRef = useRef(false);
@@ -986,8 +988,11 @@ export function InspectorEditField({
   // A token reads as the value only while nothing is being edited.
   const tokenShown =
     Boolean(token) && !typingOverToken && !focused && draft === String(value);
-  const showUnit =
-    !compact && !tokenShown && Boolean(presentation.unit) && unitOptions.length > 0;
+  // In the full panel the unit is a menu as well. Pixels show it only while
+  // the value is edited.
+  const showUnit = !tokenShown && Boolean(presentation.unit) && (inCard === "panel"
+    ? !measured && !origin.lock && unitOptions.length > 1 && (presentation.unit !== "px" || focused || unitHeld)
+    : !compact && unitOptions.length > 0);
 
   return (
     <div
@@ -1106,6 +1111,7 @@ export function InspectorEditField({
           }}
           onBlur={(event) => {
             setFocused(false);
+            setUnitHeld(unitMenuOpenRef.current || Boolean(event.relatedTarget && fieldRef.current?.contains(event.relatedTarget)));
             setTypingOverToken(false);
             if (
               unitMenuOpenRef.current ||
@@ -1205,7 +1211,7 @@ export function InspectorEditField({
           }}
         />
         )}
-        {suffix && !tokenShown ? <span className="zd-field-suffix">{suffix}</span> : null}
+        {suffix && !tokenShown && !showUnit ? <span className="zd-field-suffix">{suffix}</span> : null}
         {tokenShown && token && origin.lock?.kind !== "control" ? (
           <span
             className="zd-field-token-detach"
@@ -1266,9 +1272,12 @@ export function InspectorEditField({
               size="sm"
               className="zd-design-unit-trigger h-full w-auto shrink-0 gap-0 rounded-none border-0 bg-transparent py-0 pr-2 pl-1 text-3xxs shadow-none [&>svg]:hidden"
               aria-label={`Unit for ${label}`}
+              // Pixels come and go with the number, so Tab goes on to the next value.
+              tabIndex={inCard === "panel" && presentation.unit === "px" ? -1 : undefined}
               onPointerDown={() => {
                 unitMenuOpenRef.current = true;
               }}
+              onFocus={() => setUnitHeld(true)}
               onBlur={(event) => {
                 if (
                   unitMenuOpenRef.current ||
@@ -1276,6 +1285,7 @@ export function InspectorEditField({
                 ) {
                   return;
                 }
+                setUnitHeld(false);
                 void commit();
               }}
             >
