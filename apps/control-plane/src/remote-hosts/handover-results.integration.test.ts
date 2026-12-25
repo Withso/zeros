@@ -66,8 +66,9 @@ const id = randomUUID, MINUTE = 60_000;
     await results.start();
     const [message, ...more] = await messages();
     expect(more).toEqual([]);
-    expect(message).toMatchObject({ person: f.viewer.id, state: "queued", payload: { chatId: "chat", agentId: "claude", bubble: { autoAction: "handover-result" },
-      prompt: [{ type: "text", text: `[Zeros] Work you handed on is over:\n- ${session("one")}: completed\n- ${session("two")}: failed\n\nRead the answer with message.list and its sessionId.` }] } });
+    const text = `[Zeros] Work you handed on is over:\n- ${session("one")}: completed\n- ${session("two")}: failed\n\nRead the answer with message.list and its sessionId.`;
+    expect(message).toMatchObject({ person: f.viewer.id, state: "queued", payload: { chatId: "chat", agentId: "claude", prompt: [{ type: "text", text }],
+      bubble: { autoAction: "handover-result", displayText: "Chat finished", retryText: text } } });
     expect(message.payload.permissionMode).toBeUndefined();
     expect(await Promise.all([first, second, runs].map(told))).toEqual([message.id, message.id, false]);
     // It counts as a hand-on, and nobody wrote.

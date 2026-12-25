@@ -201,5 +201,6 @@ export type AgentHandoverReportRequest = z.infer<typeof AgentHandoverReportReque
 
 export interface AgentHandoverOver { sessionId: string; ended: "completed" | "failed" }
 export const AGENT_HANDOVER_OVER_ACTION = "handover-result";
+export const AGENT_HANDOVER_OVER_LABEL = "Chat finished";
 export const agentHandoverOver = (work: readonly AgentHandoverOver[]): string =>
   ["[Zeros] Work you handed on is over:", ...work.map(({ sessionId, ended }) => `- ${sessionId}: ${ended}`), "", "Read the answer with message.list and its sessionId."].join("\n");

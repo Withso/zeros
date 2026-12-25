@@ -9,6 +9,7 @@ import type { Tx } from "../db.js";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import type { CloudV2Store } from "./store.js";
 import { MessageSearchError } from "./message-search.js";
+import { AGENT_HANDOVER_OVER_ACTION } from "../remote-hosts/handover-contract.js";
 
 export type MessageSenders = Record<string, { userId: string } | null>;
 export type MessageWindow = { messages: CloudV2MessageRow[]; turnOpening?: CloudV2MessageRow; historyState?: CloudV2HistoryState; senders?: MessageSenders };
@@ -121,8 +122,8 @@ export async function mirrorPromptIndex(tx: Tx, workspaceId: string, chatId: str
        SELECT ord, msg_id, created_at_ms, CASE WHEN pg_input_is_valid(payload,'jsonb') THEN payload::jsonb END AS p
        FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND kind='text' AND strpos(payload,'"user"')>0) m
      WHERE p->>'role'='user' AND jsonb_typeof(p->'localNote') IS DISTINCT FROM 'object'
-       AND (p->'resumeBoundary') IS DISTINCT FROM 'true'::jsonb
-     ORDER BY ord DESC LIMIT $4`, [workspaceId, chatId, PROMPT_INDEX_TEXT_CHARS, PROMPT_INDEX_MAX_ROWS]);
+       AND (p->'resumeBoundary') IS DISTINCT FROM 'true'::jsonb AND p->>'autoAction' IS DISTINCT FROM $5
+     ORDER BY ord DESC LIMIT $4`, [workspaceId, chatId, PROMPT_INDEX_TEXT_CHARS, PROMPT_INDEX_MAX_ROWS, AGENT_HANDOVER_OVER_ACTION]);
   return { prompts: rows.reverse().map(row => ({ msgId: row.msg_id, text: row.text ?? "", createdAt: Number(row.created_at_ms) })) };
 }
 
