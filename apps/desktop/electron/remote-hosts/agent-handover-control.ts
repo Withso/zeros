@@ -41,6 +41,8 @@ const OLDER: ReadonlySet<string | undefined> = new Set(["not-available", "unknow
 const AWAY: ReadonlySet<string | undefined> = new Set(["not-connected", "revalidating", "uncertain", "superseded"]);
 /** One computer that doesn't answer never holds back the list of all, which an agent on a computer gets within HANDOUT_LIMITS.placesMs. */
 const ROW_MS = 5_000, CLOUD_ROW_MS = 10_000;
+/** Before a chat goes on by itself, Zeros is asked whether it still may, if it hasn't been heard for that long. */
+const HEARD_MS = 5 * 60_000, ASKED_MS = 4_000;
 const NO_ANSWER = "It didn't answer just now. Try again in a moment.";
 const AGAIN_MS = 1_000, QUIET_MS = 60_000, CLOUD_AGAIN_MS = 10 * 60_000, CLOUD_LOST_MS = 60_000;
 const recorded = z.discriminatedUnion("state", [
@@ -99,11 +101,18 @@ export class AgentHandoverControl {
 
   /** Zeros' server said so. Without a word from it, a chat goes on. */
   results(on: boolean): void {
+    this.heardAt = Date.now();
     if (on === this.goOn) return;
     this.goOn = on;
     this.tell();
   }
   private goOn = true;
+  private heardAt = -Infinity;
+  /** For work on a computer nothing else asks Zeros. */
+  private async mayGoOn(): Promise<boolean> {
+    if (this.deps.entitled() && Date.now() - this.heardAt >= HEARD_MS) await this.deps.cloud.row({}, ASKED_MS).catch(() => null);
+    return this.goOn;
+  }
   private tell(): void {
     const { account, computers, cloud } = this.reach, any = !!account && (computers || cloud);
     this.deps.any(any, any && this.goOn);
@@ -150,6 +159,7 @@ export class AgentHandoverControl {
   private async run(request: HandoverRequest, person: Person, signal: AbortSignal): Promise<HandoverResults[keyof HandoverResults]> {
     switch (request.action) {
       case "computers": return this.computers();
+      case "results": return this.mayGoOn();
       case "send": return this.send(request.draft, request.agreed, request.always === true, person);
       case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { computer: this.deps.computerId(person.accountId) }, { known: request.known, after: request.after, signal }) : this.read(request);
       // Cloud ends all that a chat does at once.

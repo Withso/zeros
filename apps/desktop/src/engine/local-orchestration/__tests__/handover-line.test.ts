@@ -41,6 +41,12 @@ describe("the engine's line to the app for handed over work", () => {
     pipe.reset(); expect(pipe.resultsCome()).toBe(false);
   });
 
+  it("asks the app whether a chat may go on now", async () => {
+    const { pipe, lines, answer } = line(), asked = pipe.mayGoOn();
+    expect(lines.at(-1)).toMatchObject({ type: "handover.request", action: "results" });
+    answer({ data: false }); expect(await asked).toBe(false);
+  });
+
   it("hands on what the app hears of other places, and nothing it can't read", () => {
     const { pipe } = line(), heard: unknown[] = [];
     const say = (message: object) => pipe.accept(message);

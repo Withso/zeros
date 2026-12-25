@@ -1794,7 +1794,7 @@ describe("work for another computer", () => {
   const why = (envelope: LocalEnvelope) => envelope.ok ? null : [envelope.error.code, envelope.error.message];
   let elsewhere: { [K in keyof LocalElsewherePort]: ReturnType<typeof vi.fn<LocalElsewherePort[K]>> };
   beforeEach(() => {
-    elsewhere = { available: vi.fn(() => true), resultsCome: vi.fn(() => false), computers: vi.fn(async () => []), confirm: vi.fn(async () => "once" as const), read: vi.fn(async () => ({ state: "working" as const, revision: "1", messages: [] })), stop: vi.fn(async () => ({ result: "ended" as const })),
+    elsewhere = { available: vi.fn(() => true), resultsCome: vi.fn(() => false), mayGoOn: vi.fn(async () => true), computers: vi.fn(async () => []), confirm: vi.fn(async () => "once" as const), read: vi.fn(async () => ({ state: "working" as const, revision: "1", messages: [] })), stop: vi.fn(async () => ({ result: "ended" as const })),
       send: vi.fn(async (_draft, agreed) => agreed ? begun : { state: "ask" as const, computer: "Server", repository: "website" }) };
     ports.elsewhere = elsewhere;
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
@@ -1895,6 +1895,14 @@ describe("work for another computer", () => {
       expect(await said("two")).toEqual(["Uses the sign-in on Server", "It still works. Wait again, or tell the person that it goes on without you."]);
       const ask = elsewhere.confirm.mock.calls[0]![1];
       expect(handoverQuestion({ ...ask, goesOn: "cloud" }, () => "Claude").details.at(-1)).toBe("This chat goes on by itself when the work is done, and wakes its machine");
+    });
+
+    it("asks Zeros right before it does: a no holds it back, and no answer doesn't", async () => {
+      await tool("session.create", input, "one"); there("idle"); service.elsewhereEnded(remote); await settled();
+      elsewhere.mayGoOn.mockResolvedValueOnce(false); await end();
+      expect([elsewhere.mayGoOn.mock.calls.length, turns()]).toEqual([1, []]);
+      elsewhere.mayGoOn.mockRejectedValueOnce(new Error("No answer")); service.elsewhereBack(null); await settled();
+      expect(turns().map(row => row.presentation?.displayText)).toEqual(["Work elsewhere is over: completed."]);
     });
 
     it("for a message into a chat there as for new work", async () => {

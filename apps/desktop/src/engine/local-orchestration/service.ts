@@ -102,7 +102,7 @@ import {
 import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
-import { elsewhereId, LocalElsewhere, elsewherePlace } from "./elsewhere";
+import { elsewhereId, LocalElsewhere, elsewherePlace, UNNAMED } from "./elsewhere";
 import { CLOUD } from "../../../shared/agent-handover";
 import { handoverId } from "../agents/handed-over";
 import { LocalHandOns } from "./hand-ons";
@@ -210,6 +210,8 @@ export class LocalOrchestrationService {
       return { state, endedAt: endedAt ?? null, off: results === false || !port.resultsCome() };
     },
     ready: chatId => this.readyForResult(chatId),
+    // Without an answer it goes on, as while no app has heard otherwise.
+    on: async () => await this.ports.elsewhere?.mayGoOn().catch(() => true) ?? false,
     tell: (chatId, over) => this.tellResults(chatId, over),
     held: (chatId, rounds) => this.askToGoOn(chatId, this.handOns.startedBy(chatId)?.chainId ?? chatId, `${rounds} times`),
   });
@@ -2049,7 +2051,8 @@ export class LocalOrchestrationService {
   }
 
   private tellResults(chatId: string, over: readonly { sessionId: string; status: string }[]) {
-    const elsewhere = over.map(row => ({ ...row, title: localNameElsewhere(row.sessionId) }));
+    const named = (sessionId: string) => { const name = localNameElsewhere(sessionId); return name === UNNAMED ? null : name; };
+    const elsewhere = over.map(row => ({ ...row, title: named(row.sessionId) }));
     const note: LocalMessageNote = { ...this.chatRef(chatId), event: "done", elsewhere };
     this.handOns.back(chatId);
     // Only IDs and how it ended: a title there may be another agent's words.

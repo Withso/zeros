@@ -35,6 +35,8 @@ export const HandoverRequestSchema = z.discriminatedUnion("action", [
    * work that this Mac sent there. A computer alone knows whether that is over: what its agent handed on may still wake it. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("read"), hostId: place, workspaceId: uuid, chatId: uuid, messages: z.boolean(),
     after: id.optional(), known: z.enum(HANDOVER_CHAT_STATES).optional(), work: uuid.optional() }),
+  /** Whether a chat may go on by itself now, right before it does: whoever hasn't heard from Zeros for a while asks once. */
+  z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("results") }),
   /** Ends what a chat there does for the chats that handed it work. All of theirs, by number, the newest first. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("stop"), hostId: place, handoverIds: z.array(uuid).min(1).max(HANDOVER_STOPS_AT_ONCE) }),
 ]);
@@ -83,7 +85,7 @@ export type HandoverChat = z.infer<typeof chat>;
 export const HANDOVER_STOPS = ["ended", "person-since", "over"] as const;
 const stopped = z.strictObject({ result: z.enum(HANDOVER_STOPS) });
 export type HandoverStopped = z.infer<typeof stopped>;
-export const HANDOVER_RESULTS = { computers: z.array(computer), send: sent, read: chat, stop: stopped } as const;
+export const HANDOVER_RESULTS = { computers: z.array(computer), send: sent, read: chat, stop: stopped, results: z.boolean() } as const;
 export type HandoverResults = { [K in keyof typeof HANDOVER_RESULTS]: z.infer<(typeof HANDOVER_RESULTS)[K]> };
 export const HandoverResponseSchema = z.strictObject({
   type: z.literal("host.handover.response"), requestId, data: z.unknown().optional(), refused: z.string().max(1000).optional(),

@@ -12,7 +12,8 @@ import type { LocalElsewherePort } from "./types";
 type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 type Sender = { chatId: string; title: string; workspaceId: string; mode: LocalModeLevel; lead: { workspaceId: string; chatId: string } };
 type Begun = Extract<HandoverSent, { chatId: string }>;
-const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20, UNNAMED = "Untitled";
+const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20;
+export const UNNAMED = "Untitled";
 /** When a no to work in Cloud asks again to stop it: longer than Zeros takes to begin one. */
 const NO_COUNTS_MS = [0, 5_000, 20_000, 60_000];
 /** A session's ID that names another place: a computer, or Cloud. */
