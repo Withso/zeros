@@ -27,7 +27,6 @@ import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBo
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
-import { CanvasComposerPlaceholder, withCanvasComposerSlot } from "./canvas-composer-placeholder";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
 import React, {
@@ -103,7 +102,7 @@ import {
   type ComposerSegment,
   type ComposerSerialized,
 } from "./composer-editor";
-import { QueuedMessagesCard } from "./queued-messages-card";
+import { ChatBox } from "./chat-box";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
@@ -113,14 +112,10 @@ import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
 import { EmbeddedTerminalCommand } from "./embedded-terminal-command";
-import { AddedDirectories } from "./added-directories";
 import { PermissionCard } from "./permission-card";
 import { useComposerCardFocus } from "./use-composer-card-focus";
 import { askPillAgentName } from "./ask-pill-label";
 import {
-  ComposerAskPill,
-  composerAskCardClasses,
-  composerAskContentClasses,
   useComposerAskMorph,
 } from "@/renderer/shared/ui/composer-ask";
 import {
@@ -145,7 +140,7 @@ import { useProjects } from "../../state/use-projects";
 import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
-import { Bot, Square, ArrowLeft, Check, GitBranch } from "lucide-react";
+import { Bot, ArrowLeft, GitBranch } from "lucide-react";
 import {
   encodeAttachments,
   reportSkippedAttachments,
@@ -156,18 +151,9 @@ import { composerSubmitState, providerFollowUpPolicy } from "./composer-submit-a
 import { registerPrActionDraftOwner } from "./pr-action-draft";
 import { useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import {
-  COMPOSER_DRAG_CLS,
-  COMPOSER_FILE_ACCEPT,
-  COMPOSER_SEND_CLS,
-  COMPOSER_SURFACE_CLS,
-  COMPOSER_SURFACE_RADIUS,
-  ComposerDropVeil,
   TRANSCRIPT_STATUS_ROW_CLS,
 } from "./composer-shell";
-import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
-import { ComposerAttachmentMenu } from "./composer-attachment-menu";
 import { useAttachFilesShortcut } from "./use-attach-files-shortcut";
-import { ComposerResizeEdge } from "./composer-resize-edge";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
@@ -177,11 +163,6 @@ import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   Conversation,
   ConversationContent,
-  PromptInput,
-  PromptInputBody,
-  PromptInputSubmit,
-  PromptInputToolbar,
-  PromptInputTools,
   toast,
 } from "@/renderer/shared/ui/primitives/elements";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
@@ -235,12 +216,8 @@ import {
   EffortPill,
   ModelPill,
   PermissionToggle,
-  PlanModeFrame,
   PlanModePill,
-  ComposerConcealedContext,
 } from "./composer-pills";
-import { ContextGauge } from "./context-gauge";
-import { ComposerTools } from "./composer-tools";
 import { McpChatToasts } from "./mcp-chat-toasts";
 import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
@@ -248,7 +225,6 @@ import {
   warmPreparedSessionTools,
 } from "./session-tools-cache";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
-import { BoundaryPortsPill } from "./boundary-ports";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
 import { createBrowserTab } from "@/renderer/shell/workbench/tab-model";
@@ -324,8 +300,6 @@ import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavig
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   listenForStopTurnShortcut,
-  STOP_TURN_ARIA_KEYSHORTCUTS,
-  STOP_TURN_SHORTCUT,
 } from "./stop-turn-shortcut";
 import {
   groupMessagesIntoTurns,
@@ -5744,389 +5718,242 @@ function AgentChatBody({
         />
         {/* The same column as the transcript band above, so they stay in lock-step. */}
         {readOnly || composerReplacement != null ? composerReplacement : (
-        <div ref={composerDockRef} className="relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4">
-          {/* pt-0 puts the column's top on its topmost card, so this one fade
-              sits on the composer alone or on the highest docked card.
-              Portaled pickers carry their own. */}
-          <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
-          {/* MCP toasts float above the dock, centred in the chat column
-              (B17); clear of Jump to latest while it shows. */}
-          <McpChatToasts
-            chatId={chatId ?? null}
-            active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
-            cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
-            running={isStreaming}
-            folder={chatThread?.folder ?? session.cwd ?? null}
-            messages={session.messages}
-            sessionQuery={mcpToastSessionQuery}
-            openMcpConnection={openMcpConnection}
-            openCustomize={openCustomizeForMcp}
-            className={cn("absolute inset-x-7 bottom-full z-2", isAtBottom ? "mb-2" : "mb-12")}
-          />
-          {/* Docked cards and the composer stand 8px apart; queued messages
-              are a card of their own rather than tucked under the composer. */}
-          {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →
-            inline ephemeral PTY mounted directly above the composer. Only
-            present while a terminal command is active; requires a cwd. */}
-          {terminalCommand && terminalCwd && terminalAgentId && (
-            <EmbeddedTerminalCommand
-              // Key by command so switching to a different command (e.g. /mcp →
-              // /login) remounts fresh — the old instance's unmount effect reaps
-              // its ephemeral PTY rather than stranding it under a stale label.
-              key={terminalCommand}
-              command={terminalCommand}
-              cwd={terminalCwd}
-              agentId={terminalAgentId}
-              onClose={() => setTerminalCommand(null)}
-            />
-          )}
-          {goalsAvailable && <GoalCard
-            goal={session.goal}
-            editing={goalEditorOpen}
-            onEditingChange={setGoalEditorOpen}
-            onSave={saveGoal}
-            onStatus={setGoalStatus}
-            onDelete={deleteGoal}
-          />}
-          <BackgroundTasksCard
-            key={chatId}
-            tasks={session.backgroundTasks}
-            waiting={waitingForBackgroundTasks}
-            cloud={isCloudWorkspace(session.cwd)}
-            active={surfaceActive}
-            onStop={stopBackgroundTask}
-            onOpen={openCommandOutput}
-          />
-          {/* Sends typed mid-turn dock here as a card above the permission or
-              question card. ↑ from the composer walks the list. */}
-          <QueuedMessagesCard
-            messages={dockQueue}
-            selectedId={queueSelectedId}
-            editingId={editingQueuedId}
-            collapsed={queueCollapsed}
-            onToggleCollapsed={() => setQueueCollapsed((c) => !c)}
-            onSelect={setQueueSelectedId}
-            onEdit={startQueuedEdit}
-            onSaveEdit={() => void saveQueuedEdit()}
-            saveDisabled={!queuedEditHasContent}
-            onDelete={deleteQueued}
-            onSendNow={(id) => void sendNowQueued(id)}
-            onCopy={copyQueued}
-            copiedId={copiedQueuedId}
-            onMove={session.reorderQueued && parkedTurnRows.length === 0 ? (id, beforeId) => session.reorderQueued?.(id, beforeId) : undefined}
-            steeringSupported={steeringSupported}
-            streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
-            mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
-              (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart))}
-            paused={session.queuePaused}
-            pauseReason={session.queuePauseReason}
-            waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
-            waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}
-            notSent={parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
-            statusMessage={parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
-              : isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
-              ? session.cloudSendWait.message
-              : session.cloudSendWait?.phase === "starting-workspace" ? "Starting workspace…" : undefined : undefined}
-            statusStartedAt={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace"
-              ? session.cloudSendWait.startedAt : undefined}
-            active={surfaceActive}
-            agentName={steeringAgentName}
-          />
-          {/* The only permission gate: it docks above the still-usable composer.
-              Claude's plan review is not a gate and uses PlanReviewCard. */}
-          {!childActive && permissionCardActive && permissionRequest && (
-            <PermissionCard
-              request={permissionRequest}
-              onRespond={respondToVisiblePermission}
-              onRecordPolicy={recordPolicy}
-              chatId={chatId}
-              cwd={session.cwd ?? chatThread?.folder ?? null}
-            />
-          )}
-          {/* A cloud agent's command for this Mac; main holds the decision. */}
-          <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
-          {chatId && isCloudWorkspace(session.cwd) &&
-            <HandoutApproval chatId={chatId} active={surfaceActive && !permissionCardActive && !questionCardActive} />}
-          {/* Shared question card. Blocking asks resolve a parked turn;
-            optional answers follow the ordinary prompt/steering path. */}
-          {!childActive && questionCardActive && pendingQuestion && (
-            <QuestionCard
-              key={pendingQuestion.questionId}
-              request={pendingQuestion.request}
-              onRespond={(response) => session.respondToQuestion(response)}
-            />
-          )}
-          {/* Plan review (Claude's ExitPlanMode): a standalone card above the
-            still-live composer. Approve allows the gate + exits
-            Plan mode; typing a follow-up below refines the plan (see
-            handleSend's plan-review branch). */}
-          {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
-            codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
-              <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
-                onReject={() => dismissPlan(codexPlanKey)}
-                onApprove={async () => {
-                  if (planAction.current === codexPlanKey) return;
-                  planAction.current = codexPlanKey;
-                  try {
-                    await implementCodexPlanHere({
-                      exitPlanMode,
-                      stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
-                      // With a note, the composer is the message and the
-                      // instruction leads it on the wire.
-                      send: () => composerEmpty
-                        ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
-                        : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
-                      failed: message => toast.error(message),
-                    });
-                  } finally { planAction.current = null; }
-                }}
-                onImplementInNewChat={() => {
-                  if (planAction.current === codexPlanKey) return;
-                  planAction.current = codexPlanKey;
-                  if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
-                  planAction.current = null;
-                }} />
-            )}
-          {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
-            <PlanReviewCard
-              planText={claudeReviewPlan}
-              withNote={!composerEmpty}
-              onApprove={approvePlanWithNote}
-              onReject={rejectPlan}
-              onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
-            />
-          )}
-          {/* Provider (not a DOM wrapper): tells popover-bearing pills inside
-            the card (ModelPill) to close while the composer is concealed —
-            their portaled content would otherwise strand at the viewport
-            origin once this card goes display:none. */}
-          {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={() => {
+        <ChatBox
+          composerDockRef={composerDockRef}
+          composerCardRef={composerCardRef}
+          surfaceActive={surfaceActive}
+          interactive={interactive}
+          composerConcealed={composerConcealed}
+          ask={{ collapsed: askCollapsed, agent: askAgentName, onActivate: activateAskPane, buttonRef: askPillRef, labelRef: askLabelRef }}
+          canvasComposerSlot={canvasComposerSlot}
+          onBringBack={() => {
             closeCanvasComposer();
             queueMicrotask(() => focusComposer());
-          }} /> : null}
-          {withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
-            <div
-              ref={composerCardRef}
-              data-composer-ask={askCollapsed ? "pill" : "composer"}
-              className={cn(
-                "relative flex w-full min-w-0 flex-col border px-3.5 py-3",
-                // bg1-raised + composer-border, shared with Create, user
-                // messages and the cards docked above; focusing or typing
-                // changes nothing.
-                COMPOSER_SURFACE_CLS,
-                COMPOSER_SURFACE_RADIUS,
-                composerAskCardClasses(askCollapsed),
-                dragActive && COMPOSER_DRAG_CLS,
-                // Guarded modes (Claude Plan / Codex Ask / Cursor Ask): hide the
-                // solid border; the SVG dotted frame below provides the visible
-                // edge (spaced round dots, --border4). The pill keeps its edge.
-                composerGuarded && !dragActive && !askCollapsed && "!border-transparent",
-                // Hidden only while the chat isn't interactive; cards dock
-                // above it instead. hidden (not unmount) so the typed draft +
-                // attachments survive.
-                composerConcealed && "hidden",
-              )}
-              {...(askCollapsed && dragHandlers
-                ? { ...dragHandlers, onDrop: (event: React.DragEvent) => { dragHandlers.onDrop(event); activateAskPane(); } }
-                : (dragHandlers ?? {}))}
-            >
-              {/* Guarded-mode dotted frame (spaced round dots) — overlays the
-              card edge; anchors to this relative card. */}
-              {composerGuarded && !dragActive && !askCollapsed && <PlanModeFrame />}
-              <ComposerResizeEdge enabled={interactive && !composerConcealed && !askCollapsed} />
-              {/* Slash / @ / # pickers anchor to THIS card (position: relative)
-              so the popover matches the composer width,
-              not the full-width wrapper above. */}
-              {!askCollapsed && composerSuggestionPopup}
-              {dragActive && !askCollapsed && <ComposerDropVeil />}
-              <ComposerAskPill
-                agent={askAgentName}
-                collapsed={askCollapsed}
-                onActivate={activateAskPane}
-                buttonRef={askPillRef}
-                labelRef={askLabelRef}
+          }}
+          composerGuarded={composerGuarded}
+          composerEditorContent={composerEditorContent}
+          composerSuggestionPopup={composerSuggestionPopup}
+          dragActive={dragActive}
+          dragHandlers={dragHandlers}
+          composerSubmit={composerSubmit}
+          submitComposer={submitComposer}
+          edit={editingQueuedId ? { onCancel: () => exitQueuedEdit(), canSave: queuedEditHasContent } : undefined}
+          saveQueuedEdit={saveQueuedEdit}
+          send={{
+            label: composerSendLabel,
+            shortcut: composerSendShortcut,
+            // submitted: parked on a cold read or a rebuild with the text still in the
+            // composer. Without the spinner the button looked dead and people kept
+            // pressing Enter.
+            status: isErrorState ? "error" : sendPreparing ? "submitted" : "ready",
+            disabled: sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
+              ? true
+              : composerSubmit.primary === "save"
+                ? !queuedEditHasContent
+                : composerSubmit.primary === "queue"
+                  ? composerEmpty
+                  : !canSend,
+          }}
+          place={{
+            // MCP toasts float above the dock, centred in the chat column
+            // (B17); clear of Jump to latest while it shows.
+            toasts: (
+              <McpChatToasts
+                chatId={chatId ?? null}
+                active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
+                cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
+                running={isStreaming}
+                folder={chatThread?.folder ?? session.cwd ?? null}
+                messages={session.messages}
+                sessionQuery={mcpToastSessionQuery}
+                openMcpConnection={openMcpConnection}
+                openCustomize={openCustomizeForMcp}
+                className={cn("absolute inset-x-7 bottom-full z-2", isAtBottom ? "mb-2" : "mb-12")}
               />
-              <div className={composerAskContentClasses(askCollapsed)} {...(askCollapsed ? { inert: "" } : {})}>
-              <PromptInput
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  // Enter is handled by the editor keymap; this is the visible action.
-                  if (composerSubmit.primary === "save") {
-                    void saveQueuedEdit();
-                    return;
-                  }
-                  void submitComposer(
-                    composerSubmit.followUpBehaviorOverride
-                      ? { followUpBehavior: composerSubmit.followUpBehaviorOverride }
-                      : undefined,
-                  );
-                }}
-              >
-                <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
-                  {session.rejectedConfigOption && modelOption?.id === session.rejectedConfigOption && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span role="status" className="text-red-text">Model change failed</span>
-                      <Button type="button" variant="ghost" disabled={sessionOptionsDisabled}
-                        onClick={() => void applySessionOption(modelOption.id, modelOption.currentValue)}>Keep current model</Button>
-                    </div>
+            ),
+            beside: (
+              <>
+                {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →
+                  inline ephemeral PTY mounted directly above the composer. Only
+                  present while a terminal command is active; requires a cwd. */}
+                {terminalCommand && terminalCwd && terminalAgentId && (
+                  <EmbeddedTerminalCommand
+                    // Key by command so switching to a different command (e.g. /mcp →
+                    // /login) remounts fresh — the old instance's unmount effect reaps
+                    // its ephemeral PTY rather than stranding it under a stale label.
+                    key={terminalCommand}
+                    command={terminalCommand}
+                    cwd={terminalCwd}
+                    agentId={terminalAgentId}
+                    onClose={() => setTerminalCommand(null)}
+                  />
+                )}
+                {goalsAvailable && <GoalCard
+                  goal={session.goal}
+                  editing={goalEditorOpen}
+                  onEditingChange={setGoalEditorOpen}
+                  onSave={saveGoal}
+                  onStatus={setGoalStatus}
+                  onDelete={deleteGoal}
+                />}
+                <BackgroundTasksCard
+                  key={chatId}
+                  tasks={session.backgroundTasks}
+                  waiting={waitingForBackgroundTasks}
+                  cloud={isCloudWorkspace(session.cwd)}
+                  active={surfaceActive}
+                  onStop={stopBackgroundTask}
+                  onOpen={openCommandOutput}
+                />
+              </>
+            ),
+            queue: {
+              messages: dockQueue,
+              selectedId: queueSelectedId,
+              editingId: editingQueuedId,
+              collapsed: queueCollapsed,
+              onToggleCollapsed: () => setQueueCollapsed((c) => !c),
+              onSelect: setQueueSelectedId,
+              onEdit: startQueuedEdit,
+              onSaveEdit: () => void saveQueuedEdit(),
+              saveDisabled: !queuedEditHasContent,
+              onDelete: deleteQueued,
+              onSendNow: (id) => void sendNowQueued(id),
+              onCopy: copyQueued,
+              copiedId: copiedQueuedId,
+              onMove: session.reorderQueued && parkedTurnRows.length === 0
+                ? (id, beforeId) => session.reorderQueued?.(id, beforeId) : undefined,
+              steeringSupported,
+              streaming: composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null),
+              mayReplaceBackgroundProcess: !isCloudWorkspace(session.cwd) && session.status === "ready" &&
+                (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart)),
+              paused: session.queuePaused,
+              pauseReason: session.queuePauseReason,
+              waiting: isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending")),
+              waitingForWorkspace: !readOnly && pendingAutoSend && workspaceProvisioning,
+              notSent: parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed",
+              statusMessage: parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
+                : isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
+                  ? session.cloudSendWait.message
+                  : session.cloudSendWait?.phase === "starting-workspace" ? "Starting workspace…" : undefined : undefined,
+              statusStartedAt: isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace"
+                ? session.cloudSendWait.startedAt : undefined,
+              active: surfaceActive,
+              agentName: steeringAgentName,
+            },
+            asks: (
+              <>
+                {/* The only permission gate: it docks above the still-usable composer.
+                    Claude's plan review is not a gate and uses PlanReviewCard. */}
+                {!childActive && permissionCardActive && permissionRequest && (
+                  <PermissionCard
+                    request={permissionRequest}
+                    onRespond={respondToVisiblePermission}
+                    onRecordPolicy={recordPolicy}
+                    chatId={chatId}
+                    cwd={session.cwd ?? chatThread?.folder ?? null}
+                  />
+                )}
+                {/* A cloud agent's command for this Mac; main holds the decision. */}
+                <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
+                {chatId && isCloudWorkspace(session.cwd) &&
+                  <HandoutApproval chatId={chatId} active={surfaceActive && !permissionCardActive && !questionCardActive} />}
+                {/* Shared question card. Blocking asks resolve a parked turn;
+                  optional answers follow the ordinary prompt/steering path. */}
+                {!childActive && questionCardActive && pendingQuestion && (
+                  <QuestionCard
+                    key={pendingQuestion.questionId}
+                    request={pendingQuestion.request}
+                    onRespond={(response) => session.respondToQuestion(response)}
+                  />
+                )}
+                {/* Plan review (Claude's ExitPlanMode): a standalone card above the
+                  still-live composer. Approve allows the gate + exits
+                  Plan mode; typing a follow-up below refines the plan (see
+                  handleSend's plan-review branch). */}
+                {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
+                  codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
+                    <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
+                      onReject={() => dismissPlan(codexPlanKey)}
+                      onApprove={async () => {
+                        if (planAction.current === codexPlanKey) return;
+                        planAction.current = codexPlanKey;
+                        try {
+                          await implementCodexPlanHere({
+                            exitPlanMode,
+                            stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
+                            // With a note, the composer is the message and the
+                            // instruction leads it on the wire.
+                            send: () => composerEmpty
+                              ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
+                              : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
+                            failed: message => toast.error(message),
+                          });
+                        } finally { planAction.current = null; }
+                      }}
+                      onImplementInNewChat={() => {
+                        if (planAction.current === codexPlanKey) return;
+                        planAction.current = codexPlanKey;
+                        if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
+                        planAction.current = null;
+                      }} />
                   )}
-                  {/* Queued-edit banner: the composer is temporarily holding a
-                  QUEUED message (see startQueuedEdit). Cancel restores the
-                  stashed draft; Enter / the tick below saves back onto the
-                  queue entry. */}
-                  {/* A 32px row whose text sits on the editor's 14px column. */}
-                  {editingQueuedId && (
-                    <div className="bg-bg1-raised-hover text-fg1 -mx-2 mb-1 flex min-h-8 items-center justify-between gap-2 rounded-lg pr-1 pl-2 text-xs leading-4.5">
-                      <span>Editing queued message</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="compact"
-                        onClick={() => exitQueuedEdit()}
-                        className="shrink-0"
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  )}
-                  {/* `/add-dir` context pills — extra directories Claude can access
-                  beyond the cwd. INSIDE the card (bg-bg1 chips); renders
-                  nothing when there are none. */}
-                  {chatThread && (
-                    <AddedDirectories
-                      dirs={chatThread.additionalDirectories ?? []}
-                      onRemove={removeDirectory}
-                    />
-                  )}
-                  {composerEditorContent}
-                  <ComposerDesignFramePill context={designFrameContext} cwd={chatThread?.folder ?? session.cwd} />
-                  <PromptInputToolbar
-                    data-permission-feedback-boundary=""
-                    className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
-                  >
-                    {/* Primary action is 28px; other actions stay compact. */}
-                    <PromptInputTools className="min-w-0 flex-nowrap gap-1">
-                      {/* The locally stateful menu opens without re-rendering
-                      AgentChat. Modal/file actions remain deferred past Radix
-                      focus restoration inside the island. */}
-                      <ComposerAttachmentMenu
-                        concealed={composerConcealed || askCollapsed}
-                        onAttachFiles={handleAttachFiles}
-                        onAttachTranscript={openTranscriptPicker}
-                        onLinkWorkspace={openWorkspacePicker}
-                        onIntent={warmTranscriptPicker}
-                      />
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept={COMPOSER_FILE_ACCEPT}
-                        multiple
-                        style={{ display: "none" }}
-                        onChange={(e) => void handleFileInput(e.target.files)}
-                      />
-                      {editToolbarPills}
-                      {workspacePreviewAvailable(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive) && <BoundaryPortsPill
-                        snapshot={session.boundaryPorts}
-                        onOpenPort={openBoundaryPreview}
-                        onIntent={warmBoundaryPreview}
-                      />}
-                    </PromptInputTools>
-                    <div
-                      data-composer-toolbar-actions=""
-                      className="flex shrink-0 items-center gap-1"
-                    >
-                      {/* Always present: an empty ring before the first turn, and a disabled ring
-                          for Cursor, whose SDK reports no context fill. */}
-                      <ComposerTools
-                        ownerId={chatId}
-                        cloudWorkspace={isCloudWorkspace(chatThread?.folder)}
-                        onManageMcp={manageMcpInCustomize}
-                        agentId={session.agentId ?? chatThread?.agentId ?? null}
-                        sessionId={session.executionId}
-                        workspaceId={session.cwd ?? chatThread?.folder ?? null}
-                        concealed={composerConcealed || askCollapsed || !surfaceActive}
-                        onPrepare={prepareSessionTools}
-                        preparing={
-                          workspaceProvisioning || session.status === "warming"
-                        }
-                        preparationError={
-                          session.status === "auth-required"
-                            ? "Sign in to this agent in Settings, then refresh tools."
-                            : session.status === "failed"
-                              ? "The agent could not start. Refresh tools to retry."
-                              : undefined
-                        }
-                      />
-                      <ContextGauge
-                        usage={session.usage}
-                        planAgentId={
-                          isCloudWorkspace(chatThread?.folder)
-                            ? null
-                            : (session.agentId ?? chatThread?.agentId ?? null)
-                        }
-                        onCompactNow={
-                          supportsCompactNow ? handleCompactNow : undefined
-                        }
-                        compactDisabled={composerStreaming || session.status !== "ready" || !session.sessionId}
-                      />
-                      {/* Queued-edit save tick. Send doubles as Save while editing;
-                    the tick stays for a consistent affordance, left of Stop so
-                    Send keeps the right-most slot. */}
-                      {editingQueuedId && (
-                        <Button
-                          type="button"
-                          onClick={() => void saveQueuedEdit()}
-                          disabled={!queuedEditHasContent}
-                          aria-label="Save queued message"
-                          aria-keyshortcuts="Enter"
-                          className="disabled:bg-bg2-hover disabled:text-fg2 size-8 shrink-0 rounded-sm p-0 disabled:opacity-100"
-                        >
-                          <Check className="size-4" />
-                        </Button>
-                      )}
-                      {composerSubmit.stop && (
-                        <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
-                          <IconButton
-                            type="button"
-                            size="compact"
-                            label="Stop agent"
-                            aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
-                            onClick={() => void session.cancel()}
-                          >
-                            <Square className="size-3" />
-                          </IconButton>
-                        </Tooltip>
-                      )}
-                      <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
-                        <PromptInputSubmit
-                          aria-label={composerSendLabel}
-                          aria-keyshortcuts={composerSendShortcut}
-                          // submitted: parked on a cold read or a rebuild with the text still in the
-                          // composer. Without the spinner the button looked dead and people kept
-                          // pressing Enter.
-                          status={isErrorState ? "error" : sendPreparing ? "submitted" : "ready"}
-                          disabled={
-                            sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
-                              ? true
-                              : composerSubmit.primary === "save"
-                                ? !queuedEditHasContent
-                                : composerSubmit.primary === "queue"
-                                  ? composerEmpty
-                                  : !canSend
-                          }
-                          className={COMPOSER_SEND_CLS}
-                        />
-                      </Tooltip>
-                    </div>
-                  </PromptInputToolbar>
-                </PromptInputBody>
-              </PromptInput>
+                {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
+                  <PlanReviewCard
+                    planText={claudeReviewPlan}
+                    withNote={!composerEmpty}
+                    onApprove={approvePlanWithNote}
+                    onReject={rejectPlan}
+                    onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
+                  />
+                )}
+              </>
+            ),
+            notice: session.rejectedConfigOption && modelOption?.id === session.rejectedConfigOption && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span role="status" className="text-red-text">Model change failed</span>
+                <Button type="button" variant="ghost" disabled={sessionOptionsDisabled}
+                  onClick={() => void applySessionOption(modelOption.id, modelOption.currentValue)}>Keep current model</Button>
               </div>
-            </div>
-          </ComposerConcealedContext.Provider>)}
-          {/* Keeps the same height as EmptyComposer's toolbar so the chrome doesn't
-              jump between them. */}
-        </div>
+            ),
+            directories: chatThread ? { dirs: chatThread.additionalDirectories ?? [], onRemove: removeDirectory } : undefined,
+            frame: <ComposerDesignFramePill context={designFrameContext} cwd={chatThread?.folder ?? session.cwd} />,
+            attach: {
+              onAttachFiles: handleAttachFiles,
+              onAttachTranscript: openTranscriptPicker,
+              onLinkWorkspace: openWorkspacePicker,
+              onIntent: warmTranscriptPicker,
+              fileInputRef,
+              onFiles: (files) => void handleFileInput(files),
+            },
+            pills: editToolbarPills,
+            ports: workspacePreviewAvailable(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive)
+              ? { snapshot: session.boundaryPorts, onOpenPort: openBoundaryPreview, onIntent: warmBoundaryPreview }
+              : undefined,
+            tools: {
+              ownerId: chatId,
+              cloudWorkspace: isCloudWorkspace(chatThread?.folder),
+              onManageMcp: manageMcpInCustomize,
+              agentId: session.agentId ?? chatThread?.agentId ?? null,
+              sessionId: session.executionId,
+              workspaceId: session.cwd ?? chatThread?.folder ?? null,
+              onPrepare: prepareSessionTools,
+              preparing: workspaceProvisioning || session.status === "warming",
+              preparationError: session.status === "auth-required"
+                ? "Sign in to this agent in Settings, then refresh tools."
+                : session.status === "failed"
+                  ? "The agent could not start. Refresh tools to retry."
+                  : undefined,
+            },
+            context: {
+              usage: session.usage,
+              planAgentId: isCloudWorkspace(chatThread?.folder) ? null : (session.agentId ?? chatThread?.agentId ?? null),
+              onCompactNow: supportsCompactNow ? handleCompactNow : undefined,
+              compactDisabled: composerStreaming || session.status !== "ready" || !session.sessionId,
+            },
+            onStop: () => void session.cancel(),
+          }}
+        />
         )}
       </div>
       {imagePreviewOverlay}

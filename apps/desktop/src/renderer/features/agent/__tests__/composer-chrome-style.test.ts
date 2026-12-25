@@ -58,7 +58,7 @@ describe("composer chrome", () => {
   it("keeps one bg1-raised + composer-border edge whether or not it is focused", () => {
     // Clicking in and typing change nothing: the border never moves on focus
     // and the card carries no stock shadow.
-    const agentChat = code("../agent-chat.tsx");
+    const agentChat = code("../chat-box.tsx");
     expect(agentChat).toContain('"relative flex w-full min-w-0 flex-col border px-3.5 py-3",');
     // The edge and fill only ease; the Ask pill's morph (composer-ask.tsx)
     // owns the card's transitions.
@@ -67,7 +67,7 @@ describe("composer chrome", () => {
   });
 
   it("keeps the drag and guarded states off the focus border", () => {
-    const agentChat = code("../agent-chat.tsx");
+    const agentChat = code("../chat-box.tsx");
 
     // Dragging files over the card and the guarded (plan/ask) frame both
     // override the border with `!`, so a focused composer looks identical to an
@@ -91,7 +91,7 @@ describe("composer chrome", () => {
     );
     expect(editor).toContain("{dragActive && <ComposerDropVeil />}");
     expect(editor).toContain("className={COMPOSER_SEND_CLS}");
-    expect(code("../agent-chat.tsx")).toContain("className={COMPOSER_SEND_CLS}");
+    expect(code("../chat-box.tsx")).toContain("className={COMPOSER_SEND_CLS}");
     expect(code("../composer-shell.tsx")).toContain(
       'export const COMPOSER_SEND_CLS =\n  "disabled:bg-bg2-hover disabled:text-fg2 aria-disabled:bg-bg2-hover aria-disabled:text-fg2 size-7 disabled:opacity-100"',
     );
@@ -108,7 +108,13 @@ describe("composer chrome", () => {
     // One fade, owned by the dock column rather than any one card: the column
     // starts at its topmost card (pt-0), so the fade sits on the composer
     // alone and moves above the highest card once cards dock over it.
-    const agentChat = code("../agent-chat.tsx");
+    const chat = code("../agent-chat.tsx");
+    // The cards stand in the column where the chat's place hands them in.
+    const agentChat = code("../chat-box.tsx").replace(/\{place\.(beside|asks)\}/g, (_, name: string) => {
+      const from = chat.indexOf(`            ${name}: (`);
+      expect(from, name).toBeGreaterThan(0);
+      return chat.slice(from, chat.indexOf("\n            ),", from));
+    });
     const column = agentChat.indexOf(
       '"relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4"',
     );
@@ -131,13 +137,14 @@ describe("composer chrome", () => {
       expect(agentChat.indexOf(card, column), card).toBeGreaterThan(fade);
     }
     expect(agentChat.match(/data-composer-dock-fade=""/g)).toHaveLength(1);
+    expect(chat).not.toContain("data-composer-dock-fade");
   });
 
   it("gives Create, workspace and edit composers 18px corners without changing sent messages", () => {
     expect(code("../composer-shell.tsx")).toContain(
       'export const COMPOSER_SURFACE_RADIUS = "rounded-2xl"',
     );
-    expect(code("../agent-chat.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
+    expect(code("../chat-box.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../../../shell/dispatcher/dispatcher-composer.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../composer-pills.tsx")).toContain('rx="17.5"');
     expect(code("../composer-shell.tsx")).toContain(
@@ -154,9 +161,9 @@ describe("composer chrome", () => {
       'export const COMPOSER_SURFACE_CLS = `border-(--composer-border) bg-bg1-raised ${PILL_GROUND.composer}`',
     );
     expect(code("../turn-container.tsx")).not.toContain(": COMPOSER_SURFACE_CLS,");
-    expect(code("../agent-chat.tsx")).toContain("COMPOSER_SURFACE_CLS,");
+    expect(code("../chat-box.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     expect(code("../../../shell/dispatcher/dispatcher-composer.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     // Focusing or typing changes nothing.
-    expect(code("../agent-chat.tsx")).not.toContain("focus-within:border-border2");
+    for (const file of ["../agent-chat.tsx", "../chat-box.tsx"]) expect(code(file)).not.toContain("focus-within:border-border2");
   });
 });
