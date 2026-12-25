@@ -59,6 +59,17 @@ beforeEach(() => {
   });
 });
 describe("PR action connection ownership", () => {
+  it("sends a repository's action to the project's chat, one folder above it", async () => {
+    // A workspace of several repositories: the chat works in the project folder, the row is one repository.
+    const send = useSendToActiveChat(`${folder}/web`);
+    expect(send({ text: "Create a pull request", autoAction: "create-pr" })).toBe(true);
+    await vi.waitFor(() => expect(fixture.sendPrompt).toHaveBeenCalledOnce());
+    expect(fixture.error).not.toHaveBeenCalled();
+    fixture.chats = [{ id: "chat", folder: folder.replace(/2$/, "3"), agentId: "codex", kind: "chat" }];
+    expect(send({ text: "Create a pull request", autoAction: "create-pr" })).toBe(false);
+    expect(fixture.error).toHaveBeenCalledWith("Couldn't send to agent", { description: "Open or start a chat in this workspace first." });
+  });
+
   it("clears the Cloud draft when the FIFO accepts without an outbox commit", async () => {
     fixture.cloudComputerV2 = true;
     const draft = { text: "Draft forwarded to the Cloud FIFO", attachments: [] };

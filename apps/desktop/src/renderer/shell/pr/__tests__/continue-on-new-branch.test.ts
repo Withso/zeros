@@ -71,6 +71,12 @@ describe("pickContinueNoteChat", () => {
     expect(pickContinueNoteChat(chats, "other", root)).toBe("mine");
     expect(pickContinueNoteChat([], null, root)).toBeNull();
   });
+
+  it("finds the project's chat for one repository of a workspace of several", () => {
+    const project = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const chats = [chat({ id: "project", folder: project }), chat({ id: "other", folder: project.replace(/2$/, "3"), updatedAt: 9 })];
+    expect(pickContinueNoteChat(chats, null, `${project}/web`)).toBe("project");
+  });
 });
 
 describe("stageContinueNote", () => {

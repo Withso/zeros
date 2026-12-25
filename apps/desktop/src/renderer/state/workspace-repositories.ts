@@ -2,6 +2,7 @@
 // them in its document; every other workspace (Local always) has exactly one:
 // itself. Each repository's `target` is what Git, pull request and file
 // requests for it are sent to, and the key its retained snapshots use.
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { Workspace, WorkspaceRepository } from "../platform/git";
 
 const single = new WeakMap<Workspace, readonly WorkspaceRepository[]>();
@@ -46,6 +47,14 @@ export function repositoryWorkspace(workspace: Workspace, repository: WorkspaceR
     byRepository.set(repository, view);
   }
   return view;
+}
+
+/** The folder a workspace's chats belong to. In a workspace of several
+ * repositories they work in the project folder, one above the repository a
+ * row like `repositoryWorkspace` names; every other path is its own. */
+export function chatFolderFor(workspacePath: string): string {
+  const cloud = parseCloudWorkspaceKey(workspacePath);
+  return cloud ? cloudWorkspaceKey(cloud) : workspacePath;
 }
 
 /**

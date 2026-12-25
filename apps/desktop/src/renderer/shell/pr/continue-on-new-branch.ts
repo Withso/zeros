@@ -13,6 +13,7 @@ import {
 } from "../../features/agent/composer-text-attachment-delivery";
 import { isSideChat } from "../../features/agent/side-chat-seeds";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
+import { chatFolderFor } from "../../state/workspace-repositories";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -79,7 +80,7 @@ export function pickContinueNoteChat(
     !chat.archived &&
     chat.kind !== "terminal" &&
     !isSideChat(chat) &&
-    folderIsWithinRoot(chat.folder, workspacePath);
+    folderIsWithinRoot(chat.folder, chatFolderFor(workspacePath));
   const active = chats.find((chat) => chat.id === activeChatId);
   if (active && eligible(active)) return active.id;
   let latest: ChatThread | null = null;
