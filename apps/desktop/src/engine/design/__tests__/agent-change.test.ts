@@ -117,6 +117,9 @@ it("moves a layer into another frame with its ids, its styles and its pictures",
   expect(moved).toContain("<style>.x { color: red }</style>");
   expect(moved.match(/tokens\.css/g)).toHaveLength(1);
   expect(change.touched()).toEqual([{ file: other, layer: "box", kind: "moved", was: at("box"), name: "div" }]);
+  // Taken away after that, it is gone from where it was.
+  change.edit(at("box", other), { remove: true });
+  expect(change.touched()).toEqual([{ ...at("box"), kind: "removed", name: "div" }]);
 });
 
 it("removes a layer with its line, and forgets one that it added itself", () => {
