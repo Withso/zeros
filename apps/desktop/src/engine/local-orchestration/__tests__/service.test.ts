@@ -1963,6 +1963,14 @@ describe("work for another computer", () => {
       expect([ask.mock.calls.length, turns().length]).toEqual([1, 1]);
     });
 
+    it("waits for the sign-in of that chat's agent, and tries nothing without it", async () => {
+      await tool("session.create", input, "one"); there("idle"); ports.disconnected.add("claude"); const { length } = ports.started;
+      service.elsewhereEnded(remote); await end(); service.elsewhereBack(null); await settled();
+      expect([turns(), ports.started.length]).toEqual([[], length]);
+      ports.disconnected.clear(); service.elsewhereBack(null); await settled();
+      expect(turns()).toHaveLength(1);
+    });
+
     it("starts nothing for what waited once the person says stop here, also after they write again", async () => {
       ports.askToGoOn = vi.fn(async () => "no" as const);
       (service as unknown as { results: { rounds: Map<string, number> } }).results.rounds.set("p", RESULT_ROUNDS);

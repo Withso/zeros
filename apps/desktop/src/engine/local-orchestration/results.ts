@@ -35,6 +35,8 @@ export class ElsewhereResults {
   /** When a chat there was last seen at work, by this engine. */
   private readonly seen = new Map<string, number>();
   private readonly rounds = new Map<string, number>();
+  /** Chats where a turn didn't start: how often, and from when on it's tried again. */
+  private readonly tries = new Map<string, { count: number; at: number }>();
   private readonly busy = new Set<string>();
 
   constructor(private readonly deps: ResultsDeps) {}
@@ -53,7 +55,7 @@ export class ElsewhereResults {
   /** The person stopped this chat: nothing starts in it by itself for what it had handed on. */
   stopped(chatId: string): void { moveLocalElsewhere({ chatId }, ["open", "over", "telling"], "dropped"); }
 
-  person(chatId: string): void { this.rounds.delete(chatId); }
+  person(chatId: string): void { this.rounds.delete(chatId); this.tries.delete(chatId); }
 
   /** A turn ended there. It may have been a person's own, so that chat is asked. */
   ended(sessionId: string): Promise<void> { return this.look(sessionId, true); }
@@ -61,8 +63,12 @@ export class ElsewhereResults {
   /** The way to that place is open again, or this engine has just started: an end may have been missed. */
   async back(there: (sessionId: string) => boolean): Promise<void> {
     await this.lookAt(there);
-    // What was over already, and couldn't be told then.
-    await Promise.all([...new Set(localElsewhere("over").filter(row => there(row.sessionId)).map(row => row.chatId))].map(chatId => this.idle(chatId)));
+    await this.tellOver(({ sessionId }) => there(sessionId));
+  }
+
+  /** What was over already, and couldn't be told then. */
+  private async tellOver(due: (row: LocalElsewhereRow) => boolean): Promise<void> {
+    await Promise.all([...new Set(localElsewhere("over").filter(due).map(row => row.chatId))].map(chatId => this.idle(chatId)));
   }
 
   /** The chat's own turn is over. Returns whether it goes on now. */
@@ -80,13 +86,13 @@ export class ElsewhereResults {
 
   private open(): string[] { return [...new Set(localElsewhere("open").map(row => row.sessionId))]; }
 
-  /** Nothing is asked while nothing is open. A computer is asked too: work can be over before this Mac knows that it began, and can
+  /** Nothing is asked while nothing is open, and nothing tried while nothing waits. A computer is asked too: work can be over before this Mac knows that it began, and can
    * end there without a turn, when what it waited for was stopped. */
   private arm(): void {
-    if (this.timer || this.closed || !this.open().length) return;
+    if (this.timer || this.closed || !(this.open().length || localElsewhere("over").length)) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.lookAt(() => true).catch(() => {});
+      void this.lookAt(() => true).then(() => this.tellOver(({ chatId }) => (this.tries.get(chatId)?.at ?? 0) <= this.now)).catch(() => {});
     }, LOOK_MS);
     this.timer.unref?.();
   }
@@ -142,7 +148,8 @@ export class ElsewhereResults {
     const outcome = await this.deps.tell(chatId, [...new Map(claimed.map(row => [row.sessionId, { sessionId: row.sessionId, ended: row.status as AgentHandoverOver["ended"] }])).values()]).catch(() => "unknown" as const);
     // Without a clear answer it may have started, so it stays claimed and never comes twice.
     if (outcome === "unknown") return true;
-    if (outcome === "delivered") this.rounds.set(chatId, rounds + 1);
+    if (outcome === "delivered") { this.rounds.set(chatId, rounds + 1); this.tries.delete(chatId); }
+    else { const { count } = this.tries.get(chatId) ?? { count: 0 }; this.tries.set(chatId, { count: count + 1, at: now + LOOK_MS * 2 ** Math.min(count, 6) }); }
     for (const { requestId } of claimed) moveLocalElsewhere({ chatId, requestId }, ["telling"], outcome === "delivered" ? "told" : "over");
     return outcome === "delivered";
   }
