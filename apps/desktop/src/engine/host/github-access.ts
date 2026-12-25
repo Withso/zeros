@@ -19,6 +19,9 @@ type Transfer = Extract<CheckoutWrite, { operation: "git.push" | "git.fetch" }>;
 type Github = Extract<PublishBinding["target"], { kind: "github" }>;
 export type AskGithub = (request: RemoteSignedText) => Promise<Buffer>;
 type Standing = Pick<HostGithubStanding, "access" | "projects">;
+/** One fetch that a person's device signed. */
+export type SignedFetch = { scope: IntentScope; operationId: string; project: string; intent: RemoteSignedIntent };
+type IntentScope = Omit<PublishBinding["scope"], "workspaceId" | "bindingGeneration">;
 type Refusal = RemoteAuthorityRefusal | "capability-not-granted" | TransferStop;
 const MAX_REPLY = 4096;
 const REST_MS = 60 * 60_000;
@@ -74,6 +77,9 @@ export function decodeGithubReply<Reply extends RemoteGithubReply | RemoteGithub
 
 export const pullRequestDigest = (pull: RemotePullRequest) => createHash("sha256").update(remotePullRequestText(pull)).digest("base64url");
 
+/** Null once `until` has passed. */
+const within = <T>(work: Promise<T>, until?: number) => until === undefined ? work : Promise.race([work, delay(until - Date.now(), null, { ref: false })]);
+
 const OWN_FETCH = "fetch for a new workspace with this computer's own sign-in";
 type Transferring = "push" | "fetch" | "fetch for a new workspace" | typeof OWN_FETCH;
 export class HostGithubAccess {
@@ -93,33 +99,38 @@ export class HostGithubAccess {
     this.log(what, `stopped${step ? " at " + step : ""}: ${what === OWN_FETCH ? code.replace(/^github-/, "") : code}${detail ? " (" + detail + ")" : ""} after ${Math.floor((Date.now() - started) / 1000)} s`);
   }
 
+  /** `branch`: the one of GitHub's that this workspace goes on with. Zeros refuses a push to it while it is the default one. */
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
-    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
-    return this.guarded(change.operation === "git.push" ? "push" : "fetch", refused => this.exchange(scope, operationId, change, allowed, run, refused));
+    run: (target: Github, current: () => boolean) => Promise<T>, branch?: string | null): Promise<{ refusal: Refusal } | { result: T }> {
+    return this.guarded(change.operation === "git.push" ? "push" : "fetch", refused => this.exchange(scope, operationId, change, allowed, run, refused, branch));
   }
 
   /** A push that nobody signs, with the access that this repository has on its person's own computer. */
   pushStanding<T>(repositoryId: string, standing: Standing, allowed: () => boolean,
-    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
-    return this.guarded("push", refused => this.withStanding(repositoryId, standing, allowed, run, refused));
+    run: (target: Github, current: () => boolean) => Promise<T>, branch?: string | null): Promise<{ refusal: Refusal } | { result: T }> {
+    return this.guarded("push", refused => this.withStanding(repositoryId, standing, allowed, run, refused, undefined, branch));
   }
 
   /** Until when the new workspaces of a repository don't wait for a fetch. */
   private readonly resting = new Map<string, number>();
 
   /** The same for what a new workspace begins from. `own`: with the computer's own Git sign-in, for any server. Somebody waits for it, so it
-   * ends at `until`. A large history or no connection would bring the next ones there too, so for a while they begin at once. */
-  async fetchForBase<T>(repositoryId: string, access: Standing | "own" | null, allowed: () => boolean, until: number,
-    run: (access: Github | "own", current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
+   * ends at `until`. A large history or no connection would bring the next ones there too, so for a while they begin at once. What a
+   * person `picked` neither rests nor lets the others rest. */
+  async fetchForBase<T>(repositoryId: string, access: Standing | SignedFetch | "own" | null, allowed: () => boolean, until: number,
+    run: (access: Github | "own", current: () => boolean) => Promise<T>, picked = false): Promise<{ refusal: Refusal } | { result: T }> {
     const use = access === "own" ? OWN_FETCH : "fetch for a new workspace";
     const left = (why: string) => { this.log(use, `left out: ${why}`); return { refusal: "github-unavailable" as const }; };
     if (!access) return left("no access");
-    if (Date.now() < (this.resting.get(repositoryId) ?? 0)) return left("the last one ended at its limit");
+    if (!picked && Date.now() < (this.resting.get(repositoryId) ?? 0)) return left("the last one ended at its limit");
     return this.guarded(use, async refused => {
-      const ended = (detail?: string) => { if (detail === "timeout") this.resting.set(repositoryId, Date.now() + REST_MS); };
+      const ended = (detail?: string) => { if (detail === "timeout" && !picked) this.resting.set(repositoryId, Date.now() + REST_MS); };
+      const stopped: typeof refused = (refusal, step, detail) => { ended(detail); return refused(refusal, step, detail); };
       try {
-        return access === "own" ? { result: await run(access, allowed) }
-          : await this.withStanding(repositoryId, access, allowed, run, (refusal, step, detail) => { ended(detail); return refused(refusal, step, detail); }, until);
+        if (access === "own") return { result: await run(access, allowed) };
+        if (!("intent" in access)) return await this.withStanding(repositoryId, access, allowed, run, stopped, until);
+        const { scope, operationId, project, intent } = access;
+        return await this.exchange(scope, operationId, { operation: "git.fetch", params: { project, intent } }, allowed, run, stopped, null, until);
       } catch (error) {
         if (error instanceof TransferStopped) ended(error.detail);
         throw error;
@@ -137,13 +148,13 @@ export class HostGithubAccess {
   }
 
   private async withStanding<T>(repositoryId: string, standing: Standing, allowed: () => boolean, run: (target: Github, current: () => boolean) => Promise<T>,
-    refused: (refusal: Refusal, step?: string, detail?: string) => { refusal: Refusal }, until?: number): Promise<{ refusal: Refusal } | { result: T }> {
+    refused: (refusal: Refusal, step?: string, detail?: string) => { refusal: Refusal }, until?: number, branch?: string | null): Promise<{ refusal: Refusal } | { result: T }> {
     const project = this.deps.project(repositoryId);
     if (!project) return refused("github-not-set");
-    const asked = standing.access(project), given = until === undefined ? await asked : await Promise.race([asked, delay(until - Date.now(), null, { ref: false })]);
+    const given = await within(standing.access(project, undefined, branch), until);
     if (!given) return refused("github-unavailable", "access", "timeout");
     // Asked again, the tool shows its card, or says what is missing.
-    if (given.state !== "token") return refused("github-unavailable");
+    if (given.state !== "token") return refused(given.state === "refused" && given.reason === "default-branch" ? given.reason : "github-unavailable");
     const token = Buffer.from(given.token, "ascii"), [owner, name] = project.split("/");
     const current = () => Date.now() < given.expiresAt && this.deps.project(repositoryId) === project && standing.projects().includes(project) && allowed();
     try {
@@ -171,8 +182,8 @@ export class HostGithubAccess {
     }
   }
 
-  private async exchange<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
-    run: (target: Github, current: () => boolean) => Promise<T>, refused: (refusal: Refusal) => { refusal: Refusal }): Promise<{ refusal: Refusal } | { result: T }> {
+  private async exchange<T>(scope: IntentScope, operationId: string, change: Transfer, allowed: () => boolean,
+    run: (target: Github, current: () => boolean) => Promise<T>, refused: (refusal: Refusal, step?: string, detail?: string) => { refusal: Refusal }, branch?: string | null, until?: number): Promise<{ refusal: Refusal } | { result: T }> {
     const { hostId, profileId, controllerId, repositoryId } = scope;
     const use = change.operation === "git.push" ? "push" : "fetch";
     const refusal = use === "push" ? "publish-refused" : "fetch-refused";
@@ -184,13 +195,18 @@ export class HostGithubAccess {
     const approved = this.deps.project(repositoryId);
     if (!approved) return refused("github-not-set");
     if (approved !== project || !allowed()) return refused(refusal);
-    const payload = canonicalRemoteJson({ format: 1, hostId, profileId, intent } satisfies RemoteGithubRequest);
+    const payload = canonicalRemoteJson({ format: 1, hostId, profileId, intent, ...(branch && { branch }) } satisfies RemoteGithubRequest);
     const started = Date.now();
     let token: Buffer | undefined, reply;
     try {
       try {
-        const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
+        const asked = this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
           signature: signer.sign(remoteGithubSigned("request", payload)) });
+        const bytes = await within(asked, until);
+        if (!bytes) {
+          void asked.then(late => late.fill(0), () => undefined);
+          return refused("github-unavailable", "access", "timeout");
+        }
         try { reply = decodeGithubReply(bytes, RemoteGithubReplySchema); } finally { bytes.fill(0); }
       } catch { return refused("github-unavailable"); }
       if (!reply) return refused("github-unavailable");

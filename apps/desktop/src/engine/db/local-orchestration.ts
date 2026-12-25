@@ -297,11 +297,11 @@ export function deleteLocalTurnFollow(followerChatId: string, targetChatId: stri
 /** `turnId` of a follow whose turn has ended while a result from elsewhere could still start another one in that chat. It counts for
  * any later end, once, also after a restart. */
 export const LOCAL_FOLLOW_HELD = ">";
-/** A follow of one turn becomes such a row. One without a turn stays beside it. */
-export function holdLocalFollow({ followerChatId, targetChatId, turnId }: Pick<LocalFollowRow, "followerChatId" | "targetChatId" | "turnId">): void {
+/** A follow of one turn becomes such a row, from the same moment. One without a turn stays beside it. */
+export function holdLocalFollow({ followerChatId, targetChatId, turnId, createdAt }: Pick<LocalFollowRow, "followerChatId" | "targetChatId" | "turnId" | "createdAt">): void {
   openZerosDb().transaction(() => {
     if (turnId) deleteLocalTurnFollow(followerChatId, targetChatId, turnId);
-    upsertLocalFollow({ followerChatId, targetChatId, events: ["done"], turnId: LOCAL_FOLLOW_HELD });
+    upsertLocalFollow({ followerChatId, targetChatId, events: ["done"], turnId: LOCAL_FOLLOW_HELD, now: createdAt });
   })();
 }
 /** Every chat with such a follow. */
@@ -670,6 +670,19 @@ export function moveLocalElsewhere(of: ElsewhereOf, from: readonly LocalElsewher
   const { sql, values } = elsewhereOf(of), set = end ? ", status = ?, ended_at = ?" : "";
   return openZerosDb().prepare(`UPDATE local_orchestration_elsewhere SET state = ?${set} WHERE state IN (${from.map(() => "?").join(", ")})${sql}`)
     .run(to, ...(end ? [end.status, end.endedAt] : []), ...from, ...values).changes;
+}
+
+/** What this chat has handed on since then, elsewhere and to other chats here, starts nothing in it any more. The work itself goes on. */
+export function letGoLocalSince(chatId: string, since: number): void {
+  const db = openZerosDb();
+  db.transaction(() => {
+    db.prepare(`UPDATE local_orchestration_elsewhere SET state = 'dropped' WHERE chat_id = ? AND state IN ('open', 'over', 'telling')
+      AND request_id IN (SELECT request_id FROM local_orchestration_requests WHERE requester_chat_id = ? AND created_at >= ?)`).run(chatId, chatId, since);
+    // A note that waits has no follow any more. It belongs to what that chat was last given before it.
+    db.prepare(`UPDATE local_orchestration_notifications AS note SET state = 'retired', updated_at = ? WHERE follower_chat_id = ? AND state = 'pending'
+      AND (SELECT MAX(created_at) FROM local_orchestration_requests WHERE requester_chat_id = ? AND target_chat_id = note.source_chat_id AND created_at <= note.created_at) >= ?`).run(Date.now(), chatId, chatId, since);
+    db.prepare("DELETE FROM local_orchestration_follows WHERE follower_chat_id = ? AND created_at >= ?").run(chatId, since);
+  })();
 }
 
 /** That place answered, and the work goes on. */

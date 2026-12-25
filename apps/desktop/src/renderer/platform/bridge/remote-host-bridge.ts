@@ -540,8 +540,8 @@ export class RemoteHostBridge implements RemoteRouter {
   readonly agentLists = new RemoteAgentLists({
     connected: hostId => this.connectedHost(hostId),
     read: async hostId => {
-      const sets = takesRevision(await this.deps.commands.operations(hostId), "agents.list", 2);
-      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }) });
+      const operations = await this.deps.commands.operations(hostId), sets = takesRevision(operations, "agents.list", 2);
+      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }), ...(takesRevision(operations, "agents.list", 3) && { coming: true as const }) });
       return sets ? list : withoutSettings(list);
     },
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
@@ -641,15 +641,19 @@ export class RemoteHostBridge implements RemoteRouter {
     return taken.messages;
   }
 
-  /** Null also for a computer that can't be reached: nobody can say what it does. */
+  /** Of a workspace, or of one chat by its id. Null also for a computer that can't be reached: nobody can say what it does. */
   activity(key: string): RemoteActivity {
-    let target: RemoteWorkspaceTarget;
-    try { target = workspaceTarget(key); } catch { return null; }
+    let target: RemoteWorkspaceTarget, chatId: string | undefined;
+    try {
+      const chat = parseRemoteScopedId(key);
+      target = chat ?? workspaceTarget(key);
+      chatId = chat?.id;
+    } catch { return null; }
     const content = this.content(target.hostId);
     if (!content || !this.connectedHost(target.hostId)) return null;
-    const activity = workspaceActivity(content, target.workspaceId);
-    const asks = [...this.handouts.map(({ hostId, draft: { from } }) => ({ hostId, workspaceId: from.workspaceId })), ...this.goingOn];
-    return activity !== "input" && asks.some(({ hostId, workspaceId }) => hostId === target.hostId && workspaceId === target.workspaceId) ? "approval" : activity;
+    const activity = workspaceActivity(content, target.workspaceId, chatId);
+    const asks = [...this.handouts.map(({ hostId, draft: { from } }) => ({ hostId, workspaceId: from.workspaceId, chatId: from.chatId })), ...this.goingOn];
+    return activity !== "input" && asks.some(ask => ask.hostId === target.hostId && ask.workspaceId === target.workspaceId && (chatId === undefined || ask.chatId === chatId)) ? "approval" : activity;
   }
 
   /** What an agent in that chat asks to hand to another computer. */
