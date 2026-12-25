@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { Check, ChevronDown, CornerDownLeft, GitBranch, Plus } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Check, ChevronDown, GitBranch } from "lucide-react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import { withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { useComposerEditor } from "../../features/agent/composer-editor";
+import { textToDoc } from "../../features/agent/composer-editor/serialize";
 import { ComposerTray } from "../../features/agent/composer-tray";
-import { PermissionToggle, PlanModeFrame } from "../../features/agent/composer-pills";
-import { COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../../features/agent/composer-shell";
-import { permissionModeShowsFrame } from "../../features/agent/model-catalog";
+import { PermissionToggle } from "../../features/agent/composer-pills";
 import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel, uncheckedAgents, useAgentsAskedAgain, useOwnModels } from "../../features/remote-hosts/offered-agents";
+import { remoteBox } from "../../features/remote-hosts/letters-only";
 import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
@@ -20,22 +21,23 @@ import {
 import { useMachinePage, useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
-import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "../../shared/ui/primitives/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
-import { PromptInput, toast } from "../../shared/ui/primitives/elements";
-import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { toast } from "../../shared/ui/primitives/elements";
 import { Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives/popover";
-import { Textarea } from "../../shared/ui/primitives/textarea";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { repositoryOriginKey } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { useCachedRead } from "../../state/use-cached-read";
 import { AgentModelPicker } from "./agent-model-picker";
+import { CreateBox } from "./create-box";
+import { useCreateOpenFocus } from "./create-open-focus";
 import { shownModes } from "../../features/remote-hosts/offered-agents";
 
 const NOTHING = () => {};
+const NO_COMMANDS: never[] = [];
+const boxText = (text: string) => ({ json: textToDoc(text), attachments: [] });
 const NO_ROWS: ReturnType<NonNullable<ReturnType<typeof activeRemoteHostBridge>>["rows"]["view"]> = [];
 const PILL = "text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent";
 const branchCache = new KeyedAsyncCache<readonly string[]>({ maxEntries: 32 });
@@ -90,9 +92,30 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const flow = createFor(scope), text = empty ? "" : createDrafts.get(scope)?.text ?? "";
   const phase = flow?.snapshot().phase, busy = asking || phase === "running" || phase === "done";
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const create = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (active) (empty ? create : input).current?.focus(); }, [active, empty, hostId]);
+  const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef<(hold: boolean) => void>(NOTHING);
+  const composer = useComposerEditor({
+    agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS,
+    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(false, !!host?.connected),
+    placeholder: "What do you want to work on?",
+    onSubmit: () => submitRef.current(false),
+    onAltEnter: () => { submitRef.current(true); return true; },
+    onShiftTab: () => cycle.current?.() ?? false,
+    onChange: () => {
+      const typed = written();
+      if (typed !== undefined && typed !== text) createDrafts.set(scope, { text: typed });
+    },
+    initialContent: useRef(boxText(text)).current,
+  });
+  const { editor, serialize, setContent, focus } = composer;
+  const written = useCallback(() => { const typed = serialize(); return typed ? typed.isEmpty ? "" : typed.displayText : undefined; }, [serialize]);
+  // Another repository has a text of its own, and Create empties the box.
+  useLayoutEffect(() => { if (editor && written() !== text) setContent(boxText(text)); }, [editor, setContent, text, written]);
+  const openFocus = useCreateOpenFocus(), { take } = openFocus, create = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!active || !empty) return;
+    take();
+    create.current?.focus();
+  }, [active, empty, take]);
 
   const chooseRepository = (repositoryId: string) => {
     const next = { ...scope, repositoryId };
@@ -159,21 +182,8 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     startCreate({ ...made, agentId, choice, hold });
   };
-  const cycle = useRef<(() => boolean) | null>(null);
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Tab" && event.shiftKey && cycle.current?.()) event.preventDefault();
-    if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey) return;
-    event.preventDefault();
-    void submit(event.altKey);
-  };
-  const refuseFiles = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
-    if (!data?.types.includes("Files")) return;
-    event.preventDefault();
-    if (event.type !== "dragover") toast.info(REMOTE_UNSUPPORTED_MESSAGE);
-  };
+  submitRef.current = hold => void submit(hold);
 
-  const guarded = !empty && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   return (
     <main data-composer-pane="" data-remote-create="" className="bg-bg1 flex min-h-0 min-w-0 flex-1 overflow-hidden" aria-labelledby="create-workspace-title">
       <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-auto p-8">
@@ -201,34 +211,26 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
           </div>
           <section aria-label="Workspace prompt">
             <ComposerTray message={said ?? off ?? alone} action={trouble?.action ?? (!noAgent || busy ? undefined : uncheckedAgents(agents!).length ? { label: "Retry", onClick: () => void lookAgain() } : managed && { label: "Open Settings", onClick: managed })}>
-              <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
-                onDragOver={event => refuseFiles(event, event.dataTransfer)} onDrop={event => refuseFiles(event, event.dataTransfer)} onPaste={event => refuseFiles(event, event.clipboardData)}>
-                {guarded && <PlanModeFrame />}
-                <PromptInput onSubmit={event => { event.preventDefault(); void submit(false); }}>
-                  <Textarea ref={input} appearance="bare" className="max-h-60 min-h-12" rows={2} value={text} aria-label="Prompt" placeholder={empty ? "" : "What do you want to work on?"}
-                    disabled={empty} readOnly={busy || holding} onKeyDown={onKeyDown} onChange={event => createDrafts.set(scope, { text: event.target.value })} />
-                  <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
-                    <Tooltip label={REMOTE_UNSUPPORTED_MESSAGE}><IconButton type="button" size="standard" label="Add attachment" aria-disabled onClick={NOTHING}><Plus /></IconButton></Tooltip>
-                    <AgentModelPicker agents={null} offered={offered} onManageOffered={managed} initialize={catalog}
-                      value={shown && agent ? { agentId: agent.provider, agentName: AGENT_PROVIDERS[agent.provider].name, model: shown.model } : null}
-                      effort={shown?.effort ?? null} fast={!!shown?.fast} speed={shown?.speed} disabled={empty || busy || holding || !host?.connected || !agents?.length}
-                      onOpen={() => void lists?.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
-                      onConfigure={(_, changed) => agent && pickModel(agent.provider, configuredModel(choice, changed))}
-                      onChange={({ agentId, model }) => {
-                        const next = agents?.find(row => row.provider === agentId);
-                        if (next) pickModel(next.provider, pickedModel(next, model || null));
-                      }} />
-                    {!empty && agent && !!agent.permissionModes?.length && (
-                      <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={shownModes(agent, choice.modelId)} currentModeId={currentRemoteMode(agent, choice)}
-                        disabled={busy || holding || !host?.connected} cycleRef={cycle}
-                        onSelectMode={modeId => pick({ choices: { ...choices, [agent.provider]: { ...choices[agent.provider], modeId } } })} />
-                    )}
-                    <Tooltip label={said ?? off ?? alone ?? "Create without sending"} shortcut={said || off || alone ? undefined : "⌥↵"}>
-                      <Button ref={create} variant="primary" type="submit" className="ml-auto h-7 gap-1.5" loading={busy} aria-disabled={!!off || undefined}><span>Create</span><CornerDownLeft className="size-3" /></Button>
-                    </Tooltip>
-                  </div>
-                </PromptInput>
-              </div>
+              <CreateBox
+                composer={composer} active={active} writable={!empty} focusOnReady={openFocus.requested} onFocused={take}
+                pills={<>
+                  <AgentModelPicker agents={null} offered={offered} onManageOffered={managed} initialize={catalog}
+                    value={shown && agent ? { agentId: agent.provider, agentName: AGENT_PROVIDERS[agent.provider].name, model: shown.model } : null}
+                    effort={shown?.effort ?? null} fast={!!shown?.fast} speed={shown?.speed} disabled={empty || busy || holding || !host?.connected || !agents?.length}
+                    onOpen={() => void lists?.refresh(hostId)} onCloseFocus={focus}
+                    onConfigure={(_, changed) => agent && pickModel(agent.provider, configuredModel(choice, changed))}
+                    onChange={({ agentId, model }) => {
+                      const next = agents?.find(row => row.provider === agentId);
+                      if (next) pickModel(next.provider, pickedModel(next, model || null));
+                    }} />
+                  {!empty && agent && !!agent.permissionModes?.length && (
+                    <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={shownModes(agent, choice.modelId)} currentModeId={currentRemoteMode(agent, choice)}
+                      disabled={busy || holding || !host?.connected} cycleRef={cycle}
+                      onSelectMode={modeId => pick({ choices: { ...choices, [agent.provider]: { ...choices[agent.provider], modeId } } })} />
+                  )}
+                </>}
+                create={{ onCreate: () => void submit(false), busy, off: off && (said ?? off) || undefined, hint: said ?? alone ?? undefined, buttonRef: create }}
+              />
             </ComposerTray>
           </section>
         </div>

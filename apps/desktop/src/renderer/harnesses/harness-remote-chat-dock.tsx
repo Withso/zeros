@@ -6,18 +6,20 @@ import "../../../../../styles/globals.css";
 import { createRoot } from "react-dom/client";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
-import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
-import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
+import { startRemoteWorkspaces, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
 import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
 import { useWorkspaceStore } from "../state/workspace-store";
+import { RemoteCreatePage } from "../shell/dispatcher/remote-create-page";
+import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { Toaster } from "../shared/ui/primitives/elements";
 
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
@@ -44,7 +46,7 @@ const there = {
 const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
 const hosts = (): RemoteHostView[] => [{
   hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
-  connected: there.connected, organizationId: null, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32),
+  connected: there.connected, organizationId: null, reconnects: true, state: null, grant: { repositories: { web: creates ? ["create-workspace", ...REMOTE_AGENT_CAPABILITIES] : ["read", "run-agent"] } }, pairing: "a".repeat(32),
 }];
 
 function act(action: RemotePromptAction) {
@@ -66,7 +68,7 @@ function act(action: RemotePromptAction) {
 }
 
 /** `before`: a computer that takes no effort and no speed yet. */
-const query = new URLSearchParams(location.search), isNew = query.has("new"), before = query.has("before");
+const query = new URLSearchParams(location.search), creates = query.has("create"), isNew = query.has("new"), before = query.has("before");
 const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 5, "agents.list": 3, AGENT_SET_MODEL: 2, AGENT_PROMPT: 4, AGENT_STEER: 2, AGENT_UNQUEUE: 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
@@ -123,6 +125,10 @@ const commands = {
     if (operation === "chats.detach") {
       there.calls.push(`detach: ${there.files.get(piece.attachmentId!)}`);
       return ok({ detached: there.files.delete(piece.attachmentId!) });
+    }
+    if (operation === "workspace.create") {
+      there.calls.push(operation);
+      return ok({ workspaceId: WORKSPACE });
     }
     if (params.chat) {
       there.calls.push(`${operation}: ${params.chat.agentId} ${params.chat.chatId}`);
@@ -206,13 +212,17 @@ useWorkspaceStore.getState().dispatch({ type: "ADD_CHAT", chat: thread });
 function Dock() {
   return <RemoteChatDock chat={useWorkspaceStore(state => state.chats.find(({ id: at }) => at === thread.id)) ?? thread} surfaceActive />;
 }
+function Create() {
+  const machine = useRemoteMachines()[0];
+  return machine ? <TooltipProvider><RemoteCreatePage account={id(100)} machine={machine} active projects={[]} picker={null} /></TooltipProvider> : null;
+}
 declare global { interface Window { remoteDock: typeof fixture } }
 window.remoteDock = fixture;
 if (query.has("light")) document.documentElement.dataset.theme = "light";
 
 createRoot(document.getElementById("root")!).render(
   <div data-zeros-root="" className="bg-bg1 flex h-screen flex-col justify-end">
-    <Dock />
+    {creates ? <Create /> : <Dock />}
     <Toaster />
   </div>,
 );

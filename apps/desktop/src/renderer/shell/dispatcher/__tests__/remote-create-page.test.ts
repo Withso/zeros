@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import type { Editor } from "@tiptap/react";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", OTHER = "55555555-5555-4555-8555-555555555555";
@@ -71,8 +72,12 @@ async function show(at = { active: true }) {
   await render(at.active);
   return Object.assign(leave, { render });
 }
-const prompt = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
-const write = async (text: string) => { await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(prompt(), text); prompt().dispatchEvent(new Event("input", { bubbles: true })); }); };
+const box = () => document.querySelector<HTMLElement & { editor: Editor }>("[role=textbox]")!;
+const prompt = () => ({ value: box().editor.getText({ blockSeparator: "\n" }), disabled: !box().editor.isEditable });
+const write = async (text: string) => { await act(async () => { box().editor.chain().selectAll().insertContent({ type: "text", text }).run(); }); };
+const press = async (key: string, init: KeyboardEventInit = {}) => { await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); }); await settle(); };
+/** It says nothing while it works. */
+const create = () => document.querySelector<HTMLButtonElement>("[data-create-submit]")!;
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === text || element.getAttribute("aria-label") === text);
 const click = async (text: string) => { const found = button(text); if (!found) throw new Error(`No ${text}`); await act(async () => found.click()); await settle(); };
 const menu = async (label: string) => {
@@ -110,8 +115,8 @@ it("stays busy with its text until the new workspace is on screen", async () => 
   await write("Fix the menu");
   await click("Create");
   expect(c.saved).toHaveLength(1);
-  expect([prompt().value, prompt().readOnly]).toEqual(["Fix the menu", true]);
-  await click("Create");
+  expect([prompt().value, create().disabled]).toEqual(["Fix the menu", true]);
+  await press("Enter");
   expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
   opened();
   await settle();
@@ -158,7 +163,7 @@ it("follows a lost answer up by its own id, never makes a second workspace, and 
   await c.connect(true);
   // It goes on by itself now: nothing here may throw away the workspace that exists.
   expect([line(), button("Start over")]).toEqual(["", undefined]);
-  expect(prompt().readOnly).toBe(true);
+  expect(create().disabled).toBe(true);
   answer();
   await settle();
   expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
@@ -364,8 +369,7 @@ it("puts the message in the chat's box when this device can't keep it, or it isn
   await click("Create");
   expect(c.bridge.queues.drafts.get(chatKey())).toBe("Fix the menu");
   await write("Later");
-  await act(async () => { prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true })); });
-  await settle();
+  await press("Enter", { altKey: true });
   expect([...c.bridge.queues.drafts.values()].at(-1)).toBe("Later");
   expect(c.saved).toEqual([]);
 });
@@ -484,7 +488,7 @@ it("creates nothing while the computer is offline", async () => {
   await write("Fix the menu");
   await c.connect(false);
   expect(off()).toBe(true);
-  await act(async () => { prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  await press("Enter");
   expect(line()).toContain("studio is offline.");
   await c.connect(false, true);
   expect([off(), line()?.includes("Paused by Zeros."), line()?.includes("offline")]).toEqual([true, true, false]);
@@ -515,7 +519,7 @@ it("makes an empty workspace for somebody who may run no agent there, and opens 
   c.host.grant.repositories = { web: FILES };
   await show();
   expect(line()).toBe("You can’t run agents on studio. Create opens an empty workspace.");
-  expect([prompt().disabled, prompt().placeholder, prompt().value, off()]).toEqual([true, "", "", false]);
+  expect([prompt().disabled, document.querySelector("[data-placeholder]"), prompt().value, off()]).toEqual([true, null, "", false]);
   // Enter works at once, as the button says.
   expect(document.activeElement).toBe(button("Create"));
   expect(button("Model")!.disabled || button("Model")!.getAttribute("aria-disabled") === "true").toBe(true);
@@ -605,4 +609,92 @@ it("goes through a computer's modes in the order of this Mac", async () => {
   const mode = () => [...document.querySelectorAll("button")].map(element => element.getAttribute("aria-label")).find(label => label?.startsWith("Permission mode: "))!, seen = [mode()];
   for (let n = 0; n < 5; n++) { await click(mode()); seen.push(mode()); }
   expect(seen.map(label => label.slice(17))).toEqual(["Manual", "Accept Edits", "Plan", "Auto", "Bypass", "Manual"]);
+});
+
+it("has the caret behind what is there when Create opens, and hands over what was typed before", async () => {
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Fix the menu" });
+  const { render } = await show({ active: false });
+  expect(prompt().disabled).toBe(true);
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "!", bubbles: true, cancelable: true }));
+  await render(true);
+  expect([document.activeElement, prompt().value, createDrafts.get({ account: "me", hostId: HOST, repositoryId: "tools" })?.text]).toEqual([box(), "Fix the menu!", "Fix the menu!"]);
+});
+
+it("keeps several lines, and nothing of what is only spaces", async () => {
+  const leave = await show();
+  await write("Fix the menu");
+  await press("Enter", { shiftKey: true });
+  await act(async () => { box().editor.commands.insertContent({ type: "text", text: "And its test" }); });
+  leave();
+  await show();
+  expect(prompt().value).toBe("Fix the menu\nAnd its test");
+  await write("  ");
+  expect([prompt().value, createDrafts.get({ account: "me", hostId: HOST, repositoryId: "tools" })]).toEqual(["  ", undefined]);
+});
+
+it("takes what is typed along to another repository, unless something waits there already", async () => {
+  await show();
+  const go = async (name: string) => {
+    const item = (await menu("Choose repository")).find(row => row.textContent === name)!;
+    await act(async () => item.click());
+    await closed("Choose repository");
+  };
+  await write("Fix the menu");
+  await go("Website");
+  expect(prompt().value).toBe("Fix the menu");
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
+  await go("tools");
+  expect(prompt().value).toBe("Sharpen them");
+  await go("Website");
+  expect(prompt().value).toBe("Fix the menu");
+});
+
+it("creates only when somebody presses Create or Enter, not when another button of the box sends the form", async () => {
+  await show();
+  await act(async () => document.querySelector("form")!.requestSubmit());
+  await settle();
+  expect(c.calls).toEqual([]);
+  await act(async () => create().click());
+  await settle();
+  expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
+});
+
+it("leaves what is typed while it works for the next one, as on this Mac", async () => {
+  let opened!: () => void;
+  h.open.mockImplementationOnce(() => new Promise<boolean>(resolve => { opened = () => resolve(true); }));
+  await show();
+  await write("Fix the menu");
+  await press("Enter");
+  await write("Then the tab");
+  opened();
+  await settle();
+  expect(c.saved).toMatchObject([{ text: "Fix the menu" }]);
+  expect([prompt().value, createDrafts.get({ account: "me", hostId: HOST, repositoryId: "tools" })?.text]).toEqual(["Then the tab", "Then the tab"]);
+});
+
+it("takes no file there so far: it has no button for one, and says so for one that is dropped or pasted", async () => {
+  await show();
+  expect(document.querySelector("[aria-label^='Add attachment'], input[type=file]")).toBeNull();
+  await write("See ");
+  const files = { types: ["Files"], files: [new File(["x"], "plan.png", { type: "image/png" })], items: [], getData: () => "" };
+  const card = document.querySelector("[data-dispatcher-composer]")!;
+  for (const [type, name, on] of [["paste", "clipboardData", box()], ["drop", "dataTransfer", card]] as const) {
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { [name]: files });
+    await act(async () => { on.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(h.toast.info.mock.calls.map(([said]) => said)).toEqual(Array(2).fill("This isn't available in a workspace on another computer yet."));
+  expect(prompt().value).toBe("See ");
+});
+
+it("goes through the modes with Shift+Tab, and leaves the space bar to Create where that has the focus", async () => {
+  const leave = await show();
+  await press("Tab", { shiftKey: true });
+  expect(button("Permission mode: Plan")).toBeDefined();
+  leave();
+  c.host.grant.repositories = { web: ["read", "edit", "create-workspace", "commit-local"] };
+  await show();
+  const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+  await act(async () => { document.activeElement!.dispatchEvent(space); });
+  expect([document.activeElement, space.defaultPrevented]).toEqual([create(), false]);
 });

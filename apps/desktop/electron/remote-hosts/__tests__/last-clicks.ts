@@ -129,7 +129,7 @@ async function followRow(page: Page, machine: string, stage: (step: string) => v
     await page.mouse.move(0, 0);
   };
   await clicks.createOn(machine);
-  await page.getByRole("textbox", { name: "Prompt" }).filter({ visible: true }).last().fill("Hello there");
+  await page.locator("[data-remote-create]").getByRole("textbox").fill("Hello there");
   await page.locator("[data-remote-create]").getByRole("button", exact("Create")).click({ timeout });
   await clicks.chat("Hello there").waitFor({ timeout: 60_000 });
   await clicks.tab("Changes");
