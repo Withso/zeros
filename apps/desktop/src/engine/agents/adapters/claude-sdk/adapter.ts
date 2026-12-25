@@ -886,6 +886,10 @@ interface SdkSession {
   /** The person chose Bypass in the middle of a turn and stayed in it. Claude
    *  itself can't enter it there, so until the next query a hook says yes. */
   bypassHolds?: boolean;
+  /** Claude refused that Bypass while it was planning. It plans on until Bypass holds. */
+  plansOn?: boolean;
+  /** When the person approved a plan. The window then sets the mode from before Plan, as part of that yes. */
+  planApprovedAt?: number;
   /** Skill names reported by the most recent `system/init` (or a mid-session
    *  `reloadSkills()` refresh). The SDK returns skills + commands in ONE merged
    *  `supportedCommands()` list with no per-entry flag, but carries the skill
@@ -3174,6 +3178,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const revision = (this.permissionModeRevisions.get(state) ?? 0) + 1;
       this.permissionModeRevisions.set(state, revision);
       const stillCurrent = () => this.sessions.get(opts.sessionId) === state && this.permissionModeRevisions.get(state) === revision;
+      if (state.permissionMode === "plan" && mode === "bypass") state.plansOn = true;
+      // Nobody clicks through the modes in the moment after a plan's yes.
+      const approved = Date.now() - (state.planApprovedAt ?? -Infinity) < 1_000;
+      state.planApprovedAt = undefined;
       state.permissionMode = mode;
       state.bypassHolds = false;
       let forbidden = false;
@@ -3185,6 +3193,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // 0.3.337 answers with the mode it applied, which a managed setting
         // can change (for example, Auto disabled by the organization).
         const response = await state.query?.setPermissionMode(toSdkPermissionMode(mode));
+        state.plansOn = false;
         const applied = response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined;
         if (applied && applied !== mode && stillCurrent()) {
           state.permissionMode = applied;
@@ -3235,6 +3244,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         const release = setTimeout(() => {
           if (!stillCurrent()) return;
           state.bypassHolds = true;
+          // However much is allowed, Claude goes on planning until it hears that Plan is over. Its normal mode says so, also in a running turn.
+          if (state.plansOn) void state.query?.setPermissionMode("default").catch(() => {});
+          state.plansOn = false;
           for (const [permissionId, resolve] of state.pendingPermissions) {
             // Native once-only gates and plans still need their own deliberate decision.
             if (resolve.requiresExplicitApproval) continue;
@@ -3243,7 +3255,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               outcome: { outcome: "selected", optionId: "allow_once" },
             } as RequestPermissionResponse);
           }
-        }, FULL_ACCESS_STAYS_MS);
+        }, approved ? 0 : FULL_ACCESS_STAYS_MS);
         release.unref?.();
       }
       if (claudeApplied) this.emitClaudeAppliedMode(opts.sessionId, mode, claudeApplied);
@@ -3295,6 +3307,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     allowAutoFallback = true,
   ): Promise<void> {
     if (!advertised || state.disposed || state.query !== q) return;
+    // What Claude runs in while the person's Bypass holds in a query that was built without it. It changes nothing of theirs.
+    if (advertised === "default" && state.permissionMode === "bypass" && !state.queryAllowsBypass) return;
     let applied = defaultModeTokenToClaudeMode(advertised);
     if (!applied) return;
     const revision = (this.permissionModeRevisions.get(state) ?? 0) + 1;
@@ -3706,6 +3720,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (projectRules.length > 0) state.translator.noteProjectRuleTool(options.toolUseID);
             allow(projectRules);
           } else if (optionId === "allow_once" || optionId === "allow_always") {
+            if (toolName === "ExitPlanMode") state.planApprovedAt = Date.now();
             allow();
           } else {
             deny();

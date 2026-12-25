@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_COMPONENT_IDENTITY_PARAM } from "@zeros/protocol/design-catalog";
+import {
+  DESIGN_COMPONENT_IDENTITY_CAPABILITY,
+  DESIGN_COMPONENT_IDENTITY_PARAM,
+  DESIGN_MUTATION_SNAPSHOTS_CAPABILITY,
+  DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY,
+} from "@zeros/protocol/design-catalog";
 import {
   bridgeDesignDeleteCanvasItem,
   bridgeDesignCreateFrame,
@@ -13,6 +18,7 @@ import {
   bridgeDesignSelectPage,
   bridgeDesignUpdateTheme,
   rememberDesignDirectoryIdentity,
+  setDesignKnownPagesReader,
 } from "../design-bridge";
 import type { RuntimeClient } from "../ws-client";
 
@@ -179,6 +185,30 @@ describe("Design page bridge", () => {
     expect(message.params).toMatchObject({ workspaceId, [DESIGN_COMPONENT_IDENTITY_PARAM]: true });
     expect(message.params).not.toHaveProperty("snapshotMode");
     expect(message.params).not.toHaveProperty("knownPages");
+  });
+
+  it.each(["ws_scoped_local", "cloud://org/scoped"])("asks a capable engine for short replies, with page hashes only where they cover the write: %s", async (workspaceId) => {
+    const hashes = { checkout: "a".repeat(32) };
+    setDesignKnownPagesReader(() => hashes);
+    const scope: Record<string, unknown> = {};
+    for (const mutation of aggregateMutations) {
+      const { bridge, request } = capableClient(null, [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY]);
+      await expect(mutation.invoke(bridge, workspaceId)).rejects.toThrow(mutation.malformedReply);
+      const { params } = request.mock.calls[0]![0] as unknown as { params: Record<string, unknown> };
+      scope[mutation.name] = [params.snapshotMode, params.knownPages];
+    }
+    setDesignKnownPagesReader(undefined);
+    expect(scope).toEqual({
+      "page create": ["scoped", undefined],
+      "page rename": ["scoped", undefined],
+      "page delete": ["scoped", undefined],
+      "canvas item put": ["scoped", undefined],
+      "canvas item delete": ["scoped", undefined],
+      // Either one can change what every frame shows.
+      "component move": [undefined, undefined],
+      "theme update": [undefined, undefined],
+      "frame rename": ["scoped", hashes],
+    });
   });
 
   it.each(aggregateMutations)("keeps legacy $name requests unchanged", async (mutation) => {

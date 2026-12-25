@@ -5356,7 +5356,11 @@ describe("ClaudeSdkAdapter", () => {
         void options.canUseTool!("Bash", { command: "ls" }, { signal, toolUseID: `t${++count}`, ...rule } as never).then(() => { open = false; });
         return () => open;
       };
-      return { asks, waits, choose: (modeId: string) => adapter.setMode({ sessionId: session.sessionId, modeId }) };
+      const says = async (permissionMode: string) => { live.push({ type: "system", subtype: "status", permissionMode, session_id: "sdk-1" } as never); await vi.advanceTimersByTimeAsync(0); };
+      const mode = () => (adapter as unknown as { sessions: Map<string, { permissionMode: string }> }).sessions.get(session.sessionId)!.permissionMode;
+      /** The person's yes to the newest card. */
+      const approve = () => adapter.respondToPermission({ permissionId: perms.at(-1)!.id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } as never });
+      return { asks, waits, live, says, mode, approve, choose: (modeId: string) => adapter.setMode({ sessionId: session.sessionId, modeId }) };
     }
 
     it("holds for the rest of the turn once the person has stayed in it, but never for a plan or an ask rule", async () => {
@@ -5369,6 +5373,63 @@ describe("ClaudeSdkAdapter", () => {
       expect([await asks("Bash", { decisionReasonType: "rule" }), await asks("Bash", { decisionReasonType: "subcommandResults" })]).toEqual([true, true]);
       await choose("default");
       expect(await asks()).toBe(true);
+    });
+
+    it("ends Claude's Plan only once it holds, and keeps the picker where the person put it", async () => {
+      const { choose, says, live, mode } = await running();
+      await choose("plan");
+      await choose("bypass");
+      await choose("bypass");
+      expect(live.control.modes).toEqual(["plan", "bypassPermissions", "bypassPermissions"]);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes.slice(3)).toEqual(["default"]);
+      // Claude says what it runs in now. That it plans again by itself still counts.
+      await says("default");
+      expect(mode()).toBe("bypass");
+      await says("plan");
+      expect(mode()).toBe("plan");
+    });
+
+    it("holds at once after a plan's yes, since the mode from before Plan comes with it, and not for a later press", async () => {
+      const { asks, approve, choose, says, mode } = await running();
+      await choose("plan");
+      expect(await asks("ExitPlanMode")).toBe(true);
+      approve();
+      await choose("bypass");
+      await says("default");
+      expect([mode(), await asks()]).toEqual(["bypass", false]);
+      // Somebody clicks through a moment later.
+      await choose("default");
+      await choose("bypass");
+      expect(await asks()).toBe(true);
+    });
+
+    it("ends it also when Bypass was pressed again before Claude had answered the first press", async () => {
+      const { choose, live } = await running();
+      await choose("plan");
+      await Promise.all([choose("bypass"), choose("bypass")]);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes.slice(3)).toEqual(["default"]);
+    });
+
+    it.each([["plan", "back in Plan"], ["default", "on to Manual"]])("never ends a Plan for somebody who only passed Bypass, %s", async (next) => {
+      const { choose, live } = await running();
+      await choose("plan");
+      await choose("bypass");
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+      await choose(next);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes).toEqual(["plan", "bypassPermissions", next]);
+    });
+
+    it.each([
+      ["wasn't planning", undefined, ["bypass"], ["bypassPermissions"]],
+      ["plans, and settings forbid Bypass", "Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration", ["plan", "bypass"], ["plan", "bypassPermissions"]],
+    ])("leaves Claude alone where it %s", async (_, answer, chosen, heard) => {
+      const { choose, live } = await running(answer);
+      for (const mode of chosen) await choose(mode);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes).toEqual(heard);
     });
 
     it("lets what waited go on once the person has stayed in it, but not a command that they set a rule to ask for", async () => {

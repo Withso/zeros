@@ -3,6 +3,8 @@ import { HostUpdateOutcomeSchema, HostVersionSchema } from "@zeros/protocol/remo
 import { z } from "zod";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 
+// The updater, and whatever starts the service, is the program of the first version installed here, for good. It stops at a file it
+// doesn't know in this folder, and at a field it doesn't know in these. So neither a name nor a field is ever added.
 export const UPDATE_REQUEST = "update-request";
 export const UPDATE_RESULT = "update-result";
 /** The newest release the signed feed had, and when it was asked. */

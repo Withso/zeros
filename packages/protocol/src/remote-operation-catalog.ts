@@ -61,13 +61,14 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   AGENT_SET_MODEL: 2,
   /** `speeds`: how fast each model can answer, which an earlier app can't parse. */
   'agents.list': 2,
-  /** `carried`: the app only carries it for another computer. */
-  'agent.handover': 2,
-  'agent.handoverApart': 2,
+  /** `carried`: the app only carries it for another computer. 3: it finds a named model with or without the mark for a long context. */
+  'agent.handover': 3,
+  'agent.handoverApart': 3,
   /** 2: the app can say how that work stands, and stop it. 3: Cloud is a place for it too. 4: and which of it is over. */
   'handout.open': 4,
   /** `ends`: when that work was over. */
   'agent.handoverState': 2,
+  'hostUpdate.start': 2,
   /** `before`: the messages this device sent the chat before Stop that may still be on their way. */
   AGENT_CANCEL: 2,
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */

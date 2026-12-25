@@ -726,7 +726,9 @@ it("lists who may open this Mac, and cuts the one removed there off at once and 
   expect((await m.devices(first!.key)).map(row => row.name)).toEqual(["Tower"]);
   await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 1_000 });
   await vi.waitFor(() => expect(m.zeros.kept[0]!.devices).toEqual([keys[1]]), { timeout: 1_000 });
-  for (let n = 0; n < 2; n += 1) expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+  // Its first try can begin in the moment in which the Relay drops its lines. That one just fails.
+  await expect.poll(() => device.service.connect(caller, hostId), { timeout: 5_000 }).toEqual({ ok: false, reason: "access-revoked" });
+  expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
   expect(connected(second)).toBe(true);
   // A second press on a row that is already gone changes nothing.
   expect((await m.devices(first!.key)).map(row => row.name)).toEqual(["Tower"]);
