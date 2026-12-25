@@ -298,6 +298,16 @@ const GATED_SIZE_RULE = '.composer[data-density="compact"] { height: 200px; }';
 // With ?noBindings the engine predates bindings: it advertises none and its records carry none.
 const noBindingsHarness = new URLSearchParams(window.location.search).has("noBindings");
 /** A component's record as the engine reports it, with or without bindings. */
+/** Refuses in the engine's words, because the app knows a changed document by
+ * them, reads it anew and tries once more. */
+function assertHarnessRevision<T extends { documentId?: string; baseRevision?: string }>(
+  transaction: T | undefined, documentId: string, revision: string,
+): asserts transaction is T & { documentId: string; baseRevision: string } {
+  if (transaction?.documentId !== documentId) throw new Error("The transaction is about another document.");
+  if (transaction.baseRevision !== revision)
+    throw new Error(`Design document ${documentId} changed: expected ${transaction.baseRevision}, current ${revision}.`);
+}
+
 function harnessComponentSummary(source: string): ReturnType<typeof designComponentSummaryOf> {
   const summary = designComponentSummaryOf(source);
   if (!summary || !noBindingsHarness) return summary;
@@ -1327,6 +1337,9 @@ async function main() {
     designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
     return { before: previous.sourceVersion, after: sourceVersion };
   };
+  // An agent writes the frame's file from outside.
+  (window as Window & { __zerosHarnessWriteHome?: (change: (source: string) => string) => void }).__zerosHarnessWriteHome =
+    (change) => { publishHomeFrame(change(currentHomeSource)); };
   const publishComponentFrame = (source: string, notApplied?: "last-good" | "defaults") => {
     harnessComponentDefinition = source;
     componentGeneration += 1;
@@ -2228,8 +2241,7 @@ async function main() {
           const currentFrame = currentWorkspaceSnapshot.frames.find((frame) => frame.file === frameFile)!;
           const key = designFoundationKey(workspaceId, frameFile, currentFrame.sourceVersion);
           const previous = foundationReplies.get(key)!;
-          if (transaction.documentId !== previous.summary.documentId || transaction.baseRevision !== previous.summary.revision)
-            throw new Error("The token transaction document or revision is stale.");
+          assertHarnessRevision(transaction, previous.summary.documentId, previous.summary.revision);
           const tokens = structuredClone(currentWorkspaceSnapshot.tokens);
           for (const operation of transaction.operations) {
             let token = tokens.find((candidate) => candidate.name === operation.name);
@@ -2295,8 +2307,7 @@ async function main() {
         if (componentOptionsHarness && (componentWrite || instanceWrite)) {
           const file = componentWrite ? "pricing.html" : "home.html";
           const current = currentWorkspaceSnapshot.frames.find((frame) => frame.file === file)!;
-          if (transaction.documentId !== `harness:${file}` || transaction.baseRevision !== `harness:${current.sourceVersion}`)
-            throw new Error("The option transaction document or revision is stale.");
+          assertHarnessRevision(transaction, `harness:${file}`, `harness:${current.sourceVersion}`);
           componentUndo.push({ source: currentPricingSource, home: currentHomeSource, frame: file, snapshot: currentWorkspaceSnapshot });
           componentRedo.length = 0;
           let next = componentWrite ? currentPricingSource : currentHomeSource;
@@ -2365,12 +2376,7 @@ async function main() {
             throw new Error("The text transaction target is unavailable.");
           }
           const beforeRevision = `harness:${currentFrame.sourceVersion}`;
-          if (
-            transaction?.documentId !== `harness:${frameFile}` ||
-            transaction.baseRevision !== beforeRevision
-          ) {
-            throw new Error("The transaction document or revision is stale.");
-          }
+          assertHarnessRevision(transaction, `harness:${frameFile}`, beforeRevision);
           foundationControl.transactions.push({
             frame: frameFile,
             documentId: transaction.documentId,

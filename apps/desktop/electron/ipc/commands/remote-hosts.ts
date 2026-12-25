@@ -17,6 +17,7 @@ import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
+import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
@@ -31,10 +32,12 @@ import { AgentHandoverControl, handoverAlways } from "../../remote-hosts/agent-h
 import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
 import { GithubStandings } from "../../remote-hosts/github-standings";
+import { ComputersFollow } from "../../remote-hosts/computers-follow";
 import { CloudQuestions } from "../../remote-hosts/cloud-questions";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { attachHandovers } from "../../sidecar";
+import { isVersionNewer } from "../../updater";
 import { getAppSetting, setAppSetting } from "./app";
 import {
   readSshIdentity, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
@@ -117,7 +120,7 @@ const handoverPipe = attachHandovers(message => { void handovers.receive(message
 const handouts = new HandoutCarrier({
   control: handovers, person, hosts: { list: () => service.handoverHosts().list(), read: (...input) => service.handoverHosts().read(...input) },
   offers: host => service.handoverHosts().asks(host), dates: host => service.handoverHosts().dates(host), owners: () => service.handoverHosts().owners(),
-  cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
+  cards: { show: card => service.handoutCards.show(card), goOn: question => service.handoutCards.goOn(question), over: askId => service.handoutCards.over(askId) },
   log: line => console.warn(`[remote-hosts] ${line}`),
 });
 
@@ -140,12 +143,18 @@ const github = new GithubStandings({
   ask: () => { const window = getMainWindow(); return githubDialog(window, () => getMainWindow() === window); },
 });
 
+const follow = new ComputersFollow({
+  hosts: { connected: () => service.followHosts().connected(), show: host => service.followHosts().show(host), follow: host => service.followHosts().follow(host) },
+  app: () => app.getVersion(), newer: isVersionNewer,
+});
+
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
 const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
 
 service = new RemoteHostsService({
+  ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
     unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
@@ -156,7 +165,7 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, github,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, github, follow,
   handedOn: { ended: (hostId, workspaceId, chatId) => handoverPipe.ended(remoteScopedId({ hostId, workspaceId }, chatId)), back: hostId => handoverPipe.back(hostId) },
   hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
@@ -463,24 +472,25 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   return await allowed() ? view() : null;
 };
 
-let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines } | undefined;
+let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines; adding: OwnComputerAdding } | undefined;
 function machinesOf(owner: RemoteHostsIdentity) {
   if (!ownMachines || !sameIdentityOf(ownMachines.owner, owner)) {
     const send = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
-    ownMachines = { owner, machines: new OwnMachines({
+    const request: typeof send = async (...given) => {
+      const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
+      held();
+      const reply = await send(...given);
+      held();
+      return reply;
+    };
+    ownMachines = { owner, adding: new OwnComputerAdding({ account: owner.account, request }), machines: new OwnMachines({
       account: owner.account, folder: app.getPath("userData"),
       relay: typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined,
-      request: async (...request) => {
-        const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
-        held();
-        const reply = await send(...request);
-        held();
-        return reply;
-      },
+      request,
     }) };
     ownMachines.machines.resume();
   }
-  return ownMachines.machines;
+  return ownMachines;
 }
 
 /** Ends one of the person's own computers for all their devices. */
@@ -489,7 +499,7 @@ export const remoteHostsRemoveMachine: CommandHandler = async (args, event) => {
   await service.checked();
   const { enabled } = service.hosts(caller);
   if (!caller.appWindow || !enabled || !owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return false;
-  return machinesOf(owner).remove(machineId);
+  return machinesOf(owner).machines.remove(machineId);
 };
 
 /** Null where nothing is known: the person isn't admitted, or Zeros can't be reached. */

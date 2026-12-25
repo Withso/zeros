@@ -273,23 +273,32 @@ describe("design selection workflows", () => {
     it("brings back the selection each undo and redo returns to, as Figma does", () => {
       duplicate();
       // Undo returns the frame to its earlier bytes, where the copy is gone.
-      beginDesignHistorySelection("workspace-a");
-      settleDesignHistorySelection("workspace-a", FRAME.file);
+      const asked = beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
       show(BEFORE, ["button"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
       // Redo restores the copy and selects it again.
-      beginDesignHistorySelection("workspace-a");
-      settleDesignHistorySelection("workspace-a", FRAME.file);
+      settleDesignHistorySelection("workspace-a", FRAME.file, beginDesignHistorySelection("workspace-a"));
       show(AFTER, ["button", "button-copy"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button-copy" }]);
     });
 
     it("keeps a selection the person made after asking for the undo", () => {
       duplicate();
-      beginDesignHistorySelection("workspace-a");
+      const asked = beginDesignHistorySelection("workspace-a");
       // The undo is still saving when the person selects the frame instead.
       useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, null, [], { frameSelected: true });
-      settleDesignHistorySelection("workspace-a", FRAME.file);
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file }]);
+    });
+
+    it("keeps a selection made after an undo, though the next undo was asked for before that one was through", () => {
+      duplicate();
+      const first = beginDesignHistorySelection("workspace-a");
+      useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, null, [], { frameSelected: true });
+      beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file, first);
       show(BEFORE, ["button"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file }]);
     });
@@ -301,8 +310,8 @@ describe("design selection workflows", () => {
       rememberDesignEditSelection("workspace-a", FRAME.file, BEFORE);
       show(AFTER, ["button", "button-copy"]);
       select("button-copy");
-      beginDesignHistorySelection("workspace-a");
-      settleDesignHistorySelection("workspace-a", FRAME.file);
+      const asked = beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
       show(BEFORE, ["button"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
     });
@@ -314,25 +323,25 @@ describe("design selection workflows", () => {
       useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, null, [], { frameSelected: true });
       show(AFTER, ["button"]);
       select("button");
-      beginDesignHistorySelection("workspace-a");
-      settleDesignHistorySelection("workspace-a", FRAME.file);
+      const asked = beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
       show(BEFORE, ["button"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file }]);
     });
 
     it("restores when the frame's runtime reaches the generation before the engine's reply", () => {
       duplicate();
-      beginDesignHistorySelection("workspace-a");
+      const asked = beginDesignHistorySelection("workspace-a");
       show(BEFORE, ["button"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([]);
-      settleDesignHistorySelection("workspace-a", FRAME.file);
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
     });
 
     it("restores only in the frame the history step changed", () => {
       duplicate();
-      beginDesignHistorySelection("workspace-a");
-      settleDesignHistorySelection("workspace-a", "other.html");
+      const asked = beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", "other.html", asked);
       show(BEFORE, ["button"]);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([]);
     });

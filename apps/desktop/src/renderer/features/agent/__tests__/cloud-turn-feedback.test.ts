@@ -18,7 +18,7 @@ const chatId = cloudScopedId(target, "chat"), cwd = cloudWorkspaceKey(target), r
 const store = useSessionsStore.getState;
 const shared: TranscriptTurnShared = {
   chatId, folder: cwd, agentDisplayName: "Codex", signInAgentId: null, surfaceActive: true, deferContent: true, provisionalTranscript: false,
-  scrollRoot: null, readOnly: false, transcriptReadOnly: false, interactive: true, hasChatThread: true, designRole: false, compactionAvailable: true,
+  scrollRoot: null, readOnly: false, transcriptReadOnly: false, rewindable: null, interactive: true, hasChatThread: true, designRole: false, compactionAvailable: true,
   setEditingMessageId: vi.fn(),
   ctx: { isStreaming: false, activeTurnStartedAt: 10_000, lastMessageId: null, editBaselines: new Map(), pendingPermission: null,
     pendingQuestionToolCallIds: new Set(), respondToQuestion: vi.fn(), respondToPermission: vi.fn(),

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentHandoverOver, type AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
-import { HandoutFrameSchema, type HandoutEnd, type HandoutStanding } from "../../../../shared/agent-handout";
+import { HandoutFrameSchema, type HandoutAsk, type HandoutEnd, type HandoutStanding } from "../../../../shared/agent-handout";
 import { cloudSessionId } from "../../../../shared/cloud-session-id";
 import { tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { HostElsewhere } from "../elsewhere";
@@ -21,15 +21,15 @@ beforeEach(() => { now = 1_000_000_000; vi.useFakeTimers({ toFake: ["setTimeout"
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 /** A chat here whose agent sends work to TOWER or to Cloud, and one open app that says how it stands. */
-function setup({ ends = true } = {}) {
+function setup({ ends = true, goOn = true } = {}) {
   const dir = tempDir(), open = () => openHostStateDb(join(dir, "host.db"), { bootId: randomUUID(), now: () => now });
   let db = open();
   onTestFinished(() => { over.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
   const handouts = new HostHandouts(() => now), there = new Map<string, Pick<HandoutEnd, "ended" | "endedAt">>(), states = new Map<string, HandoutStanding["state"]>();
   const facts = { on: true, away: false, ready: "now" as "now" | "later" | "never", starts: true, turn: "turn-0", off: false, starting: () => {} }, asked: string[][] = [], told: { chat: AskingChat; work: string }[] = [], changed: string[] = [];
   let at = { workspaceId: randomUUID(), chatId: randomUUID() };
-  const app = (accountId = ME): HandoutApp => { const self: HandoutApp = { accountId, follows: true, ends, send: frame => { HandoutFrameSchema.parse(frame); if ("ask" in frame) queueMicrotask(() => {
-    const { ask } = frame, answer = (value: object) => handouts.answer(self, ask.askId, value as never);
+  const app = (accountId = ME, mayRun = goOn): HandoutApp => { const self: HandoutApp = { accountId, follows: true, ends, ...(goOn && { goOn: () => mayRun }), send: frame => { HandoutFrameSchema.parse(frame); if ("over" in frame) { shown.get(self)?.delete(frame.over); return; } queueMicrotask(() => {
+    const { ask } = frame; if (ask.kind === "goOn") { show(self, ask); return; } const answer = (value: object) => handouts.answer(self, ask.askId, value as never);
     if (ask.kind === "places") answer({ places: [TOWER, "cloud"].map(computer => ({ computer, name: computer.slice(0, 5), online: true, takesWork: "asks", repositories: [], agents: [] })) });
     else if (ask.kind === "send") answer({ sent: { state: "started", ...at, ...(ask.draft.to.kind === "new-chat" && ask.draft.to.at.at === "cloud" && { organizationId: ORG }) } });
     else if (ask.kind === "state") answer({ standing: { state: states.get(ask.handoverId) ?? "running", reason: null, chat: null, result: { text: "12 ms", cut: false } } });
@@ -40,7 +40,9 @@ function setup({ ends = true } = {}) {
       answer(facts.away ? { away: true } : facts.on ? { over: ask.work.flatMap(({ handoverId }) => there.has(handoverId) ? [{ handoverId, ...there.get(handoverId)! }] : []) } : { over: [], results: false });
     }
   }); } }; return self; };
-  const mine = app();
+  /** The questions that each app shows, whether agents may go on. */
+  const shown = new Map<HandoutApp, Map<string, HandoutAsk>>(), show = (at: HandoutApp, ask: HandoutAsk) => { shown.set(at, (shown.get(at) ?? new Map<string, HandoutAsk>()).set(ask.askId, ask)); };
+  const mine = app(), opens = (at: HandoutApp) => { for (const ask of handouts.open(at)) show(at, ask); return settle(); };
   const make = () => {
     const sent = new HostSentWork(db), handovers = new HostHandovers(db);
     const over = new HostWorkOver({ sent, handouts, handovers, now: () => now, newId: randomUUID, ready: ({ sentIn }) => facts.off && sentIn ? "never" : facts.ready, changed: ids => { changed.push(...ids); },
@@ -60,7 +62,13 @@ function setup({ ends = true } = {}) {
     await over.rests(CHAT);
     return { sessionId, id: (db.prepare("SELECT handover_id FROM host_sent_work ORDER BY rowid DESC LIMIT 1").pluck().get() as string) };
   };
-  return { facts, handouts, asked, told, changed, there, states, send, call, app, open: () => { handouts.open(mine); return settle(); }, gone: () => handouts.gone(mine),
+  return { facts, handouts, asked, told, changed, there, states, send, call, app, open: () => opens(mine), opens, mine, asks: (at = mine) => [...shown.get(at)?.values() ?? []], press: (yes: boolean, at = mine, askId = [...shown.get(at)?.keys() ?? []][0]!) => handouts.press(at, askId, yes),
+    /** Agents have passed work on 50 times since ME wrote last, and one more piece is over. */
+    tooOften: async () => {
+      handovers.person(CHAT, ME, now); sent.told(randomUUID(), { chatId: CHAT, accountId: ME }, [], { handOns: 2 * RESULT_ROUNDS, personAt: now, beganIn: null }, now);
+      now += HOUR; const one = await send(); there.set(one.id, { ended: "completed", endedAt: now }); await over.opened(ME); await settle(); return one;
+    },
+    gone: () => handouts.gone(mine),
     sent: () => sent, handovers: () => handovers, over: () => over, ends: (id: string, ended: HandoutEnd["ended"], endedAt: number | null = now) => { there.set(id, { ended, endedAt }); },
     minutes: async (count: number) => { for (let i = 0; i < count; i++) { now += MIN; await vi.advanceTimersByTimeAsync(MIN); await settle(); } },
     rests: async () => { await over.rests(CHAT); await settle(); }, texts: () => told.map(row => row.work), follow: (id: string) => db.prepare("SELECT follow FROM host_sent_work WHERE handover_id = ?").pluck().get(id),
@@ -252,6 +260,80 @@ describe("a chat on a connected computer whose work elsewhere is over", () => {
     const s = setup(); await s.open(); const one = await s.send(); s.facts.starts = false; s.ends(one.id, "completed"); await s.minutes(1);
     expect(s.follow(one.id)).toBe("held"); s.facts.starts = true; await s.rests(); expect(s.told).toEqual([]);
     s.over().wrote(CHAT); await s.rests(); expect(s.told).toHaveLength(1);
+  });
+});
+
+describe("a chat on a connected computer whose agents have gone on too often without the person", () => {
+  it("asks them in each of their open apps, and a yes pressed in two at once starts one turn", async () => {
+    const s = setup(), second = s.app(); await s.open(); await s.opens(second); const one = await s.tooOften();
+    const [ask] = s.asks(); expect([ask, s.asks(second), s.follow(one.id), s.told]).toEqual([{ askId: expect.any(String), kind: "goOn", workspaceId: WORKSPACE, chatId: CHAT, times: RESULT_ROUNDS }, [ask], "held", []]);
+    // What ends meanwhile comes with it, and asks nothing of its own.
+    const two = await s.send(); s.ends(two.id, "failed"); await s.minutes(2); expect([s.asks(), s.follow(two.id)]).toEqual([[ask], "held"]);
+    const changed = s.changed.length; expect([s.press(true), s.press(true, second, ask!.askId)]).toEqual([true, false]); await settle();
+    expect([s.texts(), s.asks(), s.asks(second), s.changed.length]).toEqual([[message([one.sessionId, "completed"], [two.sessionId, "failed"])], [], [], changed + 2]);
+    // The count begins anew, also for work that was sent before and ends only now.
+    const { handOns, personAt } = s.handovers().handOns(CHAT, s.facts.turn, ME, now); expect([handOns, personAt]).toEqual([1, now]);
+    await s.minutes(3); expect([s.told.length, s.press(true, second, ask!.askId)]).toEqual([1, false]);
+  });
+
+  it("counts anew for work of before that was still open at the yes", async () => {
+    const s = setup(); await s.open(); await s.tooOften(); const later = await s.send(); now += MIN; s.press(true); await settle(); expect(s.told).toHaveLength(1);
+    s.ends(later.id, "completed"); await s.minutes(1); expect([s.texts().at(-1), s.asks()]).toEqual([message([later.sessionId, "completed"]), []]);
+  });
+
+  it("asks nobody else, no device that may not run agents there, and no app from before", async () => {
+    const s = setup(), theirs = s.app(OTHER), reads = s.app(ME, false), older = setup({ goOn: false }); await s.open(); await s.opens(theirs); await s.opens(reads); await s.tooOften();
+    const [{ askId }] = s.asks() as [HandoutAsk]; expect([s.asks(theirs), s.asks(reads)]).toEqual([[], []]); await s.opens(theirs); await s.opens(reads); expect([s.asks(theirs), s.asks(reads)]).toEqual([[], []]);
+    expect([s.press(true, theirs, askId), s.press(false, theirs, askId), s.press(true, reads, askId), s.press(false, reads, askId)]).toEqual([false, false, false, false]); await settle(); expect([s.told, s.asks().length]).toEqual([[], 1]);
+    await older.open(); const one = await older.tooOften(); expect([older.asks(), older.follow(one.id)]).toEqual([[], "held"]);
+  });
+
+  it("lets go of everything that this chat waits for after a no, for this person alone", async () => {
+    const s = setup(), theirs = s.app(OTHER); await s.open(); await s.opens(theirs); const one = await s.tooOften(), open = await s.send(), other = await s.send({ accountId: OTHER });
+    s.press(false); await settle(); expect([[one, open, other].map(({ id }) => s.follow(id)), s.asks()]).toEqual([["closed", "closed", "open"], []]);
+    s.handovers().person(CHAT, ME, now); s.over().wrote(CHAT); s.ends(open.id, "completed"); await s.minutes(2); expect(s.told).toEqual([]);
+    s.ends(other.id, "completed"); await s.minutes(1); expect(s.told.map(({ chat }) => chat.accountId)).toEqual([OTHER]);
+  });
+
+  it("releases with a yes only what waits for whoever said it", async () => {
+    const s = setup(), theirs = s.app(OTHER); await s.open(); await s.opens(theirs); await s.tooOften(); const other = await s.send({ accountId: OTHER }); s.facts.starts = false; s.ends(other.id, "completed"); await s.over().opened(OTHER); await settle();
+    expect([s.follow(other.id), s.asks(theirs)]).toEqual(["held", []]); s.facts.starts = true; s.press(true); await settle(); expect([s.told.map(({ chat }) => chat.accountId), s.follow(other.id)]).toEqual([[ME], "held"]);
+  });
+
+  it("is there again after a restart, and goes once something else settled it", async () => {
+    const s = setup(); await s.open(); await s.tooOften(); const [ask] = s.asks(); s.restart(); await settle(); expect(s.asks()).toEqual([ask]);
+    // They wrote there instead, which counts as the yes.
+    s.handovers().person(CHAT, ME, now); s.over().wrote(CHAT); expect(s.press(true)).toBe(false); await settle(); expect(s.asks()).toEqual([]); await s.rests(); expect(s.told).toHaveLength(1);
+    // A Stop in that chat.
+    await s.tooOften(); expect(s.asks()).toHaveLength(1); s.over().stopped(CHAT); await settle(); expect(s.asks()).toEqual([]);
+    // Its agent has looked itself.
+    const one = await s.tooOften(); s.over().heard(CHAT, [one.id]); await settle(); expect(s.asks()).toEqual([]);
+    // They may not run agents there any more, or it is over for a day.
+    await s.tooOften(); s.facts.ready = "never"; await s.minutes(1); expect(s.asks()).toEqual([]); s.facts.ready = "now";
+    await s.tooOften(); now += 24 * HOUR; await s.minutes(1); expect([s.asks(), s.told.length]).toEqual([[], 1]);
+  });
+
+  it("isn't asked while Zeros has switched off that results start anything, and again once that is on", async () => {
+    const s = setup(); await s.open(); await s.tooOften(); const open = await s.send(); s.facts.on = false; await s.minutes(1); expect(s.asks()).toEqual([]);
+    s.over().heard(CHAT, [open.id]); s.facts.on = true; await s.minutes(1); expect(s.asks()).toHaveLength(1);
+  });
+
+  it("goes on when the chat rests if something runs there at the yes, and isn't asked when its agent can't work there", async () => {
+    const s = setup(); await s.open(); await s.tooOften(); s.facts.ready = "later"; expect(s.press(true)).toBe(true); await settle(); expect([s.told, s.asks()]).toEqual([[], []]);
+    s.facts.ready = "now"; await s.rests(); expect(s.told).toHaveLength(1);
+    s.facts.starts = false; const two = await s.send(); s.ends(two.id, "completed"); await s.minutes(1); expect([s.follow(two.id), s.asks()]).toEqual(["held", []]);
+  });
+
+  it("asks again when the yes couldn't be kept, and tries once more when a question couldn't be made", async () => {
+    const s = setup(); await s.open(); const one = await s.tooOften(), [ask] = s.asks(); vi.spyOn(s.handovers(), "counts").mockImplementationOnce(() => { throw new Error("The disk is full"); });
+    expect(() => s.press(true)).toThrow("The disk is full"); await s.minutes(1); expect([s.follow(one.id), s.told, s.asks()]).toEqual(["held", [], [ask]]);
+    // Not the count without the work, which would wait for a message then and never ask again.
+    vi.spyOn(s.sent(), "release").mockImplementationOnce(() => { throw new Error("The disk is full"); }); expect(() => s.press(true)).toThrow("The disk is full"); s.restart(); await settle(); expect([s.asks(), s.press(true)]).toEqual([[ask], true]);
+    await settle(); vi.spyOn(s.handouts, "goOn").mockImplementationOnce(() => { throw new Error("The disk is full"); }); await s.tooOften(); expect(s.asks()).toEqual([]); await s.minutes(1); expect(s.asks()).toHaveLength(1);
+  });
+
+  it("asks at once when the chat rests, also shortly after its app was last asked anything", async () => {
+    const s = setup(); await s.open(); s.facts.ready = "later"; const one = await s.tooOften(); expect([s.follow(one.id), s.asks()]).toEqual(["over", []]); s.facts.ready = "now"; await s.rests(); expect([s.follow(one.id), s.asks().length]).toEqual(["held", 1]);
   });
 });
 

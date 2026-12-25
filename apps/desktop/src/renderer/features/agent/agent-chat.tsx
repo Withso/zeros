@@ -264,6 +264,8 @@ import {
 } from "./session-reload-lifecycle";
 import { RemoteChatOffline } from "../remote-hosts/remote-computer-expired";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
+import { LETTERS_ONLY } from "../remote-hosts/letters-only";
+import { resendRemoteMessage, useRemoteRewinds } from "../remote-hosts/remote-rewinds";
 import { useRemoteAgentSignIn } from "../remote-hosts/use-machine-page";
 import { startChatTitleRequest, settledFirstPromptForTitle } from "./chat-title";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
@@ -757,6 +759,7 @@ function AgentChatBody({
     titlePrompt,
   ]);
   const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt, chatThread?.agentId);
+  const rewindable = useRemoteRewinds(chatId, session.messages, surfaceActive);
   const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&
@@ -830,6 +833,13 @@ function AgentChatBody({
       segments?: ComposerSegment[],
     ) => {
       const trimmed = editedText.trim();
+      if (chatId && rewindable) {
+        if (!trimmed || attachments.length) return false;
+        await resendRemoteMessage(chatId, messageId, trimmed);
+        useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
+        pendingSendScrollCountRef.current += 1;
+        return;
+      }
       if (transcriptReadOnly || !chatId) return;
       if (trimmed.length === 0 && attachments.length === 0) {
         return;
@@ -877,7 +887,7 @@ function AgentChatBody({
           .catch(() => { /* The session surfaces send failures. */ });
       } finally { action.dispose(); }
     },
-    [chatId, chatThread?.folder, session, transcriptReadOnly],
+    [chatId, chatThread?.folder, rewindable, session, transcriptReadOnly],
   );
 
   // The composer hook below defines openPreview; read it through a ref so
@@ -4915,6 +4925,7 @@ function AgentChatBody({
       scrollRoot: scrollEl,
       readOnly,
       transcriptReadOnly,
+      rewindable,
       interactive,
       hasChatThread: transcriptHasChatThread,
       designRole: transcriptDesignRole,
@@ -4933,6 +4944,7 @@ function AgentChatBody({
       scrollEl,
       readOnly,
       transcriptReadOnly,
+      rewindable,
       interactive,
       transcriptHasChatThread,
       transcriptDesignRole,
@@ -5219,7 +5231,7 @@ function AgentChatBody({
                     pendingLocalTurn: turnIsPendingLocal,
                   })}
                   editing={editing}
-                  editToolbarPills={editing ? editToolbarPills : undefined}
+                  editToolbarPills={editing && !readOnly ? editToolbarPills : undefined}
                   editAgentContext={
                     editing && chatThread
                       ? {
@@ -5233,6 +5245,7 @@ function AgentChatBody({
                           availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
                           originUrl: composerOriginUrl,
+                          ...(rewindable && { lettersOnly: LETTERS_ONLY }),
                         }
                       : undefined
                   }

@@ -6,6 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCliAccount } from "../../../src/cli-account";
 import { accountVault } from "../../../src/cli-vault";
+import { OwnComputerAdding } from "../adding-client";
 import { DeviceRegistrations, machineRequest, type MachineRequest } from "../device-registration";
 import type { GithubDialog } from "../github-dialog";
 import { internalController } from "../internal-controller";
@@ -31,10 +32,11 @@ export function peer({ home, lease, login, account, relay, ask }: {
   const controller = internalController(userData, account, fixtureSealing(), { account: { origin: relay } });
   // The app's own gate is a Dev staff role, which an ordinary member has not: here the test opens it.
   let called = "";
+  const adding = new OwnComputerAdding({ account, request });
   const service = new RemoteHostsService({
     deviceName: async () => called,
     controller: () => controller, identity: () => identity, authorizer: { entitled: () => true }, emit: (_, event) => events.push(event),
-    registrations: new DeviceRegistrations({ identity: () => identity, request }),
+    registrations: new DeviceRegistrations({ identity: () => identity, request }), ownComputers: () => adding,
   });
   if (!service.setEnabled(caller, true).enabled) throw new Error("The device's service did not start");
   type Args = Record<string, never>;

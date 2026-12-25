@@ -128,6 +128,22 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   check("A message sent while it is edited is not sent again", !(await calls()).slice(-1)[0].startsWith("save: half"));
 
   await drive("connect", true);
+  const goesOn = page.locator("[data-permission-card]");
+  await drive("goOn", true);
+  await expect(goesOn).toContainText("Agents passed work on 50 times without you. Continue?");
+  await expect(goesOn.getByRole("button")).toHaveText([/^Continue/, /^Stop here/]);
+  await expect(goesOn.getByRole("button", { name: /^Stop here/ })).toBeFocused();
+  await shot("go-on");
+  await goesOn.getByRole("button", { name: /^Continue/ }).click();
+  await expect(goesOn).toHaveCount(0);
+  await drive("goOn", false);
+  await drive("goOn", true);
+  await expect(goesOn).toHaveCount(1);
+  // They wrote there instead, or answered on another device.
+  await drive("goOn", false);
+  await expect(goesOn).toHaveCount(0);
+  await expect(box).toHaveText("half a thought");
+  check("Agents that went on often alone ask before they go on, and the draft stays", (await calls()).at(-1) === "goOn: true");
   await drive("drop");
   const back = page.locator("[data-turn-failure-card]");
   await expect(back).toContainText("Not sent");

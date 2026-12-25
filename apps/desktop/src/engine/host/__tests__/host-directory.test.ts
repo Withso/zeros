@@ -674,6 +674,14 @@ it("lets only an administrator change the agent sign-ins everyone here uses", as
   expect(signIns).toEqual([host.people.arun.controllerId]);
 });
 
+it("tells an update that the person pressed for from one that only their app asked for", async () => {
+  const own = await enrolledHost({ kind: "personal" }), start = vi.fn(() => ({ version: "0.4.2" })), follow = vi.fn(() => ({ version: "0.4.2" }));
+  await answered(own);
+  Object.assign(own.services.adapter["deps"], { update: { start, follow } });
+  for (const params of [{}, { byItself: true }]) expect(await run(own, own.people.arun, "hostUpdate.start", { kind: "host", hostId: HOST }, params)).toMatchObject({ ok: true });
+  expect([start.mock.calls.length, follow.mock.calls.length]).toEqual([1, 1]);
+});
+
 it("gives the app on the computer itself only what its person may see", async () => {
   const host = await enrolledHost();
   await answered(host);

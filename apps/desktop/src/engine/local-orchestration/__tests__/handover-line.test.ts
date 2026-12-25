@@ -51,9 +51,9 @@ describe("the engine's line to the app for handed over work", () => {
     const { pipe } = line(), heard: unknown[] = [];
     const say = (message: object) => pipe.accept(message);
     expect(say({ type: "host.handover.ended", sessionId: "remote:a" })).toBe(true);
-    pipe.hears = { ended: sessionId => { heard.push(["ended", sessionId]); }, back: hostId => { heard.push(["back", hostId]); } };
+    pipe.hears = { ended: sessionId => { heard.push(["ended", sessionId]); }, back: hostId => { heard.push(["back", hostId]); }, off: () => { heard.push(["off"]); } };
     say({ type: "host.handover.computers", any: true, results: false }); say({ type: "host.handover.computers", any: false, results: true });
-    expect(heard).toEqual([]);
+    expect(heard.splice(0)).toEqual([["off"], ["off"]]);
     say({ type: "host.handover.computers", any: true, results: true }); say({ type: "host.handover.ended", sessionId: "remote:a" }); say({ type: "host.handover.back", hostId: "a" });
     for (const odd of [{ type: "host.handover.ended" }, { type: "host.handover.ended", sessionId: 5 }, { type: "host.handover.back", hostId: null }]) expect(say(odd)).toBe(true);
     expect(heard).toEqual([["back", null], ["ended", "remote:a"], ["back", "a"]]);

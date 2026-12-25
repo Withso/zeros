@@ -49,6 +49,17 @@ describe("Hide for what is selected", () => {
     expect(designSelectionHiding("ws")?.hidden).toBe(false);
   });
 
+  it("goes by the tree while a new document has no details of the layer yet", async () => {
+    const tree = [{ oid: "box", visible: false, children: [{ oid: "in-box", visible: false, children: [] }] }, { oid: "text", visible: true, children: [] }];
+    useDesignRuntimeStore.setState({ byWorkspace: { ws: { folder: "/w", frames: { "a.html": { sourceVersion: "new", detailsByNode: {}, snapshot: { frame: { oid: "root" }, tree } } } } } } as never);
+    for (const [nodeId, hidden] of [["box", true], ["in-box", false], ["text", false]] as const) {
+      select([{ frame: "a.html", nodeId }]);
+      expect(designSelectionHiding("ws")?.hidden).toBe(hidden);
+    }
+    await designSelectionHiding("ws")!.toggle();
+    expect(setVisibility).toHaveBeenCalledWith(expect.objectContaining({ nodeId: "text", sourceVersion: "new", visible: false }));
+  });
+
   it("has nothing to hide in a frame, alone or with layers, or before a layer is known", () => {
     layers({ one: undefined, root: undefined });
     for (const targets of [[], [{ frame: "a.html" }], [{ frame: "a.html", nodeId: "root" }], [{ frame: "a.html", nodeId: "one" }, { frame: "b.html" }], [{ frame: "a.html", nodeId: "later" }]]) {

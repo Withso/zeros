@@ -1435,6 +1435,34 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE INDEX host_results_told_at ON host_results_told (told_at);
     `,
   },
+  {
+    version: 38,
+    name: "chats that went on from an earlier point",
+    sql: `
+      -- What a person took back stays in the transcript, which only grows, and is left out of what is read from it.
+      CREATE TABLE host_chat_rewinds (
+        rewind_id          TEXT PRIMARY KEY CHECK (rewind_id = lower(rewind_id)),
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        from_seq           INTEGER NOT NULL CHECK (from_seq > 0),
+        to_seq             INTEGER NOT NULL CHECK (to_seq >= from_seq),
+        account_id         TEXT,
+        controller_id      TEXT NOT NULL,
+        of_others          INTEGER NOT NULL CHECK (of_others IN (0, 1)),
+        rewound_at         INTEGER NOT NULL,
+        undone_at          INTEGER
+      );
+      CREATE INDEX host_chat_rewinds_of ON host_chat_rewinds (workspace_id, chat_id, binding_generation);
+      CREATE TRIGGER host_chat_rewinds_fixed BEFORE UPDATE ON host_chat_rewinds
+        WHEN OLD.undone_at IS NOT NULL OR NEW.undone_at IS NULL OR NEW.rewind_id <> OLD.rewind_id OR NEW.workspace_id <> OLD.workspace_id OR
+          NEW.binding_generation <> OLD.binding_generation OR NEW.chat_id <> OLD.chat_id OR NEW.from_seq <> OLD.from_seq OR NEW.to_seq <> OLD.to_seq OR
+          NEW.account_id IS NOT OLD.account_id OR NEW.controller_id <> OLD.controller_id OR NEW.of_others <> OLD.of_others OR NEW.rewound_at <> OLD.rewound_at
+        BEGIN SELECT RAISE(ABORT, 'Going back can only be undone, once'); END;
+      CREATE TRIGGER host_chat_rewinds_kept BEFORE DELETE ON host_chat_rewinds
+        BEGIN SELECT RAISE(ABORT, 'Going back stays in the record'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

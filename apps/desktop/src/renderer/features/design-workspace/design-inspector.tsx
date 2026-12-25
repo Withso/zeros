@@ -2126,7 +2126,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       );
       // Admit history before later edits; the workspace mutation lane orders
       // its bridge write with inspector and direct canvas mutations.
-      beginDesignHistorySelection(workspaceId);
+      const asked = beginDesignHistorySelection(workspaceId);
       void applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)
         .then((result) => {
           if (!result || !isCurrentDesignPageOwner(owner)) return;
@@ -2134,7 +2134,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           // in-document step brings back the node selection of the state it
           // returns to.
           const together = designHistoryGroupStep(workspaceId, direction, result)?.selection;
-          settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null);
+          settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null, asked);
           void restoreDesignPageHistorySelection(workspaceId, owner, result, direction, (itemId, page) => {
             setDesignCanvasItemSelection(designCanvasItemOwner(workspaceId, owner.directoryId, page.id), itemId);
           }, together).catch((selectionError: unknown) => {
