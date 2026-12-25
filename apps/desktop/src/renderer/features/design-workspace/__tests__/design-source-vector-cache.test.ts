@@ -201,6 +201,41 @@ describe("completed Design source cache", () => {
     expect(budget.usage().entries).toBe(2);
   });
 
+  it("lets go of loaded images some minutes after their canvas was closed, and keeps the source", async () => {
+    let now = 0; const timers: { at: number; run: () => void }[] = [];
+    const cache = new DesignSourceVectorCache(new DesignSourceVectorBudget(svg.length * 16, { create: () => "blob:frame", revoke: vi.fn() }),
+      { now: () => now, setTimer: (run, ms) => timers.push({ at: now + ms, run }) });
+    const pass = async () => { const timer = timers.shift()!; now = timer.at; timer.run(); await Promise.resolve(); };
+    const display = (file: string, directoryId = target.directoryId) => {
+      const request = cache.open({ ...target, directoryId, file }), lease = request.cached ?? request.publish(svg)!;
+      const image = lease.image ?? { isConnected: false, setAttribute: vi.fn() } as unknown as HTMLImageElement;
+      lease.confirm(image);
+      return { image, leave: () => { lease.release(); request.close(); } };
+    };
+    const close = cache.show(target), closeOther = cache.show({ ...target, directoryId: "design-two" });
+    const frames = [display("one.html"), display("two.html")], other = display("other.html", "design-two");
+    expect(timers).toHaveLength(0);
+    for (const frame of [...frames, other]) frame.leave();
+    closeOther();
+    expect(timers).toHaveLength(1);
+    // One canvas was closed. The other is open in a far overview, which shows none of its images.
+    await pass(); await pass();
+    expect(other.image.setAttribute).toHaveBeenCalledWith("src", "");
+    expect(cache.usage()).toMatchObject({ entries: 3, warmImages: 2 });
+    now += 1; close(); close();
+    await pass();
+    expect(cache.usage()).toMatchObject({ warmImages: 2 });
+    // Back for one frame: it stays, the other goes.
+    const back = display("one.html");
+    expect(back.image).toBe(frames[0]!.image);
+    await pass();
+    expect(frames.map(frame => vi.mocked(frame.image.setAttribute).mock.calls.length)).toEqual([0, 1]);
+    back.leave();
+    await pass();
+    expect(cache.usage()).toMatchObject({ entries: 3, warm: 3, warmImages: 0 });
+    expect(timers).toHaveLength(0);
+  });
+
   it.each([3, 10])("charges newly displayed images against retained images before navigation can double a pool capped at %i entries", async maxImages => {
     const budget = new DesignSourceVectorBudget(svg.length * 8, { create: vi.fn(() => "blob:frame"), revoke: vi.fn() });
     const cache = new DesignSourceVectorCache(budget, { maxImages, maxImageBytes: svg.length * 8 * 3 });

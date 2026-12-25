@@ -4,7 +4,7 @@ import {
   RemoteQueueEventSchema, RemoteSteerResultSchema,
   RemoteShareCandidatesSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceAccessSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from '../remote-authority';
-import { acceptedSessionCapabilities, RemoteSessionCapabilitySchema } from '../remote-agents';
+import { acceptedSessionCapabilities, REMOTE_SESSION_CAPABILITIES_AT_ONCE, REMOTE_SESSION_CAPABILITY_ROUNDS, RemoteSessionCapabilitySchema } from '../remote-agents';
 import { REMOTE_OPERATION_REVISIONS } from '../remote-operation-catalog';
 import { remoteOperationCapability, remoteOperationDestination } from '../remote-host';
 
@@ -22,7 +22,7 @@ describe('people on a host', () => {
   });
 
   it('is spoken only where both sides know it', () => {
-    expect(RemoteSessionCapabilitySchema.options.length).toBeLessThanOrEqual(8);
+    expect(RemoteSessionCapabilitySchema.options.length).toBeLessThanOrEqual(REMOTE_SESSION_CAPABILITIES_AT_ONCE * REMOTE_SESSION_CAPABILITY_ROUNDS);
     expect(acceptedSessionCapabilities(['agent-sessions', 'authority'], ['agent-sessions'])).toEqual(['agent-sessions']);
     expect(acceptedSessionCapabilities(['authority'], ['agent-sessions', 'authority'])).toEqual(['authority']);
   });

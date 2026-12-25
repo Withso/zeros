@@ -1,13 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { REMOTE_SESSION_CAPABILITIES_WAIT_MS } from "@zeros/protocol/remote-agents";
+import { REMOTE_SESSION_CAPABILITIES_AT_ONCE, REMOTE_SESSION_CAPABILITIES_WAIT_MS } from "@zeros/protocol/remote-agents";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { CONTROLLER_SESSION_CAPABILITIES, type ConnectOptions, type RemoteHostEventView, type RemoteHostSession } from "../controller";
 import { RemoteHostController } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
+import { APP_SESSION_CAPABILITIES } from "../service";
 import { pairWithHarness, socketCarrier, testController, waitingOnly, type CarrierScript } from "./controller-fixtures";
 import { relayFixture } from "./relay-fixture";
 
@@ -123,6 +124,43 @@ describe("a controller's session capabilities", () => {
 
     const paused = await setup({ inbound: frame => frame.type === "result" && frame.id === "c3" ? [{ ...frame, result: { ok: false, reason: "not-available" } }] : "pass" });
     expect(await (await paused.connect({ announce: ["operation-catalog"] })).read("session.operations")).toEqual({ ok: false, reason: "no-answer" });
+  });
+
+  it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions"]);
+    const { h, sent, connect } = await setup();
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES });
+    expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions"]]);
+    expect(session.agentSessions).toBe(true);
+    expect(h.transport.showsQuestions(() => true)).toBe(true);
+    session.close();
+
+    const refused = await setup({ inbound: frame => frame.type === "result" && frame.id === "c2" ? [{ ...frame, result: { ok: false, reason: "invalid-request" } }] : "pass" });
+    const older = await refused.connect({ announce: APP_SESSION_CAPABILITIES });
+    expect(older.agentSessions).toBe(true);
+    expect(await older.read("session.operations")).toMatchObject({ ok: true });
+  });
+
+  it("sends an answer to several questions only when it fits them", async () => {
+    const { h, sent, connect } = await setup();
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES, onEvent: event => events.push(event) });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const chatId = crypto.randomUUID();
+    await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+    const { turnId } = (await session.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).result as { turnId: string };
+    const question = { prompt: "Which?", choices: [{ label: "A" }, { label: "B" }], several: false, other: false };
+    h.port.open.set("ask", { turnId, kind: "question" });
+    h.port.emit({ kind: "question", turnId, providerRequestId: "ask", prompt: "As text", questions: [question, { ...question, several: true }] });
+    await expect.poll(() => events.at(-1)).toMatchObject({ kind: "question", questions: [question, { ...question, several: true }] });
+    const { requestId, resolverEpoch } = events.at(-1) as Extract<RemoteHostEventView, { kind: "question" }>;
+    const target = { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "question" }, before = sent.length;
+    for (const answers of [[{ choices: [0] }], [{ choices: [0, 1] }, { choices: [0] }], [{ choices: [0] }, { choices: [2] }]])
+      expect(await session.answer(target, { answers })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(sent).toHaveLength(before);
+    expect(await session.answer(target, { answers: [{ choices: [1] }, { choices: [0, 1] }] })).toEqual({ ok: true, result: { answered: true } });
+    expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { answers: [{ choices: [1] }, { choices: [0, 1] }] } }]);
   });
 
   it("carries on with nothing accepted when the host never answers, without asking again", async () => {
