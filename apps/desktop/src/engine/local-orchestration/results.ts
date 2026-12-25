@@ -68,7 +68,7 @@ export class ElsewhereResults {
   /** The chat's own turn is over. Returns whether it goes on now. */
   async idle(chatId: string): Promise<boolean> {
     // One turn at a time: what ends meanwhile comes with the next.
-    if (this.busy.has(chatId)) return false;
+    if (this.closed || this.busy.has(chatId)) return false;
     this.busy.add(chatId);
     try { return await this.flush(chatId); } finally { this.busy.delete(chatId); }
   }

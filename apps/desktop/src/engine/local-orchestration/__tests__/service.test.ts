@@ -269,6 +269,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // What it still meant to do in a moment would reach the next test's database.
+  service.close();
   closeZerosDb();
 });
 

@@ -211,8 +211,10 @@ describe("work elsewhere that is over", () => {
     s.results.started("other", "one", LAPTOP); s.over(LAPTOP); s.ready.is = "now"; s.deps.on.mockImplementationOnce(async () => { s.results.stopped("other"); return true; });
     await s.results.ended(LAPTOP);
     expect(s.told()).toEqual([]);
-    // What waited is told once the app is back.
-    await s.restart().back(() => true);
+    // What waited is told once the app is back, and only by the engine that runs now.
+    const before = s.results, now = s.restart(); s.ready.is = "never"; await before.idle("me"); s.ready.is = "now";
+    expect([s.told(), localElsewhere("over").length]).toEqual([[], 1]);
+    await now.back(() => true);
     expect(s.told()).toEqual([["me", "tower completed"]]);
   });
 
