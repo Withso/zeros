@@ -14,16 +14,20 @@ export interface DesignOfferedCommand {
 
 const offers = new Set<() => DesignOfferedCommand[]>();
 
-/** Read when ⌘K opens, so an offer costs nothing until then. */
-export const offeredDesignCommands = (): DesignOfferedCommand[] => [...offers].flatMap((read) => read());
+const offered = () => [...offers].flatMap((read) => read());
+
+/** Read when ⌘K opens, so an offer costs nothing until then. One that is chosen
+ * a while later runs with what its part shows by then, also when that part was
+ * made anew for another layer. */
+export const offeredDesignCommands = (): DesignOfferedCommand[] =>
+  offered().map((command) => ({ ...command, run: () => offered().find(({ id }) => id === command.id)?.run() }));
 
 export function useOfferedDesignCommands(on: boolean, commands: () => readonly DesignOfferedCommand[]): void {
   const read = useRef(commands);
   read.current = commands;
   useLayoutEffect(() => {
     if (!on) return;
-    // Chosen a while after ⌘K opened: what the part shows may have changed.
-    const offer = () => read.current().map((command) => ({ ...command, run: () => read.current().find(({ id }) => id === command.id)?.run() }));
+    const offer = () => [...read.current()];
     offers.add(offer);
     return () => { offers.delete(offer); };
   }, [on]);

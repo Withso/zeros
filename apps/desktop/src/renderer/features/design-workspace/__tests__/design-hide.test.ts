@@ -28,6 +28,21 @@ describe("Hide for what is selected", () => {
     expect(setVisibility.mock.calls.map(([{ nodeId, visible }]) => [nodeId, visible])).toEqual([["one", true], ["two", true]]);
   });
 
+  it("goes back with a second press while the first is still on its way", async () => {
+    select([{ frame: "a.html", nodeId: "one" }]);
+    layers({ one: undefined });
+    let answer = () => {};
+    setVisibility.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({}); }));
+    const first = designSelectionHiding("ws")!.toggle();
+    expect(designSelectionHiding("ws")?.hidden).toBe(true);
+    const second = designSelectionHiding("ws")!.toggle();
+    await vi.waitFor(() => expect(setVisibility).toHaveBeenCalledTimes(1));
+    answer();
+    await Promise.all([first, second]);
+    expect(setVisibility.mock.calls.map(([{ visible }]) => visible)).toEqual([false, true]);
+    expect(designSelectionHiding("ws")?.hidden).toBe(false);
+  });
+
   it("a layer in a hidden one still has its own eye", () => {
     select([{ frame: "a.html", nodeId: "one" }]);
     layers({ one: "ancestor" });
