@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import type { RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
@@ -53,8 +54,18 @@ export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHo
 function questionRequest(chatId: string, prompt: Extract<RemoteHostPromptView, { kind: "question" }>): QuestionRequest {
   return {
     sessionId: chatId, questionId: prompt.requestId, nativeRequestId: prompt.requestId, source: "native_rpc", blocking: true, expiresAt: prompt.expiresAt,
-    questions: [{ id: ANSWER, prompt: prompt.prompt, options: [], allowOther: true }],
+    questions: prompt.questions?.map((question, place) => ({
+      id: String(place), prompt: question.prompt, multiSelect: question.several, allowOther: question.other,
+      options: question.choices.map((choice, at) => ({ id: String(at), ...choice })),
+    })) ?? [{ id: ANSWER, prompt: prompt.prompt, options: [], allowOther: true }],
   };
+}
+
+/** With choices, an answer to each question by their places; a computer that sent none takes one text. An empty text dismisses. */
+function questionReply(prompt: Extract<RemoteHostPromptView, { kind: "question" }>, { outcome }: QuestionResponse): { text: string } | { answers: RemoteQuestionAnswers } {
+  if (outcome.outcome !== "answered") return { text: "" };
+  if (!prompt.questions) return { text: outcome.answers[0]?.freeText ?? "" };
+  return { answers: outcome.answers.map(({ selectedOptionIds, freeText }) => ({ choices: selectedOptionIds.map(Number), ...(freeText?.trim() && { text: freeText }) })) };
 }
 
 /** What an agent on another computer asks this person in one of its chats, one request at a time. */
@@ -64,7 +75,7 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const prompt = target && Object.values(prompts).find(asked => asked.workspaceId === target.workspaceId && asked.chatId === target.id && !sending.has(asked.requestId));
 
-  const answer = useCallback((asked: RemoteHostPromptView, response: { decision: "allow" | "deny" } | { text: string }) => {
+  const answer = useCallback((asked: RemoteHostPromptView, response: { decision: "allow" | "deny" } | ReturnType<typeof questionReply>) => {
     if (!target) return;
     const { requestId, resolverEpoch, turnId, kind, workspaceId } = asked, { hostId } = target;
     setSending(current => new Set(current).add(requestId));
@@ -72,7 +83,8 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
       setSending(current => new Set([...current].filter(id => id !== requestId)));
       toast.error("Couldn't send your answer", { description, id: `remote-answer-${requestId}` });
     };
-    if ("text" in response && response.text.length > MAX_ANSWER) return again(`Keep it under ${MAX_ANSWER.toLocaleString("en")} characters.`);
+    const texts = "decision" in response ? [] : "text" in response ? [response] : response.answers;
+    if (texts.some(({ text = "" }) => text.length > MAX_ANSWER)) return again(`Keep it under ${MAX_ANSWER.toLocaleString("en")} characters.`);
     const bridge = activeRemoteHostBridge();
     void (bridge ? bridge.answer(hostId, { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind } as never, response) : Promise.reject(new Error("off"))).then(result => {
       if (result.ok) {
@@ -100,8 +112,7 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
     <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
       answer(permission, { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (
-    <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onRespond={({ outcome }: QuestionResponse) =>
-      answer(question, { text: outcome.outcome === "answered" ? outcome.answers[0]?.freeText ?? "" : "" })} />
+    <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onRespond={(response: QuestionResponse) => answer(question, questionReply(question, response))} />
   ) : null;
   return <>{card}<HandoutApproval chatId={chatId} active={surfaceActive && !card} disabledReason={disabledReason} /></>;
 }

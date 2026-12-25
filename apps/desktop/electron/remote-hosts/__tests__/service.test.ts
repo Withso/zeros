@@ -607,7 +607,7 @@ describe("main owns admission", () => {
       { seq: 1, event: { kind: "update", turnId, update } },
       { seq: 2, event: { kind: "done", turnId, stopReason: "failed" } },
     ]);
-    expect(reads(sent, "session.capabilities")).toBe(1);
+    expect(reads(sent, "session.capabilities")).toBe(2);
     expect(await service.read(SECOND, HOST, "messages.window", destination, { chatId })).toMatchObject({ ok: false });
     expect(await service.read(OWNER, HOST, "messages.window", destination, { chatId })).toMatchObject({
       ok: true, result: { entries: expect.arrayContaining([expect.objectContaining({ kind: "update", update })]) },

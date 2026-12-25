@@ -16,7 +16,7 @@ import { forgetRemoteUnread } from "../agent/chat-unread";
 import { useSessionsStore } from "../agent/sessions-store";
 import { isInternalFeatureActive } from "../settings/internal-features";
 
-const chatThread = (folder: string, chat: RemoteChatView): ChatThread => ({
+export const remoteChatThread = (folder: string, chat: RemoteChatView): ChatThread => ({
   id: chat.key, folder, agentId: chat.agentId, agentName: null, model: null, effort: "medium", permissionMode: "auto",
   title: chat.title ?? "", createdAt: chat.updatedAt, updatedAt: chat.updatedAt,
 });
@@ -87,7 +87,7 @@ function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId"
   const { key } = row, { chats: open, dispatch } = useWorkspaceStore.getState(), places = new Map(open.map(chat => [chat.id, chat.createdAt]));
   publishRemoteProject(key, row.repository.name);
   publishRemoteWorkspaceRow(remoteWorkspaceRow({ hostId: row.hostId, workspaceId: row.workspaceId }, row));
-  dispatch({ type: "MERGE_CHATS", chats: chats.map(chat => ({ ...chatThread(key, chat), ...(places.has(chat.key) && { createdAt: places.get(chat.key)! }) })) });
+  dispatch({ type: "MERGE_CHATS", chats: chats.map(chat => ({ ...remoteChatThread(key, chat), ...(places.has(chat.key) && { createdAt: places.get(chat.key)! }) })) });
   nameChats(chats);
 }
 
