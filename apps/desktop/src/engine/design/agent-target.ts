@@ -1,7 +1,6 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { DESIGN_TOOL_ERRORS, formatDesignAddress, parseDesignAddress, type DesignAddress, type DesignToolErrorCode } from "@zeros/design-runtime/agent-tools";
-import { discoverDesignDirectories } from "./directory";
+import { liveDesignDirectories } from "./directory-listing";
 
 /** One checkout below an agent's working folder. */
 export interface DesignAgentCheckout {
@@ -52,9 +51,7 @@ export interface DesignAgentTarget extends DesignAgentFolder {
 /** Every Design folder that is on disk, in checkout order. */
 export async function designAgentFolders({ checkouts }: DesignAgentPlace): Promise<DesignAgentFolder[]> {
   const folders = await Promise.all(checkouts.map(async checkout =>
-    (await discoverDesignDirectories(checkout.root))
-      .filter(directory => existsSync(path.join(checkout.root, directory)))
-      .map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/` }))));
+    (await liveDesignDirectories(checkout.root)).map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/` }))));
   return folders.flat();
 }
 
