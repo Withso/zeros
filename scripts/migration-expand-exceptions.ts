@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0370_agent_handover_results.sql": {
+    "widen-check": [`ALTER TABLE cloud_v2_prompt_outbox
+  DROP CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check,
+  ADD CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check CHECK (sender_credential_kind IN ('api_key','workspace_token','agent_handover','agent_result')) NOT VALID;`],
+  },
   "0365_cloud_takes_agent_handovers.sql": {
     "widen-check": [`ALTER TABLE cloud_v2_prompt_outbox
   DROP CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check,

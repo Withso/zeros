@@ -7,6 +7,7 @@ import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { AgentHandoverSchema, agentHandoverMessage, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
+import { resultsOutstanding } from "../remote-hosts/handover-results.js";
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { AGENT_CHAIN_LIMITS, agentHandOnsAllowed, AGENT_MESSAGES_PER_HOUR, chainWorking, type AgentChain } from "./agent-hand-ons.js";
@@ -252,7 +253,7 @@ export class CloudAgentHandovers {
 
   /**
    * Ends the chat's work for the agent that handed it over, unless a person has written there since, or their own message still
-   * waits or runs: then it is theirs. Where nothing works any more nothing changes, as on a computer (HostAdapter.stopHandover).
+   * waits or runs: then it is theirs. Where nothing works any more, nor waits for work it handed on, nothing changes, as on a computer (HostAdapter.stopHandover).
    */
   async stop(user: AuthedUser, id: string, { within = null, computer = null }: Asker = {}): Promise<{ result: "ended" | "person-since" | "over" }> {
     const row = (await this.read<{ workspace_id: string; chat_id: string; sequence: string; epoch: string }>(
@@ -266,7 +267,7 @@ export class CloudAgentHandovers {
             EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND ${works}) AS works,
             EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND sender_credential_kind IS NULL AND created_by_session_id IS NULL
               AND (sequence>$3 OR ${works})) AS theirs`, [row.workspace_id, row.chat_id, row.sequence]);
-        if (!now!.works) throw new LeftAlone("over");
+        if (!now!.works && !(await resultsOutstanding(tx, row.workspace_id, row.chat_id)).waits) throw new LeftAlone("over");
         if (now!.theirs) throw new LeftAlone("person-since");
       });
       return { result: "ended" };
