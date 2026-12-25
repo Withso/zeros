@@ -7464,10 +7464,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     wheelPointerRef.current = null;
     if (!at || !active || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
     // The camera may have brought another frame under the pointer. A handle or
-    // outline over the frame counts as the frame itself.
+    // outline over the frame counts as the frame itself, a card over it doesn't.
     const bounds = last?.element.getBoundingClientRect();
-    const element = document.elementFromPoint(at.clientX, at.clientY)?.closest<HTMLElement>("article[data-design-frame]:not([data-design-frame-playing])") ??
-      (last && bounds && at.clientX >= bounds.left && at.clientX <= bounds.right && at.clientY >= bounds.top && at.clientY <= bounds.bottom ? last.element : null);
+    const top = document.elementFromPoint(at.clientX, at.clientY);
+    const element = top?.closest<HTMLElement>("article[data-design-frame]:not([data-design-frame-playing])") ??
+      (last && bounds && viewportRef.current?.contains(top) && at.clientX >= bounds.left && at.clientX <= bounds.right && at.clientY >= bounds.top && at.clientY <= bounds.bottom ? last.element : null);
     if (last && element !== last.element) clearCanvasHover(last.frame);
     const frame = element && (element === last?.element ? last.frame : preparedFrames.find((item) => item.file === element.dataset.designFrame));
     if (frame) hoverFrameAt(frame, element, at, structurePressed);
@@ -7486,6 +7487,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       window.removeEventListener("pointerout", follow, true);
     };
   }, []);
+
+  // A card can open under a still pointer. The frame hears no leave when its
+  // document is replaced at the same moment, so what covers it ends the hover.
+  const hoverCovered = useLatestCallback((event: PointerEvent) => {
+    const last = canvasHoverLastRef.current;
+    if (last && event.target instanceof Node && !viewportRef.current?.contains(event.target)) clearCanvasHover(last.frame);
+  });
+  useEffect(() => {
+    window.addEventListener("pointerover", hoverCovered, true);
+    return () => window.removeEventListener("pointerover", hoverCovered, true);
+  }, [hoverCovered]);
 
   // Hand outlines nothing: a hover from before it goes at once, with any
   // sample still queued.
