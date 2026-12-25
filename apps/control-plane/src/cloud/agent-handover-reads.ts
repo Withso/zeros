@@ -21,8 +21,9 @@ const HOLD_MS = 25_000, PROJECTS = 200;
 const StateSchema = z.enum(["idle", "working", "needs_answer", "error"]);
 /** `results`: false while no result comes back by itself. An app that brings one to a chat of its own then doesn't. */
 type Results = { results?: false };
-/** `endedAt`: when its work was over, null while it isn't. */
-type ChatState = Results & { state: z.infer<typeof StateSchema>; revision: string; endedAt: number | null };
+/** `endedAt`: when its work was over, null while it isn't. `stopped`: a person stopped the work, so no result of it comes back
+ * by itself. A field of its own, since apps from before read `state` strictly. */
+type ChatState = Results & { state: z.infer<typeof StateSchema>; revision: string; endedAt: number | null; stopped?: true };
 export type HandoverPlace = { id: string; name: string; personal: boolean; agents: CloudV2Agent[]; projects: { projectId: string; name: string; always: boolean }[] };
 const notHere = () => new HttpError(404, "not_found", "That work isn't here.");
 
@@ -47,6 +48,14 @@ async function handedOver(tx: Tx, user: AuthedUser, workspaceId: string, chatId:
   return found.id;
 }
 
+/** A person stopped the chat, or its machine, during the last work that agents there handed to it. What the person writes there
+ * afterwards is their own. */
+async function stoppedByPerson(tx: Tx, workspaceId: string, chatId: string, { computer = null }: Asker): Promise<boolean> {
+  return !!(await tx.query(`SELECT 1 FROM cloud_v2_prompt_chats c WHERE c.workspace_id=$1 AND c.chat_id=$2 AND (c.stopped_by_person OR (
+    SELECT p.cancel_requested AND p.cancel_cause='user' FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=$1 AND p.chat_id=$2 AND p.sender_credential_kind='agent_handover'
+      AND ($3::uuid IS NULL OR p.sender_computer_id=$3) ORDER BY p.sequence DESC LIMIT 1))`, [workspaceId, chatId, computer])).rowCount;
+}
+
 /** What the person's app reads for an agent that hands work to Cloud: where it can go, and what became of it. */
 export class CloudAgentHandoverReads {
   constructor(private readonly deps: { pool: pg.Pool; api: Pick<CloudApiReads, "activity" | "messages">; observer: CloudV2PromptSignals; projects: boolean;
@@ -64,11 +73,11 @@ export class CloudAgentHandoverReads {
       const waiting = left ? observer.wait(activityKey(workspaceId, chatId, known !== "working"), left, signal) : null;
       try {
         // First: a turn that such a result starts in between is then found by the next read.
-        const { waits, endedAt } = await withSystemTx(this.deps.pool, tx => resultsOutstanding(tx, workspaceId, chatId), { consistentRead: true });
+        const { waits, endedAt, stopped } = await withSystemTx(this.deps.pool, async tx => ({ ...await resultsOutstanding(tx, workspaceId, chatId), stopped: await stoppedByPerson(tx, workspaceId, chatId, by) }), { consistentRead: true });
         const { status } = await api.activity(scope, workspaceId, chatId, { timeoutMs: 0, sequence: 0 }, async tx => { await handedOver(tx, user, workspaceId, chatId, by); });
         const stands = StateSchema.catch("idle").parse(status.state), on = !!this.deps.comeBack && waits && stands !== "needs_answer", state = on ? "working" : stands;
         if (!waiting || state !== known || signal.aborted)
-          return { state, revision: on ? `${status.revision}/results` : status.revision, endedAt: state === "working" || state === "needs_answer" ? null : endedAt, ...this.results() };
+          return { state, revision: on ? `${status.revision}/results` : status.revision, endedAt: state === "working" || state === "needs_answer" ? null : endedAt, ...(stopped && { stopped }), ...this.results() };
         await heldOpen(waiting.wait);
       } finally { waiting?.dispose(); }
     }
