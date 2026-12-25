@@ -139,7 +139,7 @@ describe("changing a workspace's Design folders", () => {
   it("keeps the selected layer and the warnings measured in a frame", async () => {
     const { frames } = (await call("design.frame.create", { title: "Hero" })).snapshot;
     const { file: frame, sourceVersion } = frames[0]!;
-    const warnings = [{ ruleId: "contrast", severity: "warning" as const, file: frame, message: "Hard to read." }];
+    const warnings = [{ ruleId: "contrast" as const, severity: "warning" as const, message: "Hard to read.", file: frame, line: 1, column: 1 }];
     setDesignRuntimeAudit({ workspacePath: checkout, frame, sourceVersion, warnings });
     setDesignSelection(workspaceId, { frame, filePath: `${first}/${frame}`, sourceVersion, nodeIds: ["title"], breadcrumb: [], rects: [], keyComputedStyles: {}, updatedAt: 1 });
     await change({ kind: "rename", directory: first, name: "Renamed" });
