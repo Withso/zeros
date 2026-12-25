@@ -306,36 +306,41 @@ export function InspectorSegmented<T extends string>({
       className={cn("zd-segmented", className)}
     >
       {options.map((option, index) => (
-        <Tooltip
+        <InspectorSegment
           key={option.value}
-          label={
+          tooltip={
             option.icon ? (option.tooltip ?? option.label) : option.tooltip
           }
+          disabled={disabled || option.disabled}
+          label={qualifiedNames ? `${label}: ${option.label}` : option.label}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          onKeyDown={(event) =>
+            inspectorSegmentedArrowKeyDown(
+              event,
+              index,
+              options.length,
+              (next) => !disabled && !options[next]!.disabled,
+              (next) => onChange(options[next]!.value),
+            )
+          }
         >
-          <button
-            type="button"
-            className="zd-segment"
-            disabled={disabled || option.disabled}
-            aria-label={
-              qualifiedNames ? `${label}: ${option.label}` : option.label
-            }
-            aria-pressed={value === option.value}
-            onClick={() => onChange(option.value)}
-            onKeyDown={(event) =>
-              inspectorSegmentedArrowKeyDown(
-                event,
-                index,
-                options.length,
-                (next) => !disabled && !options[next]!.disabled,
-                (next) => onChange(options[next]!.value),
-              )
-            }
-          >
-            {option.icon ?? option.label}
-          </button>
-        </Tooltip>
+          {option.icon ?? option.label}
+        </InspectorSegment>
       ))}
     </div>
+  );
+}
+
+/** One button in a segmented ground: a choice, a toggle or something done once. */
+export function InspectorSegment({ label, tooltip, ...props }: {
+  label: string;
+  tooltip?: React.ReactNode;
+} & Omit<React.ComponentPropsWithoutRef<"button">, "type" | "className" | "aria-label">) {
+  return (
+    <Tooltip label={tooltip}>
+      <button type="button" className="zd-segment" aria-label={label} {...props} />
+    </Tooltip>
   );
 }
 
