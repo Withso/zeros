@@ -16,6 +16,7 @@
     "./component-template": "./src/component-template.ts",
     "./css": "./src/css.ts",
     "./html": "./src/html.ts",
+    "./link-address": "./src/link-address.ts",
     "./model": "./src/model.ts",
     "./playwright": "./src/playwright.ts",
     "./revision": "./src/revision.ts"

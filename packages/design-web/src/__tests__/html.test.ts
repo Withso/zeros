@@ -293,6 +293,37 @@ describe("HTML source adapter", () => {
     }
   });
 
+  const WEB_ADDRESSES = [
+    "https://example.com", "http://example.com/a/b?c=d#e", "HTTPS://Example.com:8443/", "https://例え.jp/ページ",
+    "mailto:hello@example.com?subject=Hi", "tel:+49-30-1234",
+  ];
+  const REFUSED_ADDRESSES = [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "java\nscript:alert(1)", "\u0001javascript:alert(1)",
+    "vbscript:x", "data:text/html,<script>alert(1)</script>", "file:///etc/passwd", "blob:https://example.com/1", "about:blank",
+    "zeros-design://frame/home.html", "//example.com", "/\\example.com", "https:example.com", "https:/example.com", "https:\\\\example.com",
+    "https://", "https://?q", "https://user:word@example.com", "https://user@example.com", "https://exa mple.com", "https://example.com/\u202egnp.exe",
+    "https://example\u200b.com", " https://example.com", "mailto:", "mailto:a@b@c", "tel:javascript:alert(1)", `https://example.com/${"a".repeat(2_048)}`,
+  ];
+
+  it("lets a link in a text lead to a web address, and nothing else", () => {
+    const link = (address: string) => `<p>Read <a href="${address.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">more</a></p>`;
+    for (const address of WEB_ADDRESSES) expect(() => assertSafeDesignHtmlFragment(link(address)), address).not.toThrow();
+    for (const address of REFUSED_ADDRESSES) expect(() => assertSafeDesignHtmlFragment(link(address)), JSON.stringify(address)).toThrow();
+    expect(() => assertSafeDesignHtmlFragment('<a href="j&#x61;vascript&colon;alert(1)">x</a>')).toThrow();
+    for (const other of ['<img src="$">', '<area href="$">', '<link rel="stylesheet" href="$">', '<form action="$"></form>', '<button formaction="$">x</button>',
+      '<video poster="$"></video>', '<svg><a href="$"><text>x</text></a></svg>', '<svg><a xlink:href="$"><text>x</text></a></svg>', '<svg><use href="$"/></svg>'])
+      expect(() => assertSafeDesignHtmlFragment(other.replace("$", "https://example.com")), other).toThrow();
+  });
+
+  it("sets a link's address by the same rule", () => {
+    const source = '<body><p><a data-oid="link" href="#top">more</a><img data-oid="image" src="assets/a.png"><svg><a data-oid="drawn"><text>x</text></a></svg></p></body>';
+    const set = (node: string, name: string, value: string) => mutateDesignNodeAttributeSource(source, node, name, value);
+    for (const address of WEB_ADDRESSES) expect(set("link", "href", address), address).toContain(`href="${address}"`);
+    for (const address of REFUSED_ADDRESSES) expect(() => set("link", "href", address), JSON.stringify(address)).toThrow();
+    for (const [node, name] of [["image", "src"], ["image", "href"], ["drawn", "href"], ["link", "xlink:href"], ["link", "action"]] as const)
+      expect(() => set(node, name, "https://example.com"), `${node} ${name}`).toThrow("inside the design document");
+  });
+
   it("validates component files as complete documents", () => {
     expect(() =>
       assertSafeDesignHtmlDocument(
