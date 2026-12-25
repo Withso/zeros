@@ -61,7 +61,7 @@ import type { DesignRuntimeGenerationPatch, DesignRuntimeNodeInsert } from "@zer
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { DesignFramePreparation, readDesignNavigation, projectDesignMutationSnapshot, RUNTIME_AUDIT_RULE_IDS,
   withConfirmedRuntimeAudits, withSourceLintRows } from "./design-workspace-preparation";
-import { preparedDesignSnapshot } from "./design-frame-view";
+import { designFrameViews, preparedDesignSnapshot } from "./design-frame-view";
 import { onActiveBridgeConnected } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
@@ -2967,7 +2967,8 @@ export function applyDesignHistoryCached(
 /** The change to several frames that a step of undo or redo belongs to. */
 export function designHistoryGroupStep(workspaceId: string, direction: "undo" | "redo", { historyFrame, result }: Pick<DesignApiMutationReplyWire, "historyFrame" | "result">) {
   return historyFrame ? designEditGroupStep(workspaceId, direction, { frame: historyFrame, intent: result?.receipt.intent }, (file) => {
-    const saved = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((candidate) => candidate.file === file);
+    // A frame that is still being prepared has its place already.
+    const saved = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((candidate) => candidate.file === file);
     return saved && { version: saved.sourceVersion, place: designGroupedPlace({ x: saved.x, y: saved.y, w: saved.width, h: saved.height, z: saved.z }) };
   }) : null;
 }

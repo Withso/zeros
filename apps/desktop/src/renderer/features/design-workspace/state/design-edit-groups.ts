@@ -35,7 +35,7 @@ export const designEditGroupsKnown = (workspaceId: string): Promise<void> | unde
  * another part of it still waits for the same step. A value can come back by
  * hand too, so the state alone doesn't tell: the receipt names the edit. */
 export function designEditGroupStep(workspaceId: string, direction: "undo" | "redo", step: { frame: string; intent?: string },
-  saved: (frame: string) => { version: string; place: string } | undefined): { goesOn: boolean; selection?: readonly DesignSelectionTarget[] } | null {
+  saved: (frame: string) => { version?: string; place: string } | undefined): { goesOn: boolean; selection?: readonly DesignSelectionTarget[] } | null {
   const [from, to] = direction === "undo" ? ["after", "before"] as const : ["before", "after"] as const;
   const intent = step.intent?.replace(/^(Undo|Redo): /, "");
   const state = (edit: DesignGroupedEdit) => {

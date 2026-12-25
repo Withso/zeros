@@ -345,6 +345,7 @@ import {
   hasPendingDesignEdits,
   subscribePendingDesignEdits,
   retireHiddenDesignFrames,
+  holdDesignHistory,
 } from "./state/design-workspace-cache";
 import {
   designWorkspaceView,
@@ -2904,6 +2905,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const left = new Set(designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).map(({ file }) => file));
       for (const frame of whole) if (!left.has(frame.file)) edits.push({ frame: frame.file, before: designGroupedPlace(frameGeometry(frame)), after: DESIGN_NO_PLACE });
     })();
+    // One save after the other: an undo waits until all of them are through.
+    holdDesignHistory(workspaceId, save);
     rememberDesignEditGroup(workspaceId, save.then(() => edits, () => edits), Promise.resolve({ undo: deleted, redo: [] }));
     savedEditingSession?.retain(save);
     void save.catch((error: unknown) => toast.error("Couldn’t delete everything", { description: errorMessage(error) }));
