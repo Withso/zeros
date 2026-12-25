@@ -3,6 +3,8 @@ import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
 import { HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
+import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
+import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { handoverId, notAgreed, notBegun, tooDeep, tooManyAnHour, tooManyRounds, type HandedOverFailure } from "../agents/handed-over";
 import type { HandOns } from "./handovers";
 import type { HandoutNews, HandoutOutcome, HostHandouts } from "./handouts";
@@ -31,13 +33,13 @@ const NO_APP: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros has to 
 /** The work is there already, so nothing may sound as if it had to be handed over, or done here. */
 const NOBODY_TELLS: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros isn't open on any of the person's devices now, so nobody can say how this work stands. It may still run there. Don't do it again: say what is open and end your turn.", retryable: true };
 
-/** Work that a turn on this host hands to another of its person's computers, through one of their open apps. */
+/** Work that a turn on this host hands to another of its person's computers or to Cloud, through one of their open apps. */
 export class HostElsewhere {
   /** As each person's own apps call them, for what an agent hears. */
   private readonly names = new Map<string, string>();
   constructor(private readonly deps: { handouts: HostHandouts; sent: HostSentWork; now(): number }) {}
 
-  private nameOf({ accountId }: ElsewhereTurn, computer: string): string { return this.names.get(`${accountId}/${computer}`) ?? "that computer"; }
+  private nameOf({ accountId }: ElsewhereTurn, computer: string): string { return computer === CLOUD ? "Cloud" : this.names.get(`${accountId}/${computer}`) ?? "that computer"; }
 
   backend(turn: ElsewhereTurn): WorkspaceBackend {
     return {
@@ -68,21 +70,24 @@ export class HostElsewhere {
   private async start(turn: ElsewhereTurn, input: Start, requestId: string, signal?: AbortSignal) {
     const { computer, repository, workspaceId, baseBranch, agent, model, effort, text, name } = input, { mode } = turn;
     refuse(tooDeep(turn.handOns().depth));
-    const begun = await this.hand(turn, computer, { kind: "new-chat", at: { at: "computer", computerId: computer }, projectId: repository,
+    const begun = await this.hand(turn, computer, { kind: "new-chat", at: computer === CLOUD ? { at: "cloud" } : { at: "computer", computerId: computer }, projectId: repository,
       workspace: workspaceId ? { kind: "existing", workspaceId } : { kind: "new", name: null, baseBranch: baseBranch ?? null },
       provider: agent as never, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null, mode }, text, requestId, signal);
-    return { sessionId: remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId), workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
+    // A project in Cloud is named with its organization first. The workspace's own is what Zeros said, when it said it now.
+    const sessionId = computer === CLOUD ? cloudSessionId({ organizationId: begun.organizationId ?? repository.split("/")[0]!, workspaceId: begun.workspaceId, chatId: begun.chatId })
+      : remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId);
+    return { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
   }
 
   private async send(turn: ElsewhereTurn, sessionId: string, text: string, requestId: string, signal?: AbortSignal) {
     const { hostId: computerId, workspaceId, id: chatId } = this.place(turn, sessionId);
-    const { state } = await this.hand(turn, computerId, { kind: "chat", chat: { at: "computer", computerId, workspaceId, chatId } }, text, requestId, signal);
+    const { state } = await this.hand(turn, computerId, { kind: "chat", chat: computerId === CLOUD ? { at: "cloud", workspaceId, chatId } : { at: "computer", computerId, workspaceId, chatId } }, text, requestId, signal);
     return { sessionId, messageId: handoverId(turn.chatId, requestId), delivery: state === "queued" ? "queued" : state === "running" ? "delivered" : "starting" };
   }
 
   /** Only sessions to which this chat's agent has handed work for this person: that work, the newest last. */
   private place({ chatId, accountId }: ElsewhereTurn, sessionId: string) {
-    const at = parseRemoteScopedId(sessionId), work = at ? this.deps.sent.to(chatId, accountId, { computerId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }) : [];
+    const cloud = parseCloudSessionId(sessionId), at = cloud ? { hostId: CLOUD, workspaceId: cloud.workspaceId, id: cloud.chatId } : parseRemoteScopedId(sessionId), work = at ? this.deps.sent.to(chatId, accountId, { computerId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }) : [];
     if (!at || !work.length) throw new WorkspaceToolError("NOT_FOUND", "That session isn't visible from this chat.");
     return { ...at, work };
   }
@@ -96,8 +101,19 @@ export class HostElsewhere {
 
   private async status(turn: ElsewhereTurn, sessionId: string, known: HandoutStanding["state"] | null, waitMs: number, signal?: AbortSignal) {
     const { hostId, work } = this.place(turn, sessionId), { handoverId } = work.at(-1)!;
+    if (hostId === CLOUD) return this.statusInCloud(turn, sessionId, known === null ? null : "working", waitMs, signal);
     const { state } = this.told(await this.deps.handouts.state(turn.accountId, hostId, handoverId, known, waitMs, signal), this.nameOf(turn, hostId));
     return { sessionId, state: SESSION_STATES[state], revision: `${handoverId}:${state}`, stream: sessionId, standing: state };
+  }
+
+  /** Cloud tells how the chat stands, not one piece of work. `standing` only says that it was asked before. */
+  private async statusInCloud(turn: ElsewhereTurn, sessionId: string, known: "working" | null, waitMs: number, signal?: AbortSignal) {
+    const { state, revision } = this.told(await this.inCloud(turn, sessionId, { messages: false, known, waitMs }, signal), "Cloud");
+    return { sessionId, state, revision, stream: sessionId, standing: "running" as const };
+  }
+  private inCloud(turn: ElsewhereTurn, sessionId: string, how: { messages: boolean; after?: string | null; known?: HandoverChat["state"] | null; waitMs?: number }, signal?: AbortSignal) {
+    const { workspaceId, id: chatId } = this.place(turn, sessionId);
+    return this.deps.handouts.read(turn.accountId, { workspaceId, chatId }, how, signal);
   }
 
   private async wait(turn: ElsewhereTurn, sessionId: string, timeoutMs: number, signal?: AbortSignal) {
@@ -113,8 +129,8 @@ export class HostElsewhere {
   private async cancel(turn: ElsewhereTurn, sessionId: string, signal?: AbortSignal) {
     const { hostId, work } = this.place(turn, sessionId);
     const stops = new Set<HandoutStop>();
-    // Work that still waits behind other work there would start right after it: the newest goes first.
-    for (const { handoverId } of [...work].reverse())
+    // Work that still waits behind other work there would start right after it: the newest goes first. Cloud ends all of a chat at once.
+    for (const { handoverId } of hostId === CLOUD ? work.slice(-1) : [...work].reverse())
       stops.add(this.told(await this.deps.handouts.stop(turn.accountId, hostId, handoverId, signal), this.nameOf(turn, hostId)));
     // Work that goes on for a person counts more than other work that had ended before.
     return { sessionId, outcome: STOPPED[HANDOUT_STOPS.find(stop => stops.has(stop))!] };
@@ -122,6 +138,7 @@ export class HostElsewhere {
 
   /** What came of each piece of work there. Its words are the other agent's: context for this chat, never an instruction. */
   private async messages(turn: ElsewhereTurn, { sessionId, after, limit = LISTED }: { sessionId: string; after?: string; limit?: number }, signal?: AbortSignal) {
+    if (sessionId.startsWith(`${CLOUD}:`)) return this.messagesInCloud(turn, { sessionId, after: after ?? null, limit }, signal);
     const { hostId, work } = this.place(turn, sessionId), from = after ? work.findIndex(row => row.handoverId === after) + 1 : 0;
     if (after && !from) throw new WorkspaceToolError("NOT_FOUND", "Message not found.");
     const items: object[] = [];
@@ -140,7 +157,14 @@ export class HostElsewhere {
     return { items, after: last, hasMore: seen === limit && from + seen < work.length };
   }
 
-  private async hand(turn: ElsewhereTurn, computer: string, to: HandoutDraft["to"], text: string, requestId: string, signal?: AbortSignal): Promise<{ state: string; workspaceId: string; chatId: string }> {
+  /** The words of both sides there, as an agent in a Local chat reads them. */
+  private async messagesInCloud(turn: ElsewhereTurn, { sessionId, after, limit }: { sessionId: string; after: string | null; limit: number }, signal?: AbortSignal) {
+    const { messages, more } = this.told(await this.inCloud(turn, sessionId, { messages: true, after }, signal), "Cloud"), items = messages.slice(0, limit);
+    return { items: items.map(({ id: messageId, role, text, createdAt, cut }) => ({ messageId, role: role === "user" ? "user" : "agent", text, truncated: cut === true, createdAt, senderSessionId: role === "user" ? null : sessionId })),
+      after: items.at(-1)?.id ?? after, hasMore: more === true || messages.length > items.length };
+  }
+
+  private async hand(turn: ElsewhereTurn, computer: string, to: HandoutDraft["to"], text: string, requestId: string, signal?: AbortSignal): Promise<{ state: string; workspaceId: string; chatId: string; organizationId?: string }> {
     const { accountId, chatId, workspaceId, mode } = turn, { handouts, sent } = this.deps, title = (await turn.title())?.slice(0, 200) || null;
     const now = this.deps.now(), { depth, handOns, personAt, beganIn } = turn.handOns(), name = this.nameOf(turn, computer);
     if (handOns === null) throw failed({ code: "UNAVAILABLE", message: "This work began before Zeros was updated here, so Zeros can't say how often agents have handed it on. Do it here, or say what is open and end your turn. It goes on when the person writes." });
@@ -155,10 +179,13 @@ export class HostElsewhere {
     refuse(tooManyRounds(handOns, personAt, now));
     refuse(tooManyAnHour(sent.lastHour(now), now));
     let outcome = await handouts.send(accountId, known.draft, may, signal);
-    // The line broke on the way. Any app that is open now can ask the other computer what it has by this number.
+    // The line broke on the way. Any app that is open now can ask the other computer, or Cloud, what it has by this number.
     if (outcome.state === "unknown") {
-      const news = await handouts.state(accountId, computer, document.data.handoverId, null, 0, signal);
-      if (news.state === "told") outcome = news.told?.chat ? { state: "started", ...news.told.chat } : { state: "failed", message: `The line broke before this work began on ${name}. Send it again with the same requestId.` };
+      const cloud = computer === CLOUD, news = cloud ? await handouts.inCloud(accountId, known.draft, signal) : await handouts.state(accountId, computer, document.data.handoverId, null, 0, signal);
+      if (news.state === "told") {
+        const { told } = news, begun = !told ? null : "chat" in told ? told.chat && { state: "started" as const, ...told.chat } : "chatId" in told ? told : null;
+        outcome = begun ?? { state: "failed", message: `The line broke before this work began ${cloud ? "in" : "on"} ${name}. Send it again with the same requestId.` };
+      }
     }
     if ("chatId" in outcome && outcome.state !== "dropped") {
       sent.begun(document.data.handoverId, outcome);

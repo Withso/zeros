@@ -10,7 +10,9 @@ import { AgentHandoverSchema, agentHandoverMessage, type AgentChatPlace, type Ag
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { AGENT_CHAIN_LIMITS, agentHandOnsAllowed, AGENT_MESSAGES_PER_HOUR, chainWorking, type AgentChain } from "./agent-hand-ons.js";
+import { askerOf, AskerSchema, type Asker } from "./agent-handover-reads.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
+import { apiInput } from "./api/contract.js";
 import type { CloudApiPrompt, CloudV2PromptOutbox } from "./prompt-outbox.js";
 import type { CloudV2RouteDeps } from "./routes.js";
 import type { CloudV2Store } from "./store.js";
@@ -59,14 +61,15 @@ export class CloudAgentHandovers {
   private readonly operations;
   constructor(private readonly deps: Deps) { this.operations = createCloudWorkspaceOperations(deps.routes); }
 
-  async take(user: AuthedUser, handover: AgentHandover, agreed: boolean): Promise<CloudHandoverReply> {
+  /** `within`: work from an organization's computer. It stays in that organization, whoever's computer brings it. */
+  async take(user: AuthedUser, handover: AgentHandover, agreed: boolean, within: string | null = null): Promise<CloudHandoverReply> {
     const digest = createHash("sha256").update(agentHandoverMessage(handover)).digest("hex"), { handoverId, to, from, startedBy } = handover;
     if (from.chat.at !== "computer" || (to.kind === "chat" ? to.chat : to.at).at !== "cloud") return { state: "refused", reason: "elsewhere" };
     if (startedBy.accountId !== user.id) return { state: "refused", reason: "other-person" };
     const before = await this.begun(user, handoverId, digest);
-    if (before) return before;
+    if (before) return within && "organizationId" in before && before.organizationId !== within ? { state: "refused", reason: "no-access" } : before;
     try {
-      const organizationId = await this.begin(user, handover, digest, agreed);
+      const organizationId = await this.begin(user, handover, digest, agreed, within);
       if (agreed) return (await this.begun(user, handoverId, digest))!;
       const { id, name, personal } = await this.organization(organizationId);
       return { state: "ask", organization: { id, name, personal } };
@@ -92,17 +95,18 @@ export class CloudAgentHandovers {
   }
 
   /** All of it in one transaction. Without the person's yes it is undone at its end. */
-  private async begin(user: AuthedUser, handover: AgentHandover, digest: string, stays: boolean): Promise<string> {
+  private async begin(user: AuthedUser, handover: AgentHandover, digest: string, stays: boolean, within: string | null): Promise<string> {
     const { handoverId, to, from } = handover, chain = agentChainOf(handover.startedBy.chat, user.id), fresh = to.kind === "new-chat";
     if (fresh && from.depth >= AGENT_CHAIN_LIMITS.depth) throw new Refused("too-deep");
     const workspaceId = to.kind === "chat" ? (to.chat as { workspaceId: string }).workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
     const chatId = to.kind === "chat" ? to.chat.chatId : handoverId;
     const place = workspaceId === null ? null : await this.own(workspaceId, user.id, fresh);
+    if (within && (place ? place.organizationId : fresh && repositoryOf(to.projectId)?.organizationId) !== within) throw new Refused(fresh ? "no-access" : "no-chat");
     const agent = fresh ? to : await this.agentOf(workspaceId!, chatId), agentId = CloudV2AgentSchema.safeParse(agent.provider);
     if (!agentId.success) throw new Refused("not-possible");
     const prompt: CloudApiPrompt = { chatId, userMessageId: handoverId, agentId: agentId.data, message: agentHandoverPrompt(handover.text),
       ...(agent.model && { model: agent.model }), ...(agent.effort && { effort: agent.effort }), ...(fresh && to.name && { sessionName: to.name }),
-      handedOver: { id: handoverId, digest, planOnly: fresh && to.mode === "plan",
+      handedOver: { id: handoverId, digest, computerId: (from.chat as { computerId: string }).computerId, planOnly: fresh && to.mode === "plan",
         handOn: { count: handover.handOns, personAt: new Date(Math.min(handover.personAt, Date.now())).toISOString(), chain, from: null, depth: fresh ? from.depth + 1 : 0 } } };
     const admit = (tx: Tx) => this.admit(tx, user, handover, chain, workspaceId, chatId);
     const last = async () => { if (!stays) throw new Rehearsed(); };
@@ -187,10 +191,10 @@ export class CloudAgentHandovers {
    * Ends the chat's work for the agent that handed it over, unless a person has written there since, or their own message still
    * waits or runs: then it is theirs. Where nothing works any more nothing changes, as on a computer (HostAdapter.stopHandover).
    */
-  async stop(user: AuthedUser, id: string): Promise<{ result: "ended" | "person-since" | "over" }> {
+  async stop(user: AuthedUser, id: string, { within = null, computer = null }: Asker = {}): Promise<{ result: "ended" | "person-since" | "over" }> {
     const row = (await this.read<{ workspace_id: string; chat_id: string; sequence: string; epoch: string }>(
-      `SELECT p.workspace_id,p.chat_id,p.sequence::text,c.epoch::text FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
-        WHERE p.sender_credential_kind='agent_handover' AND p.sender_credential_id=$1 AND p.creator_user_id=$2`, [id, user.id])).rows[0];
+      `SELECT p.workspace_id,p.chat_id,p.sequence::text,c.epoch::text FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id) JOIN cloud_v2_workspaces w ON w.id=p.workspace_id
+        WHERE p.sender_credential_kind='agent_handover' AND p.sender_credential_id=$1 AND p.creator_user_id=$2 AND ($3::uuid IS NULL OR w.org_id=$3) AND ($4::uuid IS NULL OR p.sender_computer_id=$4)`, [id, user.id, within, computer])).rows[0];
     if (!row) throw new HttpError(404, "not_found", "That work isn't here.");
     try {
       await this.deps.prompts.stop(row.workspace_id, user.id, row.chat_id, row.epoch, user, "agent", async tx => {
@@ -212,7 +216,7 @@ export class CloudAgentHandovers {
 /** As the outbox keeps it for a message that carries work handed over. */
 export const handoverHash = (digest: string) => createHash("sha256").update(JSON.stringify(["agent-handover-v1", digest])).digest("hex");
 
-const TakeSchema = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean() });
+const TakeSchema = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean(), organization: uuid.optional() });
 export function createCloudAgentHandoverRoutes(handovers: CloudAgentHandovers): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/agent-handovers";
   app.use(`${path}/*`, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
@@ -220,12 +224,12 @@ export function createCloudAgentHandoverRoutes(handovers: CloudAgentHandovers): 
     const parsed = TakeSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid agent handover");
     c.header("Cache-Control", "no-store");
-    return c.json(await handovers.take(c.get("user"), parsed.data.handover, parsed.data.agreed));
+    return c.json(await handovers.take(c.get("user"), parsed.data.handover, parsed.data.agreed, parsed.data.organization));
   });
   app.post(`${path}/:id/stop`, async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "That work isn't here.");
-    return c.json(await handovers.stop(c.get("user"), id.data));
+    return c.json(await handovers.stop(c.get("user"), id.data, askerOf(apiInput(AskerSchema, c.req.query()))));
   });
   return app;
 }
