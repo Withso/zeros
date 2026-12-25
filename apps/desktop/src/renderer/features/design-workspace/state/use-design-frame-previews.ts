@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { createIndexedDbDesignPreviewStore } from "../../../platform/design-preview-store";
 import { designPreview } from "../../../platform/git";
+import { getStoredAuthUser, onStoredIdentityChange, type AuthUser } from "../../auth/auth-store";
 import {
   canBackgroundSyncCloudWorkspace,
   subscribeCloudWorkspaceRefresh,
@@ -51,6 +52,7 @@ Math.min(4, Math.max(1, Math.floor((globalThis.navigator?.hardwareConcurrency ??
 const CLOUD_PREVIEW_RENDER_GAP_MS = 2_000;
 
 let cloudScope: string | null = null;
+let cloudAccount: string | null = null;
 let accountGeneration = 0;
 const scopeListeners = new Set<() => void>();
 
@@ -254,7 +256,10 @@ async function accountDigest(account: string): Promise<string> {
 
 /** The signed-in cloud account, or null when signed out. Cloud pictures are
  * stored under a digest of it and shown only to it. */
-export function setDesignFramePreviewAccount(account: string | null): void {
+function followAccount(user: AuthUser | null | undefined): void {
+  const account = user?.accountId ?? user?.sub ?? null;
+  if (account === cloudAccount) return;
+  cloudAccount = account;
   const generation = ++accountGeneration;
   const install = (scope: string | null) => {
     if (generation !== accountGeneration) return;
@@ -270,6 +275,9 @@ export function setDesignFramePreviewAccount(account: string | null): void {
   install(null);
   void accountDigest(account).then((digest) => install(`cloud:${digest}`), () => install(null));
 }
+// Followed here, beside its only reader: while nobody says who is signed in, a cloud canvas has no pictures.
+followAccount(getStoredAuthUser());
+onStoredIdentityChange(followAccount);
 
 /** A workspace was removed; its pictures go from memory and disk. */
 export function forgetDesignFramePreviews(workspaceIds: readonly string[]): void {
