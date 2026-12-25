@@ -1,15 +1,18 @@
 // PURPOSE: Reads a text with styled words out of its file. Loaded when such a
 // text is about to be edited, because it brings the HTML parser with it.
 
+import { designInlineDeclarations } from "@zeros/design-web/css";
 import { assertSafeDesignHtmlFragment, identifyDesignHtmlNodes } from "@zeros/design-web/html";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 
 import {
-  DESIGN_MARK_TAGS, DESIGN_MARKED_TEXT_MAX_LENGTH, DESIGN_MARKED_TEXT_MAX_MARKS, designRunsText, foldDesignTextRuns,
+  DESIGN_MARK_TAGS, DESIGN_MARKED_TEXT_MAX_LENGTH, DESIGN_MARKED_TEXT_MAX_MARKS, designHtmlAttribute, designRunsText, foldDesignTextRuns,
   type DesignMarkedText, type DesignTextKeeps, type DesignTextMark, type DesignTextRun,
 } from "./design-marked-text";
 
 type Element = DefaultTreeAdapterTypes.Element;
+
+const IDS: ReadonlySet<string> = new Set(["data-oid", "id"]);
 
 const idOf = (element: Element) => element.attrs.find(({ name }) => name === "data-oid")?.value;
 
@@ -23,8 +26,18 @@ function elementWithId(root: DefaultTreeAdapterTypes.Node, nodeId: string): Elem
   return null;
 }
 
-const attribute = ({ name, value }: { name: string; value: string }) =>
-  ` ${name}="${value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}"`;
+/** Null for a style that single values can't be taken out of or added to. */
+function cssOf(style: string): Record<string, string> | null {
+  const css: Record<string, string> = {};
+  let read = 0;
+  for (const { property, value, important, start, end } of designInlineDeclarations(style)) {
+    if (important || !value || style.slice(read, start).trim()) return null;
+    delete css[property];
+    css[property] = value;
+    read = end;
+  }
+  return style.slice(read).trim() ? null : css;
+}
 
 /** Null when saving the text could lose or change something it holds: a word
  * from an option, an element without words, a note, a tag that never ends. */
@@ -63,10 +76,16 @@ export function readDesignMarkedText(source: string, file: string, nodeId: strin
       const id = idOf(child), tags = child.sourceCodeLocation;
       if (!id || !tags?.startTag || !tags.endTag || marks[id] || !DESIGN_MARK_TAGS.has(child.tagName) ||
         child.attrs.some(({ name }) => name.startsWith("data-zd-") || name === "slot")) return false;
+      const written = (names: (name: string) => boolean) =>
+        child.attrs.filter(({ name }) => names(name)).map(({ name, value }) => designHtmlAttribute(name, value)).join("");
       marks[id] = {
         open: source.slice(tags.startTag.startOffset, tags.startTag.endOffset),
-        again: `<${child.tagName}${child.attrs.filter(({ name }) => name !== "data-oid" && name !== "id").map(attribute).join("")}>`,
+        again: `<${child.tagName}${written((name) => !IDS.has(name))}>`,
         close: `</${child.tagName}>`,
+        tag: child.tagName,
+        ids: written((name) => IDS.has(name)),
+        attributes: written((name) => !IDS.has(name) && name !== "style"),
+        css: cssOf(child.attrs.find(({ name }) => name === "style")?.value ?? ""),
       };
       if (!read(child, [...around, id])) return false;
       words = true;

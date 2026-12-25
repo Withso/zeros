@@ -95,6 +95,7 @@ const originalOrder = [
   "design-warnings",
   "design-agent-mark",
   "design-styled-words",
+  "design-words-card",
   "design-selection-actions",
   "design-camera",
   "design-preview",

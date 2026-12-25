@@ -72,6 +72,7 @@ import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
 import { DesignStyleCardPlace } from "./design-style-card-place";
 import { DesignWarningsCard } from "./design-warnings-card";
+import { DesignWordsCard } from "./design-words-card";
 import { bringDesignPanelsBack, designOnlyCanvas, setDesignOnlyCanvas, toggleDesignFullPanel, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
@@ -701,6 +702,7 @@ export function DesignWorkspaceColumn({
             )}
           </DesignLayersCard>
           <DesignStyleCardPlace {...cardSurface} />
+          <DesignWordsCard {...cardSurface} />
           {folder ? (
             <DesignWarningsCard {...cardSurface} folder={folder} directory={loadedDirectory ?? ""} frames={designFrameViews(pageSnapshot)}
               violations={pageSnapshot?.lint?.violations ?? NO_VIOLATIONS} onAskAgent={askAgent} />

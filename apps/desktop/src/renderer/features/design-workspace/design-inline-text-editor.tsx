@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import type { DesignFrameRuntimeConnection } from "../../platform/bridge/design-frame-runtime";
 import {
@@ -8,9 +7,11 @@ import {
   designSelectionOverlayFrame,
 } from "./design-canvas-math";
 import { designCanvasScreenPixels } from "./design-canvas-camera";
-import { designMarkedTextHtml } from "./design-marked-text";
+import { designMarkedTextHtml, designMarkedTextLetters } from "./design-marked-text";
 import type { DesignMarkedTextEdit } from "./design-marked-text-edit";
 import { DesignMarkedTextField } from "./design-marked-text-field";
+import { DESIGN_WORD_PROPERTIES, type DesignStyledText } from "./design-word-styles";
+import { listenDesignWordsKeys, useDesignWordsStore, type DesignWordsEdit } from "./state/design-words";
 
 export interface InlineTextEditBase {
   id: string;
@@ -31,8 +32,9 @@ export interface ExistingInlineTextEdit extends InlineTextEditBase {
    * never sit with a suppressed iframe while selection readback is still in
    * flight — the exact failure that rendered text invisible. */
   initialDetails: DesignRuntimeNodeDetails;
-  /** Set for a text with styled words: `initialText` and every draft are then
-   * the inside of the layer as HTML, not its letters. */
+  /** Set where single words can have a style of their own. Of a text that has
+   * such words when typing begins, `initialText` and every draft are the inside
+   * of the layer as HTML, not its letters. */
   marked?: DesignMarkedTextEdit;
 }
 
@@ -66,8 +68,18 @@ export interface NewInlineTextEdit extends InlineTextEditBase {
 
 export type InlineTextEdit = ExistingInlineTextEdit | NewInlineTextEdit;
 
-/** Only the sides a text decides itself, in CSS pixels of its frame. */
-export interface InlineTextRoom { width?: number; height?: number }
+/** What a draft is beside its letters, once words in it have styles. */
+export interface InlineTextWords {
+  /** The inside of the layer, or null while no single word has a style. */
+  html: string | null;
+  /** Styles for the layer itself. */
+  styles: Readonly<Record<string, string>>;
+  /** The size it takes up now: only the sides a text decides itself, in CSS
+   * pixels of its frame. */
+  room: { width?: number; height?: number };
+}
+
+const hasStyles = ({ runs, layer }: DesignStyledText) => runs.some((run) => run.marks.length) || Object.keys(layer).length > 0;
 
 export const DESIGN_TEXT_WHITE_SPACE_PRESERVES_LINES = new Set([
   "pre",
@@ -101,6 +113,7 @@ export function positiveCssPixels(value: string | undefined): number | null {
 
 export const DesignInlineTextEditor = React.memo(
   function DesignInlineTextEditor({
+    workspaceId,
     edit,
     details,
     onMounted,
@@ -108,11 +121,12 @@ export const DesignInlineTextEditor = React.memo(
     onCommit,
     onEscape,
   }: {
+    /** Where words of the text can get a style of their own. */
+    workspaceId?: string | null;
     edit: InlineTextEdit;
     details: DesignRuntimeNodeDetails | null;
     onMounted: (edit: InlineTextEdit) => void;
-    /** `room`: the size a text with styled words takes up now. */
-    onDraft: (edit: InlineTextEdit, draft: string, room?: InlineTextRoom) => void;
+    onDraft: (edit: InlineTextEdit, draft: string, words?: InlineTextWords) => void;
     onCommit: (
       edit: InlineTextEdit,
       measured: { width: number; height: number },
@@ -144,23 +158,35 @@ export const DesignInlineTextEditor = React.memo(
         : resolvedDetails?.rect;
 
     const sizing = marked?.sizing ?? resolvedDetails?.textSizing;
-    const publishMarkedDraft = () => {
+    // Once a word had a style, the frame no longer lays out the letters alone.
+    const styledRef = useRef(false);
+    const publishMarkedDraft = useLatestCallback(() => {
       const editor = editorRef.current, field = markedFieldRef.current;
       if (!editor || !field || !marked) return;
-      const draft = designMarkedTextHtml({ ...marked.text, runs: field.runs });
-      if (publishedDraftRef.current === draft) return;
-      publishedDraftRef.current = draft;
+      const { text } = field, { keeps } = marked.text, styled = hasStyles(text);
+      styledRef.current ||= styled || !marked.plain;
+      const html = marked.plain && !text.runs.some((run) => run.marks.length) ? null : designMarkedTextHtml({ ...text, keeps });
+      const draft = marked.plain ? designMarkedTextLetters(text.runs, keeps) : html ?? "";
+      const styles = Object.fromEntries(Object.entries(text.layer).map(([property, { value }]) => [property, value]));
+      const published = JSON.stringify([draft, html, styles]);
+      if (publishedDraftRef.current === published) return;
+      publishedDraftRef.current = published;
+      if (!styledRef.current) return onDraft(edit, draft);
       const { width, height } = getComputedStyle(editor);
-      onDraft(edit, draft, resolvedDetails?.styles.display === "inline" ? {} : {
+      onDraft(edit, draft, { html, styles, room: resolvedDetails?.styles.display === "inline" ? {} : {
         ...(sizing?.width === "fixed" ? {} : { width: Number.parseFloat(width) }),
         ...(sizing?.height === "fixed" ? {} : { height: Number.parseFloat(height) }),
-      });
-    };
-    const stepMarkedText = useLatestCallback((redo: boolean) => {
-      const field = markedFieldRef.current;
-      if (redo) field?.redo();
-      else field?.undo();
-      publishMarkedDraft();
+      } });
+    });
+    const paintMarkedText = useLatestCallback((layer: DesignStyledText["layer"]) => {
+      const editor = editorRef.current;
+      if (!editor || !marked) return;
+      for (const property of DESIGN_WORD_PROPERTIES) {
+        const value = layer[property]?.painted ?? marked.base.look[property];
+        editor.style.setProperty(property, property === "color" ? designInlineTextPaintColor(value) : value);
+      }
+      editor.style.setProperty("-webkit-text-fill-color", "currentcolor");
+      editor.style.caretColor = "currentcolor";
     });
 
     useLayoutEffect(() => {
@@ -169,19 +195,26 @@ export const DesignInlineTextEditor = React.memo(
       if (!marked) editor.textContent = edit.initialText;
       composingRef.current = false;
       blurredDuringCompositionRef.current = false;
-      publishedDraftRef.current = edit.initialText;
+      publishedDraftRef.current = marked ? JSON.stringify([edit.initialText, marked.plain ? null : edit.initialText, {}]) : edit.initialText;
       editor.focus({ preventScroll: true });
       if (marked) {
-        const field = new DesignMarkedTextField(editor, marked.text.runs, marked.styles);
+        const field = new DesignMarkedTextField(editor, {
+          text: { runs: marked.text.runs, marks: marked.text.marks, styles: marked.styles, layer: {} },
+          base: marked.base, paintText: paintMarkedText, onContent: publishMarkedDraft,
+        });
         markedFieldRef.current = field;
         const beforeInput = (event: InputEvent) => {
-          if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return field.aboutToChange();
-          event.preventDefault();
-          stepMarkedText(event.inputType === "historyRedo");
+          if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
+            event.preventDefault();
+            if (event.inputType === "historyRedo") field.redo();
+            else field.undo();
+          } else if (event.inputType === "insertText" && event.data && field.insertStyled(event.data)) event.preventDefault();
+          else field.aboutToChange();
         };
         editor.addEventListener("beforeinput", beforeInput);
         return () => {
           editor.removeEventListener("beforeinput", beforeInput);
+          field.dispose();
           markedFieldRef.current = null;
         };
       }
@@ -196,6 +229,19 @@ export const DesignInlineTextEditor = React.memo(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [edit.id, edit.initialText]);
 
+    useLayoutEffect(() => {
+      const editor = editorRef.current, field = markedFieldRef.current;
+      if (!editor || !field || !workspaceId || edit.kind !== "existing" || edit.status !== "editing") return;
+      const words: DesignWordsEdit = { field, workspaceId, frame: edit.frame, leave: () => commit(editor), card: null };
+      useDesignWordsStore.setState({ edit: words });
+      const stopKeys = listenDesignWordsKeys(words);
+      return () => {
+        stopKeys();
+        useDesignWordsStore.setState((state) => state.edit === words ? { edit: null } : state);
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [edit.id, edit.status, workspaceId]);
+
     // Painted first, suppressed second: the runtime hides its glyphs only once
     // this editor exists with the same text, so a lost request or slow readback
     // degrades to a brief identical double-paint instead of invisible text.
@@ -203,6 +249,14 @@ export const DesignInlineTextEditor = React.memo(
       onMounted(edit);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [edit.id]);
+
+    const measure = (editor: HTMLDivElement) => ({
+      width: Math.max(1, Math.ceil(editor.scrollWidth)),
+      height: Math.max(1, Math.ceil(editor.scrollHeight)),
+    });
+    const commit = useLatestCallback((editor: HTMLDivElement) => {
+      if (edit.status === "editing") onCommit(edit, measure(editor));
+    });
 
     if (!rect) return null;
     const isExisting = edit.kind === "existing";
@@ -227,7 +281,7 @@ export const DesignInlineTextEditor = React.memo(
           }
         : rect;
     const computed =
-      resolvedDetails?.styles ??
+      marked?.computed ?? resolvedDetails?.styles ??
       (edit.kind === "new" ? edit.inheritedStyles : {});
     const intrinsicWidth =
       edit.kind === "new"
@@ -280,11 +334,7 @@ export const DesignInlineTextEditor = React.memo(
     const readDraft = (editor: HTMLDivElement) =>
       editor.innerText.replace(/\r\n?/g, "\n");
     const publishDraft = (editor: HTMLDivElement, change: string) => {
-      if (markedFieldRef.current) {
-        markedFieldRef.current.changed(change);
-        publishMarkedDraft();
-        return;
-      }
+      if (markedFieldRef.current) return markedFieldRef.current.changed(change);
       let draft = readDraft(editor);
       if (draft.length > 10_000) {
         draft = draft.slice(0, 10_000);
@@ -305,11 +355,7 @@ export const DesignInlineTextEditor = React.memo(
     };
     const insertPlainText = (editor: HTMLDivElement, value: string) => {
       const text = value.replace(/\r\n?/g, "\n").slice(0, 10_000);
-      if (markedFieldRef.current) {
-        markedFieldRef.current.insert(text);
-        publishMarkedDraft();
-        return;
-      }
+      if (markedFieldRef.current) return markedFieldRef.current.insert(text);
       const selection = window.getSelection();
       const range =
         selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
@@ -331,11 +377,6 @@ export const DesignInlineTextEditor = React.memo(
       }
       publishDraft(editor, "insertFromPaste");
     };
-    const measure = (editor: HTMLDivElement) => ({
-      width: Math.max(1, Math.ceil(editor.scrollWidth)),
-      height: Math.max(1, Math.ceil(editor.scrollHeight)),
-    });
-    const commit = (editor: HTMLDivElement) => onCommit(edit, measure(editor));
 
     return (
       <div
@@ -343,6 +384,7 @@ export const DesignInlineTextEditor = React.memo(
         key={edit.id}
         data-design-controls
         data-design-inline-text-editor=""
+        data-design-word-styles={marked ? "" : undefined}
         data-placeholder={edit.kind === "new" ? "Type something" : undefined}
         role="textbox"
         aria-label={
@@ -410,7 +452,7 @@ export const DesignInlineTextEditor = React.memo(
             computed.fontKerning as React.CSSProperties["fontKerning"],
           fontFeatureSettings: computed.fontFeatureSettings,
           fontVariationSettings: computed.fontVariationSettings,
-          lineHeight: computed.lineHeight || "normal",
+          lineHeight: marked?.lineHeight ?? (computed.lineHeight || "normal"),
           letterSpacing: computed.letterSpacing || "normal",
           wordSpacing: computed.wordSpacing,
           textAlign: (computed.textAlign ||
@@ -438,10 +480,12 @@ export const DesignInlineTextEditor = React.memo(
         onCompositionStart={() => {
           composingRef.current = true;
           blurredDuringCompositionRef.current = false;
+          markedFieldRef.current?.compose();
         }}
         onCompositionEnd={(event) => {
           composingRef.current = false;
-          publishDraft(event.currentTarget, "insertCompositionText");
+          if (markedFieldRef.current) markedFieldRef.current.composed();
+          else publishDraft(event.currentTarget, "insertCompositionText");
           if (
             blurredDuringCompositionRef.current &&
             document.activeElement !== event.currentTarget
@@ -459,8 +503,10 @@ export const DesignInlineTextEditor = React.memo(
         }}
         onDrop={(event) => event.preventDefault()}
         onPointerDown={(event) => event.stopPropagation()}
-        onBlur={() => {
+        onBlur={(event) => {
           if (edit.status !== "editing") return;
+          // The card of the marked words is a part of this edit.
+          if (useDesignWordsStore.getState().edit?.card?.takes(event.relatedTarget)) return;
           if (composingRef.current) {
             blurredDuringCompositionRef.current = true;
           } else {
@@ -471,9 +517,10 @@ export const DesignInlineTextEditor = React.memo(
         onKeyDown={(event) => {
           event.stopPropagation();
           if (composingRef.current) return;
-          if (marked && (event.metaKey || event.ctrlKey) && !event.altKey && matchesShortcutLetter(event.nativeEvent, "z")) {
+          const card = marked && event.key === "Tab" && !event.shiftKey ? useDesignWordsStore.getState().edit?.card : null;
+          if (card) {
             event.preventDefault();
-            stepMarkedText(event.shiftKey);
+            card.enter();
           } else if (event.key === "Escape") {
             event.preventDefault();
             if (edit.status === "editing") onEscape(edit, measure(event.currentTarget));

@@ -79,6 +79,7 @@ import {
   isNativeHistoryTarget,
   registerDesignHistoryCommand,
 } from "./state/design-history-commands";
+import { useDesignWordsStore } from "./state/design-words";
 import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
@@ -445,7 +446,9 @@ export function designStyleTargetNodeId({
     (details && details.oid === layoutRootId ? details.oid : null);
 }
 
+/** Where the keys go after a value: the text whose words it styles, else the canvas. */
 function inspectorCanvasViewport(from: Element): HTMLElement | null {
+  if (from.closest('[data-design-card="words"]')) return useDesignWordsStore.getState().edit?.field.element ?? null;
   return (from.closest("[data-design-workspace-surface]") ?? document.querySelector("[data-design-workspace-surface]:not([inert])"))
     ?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
 }

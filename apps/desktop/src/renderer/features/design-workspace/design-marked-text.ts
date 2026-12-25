@@ -25,6 +25,12 @@ export interface DesignTextMark {
   /** The opening tag of a further piece: an id names one element only. */
   again: string;
   close: string;
+  tag: string;
+  /** Its attributes, written out: the ids, and all others but `style`. */
+  ids: string;
+  attributes: string;
+  /** Its `style` attribute, or null when it says more than single values. */
+  css: Readonly<Record<string, string>> | null;
 }
 
 export interface DesignTextRun {
@@ -131,12 +137,32 @@ export function foldDesignTextRuns(runs: readonly DesignTextRun[], keeps: Design
   return joinDesignTextRuns(folded);
 }
 
+export const designHtmlAttribute = (name: string, value: string): string =>
+  ` ${name}="${value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}"`;
+
 function escaped(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Of several spaces in a row a browser shows the first only. */
+function keptSpaces(text: string, { spaces }: DesignTextKeeps, before = "\n"): string {
+  if (spaces) return text;
+  let written = "";
+  for (const letter of text) {
+    const last = written.at(-1) ?? before;
+    written += letter === " " && (last === " " || last === "\n") ? "\u00a0" : letter;
+  }
+  return written;
+}
+
+/** The letters alone. With a line break in them the layer keeps its spaces. */
+export function designMarkedTextLetters(runs: readonly DesignTextRun[], keeps: DesignTextKeeps): string {
+  const text = designRunsText(runs);
+  return !keeps.lines && text.includes("\n") ? text : keptSpaces(text, keeps);
+}
+
 /** The inside of the layer, as its file gets it. */
-export function designMarkedTextHtml({ runs, marks, keeps }: DesignMarkedText): string {
+export function designMarkedTextHtml({ runs, marks, keeps }: Pick<DesignMarkedText, "runs" | "marks" | "keeps">): string {
   const open: string[] = [], opened = new Set<string>();
   let html = "", before = "\n";
   const closeTo = (depth: number) => {
@@ -151,13 +177,8 @@ export function designMarkedTextHtml({ runs, marks, keeps }: DesignMarkedText): 
       opened.add(mark);
       open.push(mark);
     }
-    let written = "";
-    for (const letter of run.text) {
-      // Of several spaces in a row a browser shows the first only.
-      const shown = letter === " " && !keeps.spaces && (before === " " || before === "\n") ? "\u00a0" : letter;
-      written += shown;
-      before = shown;
-    }
+    const written = keptSpaces(run.text, keeps, before);
+    before = written.at(-1) ?? before;
     html += keeps.lines ? escaped(written) : escaped(written).replace(/\n/g, "<br>");
   }
   closeTo(0);

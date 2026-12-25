@@ -1188,6 +1188,14 @@
     translate var(--duration-base) var(--ease-standard);
 }
 
+/* Marked words keep their own color, so that a new one can be seen on them.
+ * While the card of the words has the keyboard, the browser marks none itself. */
+.zd-design-inline-text-editor[data-design-word-styles]::selection,
+.zd-design-inline-text-editor[data-design-word-styles] ::selection,
+::highlight(zeros-design-words) {
+  background-color: color-mix(in srgb, var(--design-selection-stroke) 32%, transparent);
+}
+
 /* The warnings stand where the full panel would, above the bar. */
 .zd-design-card[data-design-card="warnings"] {
   top: 52px;

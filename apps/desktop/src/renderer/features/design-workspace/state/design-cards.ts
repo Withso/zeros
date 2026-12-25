@@ -4,6 +4,8 @@ import { revealDesignLayerPath } from "./design-layer-disclosure";
 import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
 
 export type DesignCardKind = "layers" | "style";
+/** What the canvas can move aside for. */
+export type DesignRoomKind = DesignCardKind | "words";
 
 /** An open card of a workspace. It belongs to the frame it was opened on:
  * another selection hides it, and that frame brings it back. Layers stays when

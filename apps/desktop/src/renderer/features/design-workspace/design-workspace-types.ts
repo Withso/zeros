@@ -20,7 +20,7 @@ import {
 import type { DesignAgentBrief } from "./design-agent-brief";
 import type { DesignCanvasRect } from "./design-canvas-math";
 import type { DesignOpenFile } from "./design-show-code";
-import type { DesignCardKind } from "./state/design-cards";
+import type { DesignRoomKind } from "./state/design-cards";
 
 
 // --- TYPES ---
@@ -118,6 +118,6 @@ export interface DesignCanvasZoomActions {
   revealFrames?(target: { files: readonly string[]; rects?: readonly DesignCanvasRect[]; pageId?: string }): void;
   /** Moves the canvas sideways for a card that opens beside a frame, and back
    * when it closes. */
-  makeRoom?(card: DesignCardKind, distance: number, instant: boolean): void;
-  giveRoomBack?(card: DesignCardKind, instant: boolean): void;
+  makeRoom?(card: DesignRoomKind, distance: number, instant: boolean): void;
+  giveRoomBack?(card: DesignRoomKind, instant: boolean): void;
 }
