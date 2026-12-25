@@ -293,7 +293,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -4171,6 +4171,115 @@ describe("shared host turns", () => {
       await flush();
       expect(host.prompts()).toEqual(["first"]);
     });
+
+  it("puts other words in the place of one's own waiting message, from each of one's devices, and keeps them over a restart", async () => {
+    const host = await sharedChat(), mine = host.send(me, "Fix it"), theirs = host.send(other, "Later");
+    await host.run(mine); await host.run(theirs);
+    const change = (session: RemotePrincipal, sent: { input: { operationId: string } }, prompt: string) => { const next = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt, replaces: sent.input.operationId }, session); return { ...next, done: host.run(next) }; };
+    for (const session of [other, teammate]) expect(await change(session, mine, "Delete it").done).toMatchObject({ ok: false });
+    // Not even by whoever owns the workspace: these would be somebody else's words under this name.
+    expect(await change(me, theirs, "Now").done).toMatchObject({ ok: false });
+    const next = change(second, mine, "Fix the login");
+    expect(await next.done).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    // The first device still showed the old one.
+    expect(await change(me, mine, "Fix the logout").done).toMatchObject({ ok: true, result: { state: "gone" } });
+    expect((await queueOf(host)).waiting.map(row => row.text)).toEqual(["Fix the login", "Later"]);
+    expect(new SqlitePromptStore(host.db).load()[0]!.waiting.map(row => row.prompt)).toEqual(["Fix the login", "Later"]);
+    const said = host.events.flatMap(({ event }) => event.kind === "message" && event.state !== "running" ? [[event.text, event.state]] : []);
+    expect(said.slice(-2)).toEqual([["Fix it", "dropped"], ["Fix the login", "queued"]]);
+    expect(await host.adapter.status(me, mine.input, mine.params)).toMatchObject({ ok: true, result: { state: "dropped" } });
+    host.finish(); await flush();
+    expect(host.prompts()).toEqual(["first", "Fix the login"]);
+    expect(await change(me, next, "Too late").done).toMatchObject({ ok: true, result: { state: "gone" } });
+  });
+
+  it("keeps the mode and the model with its effort of the message that it replaces, and a chat that was stopped stays so", async () => {
+    const host = await sharedChat(), mine = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "old", modeId: "plan", modelId: "opus", effort: "high", speed: "fast" }, me);
+    await host.run(mine); await host.stop(me, host.turnId); await flush();
+    const change = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "new", replaces: mine.input.operationId }, me);
+    expect(await host.run(change)).toMatchObject({ ok: true, result: { state: "queued" } });
+    await flush();
+    expect([host.prompts(), (await queueOf(host)).paused]).toEqual([["first"], expect.objectContaining({ reason: "stopped" })]);
+    expect(new SqlitePromptStore(host.db).load()[0]!.waiting[0]!.choice).toEqual({ modeId: "plan", modelId: "opus", effort: "high", speed: "fast" });
+  });
+
+  it("lets nobody put other words into what an agent handed over", async () => {
+    const host = await sharedChat(), handed = host.send(me, "From an agent"), chat = { at: "computer", computerId: uuid(40), workspaceId: "w", chatId: "lead" } as const, handovers = new HostHandovers(host.db);
+    await host.run(handed);
+    const work = { version: 1, handoverId: uuid(41), sentBy: "agent", startedBy: { accountId: senderId, name: null, chat }, from: { chat, title: null, depth: 0, mode: "ask" }, handOns: 1, personAt: 1,
+      to: { kind: "chat", chat: { at: "computer", computerId: uuid(42), workspaceId: host.workspaceId, chatId: host.chatId } }, text: "x" } as const;
+    handovers.arrive(work, 1); handovers.begin(work, host.chatId, handed.input.operationId, false);
+    for (const [operation, more] of [["AGENT_PROMPT", {}], ["AGENT_STEER", { turnId: host.turnId }]] as const)
+      expect(await host.run(request(operation, host.destination, { chatId: host.chatId, prompt: "Mine", replaces: handed.input.operationId, ...more }, me))).toMatchObject({ ok: false });
+    expect((await queueOf(host)).waiting.map(row => row.text)).toEqual(["From an agent"]);
+  });
+
+  it("gives the whole of a waiting message to its own sender only", async () => {
+    const host = await sharedChat(), long = "x".repeat(5_000), mine = host.send(me, long);
+    await host.run(mine);
+    const whole = async (session: RemotePrincipal) => {
+      const read = await host.adapter.read(session, { principal: session, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId, whole: mine.input.operationId } });
+      return (read as { result: { whole: unknown; waiting: { cut: boolean }[] } }).result;
+    };
+    expect(await whole(second)).toMatchObject({ whole: { operationId: mine.input.operationId, text: long }, waiting: [{ cut: true }] });
+    expect(await whole(other)).toMatchObject({ whole: null, waiting: [{ cut: true }] });
+  });
+
+  it("gives a waiting message to the turn that runs, whole, and leaves it in its place where the agent doesn't take it", async () => {
+    const host = await sharedChat(), long = "y".repeat(3_000), before = host.send(me, "one"), mine = host.send(me, long), after = host.send(other, "three");
+    for (const sent of [before, mine, after]) await host.run(sent);
+    const now = (session: RemotePrincipal, turnId = host.turnId, sent = mine) => host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "What is shown", replaces: sent.input.operationId, turnId }, session));
+    const left = async () => (await queueOf(host)).waiting.map(row => row.sender.operationId), ids = [before, mine, after].map(sent => sent.input.operationId);
+    const steer = vi.fn(async (_chat: string, _turn: string, _text: string) => "queued" as "queued" | "steered" | "interrupted");
+    Object.assign(host.port, { steerTurn: steer });
+    expect(await now(other, host.turnId, after)).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect(await now(me, uuid(99))).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect(await now(me, host.turnId, after)).toMatchObject({ ok: false });
+    expect(steer).not.toHaveBeenCalled();
+    expect(await now(me)).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect([await left(), steer.mock.calls.map(call => call[2])]).toEqual([ids, [long]]);
+    steer.mockResolvedValueOnce("steered");
+    expect(await now(second)).toMatchObject({ ok: true, result: { state: "steered" } });
+    expect(await left()).toEqual([ids[0], ids[2]]);
+    expect(await now(me)).toMatchObject({ ok: true, result: { state: "gone" } });
+    // The agent may have it: sending it again could do the work twice.
+    steer.mockRejectedValueOnce(new Error("lost"));
+    expect(await now(me, host.turnId, before)).toMatchObject({ ok: true, result: { state: "interrupted" } });
+    expect(await left()).toEqual([ids[2]]);
+    host.finish(); await flush();
+    expect(host.prompts()).toEqual(["first", "three"]);
+  });
+
+  it.each(["steered", "queued"] as const)("removes no message that a turn is just being asked to take, which answers %s", async outcome => {
+    const host = await sharedChat(), mine = host.send(me, "mine");
+    await host.run(mine);
+    let answer!: (outcome: "steered" | "queued") => void;
+    Object.assign(host.port, { steerTurn: () => new Promise(resolve => { answer = resolve; }) });
+    const asked = host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "mine", replaces: mine.input.operationId, turnId: host.turnId }, me));
+    await flush();
+    const remove = () => host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: mine.input.operationId }, second));
+    expect(await remove()).toMatchObject({ ok: true, result: { removed: false } });
+    answer(outcome); await asked; await flush();
+    const said = host.db.prepare("SELECT body FROM host_transcript WHERE kind = 'user'").pluck().all().filter(body => String(body).includes("mine")).length;
+    expect([said, (await queueOf(host)).waiting.map(row => row.text)]).toEqual(outcome === "steered" ? [1, []] : [0, ["mine"]]);
+    expect(await remove()).toMatchObject({ ok: true, result: { removed: outcome === "queued" } });
+    host.finish(); await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("starts no message that a turn is just being asked to take, and starts it when that turn ended without it", async () => {
+    const host = await sharedChat(), mine = host.send(me, "mine");
+    await host.run(mine);
+    let answer!: (outcome: "turn-ended") => void;
+    Object.assign(host.port, { steerTurn: () => new Promise(resolve => { answer = resolve; }) });
+    const asked = host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "mine", replaces: mine.input.operationId, turnId: host.turnId }, me));
+    await flush(); host.finish(); await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    answer("turn-ended");
+    expect(await asked).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "mine"]);
+  });
 
   it("receipts a resume from a teammate and never resumes a later pause on replay", async () => {
     const host = await sharedChat();

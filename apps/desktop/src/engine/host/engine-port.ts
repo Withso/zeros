@@ -192,6 +192,7 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
+  readonly chatAgent?: HostEnginePort["chatAgent"];
   readonly setChatMode?: HostEnginePort["setChatMode"];
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }) => Promise<"saved" | "invalid" | "not-available">;
   private github: HostGithubCommands | null = null;
@@ -258,6 +259,10 @@ export class RealHostEnginePort implements HostEnginePort {
           const chat = getChat(chatId);
           return !!chat && !chat.archived && chat.agentId === provider && chat.folder === getWorkspaceById(native)?.path && authorize();
         });
+      };
+      this.chatAgent = (chatId, controllerId, native) => {
+        const provider = getChat(chatId)?.agentId;
+        return isHostSessionProvider(provider) ? chooser.agentState(chatId, provider, controllerId, native) : null;
       };
       this.setChatMode = async (native, chatId, modeId, rights) => {
         const provider = await this.sessionChatProvider(native, chatId);

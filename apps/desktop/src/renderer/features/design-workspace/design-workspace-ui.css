@@ -1342,20 +1342,14 @@
 }
 
 /* In the new Design tab a selection at rest shows its outline and tools; its
- * size shows while it changes. A placed component keeps its name. */
+ * size shows while it changes. */
 [data-design-new-tab]:not([data-design-selection-changing="size"])
   :is(
     [data-design-frame-size-badge],
     [data-design-group-size],
-    [data-design-selection-dimensions],
-    [data-design-selection-size]:not([data-design-selection-component])
+    [data-design-selection-size]
   ) {
   display: none;
-}
-/* The name stays where it is when the size arrives beside it. */
-[data-design-new-tab] [data-design-selection-component] > [data-design-selection-dimensions] {
-  position: absolute;
-  left: calc(100% + 4px);
 }
 
 /* While a hand changes the selection, the canvas shows only the result: no
@@ -1382,7 +1376,6 @@
     [data-design-corner-points]:not(:has([data-pulled])) > *,
     .zd-design-tools-rail
   ),
-[data-design-new-tab]:is([data-design-in-hand="place"], [data-design-in-hand="value"]) [data-design-selection-component],
 [data-design-new-tab][data-design-in-hand]:not([data-design-in-hand="turn"]) [data-design-origin-root],
 [data-design-new-tab][data-design-in-hand]:not([data-design-in-hand="value"]) [data-design-inline-spacing-root] {
   opacity: 0;

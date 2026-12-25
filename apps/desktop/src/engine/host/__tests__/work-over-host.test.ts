@@ -121,6 +121,18 @@ describe("a chat on this computer whose work elsewhere is over", () => {
     second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session, "failed")); line.close();
   }, 60_000);
 
+  itDirectHost("takes other words for a person's waiting message as their writing, and never puts a result into its place", async () => {
+    const w = await world(), line = await w.app(), { person } = w.principals; await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.prompt("And this?"); await w.over("completed");
+    const destination = { kind: "workspace" as const, hostId: w.hostId, workspaceId: w.workspaceId };
+    const waits = async () => (await w.adapter().read(person, { principal: person, operation: "chats.queue", destination, params: { chatId: w.chatId } }) as { result: { waiting: { sender: { operationId: string }; text: string }[] } }).result.waiting;
+    w.db().prepare("UPDATE host_sent_work SET follow = 'held'").run();
+    const changed = await w.must(w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "And that?", replaces: (await waits())[0]!.sender.operationId }));
+    expect([changed, (await waits()).map(row => row.text)]).toEqual([{ state: "queued", ahead: 0 }, ["And that?"]]);
+    first.say("I sent it."); const second = await w.turn(2); await w.settled(); expect([second.prompt, w.turns.length, await waits()]).toEqual(["And that?", 2, []]);
+    second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session)); line.close();
+  }, 60_000);
+
   itDirectHost("starts nothing after the person's Stop, not even once they write there again", async () => {
     const w = await world(), line = await w.app(); await w.prompt("Go");
     const first = await w.turn(1); await w.handOn(first); await w.stop(first); await w.settled(); await w.over(); expect(w.turns).toHaveLength(1);
