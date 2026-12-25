@@ -141,11 +141,12 @@ describe("what a chat's next message runs with", () => {
   };
 
   it("is asked for only where the host announces it", async () => {
-    const before = setup(1), now = setup(2);
-    for (const { instance } of [before, now]) instance.queues.subscribe(chatKey, () => {});
+    const before = setup(1), now = setup(2), reasons = setup(4);
+    for (const { instance } of [before, now, reasons]) instance.queues.subscribe(chatKey, () => {});
     await vi.waitFor(() => expect(now.instance.queues.view(chatKey)?.choice).toEqual({ modeId: null, modelId: null }));
     await vi.waitFor(() => expect(before.reads()).toEqual([{ chatId: CHAT }]));
     expect(now.reads()).toEqual([{ chatId: CHAT, includeChoice: true }]);
+    await vi.waitFor(() => expect(reasons.reads()).toEqual([{ chatId: CHAT, includeChoice: true, includeReason: true }]));
     expect(before.instance.queues.view(chatKey)?.choice).toBeUndefined();
   });
 

@@ -70,6 +70,14 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await button("Resume").click();
   await expect(card).not.toContainText("Paused");
   await expect(button("Resume")).toHaveCount(0);
+  const reason = card.getByText("Starts when other agents on studio-linux are done.");
+  await expect(reason).toHaveCount(0);
+  await drive("behind", true);
+  await expect(reason).toBeVisible();
+  await shot("behind");
+  await drive("behind", false);
+  await expect(reason).toHaveCount(0);
+  check("What waits for other agents on that computer says so", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");

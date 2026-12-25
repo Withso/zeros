@@ -726,7 +726,7 @@ export class HostAdapter {
         if (this.lostAccess(accountId, { repositoryId, workspaceId })) this.cutOff(operationId, "no-access");
       },
       available: ({ chatId, sender }) => !this.localPriority.has(chatId) && !deps.port.macOwner?.busy(chatId) &&
-        ![...this.turns.values()].some(turn => turn.chatId === chatId) && this.room(sender),
+        ![...this.turns.values()].some(turn => turn.chatId === chatId) && (this.room(sender) || "others"),
       start: async (message, dispatch) => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
           this.originalPrincipal(message), message.workspaceId, "run-agent", message, dispatch);
@@ -2379,11 +2379,12 @@ export class HostAdapter {
     }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
-      const { chatId, includeChoice, includeEffort } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
+      const { chatId, includeChoice, includeEffort, includeReason } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
       const current = this.finalCheck(session, "read", target, binding.workspaceId);
       if (!current.ok) return refuse(current.reason);
-      const queue = this.prompts.view({ chatId, workspaceId: binding.workspaceId, target });
+      const chat = { chatId, workspaceId: binding.workspaceId, target };
+      const queue = { ...this.prompts.view(chat), ...(includeReason && this.prompts.waitsForOthers(chat) && { waitsForOthers: true }) };
       const after = this.finalCheck(session, "read", target, binding.workspaceId);
       const choice = includeChoice && this.deps.port.setChatMode && isHostSessionProvider(this.deps.port.chatProvider?.(chatId)) && this.deps.port.chatChoice?.(chatId);
       return after.ok ? { ok: true, result: { ...queue, ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);

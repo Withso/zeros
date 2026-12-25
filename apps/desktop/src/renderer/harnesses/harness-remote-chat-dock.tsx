@@ -33,6 +33,7 @@ const there = {
   failed: [] as { operationId: string; text: string }[],
   refuseChoice: false,
   loseAnswer: false,
+  behind: false,
   choice: { modeId: null, modelId: "opus" } as RemoteChatChoice,
   calls: [] as string[],
 };
@@ -80,13 +81,13 @@ const commands = {
   } }),
   operations: async () => ok({
     operations: ["chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL"].map(operation => ({
-      operation, revision: operation === "chats.queue" ? 2 : 1, state: "available",
+      operation, revision: operation === "chats.queue" ? 4 : 1, state: "available",
     })),
   }),
   history: async () => ({ ok: false, reason: "not-available" }),
   prompts: async (_chat: unknown, action: RemotePromptAction) => ok(act(action)),
   read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
-    chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused,
+    chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
       ...there.hers.map(({ operationId, text }) => ({ sender: { ...by(PRIYA, "Priya"), operationId }, text, cut: false })),
       ...there.mine.filter(item => item.state === "waiting").map(({ operationId, text }) => ({ sender: { ...by(DEVICE, "Arun"), operationId }, text, cut: false })),
@@ -127,6 +128,7 @@ let asked = 0;
 const fixture = {
   calls: there.calls,
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
+  behind(behind: boolean) { there.behind = behind; bridge.queues.event(chatKey, { kind: "queue" }); },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
   plan(plan: string) {

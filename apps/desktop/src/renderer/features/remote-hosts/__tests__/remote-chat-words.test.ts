@@ -16,4 +16,10 @@ describe("a message that waits on this device", () => {
     // Nothing of it once the message is there, or the computer is.
     expect([waitingHere(view("waiting"), "studio-linux", false), waitingHere(view("unsent"), "studio-linux", true)]).toEqual([undefined, undefined]);
   });
+
+  it("says that other agents come first, and what holds this device's own before that", () => {
+    const behind = (state: string, change?: object) => ({ ...view(state, change) as object, waitsForOthers: true }) as never;
+    expect(waitingHere(behind("waiting"), "studio-linux", true)).toBe("Starts when other agents on studio-linux are done.");
+    expect(waitingHere(behind("unsent", { held: "workspace-changed" }), "studio-linux", true)).toBe("This workspace changed. Remove this message and send it again.");
+  });
 });
