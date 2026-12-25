@@ -3,7 +3,7 @@ import {
   REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
 } from "@zeros/protocol/remote-operation-catalog";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
+import { HOST_GITHUB_CHANGES } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
@@ -19,7 +19,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "git.target": 3,
   "workspace.list": 2,
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
-  "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "agents.list": 2, "workspace.access": 2, "agent.handover": 3, "agent.handoverApart": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
+  "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "workspace.access": 2, "agent.handover": 3, "agent.handoverApart": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
   "chats.queue": 5,
   "chats.agent": 2,
   AGENT_PROMPT: 5,
@@ -27,7 +27,9 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   AGENT_UNQUEUE: 2,
   "handout.open": 5,
   "agent.handoverState": 2,
+  "workspace.create": 2,
   "hostUpdate.start": 2,
+  "agents.list": 3,
 });
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
@@ -40,10 +42,10 @@ export const HOST_FEATURE_OPERATIONS = {
   handouts: { missing: absent, operations: ["handout.open", "handout.press", "handout.answer"] },
   handedWork: { missing: absent, operations: ["agent.handoverState", "agent.handoverStop"] },
   automation: { missing: absent, operations: ["hostAutomation.show", "hostAutomation.set"] },
-  standingGithub: { missing: absent, operations: [...Object.keys(HOST_GITHUB_CHANGES), ...Object.keys(HOST_GITHUB_READS)] },
+  standingGithub: { missing: absent, operations: [...Object.keys(HOST_GITHUB_CHANGES), "hostGithub.show"] },
   approvals: { missing: absent, operations: ["hostApprovals.list", "hostApprovals.remove"] },
   scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
-  publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge"] },
+  publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge", "hostGithub.projects"] },
   preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },
   terminals: { missing: absent, operations: ["PTY_CREATE"] },
   /** Also for a provider's sign-in terminal, on a host that opens no other. */

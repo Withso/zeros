@@ -6,7 +6,7 @@
 
 import { remoteGithubSigned } from "@zeros/protocol/remote-github";
 import { nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
-import { pullRequestDigest } from "../../../src/engine/host/github-access";
+import { HostGithubAccess, pullRequestDigest } from "../../../src/engine/host/github-access";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -68,6 +68,8 @@ async function connected(options: {
   github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"];
   handedOn?: ConstructorParameters<typeof RemoteHostsService>[0]["handedOn"];
   cloudQuestions?: ConstructorParameters<typeof RemoteHostsService>[0]["cloudQuestions"];
+  /** The computer can reach GitHub for its people. */
+  publishing?: true;
 } = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
@@ -75,6 +77,8 @@ async function connected(options: {
   type Machine = { offlineHistory?: "allowed" | "prohibited"; project?: number };
   let register: ((controllerKey: string | null, caps: typeof permissions, machine?: Machine) => Promise<void>) | undefined;
   const h = await startHarness(dir, { device: {}, sharedTurns: !!options.shared,
+    ...(options.publishing && { github: ({ db, signer }) => ({ github: new HostGithubAccess({ signer, deviceKey: () => undefined, ask: async () => { throw new Error("asked"); },
+      project: id => (db.prepare("SELECT project FROM host_repository_github WHERE repository_id=?").get(id) as { project: string } | undefined)?.project ?? null }) }) }),
     directory: !enrolled ? undefined : async deps => {
       const repo = tempDir();
       onTestFinished(() => rmSync(repo, { recursive: true, force: true }));
@@ -1512,6 +1516,45 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
   expect(ask).toHaveBeenCalledTimes(3);
   expect(transfers()).toHaveLength(2);
+});
+
+it("sends a person's word for one fetch with a new workspace on an organization's computer, only where they said yes to GitHub before", async () => {
+  const { service, h, sent } = await connected({ shared: "enrolled", publishing: true }), { workspaceId } = await startTurn(service), project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  const ask = vi.fn(async () => true), own = sessionOf(service).principal;
+  const create = async (params: object = {}) => {
+    const before = sent.length, reply = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), params, ask);
+    return { reply, frames: sent.slice(before).filter(frame => frame.type === "operate") as { request: { operationId: string }; params: { github?: { project: string; intent: { payload: string; deviceKey: string; signature: string } } } }[] };
+  };
+  const plain = await create();
+  expect(plain).toMatchObject({ reply: { ok: true }, frames: [{ params: {} }] });
+  expect(plain.frames[0]!.params.github).toBeUndefined();
+  expect(ask).not.toHaveBeenCalled();
+  await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId), { project, expectedHead: "a".repeat(40), expectedRemote: null }, ask);
+  expect(ask).toHaveBeenCalledOnce();
+  const { reply, frames: [frame] } = await create({ baseBranch: "next" }), { github } = frame!.params;
+  expect([reply.ok, frame!.params, github!.project]).toEqual([true, { baseBranch: "next", github }, project]);
+  expect(nodeRemoteCrypto.verify(github!.intent.deviceKey, remoteGithubSigned("intent", github!.intent.payload), github!.intent.signature)).toBe(true);
+  expect(JSON.parse(github!.intent.payload)).toEqual({ format: 1, hostId: HOST, profileId: own.profileId, operationId: frame!.request.operationId, at: h.clock.now, project, use: "fetch" });
+  // A window can't bring one of its own.
+  expect(await create({ github })).toMatchObject({ reply: { ok: false, reason: "invalid-params" }, frames: [] });
+  // Under another name they didn't agree yet, and nothing asks them.
+  h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
+  expect((await create()).frames[0]!.params).toEqual({});
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+it("creates on a computer that can't say what its repositories are called on GitHub, without a word", async () => {
+  const { service, sent } = await connected({ shared: "enrolled" });
+  expect(await sessionOf(service).read("hostGithub.projects", { kind: "host", hostId: HOST })).toEqual({ ok: false, reason: "not-available" });
+  await startTurn(service);
+  expect(sent.filter(frame => frame.type === "operate")[0]!.params).toEqual({});
+});
+
+it("waits as long for a new workspace from a picked branch as for a Pull, which nothing on that computer can stand in for", async () => {
+  const { service } = await connected({ shared: "enrolled", timeoutMs: 20_000 }), call = vi.spyOn(sessionOf(service) as unknown as { call(kind: string, body: object, timeout?: number): Promise<unknown> }, "call");
+  for (const params of [{ baseBranch: "next" }, { continues: { branch: "ada/fix", target: "main" } }]) await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), params);
+  expect(call.mock.calls.filter(([kind]) => kind === "operate").map(([, , timeout]) => timeout)).toEqual([60_000, 100_000]);
 });
 
 it("signs an agent's pull request exactly as its person saw it, once they agreed to the repository", async () => {

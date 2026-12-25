@@ -61,8 +61,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   AGENT_UNQUEUE: 2,
   /** `effort` and `speed`. */
   AGENT_SET_MODEL: 2,
-  /** `speeds`: how fast each model can answer, which an earlier app can't parse. */
-  'agents.list': 2,
+  /** `speeds`: how fast each model can answer, which an earlier app can't parse. 3: `coming`. */
+  'agents.list': 3,
   /** `carried`: the app only carries it for another computer. 3: it finds a named model with or without the mark for a long context. */
   'agent.handover': 3,
   'agent.handoverApart': 3,
@@ -78,6 +78,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.tagList': 2,
   /** `installs`: whether Zeros can install an agent there, how far it is and how the last one ended. */
   'hostAgents.list': 2,
+  /** `continues`: a branch of GitHub's that the workspace goes on with. `github`: this person's word for one fetch. */
+  'workspace.create': 2,
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,

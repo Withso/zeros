@@ -130,4 +130,10 @@ it("offers only agents that can work there, the person's own default first", () 
   // One that was signed out meanwhile.
   expect(agentForNewChat(ready, "opencode", "codex")?.provider).toBe("codex");
   expect(agentForNewChat([], "codex", "codex")).toBeNull();
+  // One whose program is still to come: when it was chosen, or when no other can start.
+  const comes = row("claude", { runtime: null, signIn: "unavailable", unavailable: ["not-installed"], coming: {} });
+  expect(readyAgents(list(comes, row("codex"))).map(({ provider }) => provider)).toEqual(["claude", "codex"]);
+  expect(agentForNewChat([comes, row("codex")], null, "claude")?.provider).toBe("codex");
+  expect(agentForNewChat([comes, row("codex")], "claude", "codex")?.provider).toBe("claude");
+  expect(agentForNewChat([row("cursor", { coming: {} }), comes], null, "claude")?.provider).toBe("claude");
 });

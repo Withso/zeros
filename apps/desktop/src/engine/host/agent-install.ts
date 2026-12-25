@@ -35,6 +35,8 @@ export interface InstallOptions {
   progress?(percent: number | null): void;
   /** Whether the program at `executable` may take over, once it ran and gave its version. */
   check?(executable: string, release: AgentRelease): Promise<boolean>;
+  /** Waited for right before the new copy takes its place. */
+  settled?(): Promise<void>;
   /** The programs that run on this computer now, by path. One in use keeps its folder. */
   running?(): Promise<readonly string[]>;
   releases?: readonly AgentRelease[];
@@ -157,6 +159,7 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
     if (process.platform === "darwin" && release.macosTeamId) await signedBy(executable, release.macosTeamId);
     if (!windows) await readOnly(stage, !!release.filesSha256);
     if (!await starts(provider, executable, release, parent, options.signal) || !await (options.check?.(executable, release) ?? true)) throw new AgentInstallError("not-started");
+    await options.settled?.();
     options.signal?.throwIfAborted();
     const damaged = await lstat(root).then(() => join(parent, SCRATCH + randomUUID()), () => null);
     if (damaged) await rename(root, damaged);

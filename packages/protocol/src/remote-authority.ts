@@ -161,6 +161,9 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
   'github-app-required': 'Connect the Zeros GitHub App to use GitHub from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
+  // For a workspace that goes on with a branch of GitHub's.
+  'default-branch': 'This is the repository’s default branch now, so nothing was pushed. Put your commits on a new branch first.',
+  'branch-gone': 'That branch isn’t on GitHub any more. Nothing was created.',
   'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
   'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
   // Why a push or fetch stopped on that computer, before anything left it. An app from before them says only that it was refused.

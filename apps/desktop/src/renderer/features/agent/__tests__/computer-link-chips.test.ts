@@ -10,7 +10,7 @@ import { formatComputerLink } from "@zeros/protocol/computer-link";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
 const there = vi.hoisted(() => ({ bridge: null as unknown, chats: [] as unknown[] }));
-vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => there.bridge }));
+vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => there.bridge, watchRemoteActivity: () => () => {} }));
 vi.mock("../../../state/store", () => ({ useWorkspaceStore: (select: (state: { chats: unknown[] }) => unknown) => select({ chats: there.chats }) }));
 
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
@@ -35,7 +35,7 @@ const seen = () => pill() && [pill()!.dataset.localLinkPill, pill()!.dataset.loc
 
 beforeEach(() => {
   rows = [row()]; heard = new Set(); host = { name: "tower" }; there.chats = []; navigate.mockReset();
-  there.bridge = { host: (id: string) => (id === TOWER ? host : undefined), rows: { view: () => rows, subscribe: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener); } } };
+  there.bridge = { activity: () => null, host: (id: string) => (id === TOWER ? host : undefined), rows: { view: () => rows, subscribe: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener); } } };
   element = document.createElement("div"); document.body.append(element); root = createRoot(element);
 });
 afterEach(async () => { await act(async () => root.unmount()); element.remove(); });
