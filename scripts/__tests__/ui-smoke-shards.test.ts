@@ -83,6 +83,7 @@ const originalOrder = [
   "design-selection-tools",
   "design-layers-card",
   "design-style-card",
+  "design-canvas-marks",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

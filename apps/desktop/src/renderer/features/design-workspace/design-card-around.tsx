@@ -23,6 +23,7 @@ import { setDesignCardAroundOpen, useDesignCardAroundOpen } from "./state/design
 import { designControlLabels, designLayerBoundStyles } from "./state/design-component-bindings";
 import { isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { commitDesignLayoutOwnerStyles } from "./state/design-layout-owner-commit";
+import { designLayoutToolsKey, publishDesignLayoutToolsLive } from "./state/design-layout-tools-live";
 import { publishDesignLivePreviewStyles, useDesignLivePreviewStyles } from "./state/design-live-preview";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import {
@@ -169,7 +170,8 @@ export function DesignCardAround({
   const preview = async (styles: Styles) => {
     const asked = ++turn.current;
     publishDesignLivePreviewStyles(workspaceId, file, parentId, styles);
-    await previewDesignNodeGeometry({ workspaceId, frame, nodeId: parentId, styles });
+    const geometry = await previewDesignNodeGeometry({ workspaceId, frame, nodeId: parentId, styles, children: true });
+    if (asked === turn.current) publishDesignLayoutToolsLive(designLayoutToolsKey(workspaceId, file, parentId), { geometry });
     await follow(asked);
   };
   const cancel = async () => {
