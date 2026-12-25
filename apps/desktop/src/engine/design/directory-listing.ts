@@ -70,6 +70,11 @@ export async function liveDesignDirectories(root: string): Promise<string[]> {
   });
 }
 
+/** Whether Git still names a folder that was renamed or deleted since the last commit. */
+export async function hasDepartedDesignDirectory(root: string): Promise<boolean> {
+  return (await discoverDesignDirectories(root)).some((directory) => !isOnDisk(root, directory));
+}
+
 /** The folder a Design read opens (see withDesignReadWorkspace), or null when none is chosen. */
 export function activeDesignDirectory(
   root: string,

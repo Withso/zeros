@@ -120,6 +120,7 @@ import {
   isDesignMetadataRepoPath,
 } from "./design/metadata";
 import { DesignCodeToolAdmissions } from "./design/code-tool-admission";
+import { hasDepartedDesignDirectory } from "./design/directory-listing";
 import { readAgentControlAvailability } from "@zeros/protocol/agent-control-rollout";
 import {
   AgentControlToolAdmissions,
@@ -8864,11 +8865,15 @@ export class ZerosEngine {
                         // A failed discard/clean/editor write can still have
                         // replaced settings or an index marker. Resolve the
                         // exact post-operation tree before admission reopens.
-                        await resolveCodeAgentTerritory({
-                          cwd: recognitionMutationTarget.path,
-                          workspaceRoot: recognitionMutationTarget.path,
-                          repoRoot: recognitionMutationTarget.repoRoot,
-                        });
+                        // A renamed or deleted folder has no such tree until it
+                        // is committed, and staging it is no failure: the next
+                        // admission resolves the territory again.
+                        if (!(await hasDepartedDesignDirectory(recognitionMutationTarget.path)))
+                          await resolveCodeAgentTerritory({
+                            cwd: recognitionMutationTarget.path,
+                            workspaceRoot: recognitionMutationTarget.path,
+                            repoRoot: recognitionMutationTarget.repoRoot,
+                          });
                         await fenceWorkspaceDesignDirectoryIfPresent(
                           recognitionMutationTarget,
                         );
