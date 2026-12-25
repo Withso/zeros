@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentEffortMissing, agentModelMissing, type AgentHandover } from "@zeros/protocol/agent-handover";
+import { agentEffortMissing, agentModelMissing, agentModelThere, type AgentHandover } from "@zeros/protocol/agent-handover";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { RemoteAgentUpdateSchema, remoteUpdateText, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
@@ -20,6 +20,8 @@ export interface HandoverHosts {
   takes(hostId: string): Promise<boolean | null>;
   /** The same for work that this app only carries for another computer, which an older one can't tell from its own. */
   carries(hostId: string): Promise<boolean | null>;
+  /** Whether it finds a model that an agent named with or without the mark for a long context. An older one knows only its own ID. */
+  findsModels(hostId: string): Promise<boolean | null>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<Reply>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<Reply>;
   pending(hostId: string): Promise<Reply>;
@@ -253,9 +255,9 @@ export class AgentHandoverControl {
     if (!agreed && to.kind === "new-chat" && (to.model || to.effort)) {
       const list = await this.deps.hosts.read(hostId, "agents.list", undefined, { models: true }).catch(() => null);
       const has = (list?.ok && (list.result as RemoteAgentsList).agents.find(row => row.provider === to.provider)?.models) || [];
-      const agent = AGENT_PROVIDERS[to.provider].name, there = has.find(({ id }) => id === to.model), efforts = there?.efforts ?? [];
+      const agent = AGENT_PROVIDERS[to.provider].name, ids = has.map(({ id }) => id), own = to.model && agentModelThere(to.model, ids), there = has.find(({ id }) => id === own), efforts = there?.efforts ?? [];
       model = there?.name;
-      if (to.model && has.length && !there) return failed(agentModelMissing(agent, `on ${name}`, to.model, has.map(({ id }) => id)));
+      if (to.model && has.length && (!there || (own !== to.model && !await this.deps.hosts.findsModels(hostId).catch(() => null)))) return failed(agentModelMissing(agent, `on ${name}`, to.model, ids));
       if (to.effort && (there || !to.model) && !efforts.includes(to.effort)) return failed(agentEffortMissing(agent, `on ${name}`, to.model, to.effort, efforts));
     }
     const ask = async (yes: boolean): Promise<Answered> => {

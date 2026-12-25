@@ -74,7 +74,8 @@ export function decodeGithubReply<Reply extends RemoteGithubReply | RemoteGithub
 
 export const pullRequestDigest = (pull: RemotePullRequest) => createHash("sha256").update(remotePullRequestText(pull)).digest("base64url");
 
-type Transferring = "push" | "fetch" | "fetch for a new workspace";
+const OWN_FETCH = "fetch for a new workspace with this computer's own sign-in";
+type Transferring = "push" | "fetch" | "fetch for a new workspace" | typeof OWN_FETCH;
 export class HostGithubAccess {
   constructor(private readonly deps: {
     signer: RemoteDeviceSigner;
@@ -86,10 +87,10 @@ export class HostGithubAccess {
     log?: (line: string) => void;
   }) {}
 
-  private log(line: string) { (this.deps.log ?? (each => console.error(each)))(line); }
+  private log(what: Transferring | "pull request", how: string) { (this.deps.log ?? (line => console.error(line)))(`${what === OWN_FETCH ? "Git" : "GitHub"} ${what} ${how}`); }
 
   private stopped(what: Transferring | "pull request", started: number, code: string, step?: string, detail?: string) {
-    this.log(`GitHub ${what} stopped${step ? " at " + step : ""}: ${code}${detail ? " (" + detail + ")" : ""} after ${Math.floor((Date.now() - started) / 1000)} s`);
+    this.log(what, `stopped${step ? " at " + step : ""}: ${what === OWN_FETCH ? code.replace(/^github-/, "") : code}${detail ? " (" + detail + ")" : ""} after ${Math.floor((Date.now() - started) / 1000)} s`);
   }
 
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
@@ -106,17 +107,23 @@ export class HostGithubAccess {
   /** Until when the new workspaces of a repository don't wait for a fetch. */
   private readonly resting = new Map<string, number>();
 
-  /** The same for what a new workspace begins from. Somebody waits for it, so it ends at `until`. A large history or no connection
-   * would bring the next ones there too, so for a while they begin at once. */
-  async fetchStanding<T>(repositoryId: string, standing: Standing | null, allowed: () => boolean, until: number,
-    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
-    const use = "fetch for a new workspace", left = (why: string) => { this.log(`GitHub ${use} left out: ${why}`); return { refusal: "github-unavailable" as const }; };
-    if (!standing) return left("no access");
+  /** The same for what a new workspace begins from. `own`: with the computer's own Git sign-in, for any server. Somebody waits for it, so it
+   * ends at `until`. A large history or no connection would bring the next ones there too, so for a while they begin at once. */
+  async fetchForBase<T>(repositoryId: string, access: Standing | "own" | null, allowed: () => boolean, until: number,
+    run: (access: Github | "own", current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
+    const use = access === "own" ? OWN_FETCH : "fetch for a new workspace";
+    const left = (why: string) => { this.log(use, `left out: ${why}`); return { refusal: "github-unavailable" as const }; };
+    if (!access) return left("no access");
     if (Date.now() < (this.resting.get(repositoryId) ?? 0)) return left("the last one ended at its limit");
-    return this.guarded(use, refused => {
+    return this.guarded(use, async refused => {
       const ended = (detail?: string) => { if (detail === "timeout") this.resting.set(repositoryId, Date.now() + REST_MS); };
-      return this.withStanding(repositoryId, standing, allowed, run, (refusal, step, detail) => { ended(detail); return refused(refusal, step, detail); }, until)
-        .catch(error => { if (error instanceof TransferStopped) ended(error.detail); throw error; });
+      try {
+        return access === "own" ? { result: await run(access, allowed) }
+          : await this.withStanding(repositoryId, access, allowed, run, (refusal, step, detail) => { ended(detail); return refused(refusal, step, detail); }, until);
+      } catch (error) {
+        if (error instanceof TransferStopped) ended(error.detail);
+        throw error;
+      }
     });
   }
 
