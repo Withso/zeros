@@ -254,7 +254,8 @@ if (createFirstTurn) {
   Object.assign((window as unknown as { composerSendFailureFixture: object }).composerSendFailureFixture, {
     createdChatId: chatId,
     created: () => ({ autoSend: useWorkspaceStore.getState().pendingAutoSend[chatId] !== undefined,
-      outbox: useSessionsStore.getState().sessions[chatId]?.cloudOutbox, sends }),
+      outbox: useSessionsStore.getState().sessions[chatId]?.cloudOutbox, sends, workspace: document.status,
+      title: useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.title }),
   });
 }
 
