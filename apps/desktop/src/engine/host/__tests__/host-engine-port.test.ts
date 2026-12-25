@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 
 const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined>, readdirs: [] as string[], seeds: [] as string[] }));
 // seedWorktreeFiles resolves files-to-copy before anything else, so this counts every seeding attempt.
@@ -1909,6 +1910,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       answerQuestion() { return true; },
       async setMode(_agentId, sessionId, modeId) { state.changed.push(`mode:${sessionId}:${modeId}`); },
       async setModel(_agentId, sessionId, model) { state.changed.push(`model:${sessionId}:${model}`); },
+      async updateConfig(_agentId, sessionId, env) { state.changed.push(`config:${sessionId}:${JSON.stringify(env)}`); },
       async currentAgentInitialize() { return state.advertised ? { protocolVersion: 1, _meta: { models: state.advertised } } as never : null; },
       async dispose() {},
     };
@@ -2334,7 +2336,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", authorize: () => allowed, mayRunCommand: () => true,
     });
     const mode = port.setChatMode!(native, chatId, "default", { authorize: () => allowed });
-    const model = port.setChatModel!(native, chatId, null, () => allowed);
+    const model = port.setChatModel!(native, chatId, null, { authorize: () => allowed });
     allowed = false;
     expect(await Promise.all([mode, model])).toEqual(["not-available", "not-available"]);
     expect(getChat(chatId)?.lastModeId).toBe("plan");
@@ -2366,13 +2368,13 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     expect((await given()).gitAuthor).toBeUndefined();
   });
 
-  it("makes a new chat with its mode and model, leaves those of one that is there, and knows an agent before its chat", async () => {
+  it("makes a new chat with its mode, model and settings, leaves those of one that is there, and knows an agent before its chat", async () => {
     const w = world();
     w.repositories.approve("repo-1", w.repo);
     const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
       { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: (provider: string) => provider === "claude" ? {} : undefined } as unknown as HostAgentInventory,
       { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
-    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus" } as const;
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus", effort: "high", speed: "ultrafast" } as const;
     expect([await port.agentAvailable(chatId, "claude"), await port.agentAvailable(chatId, "codex"), await port.agentAvailable(chatId)]).toEqual([true, false, false]);
     // Only by the whole ID, and a provider that has listed none yet may have any.
     expect(await Promise.all((["claude/claude-haiku-5-5", "claude/haiku", "opencode/haiku"]).map(id => port.modelOffered(id.split("/")[0]!, id.split("/")[1]!)))).toEqual([true, false, true]);
@@ -2412,7 +2414,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       // Not run since the host started: the catalog's models its program knows, until the provider lists its own.
       const offered = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
       const catalog = (offered as { result: { agents: Array<{ models?: Array<{ id: string; name: string }> }> } }).result.agents[0]!.models;
-      expect(catalog).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" });
+      expect(catalog).toContainEqual(expect.objectContaining({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }));
       expect(catalog?.map(model => model.id)).not.toContain("claude-opus-5-6");
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
 
@@ -2436,7 +2438,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
       expect(list).toMatchObject({ ok: true, result: { agents: [{
         provider: "claude", permissionModes: [{ id: "default", name: "Manual" }, { id: "plan", name: "Plan" }],
-        models: expect.arrayContaining([{ id: "claude-opus", name: "Opus" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }]),
+        models: expect.arrayContaining([{ id: "claude-opus", name: "Opus" }, expect.objectContaining({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" })]),
       }] } });
       const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
       expect((plain as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("models");
@@ -2449,6 +2451,80 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await a.client.close();
     } finally {
       await running.stop();
+    }
+  });
+
+  it("keeps a model's effort and speed through a rename and a restart, and speaks to an app from before them in its own words", async () => {
+    const w = world(), fake = fakeGateway(), chatId = randomUUID();
+    const row: RemoteAgentRow = {
+      provider: "claude", installed: null, runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in",
+      allowed: true, unavailable: [],
+    };
+    const model = "claude-fable-5-2", env = { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: model };
+    let issued = { controllerId: "", secret: "" }, workspaceId = "";
+    const connect = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
+      return {
+        a, choose: (params: object) => a.client.call("operate", operation(a.principal, "AGENT_SET_MODEL", workspaceDestination(workspaceId), { chatId, modelId: model, ...params })),
+        listed: async (params: object) => (await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true, ...params } } }) as { result: { agents: { models: { id: string }[] }[] } })
+          .result.agents[0]!.models.find(({ id }) => id === model),
+        run: async (sessionId: string) => {
+          const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go on" }) as { turnId: string };
+          await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
+          const end = fake.state.finish.get(sessionId)!;
+          fake.state.finish.delete(sessionId);
+          end("end_turn");
+          await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done" && (frame as unknown as EventFrame).event.turnId === turnId);
+        },
+      };
+    };
+    // As an app read it before: a field it didn't know was refused.
+    const listedBefore = z.strictObject({ id: z.string(), name: z.string(), efforts: z.array(z.string()).optional() });
+    const kept = { model, effort: "max", fast: true };
+    fake.state.binding = { version: 1, providerId: "claude", kind: "native", resumeId: "native-1" };
+    const first = await served(w, undefined, fake, [row]);
+    try {
+      issued = first.running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const setup = await controllerOn(first.running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await setup.client.call("snapshot", {})).toMatchObject({ ok: true });
+      ({ workspaceId } = await setup.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string });
+      await setup.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "claude" } });
+      await setup.client.close();
+      const { a, choose, listed, run } = await connect(first.running);
+      const efforts = ["low", "medium", "high", "xhigh", "max"];
+      expect(await listed({ speeds: true })).toEqual({ id: model, name: "Claude Fable 5.2", efforts, speeds: ["fast"] });
+      expect(listedBefore.parse(await listed({}))).toEqual({ id: model, name: "Claude Fable 5.2", efforts });
+      const saved = { ok: true, result: { modelId: model, appliesTo: "next-turn" } };
+      expect(await choose({ effort: "max", speed: "fast" })).toEqual(saved);
+      for (const ask of [{ effort: "ultracode" }, { speed: "ultrafast" }]) expect(await choose(ask)).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(getChat(chatId)).toMatchObject(kept);
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "Renamed" } });
+      // The app from before names the model alone: its settings stay.
+      expect(await choose({})).toEqual(saved);
+      await run("session-1");
+      expect(fake.state.opened[0]!.env).toEqual({ ...env, ZEROS_THINKING_EFFORT: "max", ZEROS_FAST_MODE: "1" });
+      expect(await choose({ effort: "low" })).toEqual(saved);
+      expect(fake.state.changed).toEqual([]);
+      await run("session-1");
+      expect(fake.state.changed).toEqual([`config:session-1:${JSON.stringify({ ...env, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" })}`]);
+      await a.client.close();
+    } finally {
+      await first.running.stop();
+    }
+    const second = await served(w, undefined, fake, [row]);
+    try {
+      const { a, choose, run } = await connect(second.running);
+      expect(getChat(chatId)).toMatchObject({ ...kept, effort: "low" });
+      await run("session-2");
+      expect(fake.state.opened[1]).toMatchObject({ loaded: fake.state.binding, env: { ...env, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" } });
+      expect(await choose({ effort: null, speed: "off" })).toMatchObject({ ok: true });
+      expect(getChat(chatId)).toMatchObject({ model, effort: "", fast: false });
+      await a.client.close();
+    } finally {
+      await second.running.stop();
     }
   });
 

@@ -29,6 +29,7 @@ import { HANDED_WORK_READS, HANDOUT_READS, type HandoutFrame, type HandoutRead }
 import { handoverDigest, handoverEnd, handoverLevel, handoverMode, sendingLevel, type AgentHandoverResult, type HandoverCutOff, type HandoverGoal, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostModeChoice, HostPromptChoice, HostSessionProvider, HostSteerOutcome } from "./agent-sessions";
+import { askedSettings, type HostModelAsk } from "./model-settings";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
 import { decideLaunch, mayActFreely, type LaunchDecision, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostKeptApprovals, TurnApprovals } from "./kept-approvals";
@@ -285,7 +286,7 @@ export interface HostEnginePort {
    */
   /** `turnId`: the running turn of this same person in that chat, which goes into the mode as well. */
   setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string, rights?: { authorize?: () => boolean; mayActFreely?: () => boolean; turnId?: string }): Promise<HostModeChoice>;
-  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
+  setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   /** `free`: with the modes that act without asking. `last`: the mode that this person chose last for an agent. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>, person?: { free: boolean; last(provider: HostSessionProvider): string | null }): Promise<RemoteAgentsList>;
@@ -1001,7 +1002,7 @@ export class HostAdapter {
 
     if ((!this.prompts || !authority) && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
         request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
-        ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
+        ["modeId", "modelId", "effort", "speed"].some(name => name in checked.data)))) return refuse("not-available");
     const transfer = request.operation === "git.fetch" || request.operation === "git.push";
     if (transfer && !this.deps.access && "intent" in checked.data) return refuse("invalid-params");
     if (!this.deps.access && (transfer || request.operation === "git.merge") &&
@@ -2295,14 +2296,14 @@ export class HostAdapter {
     }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
-      const { chatId, includeChoice } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
+      const { chatId, includeChoice, includeEffort } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
       const current = this.finalCheck(session, "read", target, binding.workspaceId);
       if (!current.ok) return refuse(current.reason);
       const queue = this.prompts.view({ chatId, workspaceId: binding.workspaceId, target });
       const after = this.finalCheck(session, "read", target, binding.workspaceId);
       const choice = includeChoice && this.deps.port.setChatMode && isHostSessionProvider(this.deps.port.chatProvider?.(chatId)) && this.deps.port.chatChoice?.(chatId);
-      return after.ok ? { ok: true, result: { ...queue, ...(choice && { choice }) } } : refuse(after.reason);
+      return after.ok ? { ok: true, result: { ...queue, ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);
     }
     if (operation === "messages.window") {
       const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
@@ -2861,7 +2862,7 @@ export class HostAdapter {
     if (!available || modeId === undefined || !from.success || fresh?.name != null ||
         (to.kind === "new-chat" && (to.effort !== null || !HostModelIdSchema.nullable().safeParse(to.model).success)))
       return { state: "refused", reason: "not-possible" };
-    const choice = { modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model } as HostPromptChoice;
+    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model } as HostPromptChoice;
     if (!known) handovers.arrive(handover, this.now(), { repositoryId, workspaceId: destination });
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
@@ -3355,7 +3356,7 @@ export class HostAdapter {
       return { removed };
     }
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
-      const { chatId, prompt, modeId, modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      const { chatId, prompt, modeId, modelId, effort, speed } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
       this.assertAccess(session, "read", target, workspaceId);
       const sender = admitted?.sender ?? this.sender(session, target.repositoryId, operationId);
@@ -3369,8 +3370,10 @@ export class HostAdapter {
         throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
         const saved = this.deps.port.chatChoice?.(chatId);
-        const choice = { modeId: this.deps.port.macOwner || modeId === undefined ? saved?.modeId ?? null : modeId,
-          modelId: modelId === undefined ? saved?.modelId ?? null : modelId };
+        const model = modelId === undefined ? saved?.modelId ?? null : modelId;
+        // The chat's own effort and speed are for its own model.
+        const choice = { modeId: this.deps.port.macOwner || modeId === undefined ? saved?.modeId ?? null : modeId, modelId: model,
+          ...askedSettings(saved?.modelId === model ? saved : {}, { effort, speed }) };
         const message = { workspaceId, target, chatId, sender, grantEpoch: session.grantEpoch, prompt, choice };
         if (operation === "AGENT_STEER") {
           const { turnId } = params as { turnId: string };
@@ -3547,8 +3550,8 @@ export class HostAdapter {
         if ((saved === "saved" || saved === "freed") && accountId && modeId !== "plan" && isHostSessionProvider(provider)) this.deps.personModes?.save(accountId, provider, modeId);
         result = { modeId, appliesTo: "next-turn" };
       } else {
-        const { modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
-        saved = await this.deps.port.setChatModel?.(native, chatId, modelId, authorize);
+        const { modelId, effort, speed } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
+        saved = await this.deps.port.setChatModel?.(native, chatId, modelId, { effort, speed, authorize });
         result = { modelId, appliesTo: "next-turn" };
       }
       if (saved === "invalid") throw new HostFailure("agent-choice-invalid");

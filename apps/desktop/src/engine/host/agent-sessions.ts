@@ -13,7 +13,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
-import { catalogModelName, catalogModels } from "./catalog-models";
+import { catalogModels, listedModel } from "./catalog-models";
+import { askedSettings, fittingSettings, type HostModelAsk, type HostModelSettings, sameSettings, settingsEnv } from "./model-settings";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -125,6 +126,8 @@ export interface HostSessionGateway {
     Promise<{ executionId?: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
   setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
   setModel(agentId: string, sessionId: string, model: string): Promise<void>;
+  /** The session's model, mode, effort and speed together: one of them left out is turned off. */
+  updateConfig(agentId: string, sessionId: string, env: Record<string, string>): Promise<void>;
   /** The provider's account-level metadata, its model list included, read without starting it. */
   currentAgentInitialize(agentId: string): Promise<InitializeResponse | null>;
   prompt(agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string): Promise<{ stopReason: StopReason }>;
@@ -155,11 +158,12 @@ export interface HostSessionBindings {
 
 /**
  * Each chat's chosen permission mode and model, kept with the chat. Null is
- * no choice: the provider's ask mode and its own default model.
+ * no choice: the provider's ask mode and its own default model. A model is
+ * kept with its effort and speed: `set` with one replaces all three.
  */
 export interface HostChatChoices {
-  get(chatId: string): { modeId: string | null; modelId: string | null };
-  set(chatId: string, choice: { modeId?: string | null; modelId?: string | null }): void;
+  get(chatId: string): { modeId: string | null; modelId: string | null } & HostModelSettings;
+  set(chatId: string, choice: { modeId: string | null } | ({ modelId: string | null } & HostModelSettings)): void;
   /**
    * For a provider whose sessions list their own models: the model the chat's
    * provider session, named by its binding's resume id, started on. `get` is
@@ -213,6 +217,7 @@ export const HOST_MODE_RESET_TEXT = "This chat's permission mode isn't available
 /** Said once to somebody without the full terminal here, in a chat whose mode needs it. The chat keeps its mode. */
 export const HOST_MODE_ASKS_TEXT = "This chat's mode acts without asking, which needs full access to this computer. For you the agent asks.";
 export const HOST_MODEL_RESET_TEXT = "This chat's model isn't available on the host now, so the agent uses its default model.";
+export const HOST_SETTINGS_RESET_TEXT = "This chat's model no longer has the chosen effort or speed on the host, so it runs without it.";
 
 /** Work that named its model runs on that one or not at all. */
 class ModelMissingError extends Error {
@@ -375,6 +380,7 @@ type OpenSession = {
   modeId?: string;
   modes?: string[];
   modelId: string | null;
+  settings: HostModelSettings;
   /** For a provider whose sessions list their own models: the ids this session offers; null, it offers no model option. */
   models?: string[] | null;
   /** Opened so that its provider takes no other model by itself. */
@@ -402,7 +408,7 @@ type Marked = {
  * a choice it couldn't use. A provider whose sessions list their own models
  * has its model checked against its session's list once that is open.
  */
-type Choice = { mode: HostMode; modelId: string | null; notices: string[] };
+type Choice = { mode: HostMode; modelId: string | null; settings: HostModelSettings; notices: string[] };
 
 type Pending =
   | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean; keepable: Keepable[] }
@@ -590,15 +596,11 @@ export class HostAgentSessions {
     }
     if (!Array.isArray(advertised)) return null;
     const models: RemoteAgentModel[] = [];
-    for (const entry of advertised as Array<{ value?: unknown; label?: unknown; selectable?: unknown; effortLevels?: unknown }>) {
+    for (const entry of advertised as Array<{ value?: unknown; label?: unknown; selectable?: unknown }>) {
       if (models.length >= HOST_MODELS_MAX) break;
       if (entry?.selectable === false || typeof entry?.value !== "string" || models.some(model => model.id === entry.value)) continue;
-      const name = catalogModelName(provider, entry.value)
-        ?? (typeof entry.label === "string" && entry.label.trim() ? entry.label.trim().slice(0, 256) : entry.value);
-      const efforts = Array.isArray(entry.effortLevels) ? entry.effortLevels.slice(0, 16) : undefined;
-      const parsed = RemoteAgentModelSchema.safeParse({ id: entry.value, name, ...(efforts?.length ? { efforts } : {}) });
-      const plain = parsed.success ? parsed : RemoteAgentModelSchema.safeParse({ id: entry.value, name });
-      if (plain.success) models.push(plain.data);
+      const model = RemoteAgentModelSchema.safeParse(listedModel(provider, { ...entry, value: entry.value }));
+      if (model.success) models.push(model.data);
     }
     return models.length ? models : null;
   }
@@ -679,20 +681,27 @@ export class HostAgentSessions {
 
   /**
    * Saves the chat's model for its next turn: one of `models`, or null for
-   * the provider's default. `not-available` while it offers none.
+   * the provider's default. `not-available` while it offers none. An effort
+   * or a speed has to be one of that model's. One nobody names here stays
+   * the chat's own if that model has it too.
    */
-  async chooseModel(chatId: string, provider: HostSessionProvider, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available"> {
+  async chooseModel(chatId: string, provider: HostSessionProvider, modelId: string | null,
+    { effort, speed, authorize }: HostModelAsk & { authorize?: () => boolean } = {}): Promise<"saved" | "invalid" | "not-available"> {
     if (!this.choices || (authorize && !authorized(authorize))) return "not-available";
     const open = this.sessions.get(chatId);
+    let model: RemoteAgentModel | undefined;
     if (modelId !== null && PROVIDER_SESSIONS[provider].model === "option" && open?.provider === provider) {
       if (!open.models) return "not-available";
       if (!open.models.includes(modelId)) return "invalid";
     } else if (modelId !== null) {
       const listed = await this.models(provider);
       if (!listed || (authorize && !authorized(authorize))) return "not-available";
-      if (!listed.some(model => model.id === modelId)) return "invalid";
+      model = listed.find(entry => entry.id === modelId);
+      if (!model) return "invalid";
     }
-    this.choices.set(chatId, { modelId });
+    if ((effort && !model?.efforts?.includes(effort)) || (speed && speed !== "off" && !model?.speeds?.includes(speed))) return "invalid";
+    const { modelId: _, modeId: __, ...had } = this.choices.get(chatId);
+    this.choices.set(chatId, { modelId, ...fittingSettings(provider, model, askedSettings(had, { effort, speed })) });
     return "saved";
   }
 
@@ -1300,7 +1309,7 @@ export class HostAgentSessions {
       ...gitActorEnvironment(input.gitActor === undefined ? input.gitAuthor : input.gitActor),
       ...(input.gitActor !== undefined && withoutOwnGitLogin()),
       ZEROS_PERMISSION_MODE: native,
-      ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
+      ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId, ...settingsEnv(choice.settings) } : {}),
       ...(exact ? { ZEROS_REQUIRE_EXACT_MODEL: "1" } : {}),
     };
     // Nobody else's agent gets the login of the computer's own person.
@@ -1370,7 +1379,7 @@ export class HostAgentSessions {
       commands: new SessionCommands(), open: unbound,
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor, gitAuthor: input.gitAuthor,
       // What the provider reports it runs on and in; else what it was opened with.
-      modelId: reported?.current ?? choice.modelId, exact,
+      modelId: reported?.current ?? choice.modelId, settings: choice.settings, exact,
       ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),
       ...(offered ? { modes: offered } : {}), modeId: current === native ? choice.mode.id : current,
     };
@@ -1407,8 +1416,8 @@ export class HostAgentSessions {
    * named its model fails instead.
    */
   private async chosen(turn: Turn): Promise<Choice> {
-    const choice: Choice = { mode: askMode(turn.provider), modelId: null, notices: [] };
-    let saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
+    const choice: Choice = { mode: askMode(turn.provider), modelId: null, settings: {}, notices: [] };
+    let saved: HostPromptChoice = { modeId: null, modelId: null };
     try {
       saved = turn.choice ?? this.choices?.get(turn.chatId) ?? saved;
     } catch {
@@ -1425,9 +1434,15 @@ export class HostAgentSessions {
       const offered = await this.listed(turn.provider) && await this.models(turn.provider);
       this.requireAccess(turn);
       // Offered when it was chosen. Until the provider lists its models again after a start of this host, that still counts.
-      if (!offered || offered.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
-      else if (turn.exactModel) throw new ModelMissingError(saved.modelId);
-      else this.resetChoice(turn, choice, "model");
+      const { modelId, modeId: _, ...settings } = saved, model = offered?.find(entry => entry.id === modelId);
+      if (offered && !model) {
+        if (turn.exactModel) throw new ModelMissingError(saved.modelId);
+        this.resetChoice(turn, choice, "model");
+      } else {
+        choice.modelId = modelId;
+        choice.settings = offered ? fittingSettings(turn.provider, model, settings) : settings;
+        if ((settings.effort && !choice.settings.effort) || (settings.speed && !choice.settings.speed)) this.resetChoice(turn, choice, "settings");
+      }
     }
     return choice;
   }
@@ -1449,6 +1464,7 @@ export class HostAgentSessions {
     }
     this.resetChoice(turn, choice, "model");
     choice.modelId = null;
+    choice.settings = {};
   }
 
   /** The mode the chat's open session is in now. Null: none is open, or it is being put back to the one that asks. */
@@ -1468,10 +1484,10 @@ export class HostAgentSessions {
   }
 
   /** Forgets a choice the chat can't use, so its turns say so once. */
-  private resetChoice(turn: Turn, choice: Choice, kind: "mode" | "model"): void {
-    choice.notices.push(kind === "mode" ? HOST_MODE_RESET_TEXT : HOST_MODEL_RESET_TEXT);
+  private resetChoice(turn: Turn, choice: Choice, kind: "mode" | "model" | "settings"): void {
+    choice.notices.push({ mode: HOST_MODE_RESET_TEXT, model: HOST_MODEL_RESET_TEXT, settings: HOST_SETTINGS_RESET_TEXT }[kind]);
     try {
-      if (!turn.choice) this.choices?.set(turn.chatId, kind === "mode" ? { modeId: null } : { modelId: null });
+      if (!turn.choice) this.choices?.set(turn.chatId, kind === "mode" ? { modeId: null } : kind === "model" ? { modelId: null } : { modelId: choice.modelId, ...choice.settings });
     } catch {
       // Checked again, and replaced again, next turn.
     }
@@ -1511,6 +1527,13 @@ export class HostAgentSessions {
         await gateway.setModel(turn.provider, session.sessionId, modelId);
         if (!this.allowed(turn)) return false;
         session.modelId = modelId;
+      }
+      const { settings } = choice, { model } = PROVIDER_SESSIONS[turn.provider];
+      if (!sameSettings(session.settings, settings)) {
+        await gateway.updateConfig(turn.provider, session.sessionId,
+          { ZEROS_PERMISSION_MODE: native, ...(model !== "option" && modelId ? { [model.env]: modelId } : {}), ...settingsEnv(settings) });
+        if (!this.allowed(turn)) return false;
+        session.settings = settings;
       }
       return true;
     } catch {

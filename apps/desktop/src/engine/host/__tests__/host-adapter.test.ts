@@ -492,6 +492,11 @@ describe("host adapter", () => {
     const back = request("AGENT_SET_MODEL", destination, fallback);
     expect(await host.adapter.operate(me, back.input, fallback)).toEqual({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
     expect(setChatModel.mock.calls.map(call => call.slice(1, 3))).toEqual([[chatId, "claude-opus"], [chatId, null]]);
+    // Its effort and speed go with a model. An app that doesn't know them names neither, and gets the answer it knows.
+    const fast = { ...model, effort: "high", speed: "fast" }, usual = { ...model, effort: null, speed: "off" };
+    for (const params of [fast, usual]) expect(await host.adapter.operate(me, request("AGENT_SET_MODEL", destination, params).input, params)).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+    expect(setChatModel.mock.calls.map(call => { const { authorize: _, ...ask } = call[3] as object & { authorize: unknown }; return ask; }))
+      .toEqual([{}, {}, { effort: "high", speed: "fast" }, { effort: null, speed: "off" }]);
 
     for (const [answer, code] of [["invalid", "agent-choice-invalid"], ["not-available", "agent-choice-unavailable"]] as const) {
       setChatMode.mockResolvedValueOnce(answer);
@@ -503,7 +508,7 @@ describe("host adapter", () => {
       const { input } = request("AGENT_SET_MODE", destination, params);
       expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
     }
-    for (const params of [{ chatId, modelId: "has space" }, { chatId, modelId: "" }, { chatId }]) {
+    for (const params of [{ chatId, modelId: "has space" }, { chatId, modelId: "" }, { chatId }, { chatId, effort: "high" }, { ...model, effort: "very high" }, { ...model, speed: "slow" }, { ...model, speed: null }]) {
       const { input } = request("AGENT_SET_MODEL", destination, params);
       expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
     }
@@ -2991,16 +2996,17 @@ describe("shared host turns", () => {
       expect(host.prompts().join()).not.toContain("After the stop");
     });
 
-    it("keeps the mode and the model that a new chat was made with for its next work", async () => {
+    it("keeps the mode, the model and its settings that a chat has for the next work it is handed", async () => {
       const host = await handing(), saved = new Map<string, HostPromptChoice>(), upsert = host.port.upsertChatIfOwnedOrAbsent.bind(host.port);
       Object.assign(host.port, { chatChoice: (id: string) => saved.get(id) ?? { modeId: null, modelId: null },
         upsertChatIfOwnedOrAbsent: (native: string, chat: { chatId: string; choice?: HostPromptChoice }) => { if (chat.choice) saved.set(chat.chatId, chat.choice); return upsert(native, chat); } });
       const { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
       const { chatId } = await host.begin(host.handover({ to: { ...to, model: "claude-opus", mode: "plan" } })); await flush();
       host.port.provider.cancel(chatId!, host.start.mock.calls.at(-1)![0].turnId); await flush();
+      saved.set(chatId!, { ...saved.get(chatId!)!, effort: "high", speed: "fast" });
       await host.begin(host.handover({ to: host.toChat(chatId!), handOns: 2, text: "Second" })); await flush();
       expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { choice?: HostPromptChoice }).choice]))
-        .toEqual([["Run the benchmarks", { modeId: "plan", modelId: "claude-opus" }], ["Second", { modeId: "plan", modelId: "claude-opus" }]]);
+        .toEqual([["Run the benchmarks", { modeId: "plan", modelId: "claude-opus" }], ["Second", { modeId: "plan", modelId: "claude-opus", effort: "high", speed: "fast" }]]);
     });
 
     it("leaves what waits for a person after a day away waiting, with its own work behind it", async () => {
@@ -3311,6 +3317,33 @@ describe("shared host turns", () => {
     expect(host.start.mock.calls[1]![0]).toMatchObject({ choice: { modeId: "plan", modelId: "model-a" } });
   });
 
+  it("sends a message with the effort and speed it names, else with the chat's own for the chat's own model", async () => {
+    const host = await sharedChat(), saved: HostPromptChoice = { modeId: "plan", modelId: "model-a", effort: "high", speed: "ultrafast" };
+    Object.assign(host.port, { chatChoice: () => ({ ...saved }), chatProvider: () => "claude" });
+    const own = { modeId: "plan", modelId: "model-a" };
+    const cases: [object, HostPromptChoice][] = [
+      // As an app sends it that knows neither.
+      [{}, saved], [{ modelId: "model-a" }, saved], [{ modelId: "model-b" }, { ...own, modelId: "model-b" } as HostPromptChoice], [{ modelId: null }, { ...own, modelId: null } as HostPromptChoice],
+      [{ effort: "low" }, { ...saved, effort: "low" }], [{ effort: null }, { ...own, speed: "ultrafast" } as HostPromptChoice], [{ speed: "off" }, { ...own, effort: "high" } as HostPromptChoice],
+      [{ modelId: "model-b", effort: "low", speed: "fast" }, { modeId: "plan", modelId: "model-b", effort: "low", speed: "fast" }],
+    ];
+    for (const [at, [ask]] of cases.entries()) {
+      const params = { chatId: host.chatId, prompt: `message ${at}`, ...ask };
+      expect(await host.run(request("AGENT_PROMPT", host.destination, params, other)), JSON.stringify(ask)).toMatchObject({ ok: true, result: { state: "queued" } });
+    }
+    // What is chosen for the chat meanwhile is for messages sent after it.
+    Object.assign(saved, { effort: "medium", speed: "fast" });
+    const expected = cases.map(([, choice]) => choice === saved ? { ...own, effort: "high", speed: "ultrafast" } : choice);
+    for (const [at, choice] of expected.entries()) {
+      host.port.provider.cancel(host.chatId, host.start.mock.calls.at(-1)![0].turnId);
+      await flush();
+      const started = host.start.mock.calls.at(-1)![0] as { prompt: string; choice?: HostPromptChoice };
+      expect([started.prompt, started.choice]).toEqual([`message ${at}`, choice]);
+    }
+    for (const bad of [{ effort: "very high" }, { speed: "slow" }, { speed: null }])
+      expect(await host.run(request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "no", ...bad }, other))).toEqual({ ok: false, reason: "invalid-params", started: false });
+  });
+
   it("honors Stop between the saved acknowledgement and provider launch", async () => {
     const host = await sharedChat();
     host.finish();
@@ -3369,7 +3402,7 @@ describe("shared host turns", () => {
 
   it("tells a chat's mode and model only to an app that asks, and has every device read them again after a change", async () => {
     const host = await sharedChat();
-    const saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
+    const saved: HostPromptChoice = { modeId: null, modelId: null };
     const ask = async (params: object) => {
       const reply = await host.adapter.read(other, { principal: other, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId, ...params } });
       return reply.ok ? RemoteChatQueueSchema.parse(reply.result).choice : reply.reason;
@@ -3388,6 +3421,11 @@ describe("shared host turns", () => {
     expect(await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "plan" }))).toMatchObject({ ok: true });
     expect(told()).toBe(before + 1);
     expect(await ask({ includeChoice: true })).toEqual({ modeId: "plan", modelId: null });
+    // An app that doesn't ask for them can't read them.
+    Object.assign(saved, { modelId: "claude-opus", effort: "high", speed: "fast" });
+    expect(await ask({ includeChoice: true })).toEqual({ modeId: "plan", modelId: "claude-opus" });
+    expect(await ask({ includeChoice: true, includeEffort: true })).toEqual({ modeId: "plan", modelId: "claude-opus", effort: "high", speed: "fast" });
+    expect(await ask({ includeEffort: true })).toBeUndefined();
     await host.run(host.send(other, "waiting"));
     await host.stop(me, host.turnId);
     await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "default" }));

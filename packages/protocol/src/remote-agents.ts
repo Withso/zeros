@@ -245,8 +245,16 @@ export const RemoteAgentSignInStateSchema = z.discriminatedUnion('state', [
 ]);
 export type RemoteAgentSignInState = z.infer<typeof RemoteAgentSignInStateSchema>;
 
-/** A model a provider lists, by the id its own list names it. */
-export const RemoteAgentModelSchema = z.object({ id: nativeId, name: label, efforts: z.array(nativeId).max(16).optional() }).strict();
+/** How fast a model answers: `off` is as usual. Faster costs more on the login it runs with. */
+export const RemoteAgentSpeedSchema = z.enum(['off', 'fast', 'ultrafast']);
+export type RemoteAgentSpeed = z.infer<typeof RemoteAgentSpeedSchema>;
+/** How hard a model thinks, by the provider's own name for it. */
+export const RemoteAgentEffortSchema = nativeId;
+/** A model a provider lists, by the id its own list names it, with what a chat may choose for it. `speeds`: only when asked for. */
+export const RemoteAgentModelSchema = z.object({
+  id: nativeId, name: label, efforts: z.array(RemoteAgentEffortSchema).max(16).optional(),
+  speeds: z.array(RemoteAgentSpeedSchema.exclude(['off'])).min(1).max(2).optional(),
+}).strict();
 export type RemoteAgentModel = z.infer<typeof RemoteAgentModelSchema>;
 
 /**
@@ -284,11 +292,17 @@ export type RemoteAgentRow = z.infer<typeof RemoteAgentRowSchema>;
  */
 export const RemoteAgentSetModeResultSchema = z.object({ modeId: RemoteAgentModeIdSchema, appliesTo: z.literal('next-turn') }).strict();
 export const RemoteAgentSetModelResultSchema = z.object({ modelId: nativeId.nullable(), appliesTo: z.literal('next-turn') }).strict();
-/** A chat's saved mode and model. Null: the host's default, the first permission mode or the provider's own model. */
-export const RemoteAgentChoiceSchema = z.strictObject({ modeId: RemoteAgentModeIdSchema.nullable(), modelId: nativeId.nullable() });
+/**
+ * A chat's saved mode and model. Null: the host's default, the first permission mode or the provider's own model.
+ * `effort` and `speed`, only when asked for and chosen: without them the model runs as its provider starts it.
+ */
+export const RemoteAgentChoiceSchema = z.strictObject({
+  modeId: RemoteAgentModeIdSchema.nullable(), modelId: nativeId.nullable(),
+  effort: RemoteAgentEffortSchema.optional(), speed: RemoteAgentSpeedSchema.optional(),
+});
 
-/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists. */
-export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional() }).strict();
+/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists, `speeds` how fast each can answer. */
+export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional(), speeds: z.literal(true).optional() }).strict();
 export const RemoteAgentsListResultSchema = z.object({
   agents: z.array(RemoteAgentRowSchema).max(REMOTE_AGENT_PROVIDERS.length).refine(rows => distinct(rows.map(row => row.provider)), 'Each provider once'),
   checkedAt: time,
