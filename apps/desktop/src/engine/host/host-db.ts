@@ -1545,6 +1545,14 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_relay_generations_next RENAME TO host_relay_generations;
     `,
   },
+  {
+    version: 41,
+    name: "waiting messages that a running turn took",
+    sql: `
+      -- Such a message begins no turn of its own, so its state is 'dropped', and this names the turn that has it.
+      ALTER TABLE host_prompt_states ADD COLUMN joined_turn TEXT CHECK (joined_turn IS NULL OR state = 'dropped');
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

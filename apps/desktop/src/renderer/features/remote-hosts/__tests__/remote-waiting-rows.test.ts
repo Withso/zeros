@@ -147,6 +147,19 @@ it("gives a message to the turn that runs, also one that was changed just before
   expect(toasts.error.mock.calls).toEqual([["The agent can’t take it now. It stays in line."], ["An agent wrote this, so it can only be removed."]]);
 });
 
+it("says that a message is on its way into the turn, offers no second send, and lets the turn be stopped", async () => {
+  const { parent, offers, press, sent, queue, draw } = await open([waits("next", "Then this", { joins: true }), waits("mine", "Add tests")]);
+  expect(parent.textContent).toContain("The agent reads it after this step.");
+  expect([offers("next"), offers("mine")]).toEqual(["Sending…", "Edit,Delete,Send now"]);
+  await press("next", "Sending…");
+  expect(sent).not.toHaveBeenCalled();
+  expect(parent.querySelector('button[aria-label^="Stop"]')).not.toBeNull();
+  // The turn was stopped before the agent got to it.
+  queue({ messages: [waits("next", "Then this"), waits("mine", "Add tests")], turnId: null }); await draw();
+  expect(parent.textContent).not.toContain("The agent reads it after this step.");
+  expect(offers("next")).toBe("Edit,Delete");
+});
+
 it.each(["waiting", "unsent"] as const)("keeps what somebody wrote when the message goes out while it is being changed: %s", async state => {
   const { press, type, box, queue, draw } = await open([waits(ID.mine, "Delete the old tests", { state })]);
   await type("My draft");

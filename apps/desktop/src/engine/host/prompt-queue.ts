@@ -18,7 +18,8 @@ export type HostPrompt = PromptChat & {
   replaces?: string;
 };
 export type RunningPrompt = HostPrompt & { turnId: string };
-export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null };
+/** `joined`: it began no turn of its own, one that ran already took it. */
+export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null; joined?: boolean };
 export type QueueState = PromptChat & { active?: RunningPrompt; waiting: HostPrompt[]; pause?: { reason: "stopped"; by: HostSender } | { reason: "away" } };
 
 /** One host owns the profile. Save the ordered backlog, pause and receipt states
@@ -38,7 +39,7 @@ export function sameSender(a: Actor, b: Actor): boolean {
 
 export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
   JSON.stringify([workspaceId, target.bindingGeneration, target.repositoryId, target.nativeWorkspaceId, chatId]);
-type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
+type Change = { message: HostPrompt } & Omit<PromptStatus, "sender">;
 type QueueHooks = {
   allowed(message: HostPrompt): boolean | "waiting";
   /** Saved together with its drop: it may not start any more, and nobody took it out. */
@@ -257,7 +258,8 @@ export class HostPromptQueue {
     return true;
   }
 
-  remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean | "denied" {
+  /** `joined`: the running turn that took it. */
+  remove(input: PromptChat, id: string, actor: Actor, owner: boolean, joined?: string): boolean | "denied" {
     const chat = this.chats.get(promptQueueKey(input));
     const message = chat?.waiting.find(item => item.sender.operationId === id);
     // On its way to an agent, nobody can hold it any more.
@@ -265,7 +267,7 @@ export class HostPromptQueue {
     if (!owner && !sameSender(message.sender, actor)) return "denied";
     const keptBack = this.kept.has(id);
     this.save({ ...chat, waiting: chat.waiting.filter(item => item !== message) },
-      [{ message, state: "dropped", turnId: null }]);
+      [joined ? { message, state: "running", turnId: joined, joined: true } : { message, state: "dropped", turnId: null }]);
     const rest = this.chats.get(promptQueueKey(chat));
     if (keptBack && rest) this.launch(rest);
     return true;
@@ -316,14 +318,17 @@ export class HostPromptQueue {
     return { state: "queued", ahead: at };
   }
 
-  /** While a turn is asked to take one's own waiting message, it doesn't start by itself. The answer says whether it leaves the queue. */
-  async offer<T>(input: PromptChat, id: string, actor: Actor, ask: () => Promise<{ leaves: boolean; result: T }>): Promise<T | "gone" | "denied"> {
+  /**
+   * While turn `turnId` is asked to take one's own waiting message, it doesn't start by itself. The answer says whether it leaves the
+   * queue: then that turn has it. An agent may take it only once its command ends, long after an app stopped waiting for the answer.
+   */
+  async offer<T>(input: PromptChat, id: string, actor: Actor, turnId: string, ask: () => Promise<{ leaves: boolean; result: T }>): Promise<T | "gone" | "denied"> {
     const own = this.own(input, id, actor);
     if (typeof own === "string") return own;
     this.offered.add(id);
     try {
       const { leaves, result } = await ask();
-      if (leaves && !this.closed) { this.offered.delete(id); this.remove(input, id, actor, false); }
+      if (leaves && !this.closed) { this.offered.delete(id); this.remove(input, id, actor, false, turnId); }
       return result;
     } finally {
       this.offered.delete(id);
@@ -432,7 +437,7 @@ export class HostPromptQueue {
     const keep = chat.active || chat.waiting.length;
     if (!keep) chat.pause = undefined;
     const changed = this.chats.get(key)?.pause !== chat.pause;
-    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })), record);
+    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId, joined }) => ({ sender: message.sender, state, turnId, ...(joined && { joined }) })), record);
     if (keep) this.chats.set(key, chat);
     else { this.chats.delete(key); this.behind.delete(key); }
     if (changed) this.announcePause(chat);

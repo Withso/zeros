@@ -15,6 +15,7 @@ export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => 
 
 /** Why what waits has not gone on: this device's own messages, or else what waits on that computer. */
 export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem" | "waitsForOthers">, host: string, connected: boolean, machine?: { reconnects?: true; paused?: true; local?: true; takenOff?: true }): string | undefined {
+  if (connected && view.messages.some(message => message.joins)) return "The agent reads it after this step.";
   if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return view.waitsForOthers && `Starts when other agents on ${host} are done.`;
   // There is nothing to press, and somebody who waits looks for a button.
   if (!connected && machine?.takenOff) return `${host} isn’t added on this Mac any more.`;

@@ -397,6 +397,51 @@ describe("prompts this device keeps for a chat on another computer", () => {
     await expect.poll(w.view).toEqual({ here: [], failed: [] });
   });
 
+  describe("given to a turn whose agent takes them only once its command has ended", () => {
+    async function given() {
+      const w = await world(), deps = w.service["prompts"]["deps"], steer = deps.steer.bind(deps);
+      let answer: ((outcome: "steered" | "queued") => void) | undefined;
+      Object.assign(w.h.port, { steerTurn: () => new Promise<"steered" | "queued">(resolve => { answer = resolve; }) });
+      for (const n of [1, 2]) await w.save(n);
+      await w.view();
+      // This device waits for an answer for some seconds only.
+      vi.spyOn(deps, "steer").mockImplementation(async (...args) => { void steer(...args); await expect.poll(() => !!answer).toBe(true); return { ok: false, reason: "uncertain" }; });
+      const turnId = w.running()[0]!, prompts = async (service = w.service) => {
+        const { result } = await service.devicePrompts(OWNER, { hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId }, { do: "list" });
+        const { prompts, failed } = result as { prompts: { operationId: string; state: string; joins?: string }[]; failed: unknown[] };
+        return { prompts: prompts.map(({ operationId, state, joins }) => ({ operationId, state, ...(joins && { joins }) })), failed };
+      };
+      // No error: it's on its way, and says so.
+      expect(await w.ask({ do: "steer", operationId: id(2), turnId })).toMatchObject({ ok: true });
+      expect(await prompts()).toEqual({ prompts: [{ operationId: id(2), state: "waiting", joins: turnId }], failed: [] });
+      return { ...w, prompts, answer: (outcome: "steered" | "queued") => answer!(outcome) };
+    }
+    const nothing = { prompts: [], failed: [] };
+
+    it("are sent once it has them", async () => {
+      const w = await given();
+      w.answer("steered");
+      await expect.poll(w.prompts).toEqual(nothing);
+    });
+
+    it("are sent also when the app was closed meanwhile", async () => {
+      const w = await given(), again = await w.relaunch();
+      w.answer("steered");
+      await expect.poll(() => w.h.db.prepare("SELECT joined_turn IS NOT NULL FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe(1);
+      expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+      await expect.poll(() => w.prompts(again)).toEqual(nothing);
+    });
+
+    it("keep their place when the turn ends before it got to them, and then run once", async () => {
+      const w = await given();
+      w.answer("queued");
+      w.finish();
+      await expect.poll(w.prompts).toEqual(nothing);
+      expect(w.running()).toHaveLength(1);
+      expect(w.h.db.prepare("SELECT state, joined_turn FROM host_prompt_states WHERE operation_id = ?").raw().get(id(2))).toEqual(["running", null]);
+    });
+  });
+
   it("wait behind a stopped turn until someone resumes", async () => {
     const w = await world();
     for (const n of [1, 2]) await w.save(n);

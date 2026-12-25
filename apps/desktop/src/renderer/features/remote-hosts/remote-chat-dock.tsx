@@ -59,15 +59,17 @@ const PROGRAM_POLL_MS = 5_000;
 const NO_CANVAS = { current: null };
 const ONLY_DELETE = (): readonly QueuedRowAction[] => ["delete"];
 
-const row = ({ operationId, text, files, state }: Pick<RemoteQueuedMessage, "operationId" | "text" | "files"> & { state?: RemoteQueuedMessage["state"] }): AgentTextMessage => withFiles({
+const row = ({ operationId, text, files, state, joins }: Pick<RemoteQueuedMessage, "operationId" | "text" | "files" | "joins"> & { state?: RemoteQueuedMessage["state"] }): AgentTextMessage => withFiles({
   id: operationId, kind: "text", role: "user", text, ...workOverWords(text), createdAt: 0, queued: true,
-  ...(state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
+  ...(joins ? { queuedDelivery: "sending" as const } : state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
 }, files);
 
 /** Someone else's message is theirs to change. One that this person sent from another device is theirs here too. How an agent's work
  * elsewhere ended stands in its own words. */
-function actionsFor({ sender, state, held, text }: RemoteQueuedMessage, me: string | null, { can = [], turnId }: Pick<RemoteQueueView, "can" | "turnId">): readonly QueuedRowAction[] {
+function actionsFor({ sender, state, held, text, joins }: RemoteQueuedMessage, me: string | null, { can = [], turnId }: Pick<RemoteQueueView, "can" | "turnId">): readonly QueuedRowAction[] {
   if ((sender && !(me && sender.accountId === me)) || state === "starting") return [];
+  // Its button stays and says so. Stop ends the turn, and then it keeps its place.
+  if (joins) return ["send"];
   if (state === "unsent") return held ? ["delete"] : ["edit", "delete"];
   if (state === "uncertain") return ["delete", "send"];
   if (workOverWords(text)) return ["delete"];
@@ -295,7 +297,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     },
     sendNow: id => {
       const message = named(id);
-      if (!queues || !message || !actionsFor(message, me, waits).includes("send")) return null;
+      if (!queues || !message || message.joins || !actionsFor(message, me, waits).includes("send")) return null;
       if (message.state === "uncertain") return () => attempt(() => queues.act(chatId, { do: "retry", operationId: id }));
       return () => {
         // Changed just before, it has another name.
