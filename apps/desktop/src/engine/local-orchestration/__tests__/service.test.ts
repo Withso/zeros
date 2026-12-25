@@ -1,3 +1,4 @@
+import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // Policy tests for the Zeros Local CLI service over fake engine ports and a
 // real temporary database: visibility, Local-only ownership, inheritance,
 // the caller's-turn rule, receipts, delivery, the user's Stop, waits, follows
@@ -1782,6 +1783,11 @@ describe("work for another computer", () => {
     if (!ports.live.get(from)?.activeTurn) ports.setLive(from, `turn-${from}`);
     return call(scope(from), "tools", { operation, input: args }, requestId);
   };
+  /** As the agent's own tool, not from its shell. */
+  const asAgent = (operation: string, args: object = {}, signal?: AbortSignal) => {
+    if (!ports.live.get("p")?.activeTurn) ports.setLive("p", "turn-p");
+    return service.call({ ...scope("p"), surface: "tool" }, { command: "tools", args: { operation, input: args } } as never, signal);
+  };
   const data = <T,>(envelope: LocalEnvelope) => ok<{ data: T }>(envelope).data;
   const why = (envelope: LocalEnvelope) => envelope.ok ? null : [envelope.error.code, envelope.error.message];
   let elsewhere: { [K in keyof LocalElsewherePort]: ReturnType<typeof vi.fn<LocalElsewherePort[K]>> };
@@ -1848,6 +1854,98 @@ describe("work for another computer", () => {
     expect(elsewhere.send).not.toHaveBeenCalled();
   });
 
+  describe("waiting for work elsewhere", () => {
+    const chat = (state: "idle" | "working" | "needs_answer" | "error", queued = false) => ({ state, revision: state, messages: [], ...(queued && { waiting: "first" as const }) });
+    const away = () => Promise.reject(new LocalOrchestrationError("UNAVAILABLE", "Server isn't connected right now."));
+    beforeEach(async () => {
+      await tool("session.create", input, "one");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("lasts until the work is over, whatever number the agent names, through a question that is answered meanwhile", async () => {
+      elsewhere.read.mockReset().mockResolvedValue(chat("working"));
+      let over = false;
+      const waited = asAgent("session.wait", { sessionId: remote, timeoutMs: 100 }).finally(() => { over = true; });
+      await vi.advanceTimersByTimeAsync(60_000);
+      elsewhere.read.mockResolvedValue(chat("needs_answer"));
+      await vi.advanceTimersByTimeAsync(120_000);
+      elsewhere.read.mockResolvedValue(chat("working"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(over).toBe(false);
+      elsewhere.read.mockResolvedValue(chat("idle"));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(data(await waited)).toEqual({ sessionId: remote, state: "idle", revision: "idle", stream: remote, timedOut: false });
+    });
+
+    it.each([["needs_answer", false, "The person has to answer a question there first. Tell them so, then wait again."], ["working", false, "It still works. Wait again, or tell the person that it goes on without you."],
+      ["working", true, "It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so."]] as const)("says after ten minutes what an agent can do: %s, queued %s", async (state, queued, note) => {
+      elsewhere.read.mockReset().mockResolvedValue(chat(state, queued));
+      let over = false;
+      const waited = asAgent("session.wait", { sessionId: remote }).finally(() => { over = true; });
+      await vi.advanceTimersByTimeAsync(9.9 * 60_000);
+      expect(over).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(data(await waited)).toMatchObject({ state, timedOut: true, note });
+    });
+
+    it("goes on through a line that breaks for less than a minute, and says so after that", async () => {
+      elsewhere.read.mockReset().mockResolvedValueOnce(chat("working")).mockImplementation(away);
+      const waited = asAgent("session.wait", { sessionId: remote });
+      await vi.advanceTimersByTimeAsync(50_000);
+      elsewhere.read.mockResolvedValue(chat("idle"));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(data(await waited)).toMatchObject({ state: "idle", timedOut: false });
+      elsewhere.read.mockReset().mockResolvedValueOnce(chat("working")).mockImplementation(away);
+      const lost = asAgent("session.wait", { sessionId: remote });
+      await vi.advanceTimersByTimeAsync(64_000);
+      expect(why(await lost)).toEqual(["UNAVAILABLE", "Server isn't connected right now."]);
+      // Nobody there from the beginning: said at once, as for a look.
+      elsewhere.read.mockReset().mockImplementation(away);
+      expect(why(await asAgent("session.wait", { sessionId: remote }))?.[0]).toBe("UNAVAILABLE");
+    });
+
+    it("ends with the person's Stop", async () => {
+      elsewhere.read.mockReset().mockResolvedValue(chat("needs_answer"));
+      const stop = new AbortController(), waited = asAgent("session.wait", { sessionId: remote }, stop.signal);
+      await vi.advanceTimersByTimeAsync(10_000);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await waited).ok).toBe(false);
+      const reads = elsewhere.read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(elsewhere.read).toHaveBeenCalledTimes(reads);
+    });
+
+    it("keeps a shell's own number, whose command gives up after half a minute", async () => {
+      elsewhere.read.mockReset().mockResolvedValue(chat("needs_answer"));
+      const waited = tool("session.wait", { sessionId: remote, timeoutMs: 25_000 });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(data(await waited)).toMatchObject({ state: "needs_answer", timedOut: true, note: expect.stringContaining("answer a question there") });
+    });
+
+    it("says at the start and at a look that the work only waits its turn", async () => {
+      const queued = expect.stringContaining("It hasn't started yet");
+      elsewhere.send.mockImplementation(async (_draft, agreed) => agreed ? { ...begun, state: "queued" } as never : { state: "ask" as const, computer: "Server", repository: "website" });
+      elsewhere.read.mockReset().mockResolvedValue(chat("working", true));
+      const after = async <T,>(call: Promise<LocalEnvelope>) => { await vi.advanceTimersByTimeAsync(2_000); return data<T>(await call); };
+      expect(await after(tool("session.create", input, "two"))).toMatchObject({ note: queued });
+      expect(await after(tool("message.send", { sessionId: remote, text: "And the linter" }, "three"))).toMatchObject({ delivery: "queued" });
+      // Everything stands there for a moment. Two seconds later it runs.
+      elsewhere.read.mockResolvedValue(chat("working"));
+      expect(await after(tool("session.create", input, "four"))).not.toHaveProperty("note");
+      expect(await after(tool("message.send", { sessionId: remote, text: "And the docs" }, "five"))).toMatchObject({ delivery: "delivered" });
+      // Behind other work in the same chat it waits all the same, though that chat isn't standing still.
+      elsewhere.read.mockResolvedValue({ ...chat("working"), waiting: "behind" });
+      expect(await after(tool("message.send", { sessionId: remote, text: "And the site" }, "six"))).toMatchObject({ delivery: "queued" });
+      expect(data(await tool("session.status", { sessionId: remote }))).not.toHaveProperty("note");
+      elsewhere.read.mockResolvedValue(chat("working", true));
+      expect(data(await tool("session.status", { sessionId: remote }))).toMatchObject({ state: "working", note: queued });
+      elsewhere.read.mockResolvedValue(chat("working"));
+      expect(data(await tool("session.status", { sessionId: remote }))).not.toHaveProperty("note");
+    });
+  });
+
   it("goes on in that chat by its ID, for its own family only", async () => {
     await tool("session.create", input, "one");
     expect(data(await tool("session.status", { sessionId: remote }))).toMatchObject({ sessionId: remote, state: "working" });
@@ -1912,12 +2010,36 @@ describe("work for another computer", () => {
       expect(elsewhere.stop).toHaveBeenCalledTimes(asked);
     });
 
+    it("lets Zeros hold the question for a chat that asks, too, and never asks without a pause", async () => {
+      await tool("session.create", there, "one");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        elsewhere.read.mockReset().mockResolvedValue({ state: "needs_answer", revision: "3/needs_answer", messages: [] });
+        const waited = asAgent("session.wait", { sessionId: cloud });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(elsewhere.read.mock.calls.length).toBeLessThanOrEqual(12);
+        expect(elsewhere.read.mock.calls.slice(1).every(([, , , seen]) => seen?.known === "needs_answer")).toBe(true);
+        elsewhere.read.mockResolvedValue({ state: "idle", revision: "4/idle", messages: [] });
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(data(await waited)).toMatchObject({ state: "idle", timedOut: false });
+        // Held for as long as Zeros holds one, it's one question for each stretch.
+        elsewhere.read.mockReset().mockResolvedValueOnce({ state: "needs_answer", revision: "5/needs_answer", messages: [] })
+          .mockImplementation(async () => { await new Promise(resolve => setTimeout(resolve, 25_000)); return { state: "needs_answer", revision: "", messages: [] }; });
+        const held = asAgent("session.wait", { sessionId: cloud });
+        await vi.advanceTimersByTimeAsync(74_000);
+        expect(elsewhere.read).toHaveBeenCalledTimes(4);
+        elsewhere.read.mockResolvedValue({ state: "idle", revision: "6/idle", messages: [] });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(data(await held)).toMatchObject({ state: "idle" });
+      } finally { vi.useRealTimers(); }
+    });
+
     it("waits with one question that Zeros holds, and hears nothing new without taking it for an end", async () => {
       await tool("session.create", there, "one");
       elsewhere.read.mockReset().mockResolvedValueOnce({ state: "working", revision: "3/working", messages: [] }).mockImplementationOnce(async () => { await new Promise(resolve => setTimeout(resolve, 50)); return { state: "idle", revision: "4/idle", messages: [] }; });
       expect(data(await tool("session.wait", { sessionId: cloud, timeoutMs: 5_000 }))).toMatchObject({ state: "idle", revision: "4/idle", timedOut: false });
       expect(elsewhere.read.mock.calls.map(([, , , seen]) => seen)).toEqual([{}, { known: "working" }]);
-      // The time that the agent wanted to wait ends the question, not the work.
+      // The time that a shell wants to wait ends the question, not the work.
       elsewhere.read.mockReset().mockResolvedValueOnce({ state: "working", revision: "5/working", messages: [] })
         .mockImplementation((_at, _whole, signal) => new Promise((_, reject) => { signal!.addEventListener("abort", () => reject(new Error("ended"))); }));
       expect(data(await tool("session.wait", { sessionId: cloud, timeoutMs: 100 }))).toMatchObject({ state: "working", revision: "5/working", timedOut: true });

@@ -261,11 +261,13 @@ export class AgentHandoverControl {
       else if (role) messages.push({ id: String(seq), role, text, createdAt: recordedAt });
       joins = role === "assistant";
     }
-    const last = rows.at(-1), waiting = (queue.result as { waiting: unknown[]; paused: unknown }), running = !!last && last.kind !== "done" && last.kind !== "gap";
+    const last = rows.at(-1), sent = (queue.result as { waiting: unknown[]; paused: unknown }), running = !!last && last.kind !== "done" && last.kind !== "gap";
     // One that ended with its computer, or in the middle, isn't done.
     const broken = last?.kind === "gap" || last?.stopReason === "failed" || last?.stopReason === "interrupted";
     const needs = (asks.result as { requests: { chatId: string; workspaceId: string }[] }).requests.some(ask => ask.chatId === chatId && ask.workspaceId === workspaceId);
-    const state = needs ? "needs_answer" as const : running || (waiting.waiting.length > 0 && !waiting.paused) ? "working" as const : broken ? "error" as const : "idle" as const;
-    return { state, revision: `${last?.seq ?? 0}:${waiting.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
+    // What waits after a Stop hasn't ended either: it goes on once the person writes there.
+    const waiting = !sent.waiting.length || (broken && sent.paused) ? undefined : needs || running ? "behind" as const : "first" as const;
+    const state = needs ? "needs_answer" as const : running || waiting ? "working" as const : broken ? "error" as const : "idle" as const;
+    return { state, ...(waiting && { waiting }), revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
   }
 }
