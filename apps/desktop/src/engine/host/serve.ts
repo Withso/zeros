@@ -195,6 +195,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
+    await services.port?.keepCheckouts?.();
     steps.beforeWork?.(profile);
     services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();

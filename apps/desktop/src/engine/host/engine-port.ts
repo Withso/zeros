@@ -39,6 +39,7 @@ import {
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { keepWorktrees } from "../git/worktree-registry";
 import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
@@ -886,6 +887,15 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
+
+  async keepCheckouts(): Promise<void> {
+    const made = listWorkspaces().filter(row => row.archivedAt == null);
+    for (const id of this.repositories.approvedIds()) {
+      const root = this.repositories.recordedRoot(id);
+      // One that Git can't answer for now is tried again at the next start.
+      if (root) await keepWorktrees(root, made.filter(row => row.repoRoot === root).map(row => row.path)).catch(() => undefined);
+    }
+  }
 
   async stopTurns(): Promise<void> {
     await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop(), this.spaces?.stop()]);
