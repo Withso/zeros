@@ -271,6 +271,7 @@ export const scenarioRegistry = [
   shared("design-palette", "design-palette", "runDesignPaletteSmoke"),
   shared("design-show-code", "design-show-code", "runDesignShowCodeSmoke"),
   shared("design-right-click", "design-right-click", "runDesignRightClickSmoke"),
+  shared("design-front-and-back", "design-front-and-back", "runDesignFrontAndBackSmoke"),
   shared("design-full-panel", "design-full-panel", "runDesignFullPanelSmoke"),
   shared("design-arrow-order", "design-arrow-order", "runDesignArrowOrderSmoke"),
   shared("design-corners", "design-corners", "runDesignCornersSmoke"),

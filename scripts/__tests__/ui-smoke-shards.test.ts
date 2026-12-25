@@ -89,6 +89,7 @@ const originalOrder = [
   "design-palette",
   "design-show-code",
   "design-right-click",
+  "design-front-and-back",
   "design-full-panel",
   "design-arrow-order",
   "design-corners",

@@ -13,6 +13,7 @@ import type {
 import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
 import type { DesignCanvasFrameWire } from "../../platform/git";
 import { canMoveDesignLayersIn } from "./design-frame-insertion";
+import { designStackMoves, isDesignStackKey, type DesignStackKey } from "./design-front-and-back";
 import { designLayoutMode } from "./design-layout-values";
 import { designBackgroundWork } from "./state/design-background-work";
 import { applyDesignEditCached, prepareDesignMovementFrame } from "./state/design-workspace-cache";
@@ -148,7 +149,7 @@ export function designPlacesInTurn(order: readonly string[], turn: readonly stri
 export interface DesignOrderKeys {
   /** A held key waits for the step before it, so that nothing moves on once
    * it is let go. */
-  step(key: DesignOrderKey, held?: boolean): void;
+  step(key: DesignOrderKey | DesignStackKey, held?: boolean): void;
   finish(): Promise<void>;
   cancel(): Promise<void>;
 }
@@ -166,7 +167,7 @@ export function startDesignOrderKeys(input: {
   const owner = captureDesignPageOwner(workspaceId), theme = designWorkspaceView(workspaceId).activeTheme;
   const resume = designBackgroundWork.pause();
   const styles = new Map<string, Record<string, string>>();
-  const keys: DesignOrderKey[] = [];
+  const keys: (DesignOrderKey | DesignStackKey)[] = [];
   let frame = input.frame, runtime = designFrameRuntime(workspaceId, frame.file);
   let targets: DesignRuntimeNodeDetails[] = [], first = "";
   /** The layers in the order they first moved. The frame undoes them the other
@@ -177,6 +178,14 @@ export function startDesignOrderKeys(input: {
   const order = () => {
     const parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
     return targets.filter((target) => target.layout?.parentId === parentId).map(({ oid }) => oid);
+  };
+  const movesFor = async (key: DesignOrderKey | DesignStackKey): Promise<DesignOrderMove[]> => {
+    if (!isDesignStackKey(key)) return designOrderMoves(nodeIds, targets, key);
+    const parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
+    const siblings = await Promise.all(order().map((id) => runtime!.getNodeDetails(id)));
+    // One in the flow without a height of its own is drawn below all others.
+    return parentId ? designStackMoves(nodeIds, siblings.map(({ oid, styles: { position, zIndex = "auto" } }) =>
+      ({ oid, height: position === "static" && zIndex === "auto" ? null : zIndex })), parentId, key) : [];
   };
   const isCurrent = () => !stopped && input.isCurrent() && !!runtime && designFrameRuntime(workspaceId, frame.file) === runtime &&
     runtime.sourceVersion === frame.sourceVersion && runtime.isActive?.() !== false && isCurrentDesignPageOwner(owner) &&
@@ -198,7 +207,8 @@ export function startDesignOrderKeys(input: {
     await ready;
     while (keys.length && !stopped) {
       assertCurrent();
-      const moves = designOrderMoves(nodeIds, targets, keys.shift()!);
+      const moves = await movesFor(keys.shift()!);
+      if (stopped) return;
       if (!moves.length) continue;
       shown = true;
       for (const { nodeId } of moves) moved.add(nodeId);

@@ -32,8 +32,8 @@ interface DesignCommand {
   shortcut: string;
   press: DesignKeys;
   /** What it needs: something, a layer, layers that stand free in one parent,
-   * one text or one frame selected. */
-  needs?: "selection" | "layer" | "free" | "text" | "frame";
+   * those or frames, one text or one frame selected. */
+  needs?: "selection" | "layer" | "free" | "stack" | "text" | "frame";
   first?: true;
   keywords?: readonly string[];
 }
@@ -49,6 +49,8 @@ const COMMANDS: readonly DesignCommand[] = [
   { id: "auto-layout", label: "Add auto layout", shortcut: "⇧A", press: { key: "A", shift: true }, needs: "layer", keywords: ["flex", "row", "column", "stack"] },
   { id: "group", label: "Group", shortcut: "⌘G", press: { key: "g", meta: true }, needs: "free" },
   { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "free", keywords: ["wrap", "group"] },
+  { id: "front", label: "Bring to the front", shortcut: "]", press: { key: "]" }, needs: "stack", keywords: ["above", "top", "order"] },
+  { id: "back", label: "Send to the back", shortcut: "[", press: { key: "[" }, needs: "stack", keywords: ["below", "behind", "order"] },
   { id: "ungroup", label: "Ungroup", shortcut: "⇧⌘G", press: { key: "G", meta: true, shift: true }, needs: "layer" },
   { id: "bold", label: "Bold", shortcut: "⌘B", press: { key: "b", meta: true }, needs: "text", keywords: ["weight", "font"] },
   { id: "enter", label: "Select what is inside", shortcut: "↵", press: { key: "Enter" }, needs: "selection", keywords: ["child", "children"] },
@@ -186,6 +188,7 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
     selection: targets.length > 0,
     layer: Boolean(target?.nodeId),
     free: designSelectionStandsFree(workspaceId),
+    stack: targets.length > 0 && (targets.every(({ nodeId }) => !nodeId) || designSelectionStandsFree(workspaceId)),
     frame: targets.length === 1 && Boolean(target && !target.nodeId),
     text: targets.length === 1 && Boolean(node && designRuntimeLayerLabel(node) === "Text"),
   };

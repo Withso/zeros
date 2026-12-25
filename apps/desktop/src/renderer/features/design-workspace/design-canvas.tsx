@@ -47,6 +47,7 @@ import {
   type DesignOperation,
 } from "@zeros/design-core";
 import { DESIGN_MAX_FRAMES_PER_PAGE, normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
+import { DESIGN_FRAMES_MOVE_LIMIT } from "@zeros/protocol/design-relocation";
 import {
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
   type DesignRuntimeNodeDetails,
@@ -200,6 +201,7 @@ import {
 } from "./design-layer-tree";
 import { layerRowKey } from "./design-layer-panel-rows";
 import { startDesignLayoutDrag } from "./design-layout-drag-gesture";
+import { designFramesStacked, designLayersStandFree, designStackShortcut, isDesignStackKey, type DesignStackKey } from "./design-front-and-back";
 import { designLayersAreOrdered, startDesignOrderKeys, type DesignOrderKey, type DesignOrderKeys } from "./design-order-keys";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
@@ -1127,6 +1129,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }>;
         dx: number;
         dy: number;
+        /** To the front or the back: heights instead of a distance. */
+        stacked: boolean;
       }
     | {
         mode: "resize";
@@ -1178,7 +1182,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     dx: number;
     dy: number;
     /** The arrows behind the distance, for layers that change places. */
-    keys: DesignOrderKey[];
+    keys: (DesignOrderKey | DesignStackKey)[];
     released: boolean;
   } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
@@ -2830,7 +2834,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // loading state. Held keys produce one write and undo step on release;
   // Escape, blur and owner changes restore the confirmed geometry.
   const nudgeSelectedFrames = useCallback(
-    (files: readonly string[], deltaX: number, deltaY: number): boolean => {
+    (files: readonly string[], deltaX: number, deltaY: number, stack?: DesignStackKey): boolean => {
       const viewport = viewportRef.current;
       if (!workspaceId || !selectedFrame || !viewport) return false;
       const selection = designWorkspaceView(workspaceId);
@@ -2843,20 +2847,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       let gesture = previous?.mode === "frames" ? previous : null;
       if (!gesture) {
-        const confirmed = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
-        const members = files.flatMap((file) => {
-          const frame = confirmed.find((candidate) => candidate.file === file);
+        const confirmed = new Map(designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).map((frame) => [frame.file, frame]));
+        const heights = stack && designFramesStacked(frameViewsRef.current.flatMap(({ file }) => confirmed.get(file) ?? []),
+          new Set(files), stack, DESIGN_MAX_FRAMES_PER_PAGE);
+        if (heights === null || (heights && heights.size > DESIGN_FRAMES_MOVE_LIMIT)) {
+          toast.error("Too many frames lie on top of each other", { description: "Nothing was changed. Move some of them apart first." });
+          return true;
+        }
+        const moving = heights ? [...heights.keys()] : files;
+        const members = moving.flatMap((file) => {
+          const frame = confirmed.get(file);
           const element = frameElementsRef.current.get(file) ?? null;
           const key = `${canvasDocumentOwner}\0${file}`;
           return frame && !frameGeometryPreviewsRef.current.has(key)
-            ? [{ file, key, start: frameGeometry(frame), element, preview: { geometry: frameGeometry(frame), settled: false } }]
+            ? [{ file, key, start: frameGeometry(frame), element, preview: { geometry: { ...frameGeometry(frame), z: heights?.get(file) ?? frame.z }, settled: false } }]
             : [];
         });
         // A deleted frame or pending move keeps the whole selection in place.
         // Offscreen members move from metadata without needing DOM residency.
-        if (members.length !== files.length) return true;
+        if (!members.length || members.length !== moving.length) return true;
         gesture = {
-          mode: "frames", frame: selectedFrame, selectionKey, members, dx: 0, dy: 0,
+          mode: "frames", frame: selectedFrame, selectionKey, members, dx: 0, dy: 0, stacked: Boolean(stack),
           owner: captureDesignPageOwner(workspaceId), selectionEvent: selection.selectionEvent,
           lifetime: nudgeLifetimeRef.current, canvasLifetime: canvasLifetimeRef.current, retired: false,
           runtime: null, runtimeRevision: undefined, theme: selection.activeTheme,
@@ -2867,7 +2878,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       current.dy += deltaY;
       for (const member of current.members) {
         member.preview.geometry = {
-          ...member.start,
+          ...member.preview.geometry,
           x: Math.max(-DESIGN_FRAME_COORDINATE_LIMIT, Math.min(DESIGN_FRAME_COORDINATE_LIMIT, member.start.x + current.dx)),
           y: Math.max(-DESIGN_FRAME_COORDINATE_LIMIT, Math.min(DESIGN_FRAME_COORDINATE_LIMIT, member.start.y + current.dy)),
         };
@@ -2884,7 +2895,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const nudgeSelectedNode = useCallback(
-    (deltaX: number, deltaY: number, keys: readonly DesignOrderKey[], held = false) => {
+    (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[], held = false) => {
       if (!workspaceId || !selectedFrame) return false;
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
@@ -2907,7 +2918,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const roots = designSelectionMutationTargets(selection.selectedTargets, new Map([[selectedFrame.file, selectedRuntimeTree]]));
       if (!roots.length) return false;
       if (roots.every((target) => !target.nodeId))
-        return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY);
+        return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY, keys.filter(isDesignStackKey).at(-1));
       if (roots.some((target) => target.frame !== selectedFrame.file)) {
         toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
         return true;
@@ -2955,7 +2966,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const selectionKey = nodes.map((node) => node.nodeId).join("\u0000");
       const current = nudgeGestureRef.current;
-      if (newDesignTab && designLayersAreOrdered(nodes.map((node) => node.details), selectedRuntimeTree)) {
+      const stacked = keys.some(isDesignStackKey), details = nodes.map((node) => node.details);
+      // A layer in a row or a column has its place from its parent.
+      if (stacked && !designLayersStandFree(details, selectedRuntimeTree)) return false;
+      if (stacked || (newDesignTab && designLayersAreOrdered(details, selectedRuntimeTree))) {
         type Ordering = Extract<NonNullable<typeof nudgeGestureRef.current>, { mode: "order" }>;
         let ordering = current?.mode === "order" && current.selectionKey === selectionKey ? current : null;
         if (!ordering) {
@@ -3155,7 +3169,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     const pending = (async () => {
       await gesture.pending;
-      if (!isCurrent() || (gesture.mode !== "resize" && gesture.dx === 0 && gesture.dy === 0)) {
+      if (!isCurrent() || (gesture.mode !== "resize" && gesture.dx === 0 && gesture.dy === 0 && !(gesture.mode === "frames" && gesture.stacked))) {
         if (isCurrent() && queuedNudgeRef.current) queuedNudgeRef.current.sourceVersion = gesture.frame.sourceVersion;
         await restore();
         return;
@@ -3217,8 +3231,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       (selection.selectedTargets.some((target) => target.nodeId) &&
         selection.selectedTargets.some((target) => target.nodeId && !selectedNodeDetailsList.some((details) => details.oid === target.nodeId && details.sourceVersion === queued.sourceVersion))))) return;
     queuedNudgeRef.current = null;
-    nudgeSelectedNode(queued.dx, queued.dy, queued.keys);
-    if (queued.released) finishNodeNudge();
+    const stack = queued.keys.filter(isDesignStackKey), arrows = queued.keys.filter((key) => !isDesignStackKey(key));
+    if (arrows.length || !stack.length) {
+      nudgeSelectedNode(queued.dx, queued.dy, arrows);
+      if (queued.released) finishNodeNudge();
+    }
+    // An arrow still held goes on, so the other key has to be pressed again.
+    if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
   /** Move/resize previews paint one node; release publishes one engine write. */
@@ -6937,9 +6956,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // Keyboard-focused Layers rows keep every tree arrow, including edges
       // the tree itself cannot move past.
       const selectionPanel = newDesignTab ? designSelectionPanelShortcut(event) : null;
+      const stackKey = newDesignTab ? designStackShortcut(event) : null;
       const panelShortcutFocus =
         designSurfaceFocused &&
-        (arrowShortcut || toolShortcut || selectionPanel || escapeShortcut) &&
+        (arrowShortcut || toolShortcut || selectionPanel || stackKey || escapeShortcut) &&
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
@@ -7184,6 +7204,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.preventDefault();
         if (event.key === "-") zoomActionsRef.current?.zoomOut();
         else zoomActionsRef.current?.zoomIn();
+        return;
+      }
+      if (stackKey) {
+        if (event.repeat || nudgeGestureRef.current || !nudgeSelectedNode(0, 0, [stackKey])) return;
+        event.preventDefault();
+        finishNodeNudge();
         return;
       }
       if (newDesignTab && event.key === "F2" && !event.repeat && view.frameSelected && view.selectedTargets.length === 1) {
