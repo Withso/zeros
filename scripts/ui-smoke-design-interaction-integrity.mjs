@@ -417,6 +417,29 @@ export async function runDesignTypingOnSmoke({ page, check }) {
     await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   }
   check("an undo right after typing takes the words off the canvas too", true);
+  await select("action");
+  await type(" five");
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(">Heading<", ">Agent<")));
+  await expect(layer("heading")).toHaveText("Agent");
+  await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  await page.keyboard.type(" six");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action five six");
+  await expect(layer("heading")).toHaveText("Agent");
+  check("words typed while an agent writes the same frame are saved beside its change", true);
+  await select("action");
+  await type(" seven");
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) => {
+    const page = new DOMParser().parseFromString(source, "text/html");
+    page.querySelector('[data-oid="home-action"]').remove();
+    return `<!doctype html>${page.documentElement.outerHTML}`;
+  }));
+  await expect(layer("action")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("This text is no longer in the frame")).toBeVisible();
+  await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+  check("a text an agent took away meanwhile ends its field", await page.getByRole("button", { name: "Copy your words" }).isVisible());
 }
 
 export async function runDesignInteractionIntegritySmoke(context) {

@@ -1325,6 +1325,9 @@ async function main() {
     designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
     return { before: previous.sourceVersion, after: sourceVersion };
   };
+  // An agent writes the frame's file from outside.
+  (window as Window & { __zerosHarnessWriteHome?: (change: (source: string) => string) => void }).__zerosHarnessWriteHome =
+    (change) => { publishHomeFrame(change(currentHomeSource)); };
   const publishComponentFrame = (source: string, notApplied?: "last-good" | "defaults") => {
     harnessComponentDefinition = source;
     componentGeneration += 1;

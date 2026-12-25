@@ -271,6 +271,7 @@ import { designClipboardFollowedFrame, designClipboardPasteAllowed, designPasteP
 import { holdDesignTextKeys } from "./design-text-keys";
 import { DesignThemeEditor } from "./design-theme-editor";
 import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
+import { copyToClipboard } from "../../shared/lib/clipboard";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
 import { designRuntimeLayerLabel } from "./design-layer-label";
@@ -2461,6 +2462,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             runtime: edit.runtime,
             nodeId: edit.nodeId,
           }).catch(() => {});
+        }
+        // An agent took the text away meanwhile. No save can bring the words
+        // into the frame, so the field ends and hands them out.
+        const left = edit.kind === "existing" ? designRuntimeFrameState(workspaceId, edit.frame)?.snapshot?.tree : undefined;
+        if (left && !designLayerPathIds(left, edit.nodeId).length) {
+          setInlineTextEdit((current) => current?.id === edit.id ? null : current);
+          toast.error("This text is no longer in the frame", { action: { label: "Copy your words", onClick: () => copyToClipboard(
+            edit.kind === "existing" && edit.marked && !edit.marked.plain ? new DOMParser().parseFromString(draft, "text/html").body.textContent ?? "" : draft) } });
+          return;
         }
         setInlineTextEdit((current) =>
           current?.id === edit.id ? { ...edit, status: "editing" } : current,
