@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "../design-selection-placement";
+import {
+  designBoundsOf, designRoomForLayers, keepDesignSelectionTools, placeDesignLayersCard, placeDesignSelectionTools,
+} from "../design-selection-placement";
 import { designSelectionPanelShortcut } from "../design-selection-tools";
 
 const area = { left: 8, top: 8, right: 992, bottom: 700 };
@@ -96,5 +98,44 @@ describe("designSelectionPanelShortcut", () => {
       expect(key("s", { [modifier]: true })).toBeNull();
       expect(key("l", { [modifier]: true })).toBeNull();
     }
+  });
+});
+
+describe("placeDesignLayersCard", () => {
+  const card = { width: 240, height: 300 };
+  it("stands left of its frame, level with the frame's top", () => {
+    expect(placeDesignLayersCard({ x: 400, y: 120, width: 300, height: 500 }, card, area)).toEqual({ x: 148, y: 120 });
+  });
+
+  it("stays in the area when the frame leaves it", () => {
+    expect(placeDesignLayersCard({ x: 100, y: -900, width: 300, height: 2000 }, card, area)).toEqual({ x: 8, y: 8 });
+    expect(placeDesignLayersCard({ x: 1400, y: 690, width: 300, height: 500 }, card, area)).toEqual({ x: 752, y: 400 });
+  });
+});
+
+describe("designRoomForLayers", () => {
+  const room = (frame: { x: number; width: number }, selection = frame) =>
+    designRoomForLayers({ y: 0, height: 100, ...frame }, { y: 0, height: 100, ...selection }, 240, area);
+
+  it("moves nothing when the card has room", () => {
+    expect(room({ x: 260, width: 300 })).toBe(0);
+    expect(room({ x: 600, width: 900 })).toBe(0);
+  });
+
+  it("moves the frame clear of the card", () => {
+    expect(room({ x: 100, width: 300 })).toBe(160);
+    expect(room({ x: 100, width: 800 }, { x: 400, width: 200 })).toBe(160);
+  });
+
+  it("moves a frame that is wider than the room when less leaves the view than the card covers", () => {
+    expect(room({ x: 60, width: 780 })).toBe(200);
+    expect(room({ x: 8, width: 984 })).toBe(0);
+  });
+
+  it("never takes the selected layer out of view", () => {
+    expect(room({ x: 60, width: 900 }, { x: 700, width: 250 })).toBe(0);
+    expect(room({ x: -500, width: 1800 }, { x: 100, width: 200 })).toBe(160);
+    expect(room({ x: -500, width: 1800 }, { x: 400, width: 200 })).toBe(0);
+    expect(room({ x: -500, width: 1800 })).toBe(0);
   });
 });

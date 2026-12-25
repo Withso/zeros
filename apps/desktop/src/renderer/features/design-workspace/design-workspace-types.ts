@@ -107,4 +107,8 @@ export interface DesignCanvasZoomActions {
   zoomToSelection(): void;
   /** Bring frames into view, switching to their page first. */
   revealFrames?(target: { files: readonly string[]; pageId?: string }): void;
+  /** Moves the canvas right for a card that opens left of a frame, and back
+   * when it closes. */
+  makeRoom?(distance: number, instant: boolean): void;
+  giveRoomBack?(instant: boolean): void;
 }
