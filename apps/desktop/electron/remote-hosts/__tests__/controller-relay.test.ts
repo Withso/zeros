@@ -556,3 +556,30 @@ it("delivers 300 changed workspaces over Relay after negotiating authority", asy
   expect(session).toMatchObject({ access: { changed } });
   expect(session.closed).toBe(false);
 });
+
+it("hears a computer's question to this app over Relay, answers it and keeps the line", async () => {
+  const c = await setup(), askId = randomUUID(), asked: unknown[] = [], answered: unknown[] = [];
+  c.h.adapter.openHandouts = (_session, send) => ({
+    read(request) {
+      const { operation, params } = request as { operation: string; params: unknown };
+      if (operation === "handout.open") {
+        send({ type: "handout", ask: { askId, kind: "places" } });
+        send({ type: "handout", over: askId });
+        return { ok: true, result: { asks: [] } };
+      }
+      answered.push(params);
+      return { ok: true, result: { taken: true } };
+    },
+    close() {},
+  });
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect({ onHandout: frame => asked.push(frame) }), here = { kind: "host", hostId: HOST } as const;
+  expect(await session.read("handout.open", here, {})).toEqual({ ok: true, result: { asks: [] } });
+  expect(asked).toEqual([{ type: "handout", ask: { askId, kind: "places" } }, { type: "handout", over: askId }]);
+  const answer = { askId, answer: { places: [] } };
+  expect(await session.read("handout.answer", here, answer)).toEqual({ ok: true, result: { taken: true } });
+  expect(answered).toEqual([answer]);
+  expect(session.closed).toBe(false);
+});
