@@ -448,6 +448,18 @@ export async function listDesignFrames(
     : listDesignFramesUnlocked(workspacePath, false);
 }
 
+/** Whether this frame is listed and its file can be read. No other frame is read. */
+export async function hasDesignFrame(workspacePath: string, frame: string): Promise<boolean> {
+  if (!(await discoverFrameFiles(workspacePath)).includes(frame)) return false;
+  try {
+    await readBoundedDesignFrameSource(workspacePath, frame);
+    return true;
+  } catch (error) {
+    if (error instanceof DesignRenderBudgetError) return false;
+    throw error;
+  }
+}
+
 export async function updateDesignFrameGeometry(
   workspacePath: string,
   frame: string,
