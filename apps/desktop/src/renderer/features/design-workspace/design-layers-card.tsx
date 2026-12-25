@@ -10,7 +10,7 @@ import { designLayersTabIds } from "./design-floating-panel";
 import { X } from "./design-icons";
 import { designRoomForCards, designRoomForLayers, placeDesignLayersCard } from "./design-selection-placement";
 import { observeDesignSelectionRest } from "./design-selection-rest";
-import { closeDesignCard, shownDesignCard, useDesignCard, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
+import { closeDesignCard, shownDesignCard, useDesignCard, useDesignWarningsShown, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
 /** The head and about 14 lines. A page's list may take the whole height. */
@@ -43,6 +43,7 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
   card: DesignCardState;
 }) {
   const { frame } = card;
+  const warnings = useDesignWarningsShown(workspaceId);
   const elementRef = useRef<HTMLDivElement>(null);
   const frameBoundsRef = useRef(frameBounds);
   frameBoundsRef.current = frameBounds;
@@ -116,7 +117,7 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
       stopRest();
       sizes.disconnect();
     };
-  }, [active, card, frame, workspaceId, zoomActionsRef]);
+  }, [active, card, frame, warnings, workspaceId, zoomActionsRef]);
 
   // The canvas keeps the keys when the card that had the focus goes away.
   useLayoutEffect(() => {

@@ -7,7 +7,10 @@
 
 // --- IMPORTS ---
 
+import { useDesignSurfaceChord } from "./design-canvas-controls";
 import { DesignCanvasSurface } from "./design-canvas-surface";
+import { designCanvasOf } from "./design-card-frame";
+import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
@@ -17,6 +20,7 @@ import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";
 import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import { designSyncBrief } from "./design-agent-brief";
+import { DesignAgentPageMark } from "./design-agent-mark";
 import { useAskDesignAgent } from "./design-agent-sync";
 import {
   useCallback,
@@ -28,7 +32,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { designSelectPage, type DesignCanvasFrameWire } from "../../platform/git";
+import { designSelectPage, type DesignCanvasFrameWire, type DesignLintViolationWire } from "../../platform/git";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { toast } from "../../shared/ui/primitives";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
@@ -62,11 +66,13 @@ import { DesignSavedEditingContext, DesignSavedEditingSession } from "./design-s
 import { DesignPagePicker } from "./design-page-picker";
 import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
+import { DesignShowCodeContext, useDesignShowCode } from "./design-show-code";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
 import { DesignStyleCardPlace } from "./design-style-card-place";
-import { useDesignCard } from "./state/design-cards";
+import { DesignWarningsCard } from "./design-warnings-card";
+import { bringDesignPanelsBack, designOnlyCanvas, setDesignOnlyCanvas, toggleDesignFullPanel, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
@@ -94,8 +100,9 @@ function isDesignTreeSelection(target: EventTarget | null): boolean {
 
 /** Surfaces that edit no frame: the agent's activity and the Design system
  * view never start, or wait on, saved-source editing. */
-const SAVED_EDITING_EXEMPT = "[data-design-agent-activity], [data-design-system-view]";
+const SAVED_EDITING_EXEMPT = "[data-design-agent-activity], [data-design-agent-mark], [data-design-system-view]";
 const NO_TARGETS: readonly DesignSelectionTarget[] = [];
+const NO_VIOLATIONS: readonly DesignLintViolationWire[] = [];
 
 export function DesignWorkspaceColumn({
   workspace,
@@ -126,15 +133,16 @@ export function DesignWorkspaceColumn({
   // The Design system view covers the canvas for the workspace that opened it.
   const [designSystemFor, setDesignSystemFor] = useState<string | null>(null);
   const designSystemOpen = !!workspaceId && designSystemFor === workspaceId;
-  const panelShown = panelVisible && !designSystemOpen;
+  // The new Design tab shows Layers in a card at the selected frame.
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const onlyCanvas = useDesignOnlyCanvas(newDesignTab && !designSystemOpen ? workspaceId : null);
+  const panelShown = panelVisible && !designSystemOpen && !onlyCanvas;
   // The snapshot names its directory once it loads; the shared target read
   // (the header's) names it before that.
   const directoryTarget = useDesignDirectoryTarget(
     workspaceId ? designDirectoryTargetKeyForWorkspace(workspaceId) : null,
     { enabled: surfaceActive && designSystemOpen },
   );
-  // The new Design tab shows Layers in a card at the selected frame.
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
   const styleCardShown = useDesignCard(newDesignTab && !designSystemOpen ? workspaceId : null, "style") !== null;
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
     workspaceId && !newDesignTab
@@ -154,6 +162,7 @@ export function DesignWorkspaceColumn({
   // a new chat with the person's default agent sets up syncing.
   const askAgent = useAskDesignAgent(folder);
   const loadedDirectory = snapshot.data?.directory ?? null;
+  const showCode = useDesignShowCode(workspaceId, folder, loadedDirectory, newDesignTab ? onOpenFile : undefined);
   // A component frame here: warm the Options section so selecting it waits on nothing.
   const snapshotFrames = snapshot.data?.frames;
   const hasComponentFrame = snapshotFrames?.some((frame) => frame.component || frame.instances) === true;
@@ -495,13 +504,28 @@ export function DesignWorkspaceColumn({
     // Properties belong to the canvas: asking for them leaves the Design system view.
     if (designSystemOpen) {
       setDesignSystemFor(null);
+      bringDesignPanelsBack(workspaceId);
       store.setPanels(workspaceId, { propertiesOpen: true });
       requestAnimationFrame(focusCanvas);
       return;
     }
-    const visible = store.byWorkspace[workspaceId]?.propertiesOpen ?? false;
-    store.setPanels(workspaceId, { propertiesOpen: !visible });
+    toggleDesignFullPanel(workspaceId);
   }, [workspaceId, designSystemOpen, focusCanvas]);
+
+  const toggleOnlyCanvas = useCallback(() => {
+    if (!workspaceId) return;
+    // What goes away can't keep the keys.
+    focusCanvas();
+    setDesignOnlyCanvas(workspaceId, !designOnlyCanvas(workspaceId));
+  }, [workspaceId, focusCanvas]);
+  useDesignSurfaceChord(".", surfaceActive && newDesignTab && !designSystemOpen, workspaceId, sectionRef, toggleOnlyCanvas);
+
+  const corners = useMemo(() => ({ frames: designFrameViews(pageSnapshot), ownBackground: storedCanvasBackground !== null }),
+    [pageSnapshot, storedCanvasBackground]);
+  const openCommands = useCallback(() => {
+    const canvas = designCanvasOf(sectionRef.current);
+    if (canvas) pressDesignKeys(canvas, { key: "k", meta: true });
+  }, []);
 
   const toggleDesignSystem = useCallback(() => {
     if (!workspaceId) return;
@@ -531,12 +555,14 @@ export function DesignWorkspaceColumn({
   // --- RENDER ---
 
   return (
+    <DesignShowCodeContext.Provider value={showCode}>
     <DesignSavedEditingContext.Provider value={savedEditing}>
     <DesignCanvasSurface
       workspaceId={workspaceId}
       surfaceRef={sectionRef}
       active={surfaceActive}
       panelVisible={panelShown}
+      onlyCanvas={onlyCanvas}
       onTogglePanel={togglePanel}
       data-design-saved-editing={savedEditingState === 0 ? "viewing" : savedEditingState === 1 ? "preparing" : "ready"}
       onPointerMoveCapture={(event) => {
@@ -591,6 +617,8 @@ export function DesignWorkspaceColumn({
         onToggleDesignSystem: toggleDesignSystem,
         zoomActionsRef,
         onActionsSlot: setHeaderActions,
+        corners: newDesignTab ? corners : undefined,
+        onCommands: openCommands,
         page: designSystemOpen ? (
             <span data-design-system-crumb="" className="text-fg1 min-w-0 truncate px-1.5 text-xs font-medium">Design system</span>
           ) : workspaceId && pageSnapshot?.pages?.length ? (
@@ -603,6 +631,10 @@ export function DesignWorkspaceColumn({
               active={surfaceActive && !designSystemOpen}
             />
           ) : null,
+        afterPage: newDesignTab && workspaceId && pageSnapshot ? (
+          <DesignAgentPageMark workspaceId={workspaceId} directory={pageSnapshot.directory} pages={pageSnapshot.pages} activePageId={activePageId}
+            frames={corners.frames} active={surfaceActive && !designSystemOpen} zoomActionsRef={zoomActionsRef} />
+        ) : undefined,
       } : null}
       panel={{
         card: styleCardShown,
@@ -669,6 +701,10 @@ export function DesignWorkspaceColumn({
             )}
           </DesignLayersCard>
           <DesignStyleCardPlace {...cardSurface} />
+          {folder ? (
+            <DesignWarningsCard {...cardSurface} folder={folder} directory={loadedDirectory ?? ""} frames={designFrameViews(pageSnapshot)}
+              violations={pageSnapshot?.lint?.violations ?? NO_VIOLATIONS} onAskAgent={askAgent} />
+          ) : null}
         </>
       )}
       overlay={designSystemOpen ? (
@@ -709,9 +745,12 @@ export function DesignWorkspaceColumn({
         zoomActionsRef={zoomActionsRef}
         headerActions={headerActions}
         onOpenFile={onOpenFile}
+        onAskAgent={askAgent}
+        onOpenDesignSystem={toggleDesignSystem}
       />
     </DesignCanvasSurface>
     </DesignSavedEditingContext.Provider>
+    </DesignShowCodeContext.Provider>
   );
 }
 import { designFrameViews, designPresentedFrame } from "./state/design-frame-view";
