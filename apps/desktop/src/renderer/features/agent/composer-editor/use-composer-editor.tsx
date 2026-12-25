@@ -878,7 +878,7 @@ export function useComposerEditor(
           const text = event.clipboardData?.getData("text/plain");
           // Letter by letter, without what the clipboard says about how they look.
           const slice = text && lettersOnly ? textPasteSlice(text, view.state.schema)
-            : text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud ? links.scheme : undefined, true, links) : null;
+            : text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud || links.computers ? links.scheme : undefined, true, links) : null;
           if (!slice) return false;
           event.preventDefault();
           view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());

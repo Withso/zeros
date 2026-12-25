@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
-import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
@@ -18,6 +17,7 @@ import type { ChatThread } from "../../state/store";
 import { HandoutApproval } from "./handout-approval";
 import { NOT_CONNECTED } from "./remote-chat-words";
 import { useRemoteComputerOffline } from "./remote-computer-expired";
+import { askedPlan } from "./remote-plan";
 
 const NONE: Readonly<Record<string, RemoteHostPromptView>> = {};
 /** The longest answer a host takes. */
@@ -39,25 +39,9 @@ function publishCard({ project, pullRequest: { head, base, body, draft, title },
   };
 }
 
-/** The newest plan while nobody has decided about it. An earlier one was answered, or its turn is over. */
-function openPlan(messages: readonly AgentMessage[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.kind === "text" && message.role === "user" && !message.steeredTurnId) return null;
-    if (message.kind !== "tool" || message.toolKind !== "switch_mode") continue;
-    const plan = readPlan(message.rawInput);
-    if (plan) return message.status === "completed" || message.status === "failed" ? null : plan;
-  }
-  return null;
-}
-
-/** The finished plan that this asks about, as it stands in the chat. Null: it asks for something else, or the plan can't be read
- * there, and the ordinary card says all that is asked. Only Claude's steps carry their tool's name. With another agent that name can
- * be the model's own words, and this card would hide the command behind it. An earlier computer sends the tool's whole input here,
- * and no plan to the chat. */
+/** The finished plan that this asks about, as it stands in the chat, or null (see remote-plan.ts). */
 export function useAskedPlan({ id, agentId }: Pick<ChatThread, "id" | "agentId">, prompt: RemoteHostPromptView | null | undefined): string | null {
-  const asks = agentId === "claude" && prompt?.kind === "permission" && /^ExitPlanMode: (?!\{)/.test(prompt.title);
-  return useSessionsStore(state => asks ? openPlan(state.sessions[id]?.messages ?? []) : null);
+  return useSessionsStore(state => readPlan(askedPlan(agentId, prompt, state.sessions[id]?.messages ?? [])?.rawInput));
 }
 
 /** The host's text for the action: `<action>: <what>` first, then one line for each detail. */

@@ -12,8 +12,8 @@ const draft = (computerId: string, change: Partial<HandoutDraft> = {}): HandoutD
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 /** LAPTOP and TOWER are the person's own, OFFICE and LAB belong to one organization, FAR to another. */
-type Offers = { follows: boolean; cloud: boolean } | null | undefined;
-async function setup(offers: Offers = { follows: true, cloud: true }) {
+type Offers = { follows: boolean; cloud: boolean; ends: boolean } | null | undefined;
+async function setup(offers: Offers = { follows: true, cloud: true, ends: true }) {
   const clock = { now: 1_000 };
   let person: { accountId: string } | null = { accountId: ME }, go = true, waiting: HandoutAsk[] = [];
   const owners = new Map<string, string | null>([[LAPTOP, null], [TOWER, null], [OFFICE, ORG], [LAB, ORG], [FAR, OTHER_ORG]]);
@@ -29,11 +29,11 @@ async function setup(offers: Offers = { follows: true, cloud: true }) {
   const zeros = vi.fn(async (): Promise<ReadonlyMap<string, string | null> | undefined> => new Map(owners));
   const computers = vi.fn<AgentHandoverControl["computers"]>(async carried => rows.filter(row => !carried || carried.may(row.hostId)).map(row => ({ computer: row.hostId, name: row.name, online: true, takesWork: "asks", repositories: [], agents: [] })));
   const cloud = { entitled: true, read: vi.fn<CloudHandovers["read"]>(async () => ({ state: "idle", revision: "1", messages: [] })), stop: vi.fn<CloudHandovers["stop"]>(async (): Promise<HandoverStopped> => ({ result: "ended" })) };
-  const offered = vi.fn(async (_hostId: string): Promise<Offers> => offers), said: string[] = [];
-  const carrier = new HandoutCarrier({ hosts: { list: () => rows, read: read as never }, person: () => person, offers: offered, log: line => { said.push(line); }, owners: zeros, now: () => clock.now,
-    control: { deliver, computers, carriedCloud: () => cloud.entitled ? cloud : null }, cards: { show: card => { shown.push(card); }, over: id => { over.push(id); } } });
+  const offered = vi.fn(async (_hostId: string): Promise<Offers> => offers), dates = vi.fn(async (_hostId: string) => true), on = vi.fn(async () => true), said: string[] = [];
+  const carrier = new HandoutCarrier({ hosts: { list: () => rows, read: read as never }, person: () => person, offers: offered, dates, log: line => { said.push(line); }, owners: zeros, now: () => clock.now,
+    control: { deliver, computers, mayGoOn: on, carriedCloud: () => cloud.entitled ? cloud : null }, cards: { show: card => { shown.push(card); }, over: id => { over.push(id); } } });
   const ask = async (hostId: string, what: object) => { const askId = randomUUID(); carrier.frame(hostId, { type: "handout", ask: { askId, ...what } }); await tick(); return { askId, answer: () => answers.find(row => row.askId === askId)?.answer }; };
-  return { carrier, offered, said, cloud, clock, zeros, computers, owners, rows, deliver, read, answers, shown, over, ask, wait: (asks: HandoutAsk[]) => { waiting = asks; }, refuse: () => { go = false; }, become: (next: typeof person) => { person = next; } };
+  return { carrier, offered, dates, on, said, cloud, clock, zeros, computers, owners, rows, deliver, read, answers, shown, over, ask, wait: (asks: HandoutAsk[]) => { waiting = asks; }, refuse: () => { go = false; }, become: (next: typeof person) => { person = next; } };
 }
 
 describe("an app that carries work for another computer", () => {
@@ -175,9 +175,37 @@ describe("an app that carries work for another computer", () => {
     expect(reads()).toEqual([]);
   });
 
+  it("says which work is over, wherever it went, and leaves out what it can't say now", async () => {
+    const s = await setup(), other = { workspaceId: randomUUID(), chatId: randomUUID() }, cloud = { workspaceId: randomUUID(), chatId: randomUUID() }; await s.carrier.connected(LAPTOP); await s.carrier.connected(OFFICE);
+    expect(s.read.mock.calls[0]).toEqual([LAPTOP, "handout.open", { kind: "host", hostId: LAPTOP }, { follows: true, ends: true }]);
+    const states = ["running", "queued", "needs_answer", "done", "failed", "stopped", "refused", "dropped"].map(state => ({ state, id: randomUUID() })), gone = randomUUID(), work = (handoverId: string, computerId: string, chat = other) => ({ handoverId, computerId, ...chat });
+    const answers = s.read.getMockImplementation()!;
+    s.read.mockImplementation(async (hostId, operation, at, params) => {
+      if (operation !== "agent.handoverState") return answers(hostId, operation, at, params);
+      const state = states.find(row => row.id === params.handoverId)?.state;
+      return { ok: true, result: { standing: state ? { state, reason: null, chat: null, result: null, ...("ends" in params && { endedAt: state === "done" ? 7 : null }) } : null } } as never;
+    });
+    const over = async (from: string, list: object[]) => (await s.ask(from, { kind: "over", work: list })).answer() as unknown as { over: { handoverId: string; ended: string | null; endedAt: number | null }[] };
+    s.rows[3]!.online = false;
+    expect(await over(LAPTOP, [...states.map(({ id }) => work(id, TOWER)), work(gone, TOWER), work(randomUUID(), LAB), work(randomUUID(), randomUUID())])).toEqual({ over: [[null, null], [null, null], [null, null], ["completed", 7], ["failed", null], ["nothing", null], ["nothing", null], ["nothing", null], ["nothing", null]]
+      .map(([ended, endedAt], at) => ({ handoverId: states[at]?.id ?? gone, ended, endedAt })) });
+    // An older computer takes no word that it doesn't know, and an organization's is asked for nobody else.
+    s.dates.mockResolvedValue(false); s.read.mockClear(); expect(await over(LAPTOP, [work(states[3]!.id, TOWER)])).toEqual({ over: [{ handoverId: states[3]!.id, ended: "completed", endedAt: null }] });
+    expect(s.read.mock.calls[0]).toEqual([TOWER, "agent.handoverState", { kind: "host", hostId: TOWER }, { handoverId: states[3]!.id, from: LAPTOP, known: null, waitMs: 0 }]);
+    expect(await over(OFFICE, [work(states[3]!.id, TOWER)])).toEqual({ over: [] });
+    // In Cloud, one question for each chat, and a Stop counts whatever its state says.
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()]; s.cloud.read.mockImplementation(async at => at.chatId === cloud.chatId ? { state: "error", revision: "1", messages: [], endedAt: 9 } : { state: "working", revision: "1", messages: [], endedAt: null, stopped: true });
+    expect(await over(LAPTOP, [work(first, "cloud", cloud), work(second, "cloud", cloud), work(third, "cloud")])).toEqual({ over: [{ handoverId: first, ended: "failed", endedAt: 9 }, { handoverId: second, ended: "failed", endedAt: 9 }, { handoverId: third, ended: "nothing", endedAt: null }] });
+    expect(s.cloud.read.mock.calls.map(([at, whole, by]) => [at, whole, by])).toEqual([[cloud, false, { organization: null, computer: LAPTOP }], [other, false, { organization: null, computer: LAPTOP }]]);
+    s.cloud.read.mockRejectedValue(new HandoverRefused("That work isn't here.", true)); expect(await over(LAPTOP, [work(first, "cloud")])).toEqual({ over: [{ handoverId: first, ended: "nothing", endedAt: null }] });
+    s.cloud.read.mockRejectedValue(new HandoverRefused("Cloud is busy right now.")); expect(await over(LAPTOP, [work(first, "cloud"), work(states[4]!.id, TOWER)])).toMatchObject({ over: [{ ended: "failed" }] });
+    // Switched off, nobody looks any further.
+    s.read.mockClear(); s.on.mockResolvedValue(false); expect(await over(LAPTOP, [work(states[3]!.id, TOWER)])).toEqual({ over: [], results: false }); expect(s.read.mock.calls.map(([, operation]) => operation)).toEqual(["handout.answer"]);
+  });
+
   it("says that it can follow work only to a computer that knows of it", async () => {
     for (const follows of [true, false]) {
-      const s = await setup({ follows, cloud: false }); await s.carrier.connected(LAPTOP);
+      const s = await setup({ follows, cloud: false, ends: false }); await s.carrier.connected(LAPTOP);
       expect(s.read.mock.calls[0]).toEqual([LAPTOP, "handout.open", { kind: "host", hostId: LAPTOP }, follows ? { follows: true } : {}]);
     }
   });
@@ -191,12 +219,20 @@ describe("an app that carries work for another computer", () => {
   it("shows its own card, and sends exactly what it showed once that computer lets it go", async () => {
     const s = await setup(), work = draft(TOWER); await s.carrier.connected(LAPTOP);
     const { askId, answer } = await s.ask(LAPTOP, { kind: "card", draft: work, leftMs: 5_000 });
-    expect(s.shown).toEqual([{ askId, hostId: LAPTOP, draft: { from: work.from, to: work.to, text: work.text }, computer: s.rows[1]!.name, repository: "website", until: 6_000 }]);
+    expect(s.shown).toEqual([{ askId, hostId: LAPTOP, draft: { from: work.from, to: work.to, text: work.text }, computer: s.rows[1]!.name, repository: "website", goesOn: "computer", until: 6_000 }]);
     s.deliver.mockResolvedValue({ state: "started", workspaceId: TOWER, chatId: LAB, computer: "tower" });
     expect(await Promise.all([s.carrier.press(askId, true), s.carrier.press(askId, true)])).toEqual(["taken", "taken"]);
     await tick();
     expect(s.deliver.mock.calls).toEqual([[expect.objectContaining({ handoverId: work.handoverId, text: work.text }), true, { own: true }]]);
     expect([answer(), s.over]).toEqual([{ sent: { state: "started", workspaceId: TOWER, chatId: LAB } }, [askId]]);
+  });
+
+  it("says on the card that the chat goes on by itself only where that computer can do so, and while Zeros lets it", async () => {
+    for (const [offers, on, goesOn] of [[{ follows: true, cloud: true, ends: true }, true, "computer"], [{ follows: true, cloud: true, ends: true }, false, undefined], [{ follows: true, cloud: true, ends: false }, true, undefined]] as const) {
+      const s = await setup(offers); s.on.mockResolvedValue(on); await s.carrier.connected(LAPTOP);
+      await s.ask(LAPTOP, { kind: "card", draft: draft(TOWER), leftMs: 5_000 });
+      expect(s.shown.map(card => card.goesOn)).toEqual([goesOn]);
+    }
   });
 
   it("sends nothing after a no, when that computer doesn't let it go, or when another app was first", async () => {
@@ -244,7 +280,7 @@ describe("an app that carries work for another computer", () => {
     it("names it to the person's own computer, to an organization's for that one alone, and to an older one never", async () => {
       const s = await setup(); for (const at of [LAPTOP, OFFICE]) { await s.carrier.connected(at); await s.ask(at, { kind: "places" }); }
       expect(s.computers.mock.calls.map(([carried]) => [carried!.cloud, carried!.may("cloud")])).toEqual([[{ organization: null }, true], [{ organization: ORG }, true]]);
-      const older = await setup({ follows: true, cloud: false }); await older.carrier.connected(LAPTOP); await older.ask(LAPTOP, { kind: "places" });
+      const older = await setup({ follows: true, cloud: false, ends: false }); await older.carrier.connected(LAPTOP); await older.ask(LAPTOP, { kind: "places" });
       expect(older.computers.mock.calls[0]![0]!.cloud).toBeUndefined();
       for (const what of [{ kind: "send", draft: work() }, { kind: "card", draft: work(), leftMs: 60_000 }, { kind: "stop", computerId: "cloud", handoverId: randomUUID() }, { kind: "read", ...chat, messages: true, after: null, known: null, waitMs: 0 }])
         await older.ask(LAPTOP, what);
@@ -260,7 +296,7 @@ describe("an app that carries work for another computer", () => {
       // Nobody can allow this for good yet, whatever comes with the answer.
       s.deliver.mockResolvedValue({ ...asks, always: "web" } as never);
       const { askId } = await s.ask(OFFICE, { kind: "card", draft: sent, leftMs: 60_000 });
-      expect(s.shown).toEqual([{ askId, hostId: OFFICE, draft: { from: sent.from, to: sent.to, text: sent.text }, computer: "Cloud", repository: "web", owner: "Acme", until: 61_000 }]);
+      expect(s.shown).toEqual([{ askId, hostId: OFFICE, draft: { from: sent.from, to: sent.to, text: sent.text }, computer: "Cloud", repository: "web", owner: "Acme", goesOn: "computer", until: 61_000 }]);
       s.deliver.mockResolvedValue({ state: "started", computer: "Cloud", organizationId: ORG, ...chat });
       expect(await s.carrier.press(askId, true)).toBe("taken"); await tick();
       expect(s.deliver.mock.calls.map(call => (call as unknown[]).slice(1))).toEqual([[false, { own: false, cloud: { organization: ORG } }], [true, { own: false, cloud: { organization: ORG } }]]);

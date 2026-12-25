@@ -2598,8 +2598,8 @@ describe("shared host turns", () => {
   describe("work that an agent hands over", () => {
     const MAC = uuid(20);
     let numbers = 500;
-    async function handing(enrolled = true) {
-      const host = await sharedChat(undefined, enrolled);
+    async function handing(enrolled = true, github?: HostGithubAccess) {
+      const host = await sharedChat(undefined, enrolled, github);
       const lead = { at: "computer", computerId: MAC, workspaceId: "ws", chatId: "lead" } as const;
       const handover = (change: Partial<AgentHandover> = {}): AgentHandover => ({
         version: 1, handoverId: uuid(numbers++), sentBy: "agent", startedBy: { accountId: senderId, name: "Priya", chat: lead },
@@ -2716,7 +2716,7 @@ describe("shared host turns", () => {
       await choose(host, { ...always, computers: true });
       expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
       expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => [row.operation, row.revision, row.state])).toEqual([
-        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 1, "available"], ["agent.handoverStop", 1, "available"]]);
+        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 2, "available"], ["agent.handoverStop", 1, "available"]]);
     });
 
     it("lets another computer send more only to a chat in which its own work began", async () => {
@@ -2790,6 +2790,97 @@ describe("shared host turns", () => {
       expect(create).not.toHaveBeenCalled();
       host.directory.member = member;
       expect((await host.hand(work, true)).state).toBe("started");
+    });
+
+    describe("what a new workspace begins from", () => {
+      /** A person's own computer that may use this repository on GitHub. Each fetch waits until `go` ends it. */
+      async function own() {
+        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => undefined, project: () => "test/web", ask: async () => { throw new Error("asked"); }, log: line => lines.push(line) });
+        const host = await handing(true, github), state = { works: ["test/web"] }, order: string[] = [], waiting: ((error?: Error) => void)[] = [];
+        Object.assign(host.directory, { machine: { kind: "personal", id: senderId } });
+        Object.assign(Reflect.get(host.adapter, "deps"), { standing: { projects: () => state.works, access: async () => ({ state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 }) } });
+        const asked = vi.fn(async (_repository: string, base: string | undefined, target: { owner: string; name: string; token: Buffer }, authorized: () => boolean, until: number) => {
+          order.push(`fetch ${base ?? "default"}`);
+          expect([target.owner, target.name, target.token.toString(), authorized()]).toEqual(["test", "web", "ghu_standing", true]);
+          expect(until - Date.now()).toBeGreaterThan(29_000);
+          expect(until - Date.now()).toBeLessThanOrEqual(30_000);
+          await new Promise<void>((resolve, reject) => { waiting.push(error => error ? reject(error) : resolve()); });
+        });
+        const make = host.port.createWorkspace.bind(host.port);
+        Object.assign(host.port, { fetchBase: asked, createWorkspace: async (input: Parameters<typeof make>[0]) => { order.push(`create ${input.baseBranch ?? "default"}`); return make(input); } });
+        const create = (baseBranch?: string) => host.run(request("workspace.create", repo(), baseBranch ? { baseBranch } : {}));
+        const go = async (error?: Error) => { await vi.waitFor(() => expect(waiting).not.toHaveLength(0)); waiting.shift()!(error); await flush(); };
+        return { ...host, state, lines, order, asked, waiting, create, go };
+      }
+
+      it("is fetched first, for a person and for an agent's work", async () => {
+        const f = await own(), created = f.create("next");
+        await vi.waitFor(() => expect(f.order).toEqual(["fetch next"]));
+        // An update would cut it off.
+        expect(f.adapter.idleForUpdate()).toBe(false);
+        await f.go();
+        expect(await created).toMatchObject({ ok: true });
+        expect(f.adapter.idleForUpdate()).toBe(true);
+        const work = apart(f); await f.hand(work);
+        const begun = f.hand(work, true);
+        await f.go();
+        expect((await begun).state).toBe("started");
+        expect(f.order).toEqual(["fetch next", "create next", "fetch default", "create default"]);
+        expect(f.lines).toEqual([]);
+      });
+
+      it("is what is here when GitHub doesn't answer or this computer has no access, and the log says so", async () => {
+        const f = await own(), created = f.create();
+        await f.go(new TransferStopped("github-unreachable", "connect", "timeout"));
+        expect(await created).toMatchObject({ ok: true });
+        expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at connect: github-unreachable (timeout) after 0 s"]);
+        f.state.works = [];
+        expect(await f.create()).toMatchObject({ ok: true });
+        f.state.works = ["test/web"];
+        Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
+        expect(await f.create()).toMatchObject({ ok: true });
+        expect(f.asked).toHaveBeenCalledOnce();
+        expect(f.lines.slice(1)).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
+      });
+
+      it("is fetched once for those that begin at the same moment, and one after the other for different ones", async () => {
+        const f = await own(), all = [f.create(), f.create("next"), f.create()];
+        await vi.waitFor(() => expect(f.asked).toHaveBeenCalledOnce());
+        await flush();
+        expect(f.waiting).toHaveLength(1);
+        await f.go();
+        await vi.waitFor(() => expect(f.asked).toHaveBeenCalledTimes(2));
+        await f.go();
+        expect(await Promise.all(all)).toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
+        expect(f.asked.mock.calls.map(call => call[1])).toEqual([undefined, "next"]);
+        // The next one asks again.
+        const later = f.create();
+        await f.go();
+        expect(await later).toMatchObject({ ok: true });
+        expect(f.asked).toHaveBeenCalledTimes(3);
+      });
+
+      it("makes nothing for somebody whose access ended, or whose sender stopped the work, while it was fetched", async () => {
+        const f = await own(), member = f.directory.member, work = apart(f), before = f.port.workspaces.size;
+        const ends = () => { f.directory.member = (id, repository) => ({ ...member(id, repository)!, capabilities: COMMAND.filter(name => name !== "create-workspace") }); };
+        const created = f.create();
+        await vi.waitFor(() => expect(f.waiting).toHaveLength(1));
+        ends(); await f.go();
+        expect(await created).toMatchObject({ ok: false, reason: "capability-not-granted" });
+        f.directory.member = member;
+        await f.hand(work);
+        const begun = f.hand(work, true);
+        await vi.waitFor(() => expect(f.waiting).toHaveLength(1));
+        ends(); await f.go();
+        expect(await begun).toEqual({ state: "failed", reason: "capability-not-granted" });
+        f.directory.member = member;
+        const again = f.hand(work, true);
+        await vi.waitFor(() => expect(f.waiting).toHaveLength(1));
+        (Reflect.get(f.adapter, "halted") as { add(id: string): void }).add(work.handoverId);
+        await f.go();
+        expect(await again).toMatchObject({ state: "failed" });
+        expect(f.port.workspaces.size).toBe(before);
+      });
     });
 
     it("goes on in the workspace it made when the chat couldn't begin there", async () => {

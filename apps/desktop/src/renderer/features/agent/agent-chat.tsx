@@ -756,7 +756,7 @@ function AgentChatBody({
     titleMessageId,
     titlePrompt,
   ]);
-  const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt);
+  const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt, chatThread?.agentId);
   const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&
@@ -1013,7 +1013,7 @@ function AgentChatBody({
         : stablePendingQuestionToolCallIds,
       hasBlockingQuestion: remoteTurn.asking || (!transcriptReadOnly && hasBlockingQuestion),
       offline: remoteTurn.offline,
-      pendingPermission: transcriptReadOnly ? null : session.pendingPermission,
+      pendingPermission: remoteTurn.plan ?? (transcriptReadOnly ? null : session.pendingPermission),
       respondToPermission: respondToPermissionThroughRef,
       retrySafetyReview: retrySafetyReviewThroughRef,
       safetyReviewRetries: transcriptReadOnly ? undefined : session.safetyReviewRetries,
@@ -1051,6 +1051,7 @@ function AgentChatBody({
       hasBlockingQuestion,
       remoteTurn.asking,
       remoteTurn.offline,
+      remoteTurn.plan,
       session.pendingPermission,
       respondToPermissionThroughRef,
       retrySafetyReviewThroughRef,

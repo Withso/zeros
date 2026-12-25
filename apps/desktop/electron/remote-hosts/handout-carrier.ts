@@ -1,15 +1,18 @@
-import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, handoutChat, handoutComputer, HandoutFrameSchema, handoutHandover, type HandoutAnswer, type HandoutAsk, type ComputerHandoutCard, type HandoutDraft, type HandoutPlaces, type HandoutPressed, type HandoutRead, type HandoutSent } from "../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, handoutChat, handoutComputer, HandoutFrameSchema, handoutHandover, type HandoutAnswer, type HandoutAsk, type ComputerHandoutCard, type HandoutDraft, type HandoutEnd, type HandoutPressed, type HandoutRead, type HandoutSent } from "../../shared/agent-handout";
+import { AGENT_HANDOVER_ENDS } from "@zeros/protocol/agent-handover-server";
 import { CLOUD, type HandoverSent } from "../../shared/agent-handover";
 import type { AgentHandoverControl, Carried, HandoverHosts } from "./agent-handover-control";
 import { HandoverRefused } from "./cloud-handovers";
 
 export interface HandoutCarrierDeps {
-  control: Pick<AgentHandoverControl, "computers" | "deliver" | "carriedCloud">;
+  control: Pick<AgentHandoverControl, "computers" | "deliver" | "carriedCloud" | "mayGoOn">;
   hosts: Pick<HandoverHosts, "list" | "read">;
   person(): { accountId: string } | null;
   /** Whether that computer asks apps to carry work: null for an older one, which doesn't, and undefined when it can't be read now. `follows`: also how that work stands, and to stop it.
-   * `cloud`: its agents know Cloud as a place, and an older one couldn't even read a list with it. */
-  offers(hostId: string): Promise<{ follows: boolean; cloud: boolean } | null | undefined>;
+   * `cloud`: its agents know Cloud as a place, and an older one couldn't even read a list with it. `ends`: it asks which work is over, so that its chats go on by themselves. */
+  offers(hostId: string): Promise<{ follows: boolean; cloud: boolean; ends: boolean } | null | undefined>;
+  /** Whether that computer says when work that came there was over. */
+  dates(hostId: string): Promise<boolean>;
   /** Whose the person's computers are, by Zeros' own list and never by what a computer says: an organization's, or null for their
    * own. One that Zeros doesn't list is missing. */
   owners(): Promise<Owners | undefined>;
@@ -26,7 +29,7 @@ const OWNERS_MS = 60_000, OWNERS_AGAIN_MS = 10_000;
 const AGAIN_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 type Owners = ReadonlyMap<string, string | null>;
 type Listed = Extract<HandoutAnswer, { places: unknown } | { away: true } | { unlisted: true }>;
-type Open = { account: string; follows: boolean; cloud: boolean; asking: number; places?: Promise<Listed>; unsaid?: string | undefined; cards: Map<string, { draft: HandoutDraft; pressed: boolean }> };
+type Open = { account: string; follows: boolean; cloud: boolean; ends: boolean; asking: number; places?: Promise<Listed>; unsaid?: string | undefined; cards: Map<string, { draft: HandoutDraft; pressed: boolean }> };
 
 /**
  * Carries work from one of the person's computers to another or to Cloud, for the agents there. It takes nothing on the sending computer's word: the
@@ -60,7 +63,7 @@ export class HandoutCarrier {
     const offers = await this.deps.offers(hostId).catch(() => undefined);
     if (offers === undefined || this.deps.person()?.accountId !== account) return "what it offers couldn't be read";
     if (!offers || !stands()) return null;
-    const open: Open = { account, follows: offers.follows, cloud: offers.cloud, asking: 0, cards: new Map() };
+    const open: Open = { account, follows: offers.follows, cloud: offers.cloud, ends: offers.ends, asking: 0, cards: new Map() };
     this.open.set(hostId, open);
     return await this.opened(hostId, open) ? null : "it didn't take it";
   }
@@ -71,7 +74,7 @@ export class HandoutCarrier {
     if (open && !await this.opened(hostId, open)) await this.connected(hostId);
   }
   private async opened(hostId: string, open: Open): Promise<boolean> {
-    const reply = await this.ask(hostId, "handout.open", open.follows ? { follows: true } : {});
+    const reply = await this.ask(hostId, "handout.open", { ...(open.follows && { follows: true }), ...(open.ends && { ends: true }) });
     if (this.open.get(hostId) !== open) return true;
     if (!reply) { this.close(hostId); return false; }
     for (const ask of reply.asks) void this.take(hostId, open, ask);
@@ -119,7 +122,7 @@ export class HandoutCarrier {
     try {
       if (ask.kind === "send") return await this.send(hostId, open, ask.askId, ask.draft, false);
       if (ask.kind !== "places") {
-        const answer = await (ask.kind === "read" ? this.chat(hostId, open, ask) : ask.computerId === CLOUD ? this.stopInCloud(hostId, open, ask.handoverId) : this.about(hostId, open, ask));
+        const answer = await (ask.kind === "over" ? this.over(hostId, open, ask.work) : ask.kind === "read" ? this.chat(hostId, open, ask) : ask.computerId === CLOUD ? this.stopInCloud(hostId, open, ask.handoverId) : this.about(hostId, open, ask));
         if (this.open.get(hostId) === open) await this.ask(hostId, "handout.answer", { askId: ask.askId, answer });
         return;
       }
@@ -133,10 +136,10 @@ export class HandoutCarrier {
     if (open.cards.size >= HANDOUT_LIMITS.cards) return;
     const reach = await this.reach(hostId, open, computerId);
     if (!reach.may(computerId)) return;
-    const names = computerId === CLOUD ? await this.namesInCloud(hostId, open, draft, reach) : this.namesThere(computerId, to);
+    const [names, goesOn] = await Promise.all([computerId === CLOUD ? this.namesInCloud(hostId, open, draft, reach) : this.namesThere(computerId, to), open.ends && this.deps.control.mayGoOn()]);
     if (!names || this.open.get(hostId) !== open || open.cards.has(askId) || open.cards.size >= HANDOUT_LIMITS.cards) return;
     open.cards.set(askId, { draft, pressed: false });
-    this.deps.cards.show({ askId, hostId, draft: { from, to, text }, ...names, until });
+    this.deps.cards.show({ askId, hostId, draft: { from, to, text }, ...names, ...(goesOn && { goesOn: "computer" }), until });
   }
   private namesThere(computerId: string, to: HandoutDraft["to"]) {
     const there = this.deps.hosts.list().find(row => row.hostId === computerId);
@@ -160,13 +163,46 @@ export class HandoutCarrier {
   }
 
   /** How that computer's own work stands on another one, or to stop it. The other one answers only for the sender that this app names. */
-  private async about(hostId: string, open: Open, { computerId, handoverId, ...ask }: About): Promise<HandoutAnswer> {
+  private async about(hostId: string, open: Open, { computerId, handoverId, ...ask }: About, ends = false): Promise<HandoutAnswer> {
     const { may } = await this.reach(hostId, open, computerId);
     if (!may(computerId) || !this.deps.hosts.list().some(row => row.hostId === computerId && row.online)) return { away: true };
-    const from = { handoverId, from: hostId }, [operation, params] = ask.kind === "stop" ? ["agent.handoverStop" as const, from] : ["agent.handoverState" as const, { ...from, known: ask.known, waitMs: ask.waitMs }];
+    const from = { handoverId, from: hostId }, [operation, params] = ask.kind === "stop" ? ["agent.handoverStop" as const, from] : ["agent.handoverState" as const, { ...from, known: ask.known, waitMs: ask.waitMs, ...(ends && { ends: true }) }];
     const reply = await this.deps.hosts.read(computerId, operation, { kind: "host", hostId: computerId }, params).catch(() => null);
     const said = reply?.ok ? HANDED_WORK_READS[operation].result.safeParse(reply.result).data : undefined;
     return said ?? { away: true };
+  }
+
+  /** Which of that computer's work is over, wherever it went. What can't be said now is missing, and asked for again. */
+  private async over(hostId: string, open: Open, work: Extract<HandoutAsk, { kind: "over" }>["work"]): Promise<HandoutAnswer> {
+    if (!await this.deps.control.mayGoOn()) return { over: [], results: false };
+    // Cloud says it for a whole chat, so one question does for all work there.
+    const chats = new Map<string, Promise<Ended | null>>(), dates = new Map<string, Promise<boolean>>();
+    const ends = await Promise.all(work.map(async ({ handoverId, computerId, workspaceId, chatId }) => {
+      const key = `${workspaceId}/${chatId}`;
+      if (computerId === CLOUD && !chats.has(key)) chats.set(key, this.endInCloud(hostId, open, { workspaceId, chatId }));
+      if (computerId !== CLOUD && !dates.has(computerId)) dates.set(computerId, this.deps.dates(computerId));
+      const end = await (computerId === CLOUD ? chats.get(key)! : this.endThere(hostId, open, computerId, handoverId, dates.get(computerId)!)).catch(() => null);
+      return end ? [{ handoverId, ...end }] : [];
+    }));
+    return { over: ends.flat() };
+  }
+  private async endThere(hostId: string, open: Open, computerId: string, handoverId: string, dates: Promise<boolean>): Promise<Ended | null> {
+    const said = await this.about(hostId, open, { kind: "state", computerId, handoverId, known: null, waitMs: 0 }, await dates);
+    if (!("standing" in said)) return null;
+    const { standing } = said, state = standing?.state ?? "dropped";
+    return { ended: (AGENT_HANDOVER_ENDS as readonly string[]).includes(state) ? state === "done" ? "completed" : state === "failed" ? "failed" : "nothing" : null,
+      endedAt: standing && "endedAt" in standing ? standing.endedAt as number | null : null };
+  }
+  private async endInCloud(hostId: string, open: Open, chat: { workspaceId: string; chatId: string }): Promise<Ended | null> {
+    const at = await this.cloud(hostId, open);
+    if (!at) return null;
+    try {
+      const { state, stopped, endedAt = null } = await at.cloud.read(chat, false, at.by, { signal: AbortSignal.timeout(HANDOUT_LIMITS.holdMs) });
+      return { ended: stopped ? "nothing" : state === "idle" ? "completed" : state === "error" ? "failed" : null, endedAt };
+    } catch (error) {
+      if (error instanceof HandoverRefused && error.gone) return { ended: "nothing", endedAt: null };
+      throw error;
+    }
   }
 
   /** A stop in Cloud ends all that the chat does there for that agent, unless a person has written in it since. */
@@ -239,7 +275,9 @@ export class HandoutCarrier {
   }
 }
 
-type About = Extract<HandoutAsk, { kind: "state" | "stop" }>;
+type About = DistributiveOmit<Extract<HandoutAsk, { kind: "state" | "stop" }>, "askId">;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Ended = Omit<HandoutEnd, "handoverId">;
 const goalOf = (draft: HandoutDraft) => handoutComputer(draft) ?? CLOUD;
 /** Without the names that this app has for that computer. */
 function plain(sent: HandoverSent): HandoutSent {

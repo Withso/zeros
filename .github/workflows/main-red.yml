@@ -2,8 +2,9 @@ name: Main red alert
 
 # No merge queue (owner decision, 2026-11-12): PRs merge after their own full
 # CI, so main can occasionally go red. Keep one issue "main is red at <sha>"
-# with the failed jobs while push Preflight on main fails, and close it on the
-# next green push Preflight. workflow_run executes the default branch's copy.
+# with the failed jobs and tests while push Preflight on main fails, and close it
+# on the next green push Preflight. Jobs in which only tests failed run once more
+# (actions: write). workflow_run executes the default branch's copy.
 on:
   workflow_run:
     workflows: [Preflight]
@@ -23,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read
+      actions: write
       contents: read
       issues: write
     steps:
@@ -35,7 +36,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Open, refresh or close the main-red issue
+      - name: Update the main-red issue and repeat failed tests once
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}

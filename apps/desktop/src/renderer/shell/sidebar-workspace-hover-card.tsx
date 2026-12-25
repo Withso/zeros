@@ -184,7 +184,7 @@ export function SidebarWorkspaceHoverCard({
         </div>
       )}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-        {computer?.connected && !computer.settled ? null : action === "archive" && !paired ? (
+        {computer?.connected && !computer.settled ? null : action === "archive" && (!paired || computer?.archives) ? (
           <Button onClick={onArchive} className="bg-violet-bg text-violet-on-bg hover:bg-violet-bg border-transparent">
             <ArchiveIcon />Archive
           </Button>

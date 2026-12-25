@@ -152,7 +152,7 @@ export function gitShortcutsFor(target: GitShortcutTarget | null): ReadonlySet<G
   if (isLocalMainWorkspace(target.workspace) || (elsewhere && !isGithubDotComRemote(target.originUrl))) return new Set(["show-uncommitted"]);
   const hasPr = target.workspace.prNumber != null;
   const shortcuts: GitShortcut[] = ["show-uncommitted"];
-  if (hasPr) shortcuts.push("commit-and-push", "pull", ...(elsewhere ? [] : ["merge", "fix-checks"] as const));
+  if (hasPr) shortcuts.push("commit-and-push", "pull", "merge", ...(elsewhere ? [] : ["fix-checks"] as const));
   else shortcuts.push("create-pr");
   if ((hasPr && target.workspace.prUrl) || isGithubDotComRemote(target.originUrl)) shortcuts.push("open-on-github");
   return new Set(shortcuts);

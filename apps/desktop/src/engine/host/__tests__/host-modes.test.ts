@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
+import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
+import { sentChoice } from "../../../renderer/features/remote-hosts/offered-agents";
+import { RemoteChatQueues } from "../../../renderer/platform/bridge/remote-chat-queues";
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { generateDeviceKey } from "../device-keys";
+import { HostPromptQueue } from "../prompt-queue";
 import { agentWorld as world } from "./agent-people";
 import { EVERYTHING } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
@@ -129,4 +133,43 @@ itDirectHost("tells whoever may run the chat's agent what it can do, and nobody 
   w.plane.publish({ members: [w.member("ada"), w.member("ben", { projects: [{ projectId: w.projectId, revision: 2, capabilities: ["read"], otherWorkspaces: true, workspaceLimit: null }] })] });
   await w.heard();
   expect(await read("ben")).toEqual({ ok: false, reason: "capability-not-granted" });
+}, 30_000);
+
+/** A chat in Plan that accepted edits before, and what its person answers to its plan. */
+async function planning() {
+  const w = await world(), mine = await w.workspace("ada"), chat = await w.chat("ada", mine);
+  await w.must(w.setMode("ada", mine, chat, "accept-edits"));
+  await w.must(w.setMode("ada", mine, chat, "plan"));
+  const session = await w.start("ada", mine, chat);
+  const decide = async (decision: "allow" | "deny") => {
+    w.ask(session, PLAN);
+    const [asked] = (await w.waiting("ada")) as unknown as { requestId: string; turnId: string; resolverEpoch: number }[], { requestId, turnId, resolverEpoch } = asked!;
+    await w.must(w.services.adapter.answer(w.principals.ada, { principal: w.principals.ada, answer: { destination: { hostId: w.hostId, workspaceId: mine }, kind: "permission", turnId, requestId, resolverEpoch }, response: { decision } }) as never);
+  };
+  const announced = vi.spyOn(HostPromptQueue.prototype, "announce");
+  onTestFinished(() => announced.mockRestore());
+  return { ...w, mine, chat, decide, announced, mode: () => w.choice("ada", mine, chat) };
+}
+
+itDirectHost("has everybody who shows the chat read its mode again once its plan was approved, and not for a plan that was refused", async () => {
+  const { decide, announced, mode, mine, chat } = await planning();
+  await decide("deny");
+  expect([announced.mock.calls.length, await mode()]).toEqual([0, "plan"]);
+  await decide("allow");
+  expect([announced.mock.calls.length, await mode()]).toEqual([1, "accept-edits"]);
+  expect(announced.mock.calls[0]![0]).toMatchObject({ workspaceId: mine, chatId: chat });
+}, 30_000);
+
+itDirectHost("lets the next message of an open window build what was approved, instead of planning it again", async () => {
+  const { decide, announced, mine, chat, read, must } = await planning(), none = async () => ({ prompts: [], failed: [], deviceId: "ada" });
+  // The window's own state, which hears only what this computer announces.
+  const window = new RemoteChatQueues({ hostOf: () => "host", connected: () => true, prompts: none, resume: none, turn: () => null, stop: none, choose: none,
+    waiting: () => must<RemoteChatQueue>(read("ada", "chats.queue", mine, { chatId: chat, includeChoice: true })) } as unknown as ConstructorParameters<typeof RemoteChatQueues>[0]);
+  onTestFinished(window.subscribe("chat", () => {}));
+  announced.mockImplementation(() => window.event("chat", { kind: "queue" }));
+  /** The mode that a message written there now is sent with. */
+  const sends = () => window.view("chat")?.choice && sentChoice(null, window.view("chat")!.choice!).modeId;
+  await vi.waitFor(() => expect(sends()).toBe("plan"));
+  await decide("allow");
+  await vi.waitFor(() => expect(sends()).toBe("accept-edits"));
 }, 30_000);

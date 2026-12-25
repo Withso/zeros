@@ -383,7 +383,7 @@ export function PrStatusIsland({
   // Show-checks action (which lands directly on its Checks sub-tab).
   const showPr = useShowReviewTab();
 
-  const dataKey = `${workspace.id}#${prNumber ?? "none"}${local ? "" : `@${scope}`}`;
+  const dataKey = `${workspace.id}#${prNumber ?? "none"}${local ? "" : `@${computer ? computer.account : scope}`}`;
   // Live state carries its key so a prNumber change can never render another
   // PR's stale batch; until this key's fetch lands we fall back to the module
   // cache (instant on remount) and only then to the loading row.
@@ -530,17 +530,17 @@ export function PrStatusIsland({
       ...(status.status === "fulfilled" ? { status: status.value } : {}),
       ...(counts.status === "fulfilled" ? { counts: counts.value } : {}),
     }));
-    // What GitHub says about it beyond its state isn't read for another computer yet.
-    if (elsewhere) settle({ githubLoaded: true });
-    else void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
+    void (local || elsewhere ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
       if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
+      const complete = p.status === "fulfilled" && c.status === "fulfilled";
       settle({
-        ...(p.status === "fulfilled" ? { pr: p.value } : {}),
+        // For another computer the row goes on with what its files say, so half of GitHub's answer must not read as "Ready to merge".
+        ...(p.status === "fulfilled" && (complete || !elsewhere) ? { pr: p.value } : {}),
         ...(c.status === "fulfilled" ? { checks: c.value } : {}),
-        githubLoaded: p.status === "fulfilled" && c.status === "fulfilled",
+        githubLoaded: complete || elsewhere,
       });
       if (
-        p.status === "fulfilled" &&
+        p.status === "fulfilled" && !elsewhere &&
         (local || !reconciledCloudPrReads.has(p)) &&
         shouldReconcileWorkspacePrState(workspace.prState, p.value.state)
       ) {
@@ -868,7 +868,8 @@ export function PrStatusIsland({
         case "show-checks":
           // The action names its complete destination; publish tab + sub-tab
           // together so no intermediate Review/previous-subtab frame exists.
-          showPr("checks");
+          if (!elsewhere) showPr("checks");
+          else if (workspace.prUrl) openPrOnGithub(`${workspace.prUrl}/checks`);
           return;
         case "prompt": {
           const owner = claimAction(action.kind, action.behavior);
@@ -912,6 +913,8 @@ export function PrStatusIsland({
       claimAction,
       finishAction,
       workspace.baseBranch,
+      workspace.prUrl,
+      elsewhere,
       remote,
       conflictInstructions,
       agentsPush,
@@ -960,7 +963,7 @@ export function PrStatusIsland({
   const state = derived
     ? stabilizePrIslandState(stabilityKey, derived)
     : getPrIslandLastState(dataKey);
-  const island = state && computer ? { ...state, actions: remoteActions(state.actions, computer) } : state;
+  const island = state && computer ? { ...state, actions: remoteActions(state.actions, computer, { read: !!pr, conflicts: !!inputs?.status.conflicts }) } : state;
 
   // Persist each freshly DERIVED render (never the fallback echoing itself,
   // never an unmasked "checking") so the next relaunch resumes from it. The
@@ -1100,6 +1103,7 @@ export function PrStatusIsland({
         // The tab row's separator frames the tinted flush row above; its own
         // one-pixel hairline frames it against the Changes surface below.
         "flex h-10 shrink-0 items-center gap-2.5 border-b pr-1.5 pl-3",
+        "@container/pr-row",
         CARD_TONE[tone],
       )}
       aria-busy={!island || undefined}
@@ -1159,7 +1163,8 @@ export function PrStatusIsland({
                 ) : (
                   Icon && <Icon className="size-3.5" />
                 )}
-                <span>{action.label}</span>
+                {/* Beside Continue, a narrow panel has room for its icon only. */}
+                <span className={cn(action.kind === "archive" && island!.actions.length > 1 && "@max-[352px]/pr-row:sr-only")}>{action.label}</span>
               </button>
             </span>
           </Tooltip>

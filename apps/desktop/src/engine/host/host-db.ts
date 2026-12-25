@@ -1400,6 +1400,41 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'An invitation cannot give a code again'); END;
     `,
   },
+  {
+    version: 37,
+    name: "work elsewhere whose end its chat hears",
+    sql: `
+      -- The message of the turn that sent it, and the ID that its agent has for the chat there.
+      ALTER TABLE host_sent_work ADD COLUMN sent_in TEXT;
+      ALTER TABLE host_sent_work ADD COLUMN session_id TEXT;
+      -- open: it goes on there. over: it ended, and its chat isn't told yet. held: the same, too often without a person.
+      -- closed: its agent knows, or nobody will be told. Empty: nobody could tell it, as before this version.
+      ALTER TABLE host_sent_work ADD COLUMN follow TEXT CHECK (follow IN ('open', 'over', 'held', 'closed'));
+      ALTER TABLE host_sent_work ADD COLUMN ended TEXT CHECK (ended IN ('completed', 'failed'));
+      ALTER TABLE host_sent_work ADD COLUMN ended_at INTEGER;
+      -- When this host last heard that it goes on, and once it is closed, since when.
+      ALTER TABLE host_sent_work ADD COLUMN heard_at INTEGER;
+      -- The message that told its agent.
+      ALTER TABLE host_sent_work ADD COLUMN told_in TEXT;
+      CREATE INDEX host_sent_work_follow ON host_sent_work (follow) WHERE follow IN ('open', 'over', 'held');
+      CREATE INDEX host_sent_work_sent_in ON host_sent_work (sent_in) WHERE sent_in IS NOT NULL;
+      CREATE INDEX host_sent_work_told_in ON host_sent_work (told_in) WHERE told_in IS NOT NULL;
+      -- The messages that tell an agent here that work elsewhere is over, with the numbers of the turn that each one began.
+      CREATE TABLE host_results_told (
+        operation_id TEXT PRIMARY KEY,
+        chat_id      TEXT NOT NULL,
+        account_id   TEXT NOT NULL,
+        hand_ons     INTEGER NOT NULL CHECK (hand_ons > 0),
+        person_at    INTEGER NOT NULL,
+        -- As in host_handovers: the chat elsewhere in which the person wrote.
+        began_in     TEXT CHECK (began_in IS NULL OR json_valid(began_in)),
+        told_at      INTEGER NOT NULL,
+        cut_off      TEXT CHECK (cut_off IN ('no-access', 'unanswered', 'other'))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_results_told_chat ON host_results_told (chat_id);
+      CREATE INDEX host_results_told_at ON host_results_told (told_at);
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never
