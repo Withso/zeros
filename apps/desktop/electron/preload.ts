@@ -127,6 +127,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "design_capture_release",
   "dialog_pick_folder",
   "engine_reset_to_default",
+  "engine_data_problem",
   "get_engine_port",
   "get_engine_root",
   "get_engine_token",

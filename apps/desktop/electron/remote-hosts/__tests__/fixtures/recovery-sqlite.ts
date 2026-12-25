@@ -1,14 +1,28 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ensureHostIdentity, openHostStateDb } from "../../../../src/engine/host/host-db";
 import { hostDeviceSigner } from "../../../../src/engine/host/device-key-store";
 import { protectedHostKeys } from "../../../../src/engine/host/protected-host";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../../../src/engine/db";
 import { openSqlite } from "../../../../src/engine/db/sqlite";
 import { written } from "../../../../src/engine/db/workspace-names";
+
+// Another program that has the database for a moment: this file once more.
+if (process.argv[2] === "hold") {
+  const db = openSqlite(process.argv[3]!);
+  // With a write-ahead log an ordinary lock still lets others read.
+  db.pragma("locking_mode = EXCLUSIVE");
+  db.exec("BEGIN EXCLUSIVE");
+  process.stdout.write("held");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
+  db.close();
+  process.exit();
+}
 
 const local = openSqlite(":memory:");
 const host = openSqlite(":memory:", { hostLedger: true });
@@ -75,6 +89,12 @@ try {
   const other = openSqlite(engine);
   try { other.prepare("INSERT INTO probe VALUES (?)").run(2); } finally { other.close(); }
   assert.notEqual(written(), own);
+
+  // At a start it waits for whoever holds the database. Bun doesn't by itself, before the engine tells it to.
+  closeZerosDb();
+  const holder = spawn(process.execPath, [fileURLToPath(import.meta.url), "hold", engine], { stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise(resolve => holder.stdout.once("data", resolve));
+  assert.equal(openZerosDb().prepare("SELECT COUNT(*) FROM probe").pluck().get(), 2);
 } finally {
   closeZerosDb();
   unlock.fill(0);
