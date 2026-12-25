@@ -10,6 +10,7 @@ import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { runGit, runGitRead } from "../git/git-exec";
+import type { OwnSignIn } from "./own-git";
 import { killTree } from "./process-tree";
 import { workspaceBranch, type PublishedBranch } from "./published-branch";
 
@@ -51,12 +52,14 @@ export class TransferStopped extends Error {
   }
 }
 
-const DENIED = /Authentication failed|terminal prompts disabled|requested URL returned error: (401|403|404)|repository .*not found/i;
+const DENIED = /Authentication failed|terminal prompts disabled|unable to get password|requested URL returned error: (401|403|404)|repository .*not found|Permission denied \(/i;
 // Checked before the ones that blame the connection: a certificate this computer can't check isn't the internet's fault.
 const CERTIFICATE = /error adding trust anchors|server certificate verification failed|SSL certificate problem/i;
 const UNREACHABLE: ReadonlyArray<readonly [RegExp, string]> = [
-  [/Could not resolve host/i, "no host"], [/Failed to connect to/i, "refused"], [/Empty reply from server|Connection reset by peer/i, "broken off"],
+  [/Could not resolve host/i, "no host"], [/Failed to connect to|Connection refused|No route to host|Network is unreachable/i, "refused"],
+  [/Empty reply from server|Connection (?:reset|closed) by/i, "broken off"],
 ];
+const UNKNOWN_HOST = /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i;
 
 /** How a Git command ended, in closed words. Its own text stays here. */
 export function gitEnding(error: unknown, step: TransferStep): unknown {
@@ -67,6 +70,7 @@ export function gitEnding(error: unknown, step: TransferStep): unknown {
   if (killed && code == null) return new TransferStopped(step === "check" ? "git-stopped" : "github-unreachable", step, "timeout");
   if (DENIED.test(stderr)) return new TransferStopped("github-denied", step, status);
   if (CERTIFICATE.test(stderr)) return new TransferStopped("git-stopped", step, "certificate");
+  if (UNKNOWN_HOST.test(stderr)) return new TransferStopped("git-stopped", step, "unknown host");
   if (http?.startsWith("5")) return new TransferStopped("github-unreachable", step, status);
   const unreachable = UNREACHABLE.find(([pattern]) => pattern.test(stderr));
   if (unreachable) return new TransferStopped("github-unreachable", step, unreachable[1]);
@@ -131,20 +135,22 @@ export async function exchangeBranch(
   return approvedScope(binding, current) ? exchange(binding.target, !!current.enrolled, root, checkout, change, authorized, beforeMutation, published) : null;
 }
 
-/** Brings what GitHub has of one branch into the repository itself, for no workspace in particular. Somebody waits: it ends at `until`. */
-export function fetchBranch(target: PublishBinding["target"], root: string, branch: PublishedBranch, authorized: () => boolean, until: number) {
-  return exchange(target, true, root, root, { operation: "git.fetch", params: {} }, authorized, () => {}, branch, until);
+/** Brings what GitHub, or the server of the person's own sign-in, has of one branch into the repository itself, for no workspace in
+ * particular. Somebody waits: it ends at `until`. */
+export function fetchBranch(target: PublishBinding["target"] | OwnSignIn, root: string, branch: PublishedBranch, authorized: () => boolean, until: number) {
+  return exchange(target, target.kind !== "own", root, root, { operation: "git.fetch", params: {} }, authorized, () => {}, branch, until);
 }
 
 // Transport runs in a fresh bare repository so checkout config, hooks and URL
 // rewrites cannot select a different peer or helper. Ordinary host Git stays offline.
 async function exchange(
-  target: PublishBinding["target"], enrolled: boolean, root: string, checkout: string,
+  target: PublishBinding["target"] | OwnSignIn, enrolled: boolean, root: string, checkout: string,
   change: Transfer, authorized: () => boolean, beforeMutation: () => void, published: PublishedBranch, until?: number,
 ) {
-  const project = target.kind === "github" ? target.owner + "/" + target.name : "test/published";
+  const own = target.kind === "own" ? target : null;
+  const project = target.kind === "github" ? target.owner + "/" + target.name : own ? "" : "test/published";
   if (change.operation === "git.push" && project !== change.params.project) return null;
-  const url = target.kind === "github" ? "https://github.com/" + project + ".git"
+  const url = target.kind === "own" ? target.url : target.kind === "github" ? "https://github.com/" + project + ".git"
     : "http://127.0.0.1:" + target.port + "/published.git";
   const { name: branch, tracking, follows } = published;
   const ref = "refs/heads/" + branch;
@@ -177,8 +183,8 @@ async function exchange(
     GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0",
   };
   async function git(args: string[], network = false, mutating = false) {
-    const launch = { ...env };
-    if (network) launch.GIT_ALLOW_PROTOCOL = target.kind === "github" ? "https" : "http";
+    const launch = { ...env, ...(network && own?.env) };
+    if (network && !own) launch.GIT_ALLOW_PROTOCOL = target.kind === "github" ? "https" : "http";
     if (network && target.kind === "github") {
       const auth = Buffer.concat([Buffer.from("x-access-token:"), target.token]);
       launch.GIT_CONFIG_COUNT = "1";
@@ -193,10 +199,11 @@ async function exchange(
       if (timeout <= 0) throw stop("github-unreachable", "timeout");
     }
     if (mutating) beforeMutation();
-    return runGroup(bin, [
+    return runGroup(network && own ? own.bin : bin, [
+      "-c", `core.hooksPath=${nullDevice}`,
       // Avoid replay of a receive-pack POST after a reused socket loses its response.
-      "-c", `core.hooksPath=${nullDevice}`, "-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close",
-      "-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
+      ...(own ? [] : ["-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close", "-c", "http.followRedirects=false", "-c", "credential.helper="]),
+      "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
       "-c", "maintenance.auto=false", "-c", "gc.auto=0",
       // Else Git reads the refs, and with them the configuration, of the repository that lends its objects.
       "-c", "core.alternateRefsCommand=true", ...args,

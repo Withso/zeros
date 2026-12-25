@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
   canonicalRemoteOperationInput,
@@ -2794,14 +2794,17 @@ describe("shared host turns", () => {
 
     describe("what a new workspace begins from", () => {
       /** A person's own computer that may use this repository on GitHub. Each fetch waits until `go` ends it. */
-      async function own() {
-        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => undefined, project: () => "test/web", ask: async () => { throw new Error("asked"); }, log: line => lines.push(line) });
-        const host = await handing(true, github), state = { works: ["test/web"] }, order: string[] = [], waiting: ((error?: Error) => void)[] = [];
+      async function own(platform: NodeJS.Platform = "linux") {
+        const real = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+        onTestFinished(() => real.mockRestore());
+        const state = { works: ["test/web"], project: "test/web" as string | null };
+        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => undefined, project: () => state.project, ask: async () => { throw new Error("asked"); }, log: line => lines.push(line) });
+        const host = await handing(true, github), order: string[] = [], waiting: ((error?: Error) => void)[] = [];
         Object.assign(host.directory, { machine: { kind: "personal", id: senderId } });
         Object.assign(Reflect.get(host.adapter, "deps"), { standing: { projects: () => state.works, access: async () => ({ state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 }) } });
-        const asked = vi.fn(async (_repository: string, base: string | undefined, target: { owner: string; name: string; token: Buffer }, authorized: () => boolean, until: number) => {
+        const asked = vi.fn(async (_repository: string, base: string | undefined, access: { owner: string; name: string; token: Buffer } | "own", authorized: () => boolean, until: number) => {
           order.push(`fetch ${base ?? "default"}`);
-          expect([target.owner, target.name, target.token.toString(), authorized()]).toEqual(["test", "web", "ghu_standing", true]);
+          expect([access === "own" ? access : [access.owner, access.name, access.token.toString()], authorized()]).toEqual([state.works.length ? ["test", "web", "ghu_standing"] : "own", true]);
           expect(until - Date.now()).toBeGreaterThan(29_000);
           expect(until - Date.now()).toBeLessThanOrEqual(30_000);
           await new Promise<void>((resolve, reject) => { waiting.push(error => error ? reject(error) : resolve()); });
@@ -2829,18 +2832,39 @@ describe("shared host turns", () => {
         expect(f.lines).toEqual([]);
       });
 
-      it("is what is here when GitHub doesn't answer or this computer has no access, and the log says so", async () => {
+      it("is what is here when GitHub doesn't answer, and the log says so", async () => {
         const f = await own(), created = f.create();
         await f.go(new TransferStopped("github-unreachable", "connect", "timeout"));
         expect(await created).toMatchObject({ ok: true });
         expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at connect: github-unreachable (timeout) after 0 s"]);
+      });
+
+      it("is fetched with a person's own computer's sign-in where Zeros has no access, and never with the one of an organization's administrator", async () => {
+        const f = await own();
+        for (const project of ["test/web", null]) {
+          f.state.works = []; f.state.project = project;
+          const created = f.create();
+          await f.go();
+          expect(await created).toMatchObject({ ok: true });
+        }
+        expect(f.asked).toHaveBeenCalledTimes(2);
+        for (const works of [[], ["test/web"]]) {
+          f.state.works = works; f.state.project = "test/web";
+          Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
+          expect(await f.create()).toMatchObject({ ok: true });
+        }
+        expect(f.asked).toHaveBeenCalledTimes(2);
+        expect(f.lines).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
+      });
+
+      it.each(["darwin", "win32"] as const)("is never fetched with the computer's own sign-in on %s", async platform => {
+        const f = await own(platform), created = f.create();
+        await f.go();
+        expect(await created).toMatchObject({ ok: true });
         f.state.works = [];
         expect(await f.create()).toMatchObject({ ok: true });
-        f.state.works = ["test/web"];
-        Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
-        expect(await f.create()).toMatchObject({ ok: true });
-        expect(f.asked).toHaveBeenCalledOnce();
-        expect(f.lines.slice(1)).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
+        expect(f.order).toEqual(["fetch default", "create default", "create default"]);
+        expect(f.lines).toEqual(["GitHub fetch for a new workspace left out: no access"]);
       });
 
       it("is fetched once for those that begin at the same moment, and one after the other for different ones", async () => {

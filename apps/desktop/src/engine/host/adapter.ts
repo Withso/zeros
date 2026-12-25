@@ -12,6 +12,7 @@ import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostGithubAccess } from "./github-access";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostGithubStanding } from "./github-standing";
+import type { BaseAccess } from "./base-branch";
 import type { PublishBinding } from "./publish-branch";
 import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { writesCommit } from "./git-author";
@@ -194,7 +195,7 @@ export interface HostEnginePort {
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   /** Fetches the branch that a workspace with this base would begin from, until `until`. */
-  fetchBase?(repository: string, baseBranch: string | undefined, target: Extract<PublishBinding["target"], { kind: "github" }>, authorized: () => boolean, until: number): Promise<void>;
+  fetchBase?(repository: string, baseBranch: string | undefined, access: BaseAccess, authorized: () => boolean, until: number): Promise<void>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
   renameWorkspace?(native: string, title: string): boolean;
@@ -3910,8 +3911,9 @@ export class HostAdapter {
   /** What begins at the same moment shares one fetch, and a repository has only one at a time: two can refuse each other the ref. */
   private readonly bases = new Map<string, { base: string | undefined; done: Promise<void> }>();
 
-  /** A new workspace begins from what GitHub has now, where this computer has access of its own. Without it, or without an answer in
-   * time, it begins from what is here, and the log says why. */
+  /** A new workspace begins from what GitHub has now. A person's own computer asks with the access it was given, and without one with its own
+   * Git sign-in, which its agents have too. An organization's computer has only its administrator's, which is nobody else's. Without
+   * an answer in time it begins from what is here, and the log says why. */
   private async freshBase(repositoryId: string, base: string | undefined, allowed: () => boolean): Promise<void> {
     const { port, github } = this.deps, until = Date.now() + BASE_LIMIT_MS;
     for (let other = this.bases.get(repositoryId); other; other = this.bases.get(repositoryId)) {
@@ -3919,7 +3921,9 @@ export class HostAdapter {
       if (other.base === base || Date.now() >= until) return;
     }
     if (!github || !port.fetchBase) return;
-    const done = github.fetchStanding(repositoryId, this.standingFor(repositoryId), allowed, until, (target, current) => port.fetchBase!(repositoryId, base, target, current, until))
+    // Not on Windows yet. Never on a Mac: its keychain, or an SSH key's agent, may ask on the screen, and that window outlives the fetch.
+    const own = this.deps.access?.machine?.kind === "personal" && process.platform === "linux" ? "own" : null;
+    const done = github.fetchForBase(repositoryId, this.standingFor(repositoryId) ?? own, allowed, until, (access, current) => port.fetchBase!(repositoryId, base, access, current, until))
       .then(() => undefined, () => undefined).finally(() => { this.bases.delete(repositoryId); });
     this.bases.set(repositoryId, { base, done });
     await done;
