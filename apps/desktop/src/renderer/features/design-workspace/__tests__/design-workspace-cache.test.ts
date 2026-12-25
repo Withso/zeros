@@ -257,7 +257,12 @@ describe("design workspace cache", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(completed).toBe(false);
-    designWorkspaceSnapshotCache.setData(workspaceId, { ...pending, preparation: { ...pending.preparation, current: [file] } });
+    // A page read that lands meanwhile restarts the preparation.
+    const reread = { ...pending, preparation: { ...pending.preparation, epoch: 3 } };
+    designWorkspaceSnapshotCache.setData(workspaceId, reread);
+    await Promise.resolve();
+    expect(completed).toBe(false);
+    designWorkspaceSnapshotCache.setData(workspaceId, { ...reread, preparation: { ...reread.preparation, current: [file] } });
     await expect(movement).resolves.toBe(frame);
   });
 

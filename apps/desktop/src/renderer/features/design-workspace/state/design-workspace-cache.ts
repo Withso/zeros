@@ -305,14 +305,14 @@ export async function prepareDesignMovementFrame(
   const owner = designMutationOwner(workspaceId);
   await waitForPendingDesignEdits(workspaceId);
   assertDesignMutationOwner(workspaceId, owner);
-  const epoch = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.epoch;
   const read = (): DesignCanvasFrameWire | null | undefined => {
     const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    if (designMutationOwner(workspaceId) !== owner || snapshot?.preparation?.epoch !== epoch) return null;
+    if (designMutationOwner(workspaceId) !== owner) return null;
     const current = snapshot?.frames.find(candidate => candidate.file === frame.file);
     if (!current || snapshot?.preparation?.errors[frame.file]) return null;
     // A scoped acknowledgement may retain this frame only as a cover. Wait
-    // for the active preparation lane; old pixels cannot authorize a move.
+    // for the active preparation lane, also across a page read that restarts
+    // it; old pixels cannot authorize a move.
     if (snapshot?.preparation && !snapshot.preparation.current.includes(frame.file)) return undefined;
     return current;
   };
@@ -1480,6 +1480,20 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
   ui.bindDirectory(workspaceId, snapshot.directoryId);
 }
 
+/** A write's answer names every frame and the newest styles, but no warnings of
+ * the frames it did not touch. When it ends a read that was to bring those,
+ * the frames on the canvas are linted again with their preparation, keeping
+ * their rows until then, and the rest start unchecked, as after that read. */
+function withOwedLint(workspaceId: string, next: DesignWorkspaceSnapshotWire): DesignWorkspaceSnapshotWire {
+  const preparation = next.preparation!, current = new Set(preparation.current);
+  const demanded = new Set(designFramePreparation.demanded(workspaceId));
+  const relint = next.lint.checkedFiles.filter((file) => !current.has(file) && demanded.has(file));
+  const kept = new Set([...current, ...relint]);
+  return { ...next, lint: { ...next.lint, checkedFiles: next.lint.checkedFiles.filter((file) => kept.has(file)),
+    violations: next.lint.violations.filter((row) => kept.has(row.file) || RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)) },
+    preparation: { ...preparation, ...(relint.length ? { relint } : {}) } };
+}
+
 function publishDesignWorkspaceSnapshot(
   workspaceId: string,
   next: DesignWorkspaceSnapshotWire,
@@ -1487,6 +1501,7 @@ function publishDesignWorkspaceSnapshot(
 ): DesignWorkspaceSnapshotWire {
   const previous = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   next = projectDesignMutationSnapshot(previous, next);
+  if (!partial && next.preparation && designWorkspaceSnapshotCache.owesRead(workspaceId)) next = withOwedLint(workspaceId, next);
   if ((pendingLocalMutationByWorkspace.get(workspaceId)?.depth ?? 0) > 0) {
     rememberAdvancedFrameRuntimeAudits(workspaceId, previous, next);
   }

@@ -378,7 +378,12 @@ export class DesignFramePreparation {
   resume(): void { this.pump(); }
   /** Whether the canvas asks for any of these files. */
   demands(workspaceId: string, files: readonly string[]): boolean {
-    return this.demand?.input.workspaceId === workspaceId && this.demand.input.files.some(file => files.includes(file));
+    return this.demanded(workspaceId).some(file => files.includes(file));
+  }
+
+  /** The frames the canvas wants prepared now. */
+  demanded(workspaceId: string): readonly string[] {
+    return this.demand?.input.workspaceId === workspaceId ? this.demand.input.files : [];
   }
 
   /** The sources of these frames changed: a preparation from before that is

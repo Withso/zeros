@@ -309,6 +309,12 @@ export class KeyedAsyncCache<T> {
     });
   }
 
+  /** Whether a read of this key is under way or still has to come. */
+  public owesRead(key: string): boolean {
+    const entry = this.entries.get(key);
+    return !!entry && entry.snapshot.data !== undefined && (entry.stale || entry.snapshot.loading || entry.snapshot.refreshing);
+  }
+
   /** Resolves once no read of this key is under way or queued. */
   public async settled(key: string): Promise<void> {
     for (;;) {
