@@ -11,7 +11,7 @@ import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
 import type { DesignCodeTarget } from "./design-show-code";
-import { setDesignAgentFollowing, useDesignAgentDraftStore, useDesignAgentFollowStore } from "./state/design-agent-drafts";
+import { forgetDesignAgentChanges, setDesignAgentFollowing, useDesignAgentChangeStore, useDesignAgentDraftStore, useDesignAgentFollowStore } from "./state/design-agent-drafts";
 import { designWarningsShown, toggleDesignWarnings } from "./state/design-cards";
 import { designSelectableLayerTree } from "./state/design-component-bindings";
 import { designLayerDisplayName } from "./state/design-component-parts";
@@ -215,6 +215,9 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
   if (following || Object.keys(useDesignAgentDraftStore.getState().byWorkspace[workspaceId] ?? {}).length) entries.push({
     id: "design:follow", group: "This page", label: following ? "Stop following the agent" : "Follow the agent", icon: "command", first: false,
     keywords: ["watch", "camera", "show"], run: () => setDesignAgentFollowing(workspaceId, !following) });
+  if (useDesignAgentChangeStore.getState().byWorkspace[workspaceId]?.length) entries.push({
+    id: "design:seen", group: "This page", label: "Mark the agent's changes as seen", icon: "command", first: false,
+    keywords: ["changed", "clear", "read"], run: () => forgetDesignAgentChanges(workspaceId) });
   // One group each: what is selected, then its page.
   entries.sort((a, b) => Number(a.group !== selected) - Number(b.group !== selected));
 

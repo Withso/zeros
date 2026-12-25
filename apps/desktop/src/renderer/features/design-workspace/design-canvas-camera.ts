@@ -57,6 +57,11 @@ const FRAME_PLAY_MIN_PIXELS = 64;
 const FRAME_NAME_BUDGET = 64;
 const CROWDED_FRAME_NAME_MIN_PIXELS = 128;
 
+/** Whether a frame this wide on the screen shows its name while nobody points at it. */
+export function designFrameNameShows(width: number, mountedFrames: number): boolean {
+  return width >= (mountedFrames > FRAME_NAME_BUDGET ? CROWDED_FRAME_NAME_MIN_PIXELS : FRAME_NAME_MIN_PIXELS);
+}
+
 /** The scale this module last wrote and the inline style text it left. An
  * unchanged attribute proves no other writer replaced those values, so a camera
  * paint of an unchanged frame performs no declaration reads or writes. */
@@ -236,8 +241,7 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   if (controls) {
     const automatic = controls === "automatic" && !!bounds;
     const width = bounds ? bounds.width * viewport.zoom : 0;
-    compactControlsOutput = automatic && (outside ||
-      width < (worldChildCount > FRAME_NAME_BUDGET ? CROWDED_FRAME_NAME_MIN_PIXELS : FRAME_NAME_MIN_PIXELS));
+    compactControlsOutput = automatic && (outside || !designFrameNameShows(width, worldChildCount));
     // Between the two widths the name stays, and only the name takes the pointer.
     compactPlayOutput = automatic && !compactControlsOutput && width < FRAME_PLAY_MIN_PIXELS;
   }
