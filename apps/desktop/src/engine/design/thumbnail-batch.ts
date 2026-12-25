@@ -563,8 +563,10 @@ export async function renderDesignThumbnails(
     return true;
   };
   const misses: Requested[] = [];
-  for (const frame of input.frames)
+  for (const frame of input.frames) {
+    signal?.throwIfAborted();
     if (frame.sourceVersion === undefined || !(await takeStored({ file: frame.file, sourceVersion: frame.sourceVersion }))) misses.push(frame);
+  }
   const { batches, stale, failed, prepared } = misses.length === 0 ? { batches: [], stale: [], failed: [], prepared: [] }
     : await composeDesignThumbnailBatches(root, { ...input, frames: misses }, signal, takeStored);
   let pipeline: string | null = null;
