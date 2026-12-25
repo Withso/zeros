@@ -6,6 +6,8 @@ import { countAgainstLimit, rateLimit } from "../ratelimit.js";
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema, type SignedText } from "./directory-contract.js";
 import { AGENT_HANDOVER_SERVER_CONTEXTS, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverReportRequestSchema, AgentHandoverRequestSchema } from "./handover-contract.js";
+import { REMOTE_ADDING_CONTEXTS, RemoteAddingAnswerSchema, RemoteAddingListenSchema } from "./adding-contract.js";
+import type { RemoteMachineAdding } from "./adding.js";
 import type { AgentHandoverDelivery } from "./handover-delivery.js";
 import {
   RemoteMachineDeviceRemovalSchema, RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineProjectSchema, RemoteMachineReleaseSchema, RemoteMachineSettingsSchema,
@@ -17,6 +19,7 @@ import { staffOnly } from "./staff.js";
 const ROOT = "/v1/remote-hosts/machines";
 export const DIRECTORY_PATH = "/v1/remote-hosts/directory";
 export const ROOM_PATH = "/v1/remote-hosts/room";
+export const ADDING_PATHS = { listen: "/v1/remote-hosts/adding", answer: "/v1/remote-hosts/adding/answer" };
 const uuid = z.uuid();
 export const id = (c: Context, name: string) => {
   const value = uuid.safeParse(c.req.param(name));
@@ -39,7 +42,8 @@ export async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Pr
 }
 
 /** A host asks with its own key and no person's sign-in, so this is mounted before authentication. */
-export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory" | "room" | "said">, handovers?: Pick<AgentHandoverDelivery, "offer" | "report">): Hono {
+export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory" | "room" | "said">, handovers?: Pick<AgentHandoverDelivery, "offer" | "report">,
+  adding?: Pick<RemoteMachineAdding, "listen" | "answer">): Hono {
   const app = new Hono();
   app.onError(refused);
   // Hosts of one office share an address, so it counts only what proved no host. A host that did has its own limit.
@@ -68,6 +72,17 @@ export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "direc
     await machines.room(statement, proven);
     return c.body(null, 204);
   });
+  if (adding) {
+    signed(ADDING_PATHS.listen, "remote-adding", async (c, question, proven) => {
+      const { machine, said } = await machines.said(REMOTE_ADDING_CONTEXTS.listen, question, RemoteAddingListenSchema, undefined, proven);
+      return c.json(await adding.listen(machine, said, c.req.raw.signal));
+    });
+    signed(ADDING_PATHS.answer, "remote-adding-answers", async (c, statement, proven) => {
+      const { machine, said } = await machines.said(REMOTE_ADDING_CONTEXTS.answer, statement, RemoteAddingAnswerSchema, undefined, proven);
+      await adding.answer(machine, said, statement);
+      return c.body(null, 204);
+    }, 16 * 1024);
+  }
   if (!handovers) return app;
   signed(AGENT_HANDOVER_SERVER_PATHS.request, "remote-handovers", async (c, question, proven) => {
     const { machine, said } = await machines.said(AGENT_HANDOVER_SERVER_CONTEXTS.request, question, AgentHandoverRequestSchema, AGENT_HANDOVER_SERVER_LIMITS.skewMs, proven);
@@ -82,7 +97,8 @@ export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "direc
 }
 
 /** Signed-in people: enrolling a host, saying who may use it, and proving a device. `relay`: absent where Zeros gives out no rooms. */
-export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "directory" | "room">, relay?: Pick<RelayIssuer, "owner" | "request">): Hono {
+export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "directory" | "room">, relay?: Pick<RelayIssuer, "owner" | "request">,
+  adding?: Pick<RemoteMachineAdding, "listening" | "ask" | "wait" | "cancel">): Hono {
   const app = new Hono();
   app.onError(refused);
   for (const path of [ROOT, `${ROOT}/*`]) app.use(path, async (c, next) => {
@@ -122,11 +138,22 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
     await machines.addDevice(me(c), id(c, "machine"), await body(c, RemoteMachineDeviceSchema, 4096), c.get("user").authentication?.sessionId ?? null);
     return c.body(null, 204);
   });
+  if (adding) {
+    // In the body: request logs keep paths.
+    const Of = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }), at = `${ROOT}/:machine/adding`;
+    app.get(at, read, async c => c.json(await adding.listening(me(c), id(c, "machine"))));
+    app.post(at, change, async c => c.json(await adding.ask(me(c), id(c, "machine"), await body(c, RemoteSignedTextSchema, 4096)), 201));
+    app.post(`${at}/wait`, read, async c => c.json(await adding.wait(me(c), id(c, "machine"), (await body(c, Of, 1024)).id, c.req.raw.signal)));
+    app.post(`${at}/cancel`, change, async c => {
+      await adding.cancel(me(c), id(c, "machine"), (await body(c, Of, 1024)).id);
+      return c.body(null, 204);
+    });
+  }
   // In the body: request logs keep paths.
   app.post(`${ROOT}/:machine/devices/remove`, change, async c => {
     const { deviceKey } = await body(c, RemoteMachineDeviceRemovalSchema, 4096);
     await machines.removeDevice(me(c), id(c, "machine"), deviceKey);
     return c.body(null, 204);
   });
-  return staffOnly(machines.pool, app, [`DELETE ${ROOT}/:machine`, `POST ${ROOT}/:machine/release`, `POST ${ROOT}/:machine/devices/remove`, `DELETE ${ROOT}/:machine/people/:person`]);
+  return staffOnly(machines.pool, app, [`DELETE ${ROOT}/:machine`, `POST ${ROOT}/:machine/release`, `POST ${ROOT}/:machine/devices/remove`, ...(adding ? [`POST ${ROOT}/:machine/adding/cancel`] : []), `DELETE ${ROOT}/:machine/people/:person`]);
 }

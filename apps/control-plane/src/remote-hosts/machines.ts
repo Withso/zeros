@@ -196,20 +196,20 @@ export class RemoteMachines {
     });
   }
 
-  /** What an enrolled computer says, and which one it is. */
-  async said<T extends { hostId: string; profileId: string; at: number }>(context: string, text: SignedText, schema: z.ZodType<T>, withinMs: number,
+  /** What an enrolled computer says, and which one it is. Without `at` it names a number of its own instead of the time. */
+  async said<T extends { hostId: string; profileId: string; at?: number }>(context: string, text: SignedText, schema: z.ZodType<T>, withinMs: number | undefined,
     proven: (machineId: string) => void): Promise<{ machine: MachineRow; said: T }> {
     const parsed = schema.safeParse((() => { try { return JSON.parse(text.payload) as unknown; } catch { return null; } })());
     if (!parsed.success) throw new HttpError(400, "invalid_request", "That isn't something a computer says here");
     return { machine: await this.ofHost(context, text, parsed.data, proven, withinMs), said: parsed.data };
   }
 
-  private async ofHost(context: string, { payload, signature }: SignedText, { hostId, profileId, at }: { hostId: string; profileId: string; at: number },
+  private async ofHost(context: string, { payload, signature }: SignedText, { hostId, profileId, at }: { hostId: string; profileId: string; at?: number },
     proven: (machineId: string) => void, withinMs?: number): Promise<MachineRow> {
     const row = await withSystemTx(this.pool, async tx => (await tx.query<MachineRow>(OF_HOST, [hostId, profileId])).rows[0]);
     if (!row || !ed25519Verified(row.host_key, Buffer.from(`${context}\0${payload}`, "utf8"), signature)) throw proofInvalid();
     proven(row.id);
-    this.fresh(at, withinMs);
+    if (at !== undefined) this.fresh(at, withinMs);
     return row;
   }
 

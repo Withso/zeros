@@ -13,6 +13,7 @@ import { readHostIdentity, withImmediate, type HostIdentity } from "./host-db";
 import { canEdit, mayReceive } from "./launch-decision";
 import { askDirectoryAt, DIRECTORY_PROBLEM_TEXT, type AskDirectory, type DirectoryProblem } from "./directory-requests";
 import { HANDOVER_PROBLEM_TEXT, type HandoverProblem } from "./handover-requests";
+import { askAddingAt, HostAdding } from "./adding";
 import { NamedRoom, nameRoom } from "./named-room";
 
 /** A reason written for the person at the terminal. */
@@ -215,8 +216,10 @@ export class EnrolledHost {
   private people?: HostDirectoryStore;
   private send?: AskDirectory;
   private letIn: boolean | null = null;
+  /** Adds a device that its owner asks for through Zeros, while setup waits. */
+  adding?: HostAdding;
 
-  constructor(private readonly deps: { say(line: string): void; removed(): void; signal: AbortSignal }) {}
+  constructor(private readonly deps: { say(line: string): void; removed(): void; signal: AbortSignal; pairing?: Pick<ConstructorParameters<typeof HostAdding>[0], "busy" | "invite"> }) {}
 
   readonly directory = {
     problem: (reason: DirectoryProblem) => {
@@ -249,6 +252,13 @@ export class EnrolledHost {
     if (!own) return;
     this.letIn = this.listed();
     this.named = new NamedRoom({ signal, name: own.name, removed });
+    const { people, deps: { pairing } } = this, identity = readHostIdentity(db), origin = people.read()?.origin;
+    if (!pairing || !identity || !origin) return;
+    this.adding = new HostAdding({ ...pairing, identity, signer: hostDeviceSigner(db, keys), server: askAddingAt(origin), machine: () => {
+      const { machineId, directory } = people.read() ?? {};
+      return machineId && directory?.machine.kind === "personal" ? { machineId, ownerId: directory.machine.ownerId } : null;
+    } });
+    signal.addEventListener("abort", () => this.adding?.stop(), { once: true });
   }
 
   async tell() { return this.named?.tell(); }
