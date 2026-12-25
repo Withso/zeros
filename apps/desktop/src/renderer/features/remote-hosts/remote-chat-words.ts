@@ -23,6 +23,10 @@ export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | 
   return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem);
 }
 
+/** Why the first message of a new chat can't go yet: its computer has to make the chat. */
+export const firstWaits = (host: string, machine?: { reconnects?: true; paused?: true; local?: true }) =>
+  machine?.paused ? PAUSED_BY_ZEROS : machine?.reconnects || machine?.local ? `You can send when ${host} is back` : `Connect ${host} first`;
+
 export const refusalText = (reason: string | undefined) =>
   reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
     ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]

@@ -48,6 +48,10 @@ export interface ChatBoxPlace {
   tools?: Omit<ComponentProps<typeof ComposerTools>, "concealed">;
   context?: ContextGaugeProps;
   onStop: () => void;
+  /** Why the running turn can't be stopped from here now. */
+  stopBlocked?: string;
+  /** Stands where the field would, for somebody who may not write in this chat. */
+  instead?: ReactNode;
 }
 
 export interface ChatBoxProps {
@@ -80,7 +84,9 @@ export interface ChatBoxProps {
   /** Set while the box holds a waiting message instead of a new one. */
   edit?: { onCancel: () => void; canSave: boolean };
   saveQueuedEdit: () => unknown;
-  send: { label: string; shortcut: string | undefined; status: ComponentProps<typeof PromptInputSubmit>["status"]; disabled: boolean };
+  send: { label: string; shortcut: string | undefined; status: ComponentProps<typeof PromptInputSubmit>["status"]; disabled: boolean;
+    /** Why nothing can be sent from here now, in place of the label. */
+    blocked?: string };
 }
 
 /**
@@ -91,12 +97,12 @@ export interface ChatBoxProps {
 export function ChatBox({
   place, composerDockRef, composerCardRef, surfaceActive, interactive, composerConcealed, ask, canvasComposerSlot, onBringBack, composerGuarded,
   composerEditorContent, composerSuggestionPopup, dragActive, dragHandlers, composerSubmit, submitComposer, edit, saveQueuedEdit,
-  send: { label: composerSendLabel, shortcut: composerSendShortcut, status, disabled },
+  send: { label: composerSendLabel, shortcut: composerSendShortcut, status, disabled, blocked },
 }: ChatBoxProps) {
   const { collapsed: askCollapsed, onActivate: activateAskPane } = ask;
   const { attach, tools } = place;
-  return (
-    <div ref={composerDockRef} className="relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4">
+  return (<>
+    <div ref={composerDockRef} className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4", place.instead && "pb-0")}>
       {/* pt-0 puts the column's top on its topmost card, so this one fade
           sits on the composer alone or on the highest docked card.
           Portaled pickers carry their own. */}
@@ -114,7 +120,7 @@ export function ChatBox({
         their portaled content would otherwise strand at the viewport
         origin once this card goes display:none. */}
       {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={onBringBack} /> : null}
-      {withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
+      {!place.instead && withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
         <div
           ref={composerCardRef}
           data-composer-ask={askCollapsed ? "pill" : "composer"}
@@ -245,24 +251,26 @@ export function ChatBox({
                     </Button>
                   )}
                   {composerSubmit.stop && (
-                    <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
+                    <Tooltip label={place.stopBlocked ?? "Stop"} shortcut={place.stopBlocked ? undefined : STOP_TURN_SHORTCUT}>
                       <IconButton
                         type="button"
                         size="compact"
                         label="Stop agent"
                         aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
-                        onClick={place.onStop}
+                        aria-disabled={!!place.stopBlocked || undefined}
+                        onClick={place.stopBlocked ? undefined : place.onStop}
                       >
                         <Square className="size-3" />
                       </IconButton>
                     </Tooltip>
                   )}
-                  <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
+                  <Tooltip label={blocked ?? composerSendLabel} shortcut={blocked ? undefined : composerSendShortcut && "↵"}>
                     <PromptInputSubmit
                       aria-label={composerSendLabel}
                       aria-keyshortcuts={composerSendShortcut}
+                      aria-disabled={!!blocked || undefined}
                       status={status}
-                      disabled={disabled}
+                      disabled={!blocked && disabled}
                       className={COMPOSER_SEND_CLS}
                     />
                   </Tooltip>
@@ -276,5 +284,6 @@ export function ChatBox({
       {/* Keeps the same height as Create's toolbar so the chrome doesn't
           jump between them. */}
     </div>
-  );
+    {place.instead}
+  </>);
 }

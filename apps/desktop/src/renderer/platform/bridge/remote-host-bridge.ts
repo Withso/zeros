@@ -34,6 +34,7 @@ import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteHostAgents } from "./remote-host-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
+import type { RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
 import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
@@ -182,6 +183,8 @@ export interface RemoteHostBridgeDeps {
   hostsChanged?(hosts: Iterable<RemoteHostView>): void;
   /** An agent there ended its turn by itself, not by a Stop. */
   chatFinished?(chatKey: string): void;
+  /** What the menus of the computers had last. */
+  menus?: RemoteMenus;
   /** The effective internal gate, read at every dispatch. */
   active: () => boolean;
   now?: () => number;
@@ -495,9 +498,12 @@ export class RemoteHostBridge implements RemoteRouter {
     keep: (hostId, workspaces) => { if (this.hosts.get(hostId)?.carrier !== "local") void this.history({ do: "names", hostId, workspaces }, () => true); },
     now: () => this.deps.now?.() ?? Date.now(),
   });
+  private pairingOf(chatKey: string): string { return this.hosts.get(chatTarget(chatKey).target.hostId)?.pairing ?? ""; }
   readonly agentLists = new RemoteAgentLists({
     connected: hostId => this.connectedHost(hostId),
     read: hostId => this.agents(hostId, { models: true }),
+    last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
+    keep: (hostId, list) => { const host = this.hosts.get(hostId); if (host) this.deps.menus?.keepAgents(host.pairing, list); },
   });
   readonly queues = new RemoteChatQueues({
     hostOf: chatKey => chatTarget(chatKey).target.hostId,
@@ -523,6 +529,8 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!answer.ok) throw refusedBy(answer);
       return answer.result;
     },
+    lastChoice: chatKey => this.deps.menus?.choice(this.pairingOf(chatKey), chatTarget(chatKey).chatId),
+    keepChoice: (chatKey, choice) => { const pairing = this.pairingOf(chatKey); if (pairing) this.deps.menus?.keepChoice(pairing, chatTarget(chatKey).chatId, choice); },
     turn: chatKey => {
       const { target, chatId } = chatTarget(chatKey);
       return runningTurn(this.content(target.hostId), chatId);
@@ -872,6 +880,7 @@ export class RemoteHostBridge implements RemoteRouter {
     });
     this.enabled = message.enabled;
     this.hosts = next;
+    if (message.enabled) this.deps.menus?.retain([...next.values()].filter(host => !host.noAccess && !host.takenOff && host.state !== "access-revoked").map(host => host.pairing));
     this.deps.hostsChanged?.(next.values());
     notifyRemoteRouter();
     promptsMoved();

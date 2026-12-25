@@ -31,6 +31,8 @@ export interface QueueActions {
   /** Nothing goes out while one is being changed. */
   hold?: () => void;
   release?: () => void;
+  /** The message went out, or somebody took it back, while it was being changed. */
+  lost?: () => void;
 }
 
 /** The chosen row and the one being changed. Kept apart from `useQueuedEdit`, since the editor's keys need them first. */
@@ -85,6 +87,8 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
    *  encoding awaits would double-apply the edit). */
   const saveInFlightRef = useRef(false);
   const generationRef = useRef(0);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   /** Leave queued-edit mode. Restores the stashed pre-edit draft, releases
    *  the provider-side queue hold, and hands focus back to the composer. */
@@ -135,6 +139,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     const generation = generationRef.current;
     const here = () => editingRef.current === id && generationRef.current === generation;
     saveInFlightRef.current = true;
+    let saved = false;
     try {
       const write = queue.save(id);
       while (editor.hasPendingAttachmentReads()) {
@@ -143,7 +148,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       }
       const draft = editor.serialize();
       if (!draft) return false;
-      const saved = await write(draft, () => {
+      saved = await write(draft, () => {
         // Upload completion belongs to this edit instance and document only.
         // Keep newer typing (or a different/reopened edit) intact, including
         // when this save was initiated by Send now.
@@ -157,6 +162,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       if (!saved) return false;
     } finally {
       saveInFlightRef.current = false;
+      if (!saved && queue.lost && here() && !messagesRef.current.some((m) => m.id === id)) exitQueuedEdit();
     }
     exitQueuedEdit(releaseQueue);
     return true;
@@ -294,6 +300,9 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
   // mode (restoring the stashed draft) and drop the dangling selection.
   useEffect(() => {
     if (editingId && !messages.some((m) => m.id === editingId)) {
+      // A place that saves a change by itself says there whether that came too late.
+      if (queue.lost && saveInFlightRef.current) return;
+      queue.lost?.();
       exitQueuedEdit();
     } else if (selectedId && !rows.some((m) => m.id === selectedId)) {
       setSelectedId(null);
