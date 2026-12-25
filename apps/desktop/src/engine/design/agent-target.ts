@@ -1,11 +1,16 @@
 import path from "node:path";
-import { DESIGN_TOOL_ERRORS, formatDesignAddress, parseDesignAddress, type DesignAddress, type DesignToolErrorCode } from "@zeros/design-runtime/agent-tools";
+import { DesignAgentToolError, formatDesignAddress, parseDesignAddress, type DesignAddress } from "@zeros/design-runtime/agent-tools";
+import type { DesignAgentMemory } from "./agent-memory";
 import { liveDesignDirectories } from "./directory-listing";
+
+export { DesignAgentToolError };
 
 /** One checkout below an agent's working folder. */
 export interface DesignAgentCheckout {
   workspaceId: string;
   root: string;
+  /** The repository it belongs to, whose settings it inherits. */
+  repoRoot: string;
   /** What an address has before a path in this checkout: empty when the agent
    * works in the checkout itself, `web/` when it works in the folder above. */
   prefix: string;
@@ -15,22 +20,17 @@ export interface DesignAgentCheckout {
 export interface DesignAgentPlace {
   workingFolder: string;
   checkouts: readonly DesignAgentCheckout[];
+  /** What this conversation saw. A change needs it. */
+  memory?: DesignAgentMemory;
 }
 
 /** The checkouts an agent reaches from its working folder. One that starts
  * inside a checkout names files from that checkout's own top. */
-export function designAgentPlace(workingFolder: string, checkouts: readonly { id: string; path: string }[]): DesignAgentPlace {
+export function designAgentPlace(workingFolder: string, checkouts: readonly { id: string; path: string; repoRoot?: string }[], memory?: DesignAgentMemory): DesignAgentPlace {
   const inside = checkouts.find(checkout => `${workingFolder}/`.startsWith(`${checkout.path}/`));
   const top = inside?.path ?? workingFolder;
-  return { workingFolder: top, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root }) =>
-    ({ workspaceId: id, root, prefix: root === top ? "" : `${path.relative(top, root).split(path.sep).join("/")}/` })) };
-}
-
-/** A refusal the agent reads: nothing was written. */
-export class DesignAgentToolError extends Error {
-  constructor(readonly code: DesignToolErrorCode, readonly target?: string, message: string = DESIGN_TOOL_ERRORS[code]) {
-    super(message);
-  }
+  return { workingFolder: top, memory, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root, repoRoot = root }) =>
+    ({ workspaceId: id, root, repoRoot, prefix: root === top ? "" : `${path.relative(top, root).split(path.sep).join("/")}/` })) };
 }
 
 export interface DesignAgentFolder {
@@ -39,6 +39,7 @@ export interface DesignAgentFolder {
   directory: string;
   /** Its address, `web/Design/`. */
   address: string;
+  memory?: DesignAgentMemory;
 }
 
 export interface DesignAgentTarget extends DesignAgentFolder {
@@ -49,9 +50,9 @@ export interface DesignAgentTarget extends DesignAgentFolder {
 }
 
 /** Every Design folder that is on disk, in checkout order. */
-export async function designAgentFolders({ checkouts }: DesignAgentPlace): Promise<DesignAgentFolder[]> {
+export async function designAgentFolders({ checkouts, memory }: DesignAgentPlace): Promise<DesignAgentFolder[]> {
   const folders = await Promise.all(checkouts.map(async checkout =>
-    (await liveDesignDirectories(checkout.root)).map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/` }))));
+    (await liveDesignDirectories(checkout.root)).map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/`, memory }))));
   return folders.flat();
 }
 

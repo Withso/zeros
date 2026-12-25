@@ -764,66 +764,81 @@ function elementText(element: Element): string {
     .join("");
 }
 
+/** A few problems are named at once, so that one try is enough to repair them. */
 function assertSafeElements(records: readonly Element[], sourceFile: string): void {
+  const problems = new Map<string, Error>();
   for (const element of records) {
-    if (ACTIVE_ELEMENTS.has(element.tagName)) {
+    try {
+      assertSafeElement(element, sourceFile);
+    } catch (error) {
+      problems.set((error as Error).message, error as Error);
+      if (problems.size === MAX_NAMED_PROBLEMS) break;
+    }
+  }
+  const [first] = problems.values();
+  if (first) throw problems.size === 1 ? first : new Error([...problems.keys()].join(" "));
+}
+
+const MAX_NAMED_PROBLEMS = 5;
+
+function assertSafeElement(element: Element, sourceFile: string): void {
+  if (ACTIVE_ELEMENTS.has(element.tagName)) {
+    throw new Error(
+      `Active design element is not allowed: <${element.tagName}>.`,
+    );
+  }
+  const httpEquiv = element.attrs
+    .find((attribute) => attribute.name.toLowerCase() === "http-equiv")
+    ?.value.trim()
+    .toLowerCase();
+  if (
+    element.tagName === "meta" &&
+    (httpEquiv === "refresh" || httpEquiv === "content-security-policy")
+  ) {
+    throw new Error(`Active design metadata is not allowed: ${httpEquiv}.`);
+  }
+  if (element.tagName === "style") {
+    assertSafeStyleSource(elementText(element), "<style>", sourceFile);
+  }
+  for (const attribute of element.attrs) {
+    const name = attribute.name.toLowerCase();
+    if (name === "data-zd-own-style" || name === "data-zd-source-style") throw new Error("Render-only style provenance cannot be authored.");
+    if (/^on/i.test(name)) {
       throw new Error(
-        `Active design element is not allowed: <${element.tagName}>.`,
+        `Event handler attributes are not allowed: ${attribute.name}.`,
       );
     }
-    const httpEquiv = element.attrs
-      .find((attribute) => attribute.name.toLowerCase() === "http-equiv")
-      ?.value.trim()
-      .toLowerCase();
-    if (
-      element.tagName === "meta" &&
-      (httpEquiv === "refresh" || httpEquiv === "content-security-policy")
-    ) {
-      throw new Error(`Active design metadata is not allowed: ${httpEquiv}.`);
+    if (name === "srcdoc") {
+      throw new Error("The srcdoc attribute is not allowed in design HTML.");
     }
-    if (element.tagName === "style") {
-      assertSafeStyleSource(elementText(element), "<style>", sourceFile);
+    // SVG animation can set a URL attribute (`<set attributeName="href"
+    // to="https://…">`), which the URL checks below never see.
+    if (name === "attributename" && /^(?:xlink:)?href$/i.test(attribute.value.trim())) {
+      throw new Error("Animating a link attribute is not allowed in design HTML.");
     }
-    for (const attribute of element.attrs) {
-      const name = attribute.name.toLowerCase();
-      if (name === "data-zd-own-style" || name === "data-zd-source-style") throw new Error("Render-only style provenance cannot be authored.");
-      if (/^on/i.test(name)) {
-        throw new Error(
-          `Event handler attributes are not allowed: ${attribute.name}.`,
-        );
-      }
-      if (name === "srcdoc") {
-        throw new Error("The srcdoc attribute is not allowed in design HTML.");
-      }
-      // SVG animation can set a URL attribute (`<set attributeName="href"
-      // to="https://…">`), which the URL checks below never see.
-      if (name === "attributename" && /^(?:xlink:)?href$/i.test(attribute.value.trim())) {
-        throw new Error("Animating a link attribute is not allowed in design HTML.");
-      }
-      if (name === "style") {
-        assertSafeInlineStyle(attribute.value, sourceFile);
-        continue;
-      }
-      if (name === "srcset") {
-        const candidates = designSrcsetReferences(attribute.value).map((candidate) => candidate.url);
-        if (
-          candidates.length === 0 ||
-          candidates.some((candidate) => !isContainedDesignReference(candidate, sourceFile))
-        ) {
-          throw new Error(
-            "srcset references must stay inside the design document.",
-          );
-        }
-        continue;
-      }
+    if (name === "style") {
+      assertSafeInlineStyle(attribute.value, sourceFile);
+      continue;
+    }
+    if (name === "srcset") {
+      const candidates = designSrcsetReferences(attribute.value).map((candidate) => candidate.url);
       if (
-        URL_ATTRIBUTES.has(name) &&
-        !isContainedDesignReference(attribute.value, sourceFile)
+        candidates.length === 0 ||
+        candidates.some((candidate) => !isContainedDesignReference(candidate, sourceFile))
       ) {
         throw new Error(
-          `URL in ${attribute.name} must stay inside the design document.`,
+          "srcset references must stay inside the design document.",
         );
       }
+      continue;
+    }
+    if (
+      URL_ATTRIBUTES.has(name) &&
+      !isContainedDesignReference(attribute.value, sourceFile)
+    ) {
+      throw new Error(
+        `URL in ${attribute.name} must stay inside the design document.`,
+      );
     }
   }
 }

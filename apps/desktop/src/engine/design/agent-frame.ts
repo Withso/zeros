@@ -1,5 +1,6 @@
 import type { DesignMeasurement, DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
-import { DESIGN_TOOL_LIMITS } from "@zeros/design-runtime/agent-tools";
+import { DESIGN_TOOL_LIMITS, type DesignLookRow } from "@zeros/design-runtime/agent-tools";
+import { designCanvasItemBounds, type DesignCanvasItem } from "@zeros/protocol/design-canvas-items";
 import type { DesignPageSummary } from "@zeros/protocol/design-pages";
 import { DesignAgentToolError, type DesignAgentFolder } from "./agent-target";
 import { withDesignCanvasItems } from "./canvas-items";
@@ -50,6 +51,21 @@ export const readDesignAgentFrame = (folder: DesignAgentFolder, file: string): P
   readBoundedDesignFrameSource(folder.checkout.root, file).catch(() => {
     throw new DesignAgentToolError("not_found", `${folder.address}${file}`);
   });
+
+/** What a line of a look says of something that stands on the canvas. */
+export type DesignAgentCanvasRow = Pick<DesignLookRow, "tag" | "box" | "name" | "text">;
+
+export function designAgentFrameRow(canvas: CanvasDocument, file: string): DesignAgentCanvasRow {
+  const place = canvas.frames[file], info = canvas.frame_info[file];
+  return { ...(place ? { box: { x: place.x, y: place.y, width: place.w, height: place.h } } : {}), ...(info ? { name: info.title } : {}) };
+}
+
+export const designAgentItemRow = (item: DesignCanvasItem): DesignAgentCanvasRow => ({
+  tag: item.kind,
+  box: designCanvasItemBounds(item),
+  ...("title" in item && item.title ? { name: item.title } : {}),
+  text: item.kind === "link" ? item.target : item.kind === "live" ? item.url : item.text,
+});
 
 export interface DesignAgentView {
   theme?: string;

@@ -1,12 +1,8 @@
 import fs from "node:fs";
 import nodePath from "node:path";
-import type { DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { DESIGN_PREVIEW_JOB_TIMEOUT_MS } from "@zeros/protocol/design-capture";
 import type { DesignCatalogOwner, DesignCatalogRead } from "@zeros/protocol/design-catalog";
-import { checkDesign } from "@zeros/design-engine/agent-check";
-import { lookAtDesign } from "@zeros/design-engine/agent-look";
-import { pictureOfDesign } from "@zeros/design-engine/agent-picture";
-import { designAgentPlace } from "@zeros/design-engine/agent-target";
+import { DesignAgentService } from "@zeros/design-engine/agent-service";
 import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } from "@zeros/design-engine/catalog";
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
@@ -81,6 +77,14 @@ export class DesignEngine {
   private readonly historyLayouts = new WeakMap<WorkspaceDesignHistoryState, { directory: string; generation: string | null }>();
   private readonly routeHost: DesignWorkspaceRouteHost;
   private readonly pictures?: DesignPictures;
+  /** The design tools for the agents on this machine. */
+  readonly agents = new DesignAgentService({
+    checkouts: designCheckouts,
+    prepareBrowser: () => this.pictures?.ready(),
+    record: (root, entry) => this.recordDesignHistory(root, entry),
+    // The canvas reads again once the checkout's watcher reports the files, and must not get what was read before them.
+    changed: fenceDesignSnapshotReads,
+  });
 
   constructor(private readonly options: DesignEngineOptions = {}) {
     this.pictures = options.pictures && new DesignPictures(options.pictures, options.underPressure);
@@ -157,27 +161,6 @@ export class DesignEngine {
         initializeWorkspaceDesign(workspace, async () => ({ snapshot: await this.readDesignSnapshot(workspace, { hostLocalResources: true }) })));
     }
     throw new GitError({ code: "VALIDATION_FAILED", message: "Unknown Design operation." });
-  }
-
-  /** `design_look` for an agent of this workspace: its files and its browser are both on this machine. */
-  async look(input: DesignToolInput<"design_look">, workingFolder: string, signal?: AbortSignal): Promise<string> {
-    // Without a browser the list still stands, only without sizes.
-    await this.pictures?.prepare("design.look").catch(() => {});
-    return lookAtDesign(input, designAgentPlace(workingFolder, designCheckouts()), signal);
-  }
-
-  /** `design_picture` for an agent of this workspace. */
-  async picture(input: DesignToolInput<"design_picture">, workingFolder: string, signal?: AbortSignal): ReturnType<typeof pictureOfDesign> {
-    // The tool itself says that there is no browser.
-    await this.pictures?.prepare("design.picture").catch(() => {});
-    return pictureOfDesign(input, designAgentPlace(workingFolder, designCheckouts()), signal);
-  }
-
-  /** `design_check` for an agent of this workspace. */
-  async check(input: DesignToolInput<"design_check">, workingFolder: string, signal?: AbortSignal): ReturnType<typeof checkDesign> {
-    // Without a browser the sources are still checked.
-    await this.pictures?.prepare("design.check").catch(() => {});
-    return checkDesign(input, designAgentPlace(workingFolder, designCheckouts()), signal);
   }
 
   /** The directory menu's switch. A Local checkout's personal pointer is a settings.write; this VM keeps that pointer
@@ -391,6 +374,7 @@ export class DesignEngine {
   }
 
   private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    this.agents.renamed(workspacePath, rename);
     const state = this.history.get(nodePath.resolve(workspacePath));
     if (!state) return;
     renameWorkspaceDesignHistory(state, rename);

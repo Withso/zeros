@@ -6,7 +6,7 @@ import {
   previewDesignDirectoryForEnter,
   resolveDesignDirectoryPointerState,
 } from "./directory";
-import { designDirectoryNameFor } from "./directory-registry";
+import { designDirectoryNameFor, withoutDesignDirectoryNameLease } from "./directory-registry";
 import { parseDesignManifest } from "./manifest";
 import {
   designDocumentMetadataPath,
@@ -85,6 +85,12 @@ export function activeDesignDirectory(
   const registered = designDirectoryNameFor(root);
   if (live.includes(registered)) return registered;
   return live.length === 1 ? live[0]! : null;
+}
+
+/** The Design folder a person gets in this checkout, whichever one the caller works in. */
+export async function openDesignDirectory(root: string, repoRoot: string): Promise<string | null> {
+  return withoutDesignDirectoryNameLease(async () =>
+    activeDesignDirectory(root, await resolveDesignDirectoryPointerState({ repoRoot, workspacePath: root }), await liveDesignDirectories(root)));
 }
 
 export async function readDesignDirectoryListing(scope: DesignDirectoryScope): Promise<DesignDirectoryListing> {

@@ -12,8 +12,8 @@ export interface DesignPictureHost {
   measure: DesignMeasureHost;
 }
 
-/** The requests that need the browser. Stored pictures are read without it. */
-const DRAWING = new Set(["design.preview", "design.thumbnails.render", "design.look", "design.picture", "design.check"]);
+/** The canvas's requests that need the browser. Stored pictures are read without it. */
+const DRAWING = new Set(["design.preview", "design.thumbnails.render"]);
 
 /** Pictures for the canvas are background work, so they wait while the machine is short of memory. */
 class PictureAdmission extends DesignCaptureAdmission {
@@ -31,8 +31,11 @@ export class DesignPictures {
   constructor(private readonly host: DesignPictureHost, private readonly underPressure: () => boolean = designPreviewUnderPressure) {}
 
   async prepare(op: string): Promise<void> {
-    if (!DRAWING.has(op)) return;
-    await (this.service ??= this.start().catch(error => { this.service = undefined; throw error; }));
+    if (DRAWING.has(op)) await this.ready();
+  }
+
+  ready(): Promise<unknown> {
+    return this.service ??= this.start().catch(error => { this.service = undefined; throw error; });
   }
 
   private async start(): Promise<DesignCaptureService> {

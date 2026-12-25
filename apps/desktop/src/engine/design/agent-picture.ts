@@ -31,6 +31,7 @@ export async function pictureOfDesign({ target: asked, theme, width, height, max
     });
     if (!drawn) throw new DesignAgentToolError("unavailable", target, "This computer has no browser to take pictures with.");
     if (!drawn.picture) throw new DesignAgentToolError("invalid", target, nothingToSee(drawn, layer!));
+    folder.memory?.saw(folder, file, source);
     const { data: png, scale, ...size } = drawn.picture;
     return { png, answer: { target, theme: drawn.theme, ...size, scale: Number(scale.toPrecision(4)) } };
   });
