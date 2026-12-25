@@ -131,8 +131,9 @@ export class CloudAgentHandovers {
     if (!(await tx.query("SELECT 1 FROM cloud_agent_always WHERE user_id=$1 AND project_id=$2 FOR SHARE", [user.id, project.id])).rowCount) throw new AsksAgain();
     if (!makesWorkspace) return;
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0)) /* lock_purpose='cloud-agent-always' */", [`cloud-agent-always:${user.id}`]);
+    // Not by a range of keys: which of two signs comes first depends on the database's language.
     const { made } = (await tx.query<{ made: number }>(`SELECT count(*)::int AS made FROM cloud_v2_create_requests r JOIN cloud_v2_workspaces w ON w.id=r.workspace_id
-      WHERE r.creator_user_id=$1 AND r.request_key>='agent-handover:' AND r.request_key<'agent-handover;' AND w.created_at>statement_timestamp()-interval '1 hour'`, [user.id])).rows[0]!;
+      WHERE r.creator_user_id=$1 AND starts_with(r.request_key,'agent-handover:') AND w.created_at>statement_timestamp()-interval '1 hour'`, [user.id])).rows[0]!;
     if (made >= NEW_WORKSPACES_PER_HOUR) throw new AsksAgain();
   }
 

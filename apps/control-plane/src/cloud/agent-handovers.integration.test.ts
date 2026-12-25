@@ -403,6 +403,29 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
       expect(await ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: "fourth" } } }))).toEqual(begins);
     }, 60_000);
 
+    // Within one organization the number of the next workspace lines them up already. In two nothing else would.
+    it("waits for another beginning of this person's that isn't written yet, and counts it", async () => {
+      await choose([name()]);
+      const next = () => ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: randomUUID() } } }));
+      for (let i = 0; i < 10; i += 1) expect(await next()).toEqual(begins);
+      const { id } = (await pool.query("SELECT workspace_id AS id FROM cloud_v2_create_requests WHERE starts_with(request_key,'agent-handover:') LIMIT 1")).rows[0];
+      await pool.query("UPDATE cloud_v2_workspaces SET created_at=created_at-interval '1 hour' WHERE id=$1", [id]);
+      const other = new pg.Client({ connectionString: url });
+      await other.connect();
+      try {
+        // The tenth of this hour, begun a moment ago.
+        await other.query("BEGIN");
+        await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`cloud-agent-always:${f.creator.id}`]);
+        await other.query("UPDATE cloud_v2_workspaces SET created_at=now() WHERE id=$1", [id]);
+        const asked = next();
+        await vi.waitFor(async () => expect((await pool.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")).rows[0].n).toBe(1), 5_000);
+        await other.query("COMMIT");
+        expect(await asked).toEqual(plain);
+      } finally { await other.end(); }
+      await pool.query("UPDATE cloud_v2_workspaces SET created_at=created_at-interval '1 hour' WHERE id=$1", [id]);
+      expect(await next()).toEqual(begins);
+    }, 60_000);
+
     it("ends in Settings, with the project and with the membership", async () => {
       const own = await add("Mine", f.creator.id), theirs = await add("Theirs", f.viewer.id);
       expect(await choose([name(), name(own)])).toEqual([200, { saved: true }]); expect((await chosen()).sort()).toEqual([project, own].sort());
