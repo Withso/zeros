@@ -2984,8 +2984,8 @@ describe("shared host turns", () => {
         expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at connect: github-unreachable (timeout) after 0 s"]);
       });
 
-      it("is fetched with a person's own computer's sign-in where Zeros has no access, and never with the one of an organization's administrator", async () => {
-        const f = await own();
+      it.each(["linux", "win32"] as const)("is fetched with a person's own computer's sign-in where Zeros has no access, and never with the one of an organization's administrator, on %s", async platform => {
+        const f = await own(platform);
         for (const project of ["test/web", null]) {
           f.state.works = []; f.state.project = project;
           const created = f.create();
@@ -3002,8 +3002,8 @@ describe("shared host turns", () => {
         expect(f.lines).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
       });
 
-      it.each(["darwin", "win32"] as const)("is never fetched with the computer's own sign-in on %s", async platform => {
-        const f = await own(platform), created = f.create();
+      it("is never fetched with the computer's own sign-in on a Mac", async () => {
+        const f = await own("darwin"), created = f.create();
         await f.go();
         expect(await created).toMatchObject({ ok: true });
         f.state.works = [];
