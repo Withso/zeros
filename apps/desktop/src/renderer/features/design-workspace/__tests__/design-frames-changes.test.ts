@@ -227,11 +227,11 @@ it.each([
     engine.set("frame-0.html", "d".repeat(24));
     named("frame-0.html");
   } },
-  ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `a frame's audit settles in ${shown}`, shown, answer: 1, act: () => {
+  ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `a frame's audit settles in ${shown}`, shown, answer: 1, reads: 1, rows: 1, act: () => {
     void reconcileDesignWorkspaceRuntimeAudit({ workspaceId: shown, frame: "frame-1.html", sourceVersion: "b".repeat(24), warnings: [] });
   } })),
-] as Array<{ name: string; shown?: string; answer: number; act(engine: Map<string, string>): void }>)(
-  "shows everything a refresh was reading when $name", async ({ shown = workspaceId, answer, act }) => {
+] as Array<{ name: string; shown?: string; answer: number; reads?: number; rows?: number; act(engine: Map<string, string>): void }>)(
+  "shows everything a refresh was reading when $name", async ({ shown = workspaceId, answer, reads = 2, rows = 0, act }) => {
   const before = prepared(20);
   const files = before.frames.map(frame => frame.file);
   const engine = new Map(files.map(file => [file, "b".repeat(24)]));
@@ -267,7 +267,10 @@ it.each([
       const { data, refreshing } = designWorkspaceSnapshotCache.peekSnapshot(shown);
       expect([refreshing, data!.preparation!.current.length]).toEqual([false, files.length]);
       expect(data!.frames.map(frame => [frame.file, frame.sourceVersion])).toEqual([...engine]);
+      expect(data!.lint.violations).toHaveLength(rows);
     });
+    // An audit waits for the read; a named change sends it back to its start.
+    expect(producer.navigation).toHaveBeenCalledTimes(reads);
   } finally { stop(); }
 });
 

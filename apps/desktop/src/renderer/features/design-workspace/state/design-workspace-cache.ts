@@ -1576,6 +1576,23 @@ export function primeDesignWorkspaceSnapshot(
   return publishDesignWorkspaceSnapshot(workspaceId, snapshot);
 }
 
+/** Rows the engine accepted for this source version hold while the canvas shows
+ * it, however often the page was read meanwhile. Its runtime reports them once. */
+function publishPreparedFrameAudit({ workspaceId, frame, sourceVersion, directoryId, violations }: {
+  workspaceId: string; frame: string; sourceVersion: string; directoryId: string | undefined;
+  violations: DesignWorkspaceSnapshotWire["lint"]["violations"];
+}): void {
+  const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+  if (!current?.preparation || current.directoryId !== directoryId ||
+    !preparedDesignSnapshot(current)?.frames.some((row) => row.file === frame && row.sourceVersion === sourceVersion)) return;
+  retainedRuntimeAuditByFrame.delete(runtimeAuditFrameKey(workspaceId, frame));
+  const next: DesignWorkspaceSnapshotWire = { ...current, lint: { ...current.lint,
+    violations: [...current.lint.violations.filter((row) => row.file !== frame || !RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)), ...violations],
+  } };
+  // An unchanged audit would still notify every subscriber of the cache.
+  if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(workspaceId, next, { partial: true });
+}
+
 /** Replace a carried runtime audit only after the browser's exact new
  * generation has been accepted by the engine and read back in the aggregate
  * snapshot. Ready/mutation events share this promise, keeping repeated
@@ -1599,18 +1616,13 @@ export function reconcileDesignWorkspaceRuntimeAudit(input: {
     const persisted = await persistDesignRuntimeAuditSnapshot(input);
     if (!persisted) return;
     if (started.data?.preparation) {
-      const latest = designWorkspaceSnapshotCache.peekSnapshot(input.workspaceId);
-      if (typeof persisted !== "object" || latest.invalidationVersion !== started.invalidationVersion ||
-        latest.data?.preparation?.epoch !== started.data.preparation.epoch ||
-        !preparedDesignSnapshot(latest.data)?.frames.some((frame) => frame.file === input.frame && frame.sourceVersion === input.sourceVersion)) return;
-      const current = latest.data;
-      retainedRuntimeAuditByFrame.delete(key);
-      const next: DesignWorkspaceSnapshotWire = { ...current, lint: { ...current.lint,
-        violations: [...current.lint.violations.filter((row) => row.file !== input.frame || !RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)), ...persisted.violations],
-      } };
-      // An unchanged audit would still notify every subscriber of the cache.
-      if (stabilizeDesignWorkspaceSnapshot(current, next) !== current)
-        publishDesignWorkspaceSnapshot(input.workspaceId, next, { partial: true });
+      if (typeof persisted !== "object") return;
+      const { directoryId } = started.data;
+      const publish = () => publishPreparedFrameAudit({ ...input, directoryId, violations: persisted.violations });
+      const { loading, refreshing } = designWorkspaceSnapshotCache.peekSnapshot(input.workspaceId);
+      // Published now, every audit would send a read under way back to its start.
+      if (loading || refreshing) void designWorkspaceSnapshotCache.settled(input.workspaceId).then(publish);
+      else publish();
       return;
     }
     const authoritative = await designSnapshot(input.workspaceId);
