@@ -299,8 +299,8 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.archive", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.restore",
       "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)

@@ -363,7 +363,7 @@ export function authorizeRemoteResume(
  * host filesystem browsing (fs.listDir), file.* operations, branch renaming of
  * an existing workspace (workspace.proposeBranchName), chat deletion (it also
  * drops turn history and snapshot refs), pull (fetch plus a checkout
- * mutation), workspace archive/delete, settings, MCP and project administration.
+ * mutation), workspace deletion, settings, MCP and project administration.
  */
 export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteCapability>,
@@ -385,7 +385,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 
     'git.stage': 'edit', 'git.unstage': 'edit', 'git.stageHunk': 'edit', 'git.unstageHunk': 'edit',
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
-    'workspace.rename': 'edit', 'workspace.setStatus': 'edit',
+    // Also needs the workspace to be this person's own, or an administrator, which only the host knows (remote-archive.ts).
+    'workspace.rename': 'edit', 'workspace.setStatus': 'edit', 'workspace.archive': 'edit', 'workspace.restore': 'edit',
 
     'workspace.create': 'create-workspace', 'workspace.createFromBranch': 'create-workspace',
     'workspace.prepareCreate': 'create-workspace',

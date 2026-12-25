@@ -11,6 +11,7 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { HOST_MODE_IDS } from "./session-modes";
+import { RemoteWorkspaceArchiveParamsSchema, RemoteWorkspaceListParamsSchema, RemoteWorkspaceRestoreParamsSchema } from "@zeros/protocol/remote-archive";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
 import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
@@ -96,6 +97,8 @@ export const HOST_OPERATION_PARAMS = {
     .refine(input => input.chatId !== input.parentChatId),
   "workspace.rename": z.strictObject({ title: workspaceTitle }),
   "workspace.setStatus": z.strictObject({ status: z.enum(LOCAL_WORKSPACE_STATUSES) }),
+  "workspace.archive": RemoteWorkspaceArchiveParamsSchema,
+  "workspace.restore": RemoteWorkspaceRestoreParamsSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
@@ -176,7 +179,7 @@ export const HOST_READ_PARAMS = {
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
-  "workspace.list": EmptyParams,
+  "workspace.list": RemoteWorkspaceListParamsSchema,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */

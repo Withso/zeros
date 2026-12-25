@@ -16,7 +16,7 @@ import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-h
 import { writesCommit } from "./git-author";
 import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemotePerson, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import type { HostAutomationChoices } from "./automation";
 import type { HandoutApp, HostHandouts } from "./handouts";
@@ -36,6 +36,9 @@ import type { HostKeptApprovals, TurnApprovals } from "./kept-approvals";
 import type { HostPersonModes } from "./person-modes";
 import { hostMode } from "./session-modes";
 import type { HostTerminalScope } from "./terminals";
+import type { HostArchives } from "./archives";
+import { ArchiveFailure } from "./checkout-archive";
+import { REMOTE_ARCHIVE_FAILURES, REMOTE_ARCHIVED_LIMIT, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema, type RemoteArchivedWorkspace } from "@zeros/protocol/remote-archive";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -253,6 +256,10 @@ export interface HostEnginePort {
   keepCheckouts?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
+  /** Ends what agents of this workspace's chats keep open between turns. */
+  endAgentsIn?(nativeWorkspaceId: string): Promise<void>;
+  /** The devices whose terminals are open in this workspace. */
+  terminalControllers?(nativeWorkspaceId: string): string[];
   busyForUpdate?(): boolean;
   /** Whether agents left something running that an update by itself waits for. */
   leftRunning?(): Promise<boolean>;
@@ -478,6 +485,8 @@ export interface HostAdapterDeps {
   /** Whether Zeros' server last took such a question: only then may people let work from Cloud in. True without it. */
   heardFromServer?: () => boolean;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
+  /** Absent: no workspace of this host can be archived. */
+  archives?: HostArchives;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
@@ -528,6 +537,7 @@ const FAILURES = {
   "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
   "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
   ...REMOTE_SCRIPT_FAILURES,
+  ...REMOTE_ARCHIVE_FAILURES,
   ...CHECKOUT_REFUSALS,
   ...REPOSITORY_PREPARE_FAILURES,
 } as const;
@@ -548,7 +558,7 @@ class AccessChanged extends HostFailure {
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
   const code: FailureCode = error instanceof HostFailure ? error.failure 
-    : error instanceof ScriptFailure || error instanceof CheckoutRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
+    : error instanceof ScriptFailure || error instanceof ArchiveFailure || error instanceof CheckoutRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
   return { error: { code, message: FAILURES[code] } };
 };
 
@@ -633,6 +643,9 @@ const MAC_OPERATIONS = new Set<string>([
   "chats.upsert", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE",
   "chats.rename", "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
 ]);
+
+/** They reach a workspace that is archived. To every other operation it is gone. */
+const reachesArchived = (operation: string) => operation === "workspace.archive" || operation === "workspace.restore";
 
 /** The engine may or may not have kept what it started; only the host administrator can tell. */
 class OutcomeUnknown extends Error {}
@@ -734,6 +747,9 @@ export class HostAdapter {
     return hasRoom(open.map(({ turnId, chatId, sender }) => ({ who: sender.accountId ?? sender.controllerId, waits: asked.has(turnId) || handouts?.asks(chatId) === true })),
       accountId ?? controllerId, this.turnLimits);
   }
+
+  /** Finishes what the last run left half archived, before anybody is let in. */
+  async recoverArchives(): Promise<void> { await this.deps.archives?.recover(); }
 
   recoverPrompts(): void {
     const mac = this.deps.port.macOwner;
@@ -946,8 +962,8 @@ export class HostAdapter {
       ? this.deps.access.accessRevision(session.controllerId, binding) : null;
   }
 
-  private visibleBinding(session: RemotePrincipal, id: string): RemoteWorkspaceBinding | undefined {
-    const binding = this.trustedBinding(id);
+  private visibleBinding(session: RemotePrincipal, id: string, archived = false): RemoteWorkspaceBinding | undefined {
+    const binding = this.trustedBinding(id, archived);
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
   }
 
@@ -970,7 +986,7 @@ export class HostAdapter {
     const grant = this.hostGrant(session);
     const { destination } = request;
     if (!this.deps.access || !grant || destination.kind === "host") return grant;
-    const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
+    const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId, reachesArchived(request.operation)) : undefined;
     const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
     if (login && !this.administersSignIns(session)) return undefined;
     const capability = login ? "run-agent" : remoteOperationCapability(request.operation);
@@ -980,7 +996,7 @@ export class HostAdapter {
   /** Why an enrolled host's directory takes the grant away from this request. Null when it does not, or when the workspace is not theirs to see. */
   private deniedByDirectory(session: RemotePrincipal, { operation, destination }: RemoteOperationRequest): HostRefusal | null {
     if (!this.deps.access || destination.kind === "host") return null;
-    const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
+    const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId, reachesArchived(operation)) : undefined;
     const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
     const capability = remoteOperationCapability(operation);
     const access = repository && capability ? this.access(session, repository, capability, binding) : null;
@@ -1013,6 +1029,8 @@ export class HostAdapter {
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
     if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
+    const archived = reachesArchived(request.operation);
+    if (archived && !this.deps.archives) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
     if (Object.hasOwn(HOST_GITHUB_CHANGES, request.operation) && !this.offersGithub()) return refuse("not-available");
@@ -1064,7 +1082,7 @@ export class HostAdapter {
       authenticated: session,
       grant: () => this.operationGrant(session, request, login),
       binding: workspaceId => {
-        const binding = this.visibleBinding(session, workspaceId);
+        const binding = this.visibleBinding(session, workspaceId, archived);
         return expectedBindingGeneration === undefined || binding?.generation === expectedBindingGeneration ? binding : undefined;
       },
       digest: this.digest,
@@ -1085,7 +1103,7 @@ export class HostAdapter {
         const { receipt } = decision;
         const authority = login ? "run-agent" : remoteOperationCapability(request.operation) ?? remoteHostOperationPermission(request.operation);
         if (!authority) return refuse("unknown-operation");
-        const current = this.standing(session, authority, receipt.target, workspaceId);
+        const current = this.standing(session, authority, receipt.target, workspaceId, archived);
         if (!current.ok) return refuse(current.reason);
         if (receipt.target.kind === "workspace" && this.deps.promptStore) {
           const saved = this.deps.promptStore.status(receipt.operationId);
@@ -1128,7 +1146,7 @@ export class HostAdapter {
     if (changed) return refuse(changed);
     if (login && !this.administersSignIns(session)) return refuse("capability-not-granted");
     // Giving a workspace away can end the giver's own sight of it. They still hear that it worked.
-    const after = request.operation === "workspace.reassign" && !outcome.error ? this.answers(session) : this.standing(session, capability, target, workspaceId);
+    const after = request.operation === "workspace.reassign" && !outcome.error ? this.answers(session) : this.standing(session, capability, target, workspaceId, archived);
     if (!after.ok) return refuse(after.reason);
     return outcome.error ? { ok: false, reason: "failed", error: outcome.error } : { ok: true, result: outcome.result ?? null };
   }
@@ -1161,7 +1179,7 @@ export class HostAdapter {
       params: receiptParams(request.operation, params),
       authenticated: session,
       grant: () => this.operationGrant(session, request, login),
-      binding: workspaceId => this.visibleBinding(session, workspaceId),
+      binding: workspaceId => this.visibleBinding(session, workspaceId, reachesArchived(request.operation)),
       digest: this.digest,
       now: this.now,
     });
@@ -1169,7 +1187,7 @@ export class HostAdapter {
     if (login && !this.administersSignIns(session)) return refuse("capability-not-granted");
     const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
     // Repository verification can run Git; recheck reads the grant again after it.
-    const current = this.standing(session, login ? "run-agent" : found.capability, found.target, workspaceId);
+    const current = this.standing(session, login ? "run-agent" : found.capability, found.target, workspaceId, reachesArchived(request.operation));
     if (!current.ok) return refuse(current.reason);
     const { status } = found;
     if (authority && status.state !== "unconfirmed" && found.target.kind === "workspace" &&
@@ -1447,7 +1465,8 @@ export class HostAdapter {
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
     if (event.kind === "done") this.forgetTurn(turn.turnId, !this.starting.has(turn.turnId));
-    if (!this.turnBindingCurrent(turn)) return;
+    // What an agent still said and how it ended belongs in the chat, also when its workspace is on its way into the archive.
+    if (!this.turnBindingCurrent(turn, event.kind === "text" || event.kind === "update" || event.kind === "done")) return;
     const base = { workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId };
     const scope = (kind: RemoteEventScope["kind"]): RemoteEventScope => ({
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: turn.repositoryId, kind, turnOwnerId: turn.sender.controllerId,
@@ -1637,11 +1656,12 @@ export class HostAdapter {
   async drainEdits(): Promise<void> {
     this.stopping = true;
     while (this.editing.size || this.redactions.size) await Promise.allSettled([...this.editing, ...this.redactions]);
+    await this.deps.archives?.settled();
   }
 
   idleForUpdate(): boolean {
     return !this.stopping && !this.turns.size && !this.starting.size && !this.creating.size &&
-      !this.deps.scripts?.busy && !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
+      !this.deps.scripts?.busy && !this.deps.archives?.busy && !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
   }
 
   async leftRunning(): Promise<boolean> { return await this.deps.port.leftRunning?.() ?? false; }
@@ -1657,6 +1677,14 @@ export class HostAdapter {
 
   runsAgentIn(nativeWorkspaceId: string): boolean {
     return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
+  }
+
+  /** Ends what runs in a workspace that nobody has access to any more: it is archived, or on its way there. */
+  async endIn(nativeWorkspaceId: string): Promise<void> {
+    this.membershipRevision += 1;
+    await this.endTurnsWithoutAccess();
+    this.deps.port.recheckTerminals?.();
+    await this.deps.port.endAgentsIn?.(nativeWorkspaceId);
   }
 
   /** An attachment stays in use until its originating turn ends. */
@@ -1882,6 +1910,31 @@ export class HostAdapter {
     return counts;
   }
 
+  /** Whether this person may archive this workspace or bring it back: its owner, or whoever administers this host. */
+  private mayArchive(session: RemotePrincipal, binding: RemoteWorkspaceBinding): boolean {
+    const { access, archives } = this.deps;
+    if (!archives || !this.recheck(session, "edit", workspaceTarget(binding), binding.workspaceId, () => true, true).ok) return false;
+    if (!access) return true;
+    const accountId = access.member(session.controllerId, binding.repositoryId)?.accountId;
+    return (!!accountId && access.sharing(binding)?.owner === accountId) || access.administers?.(session.controllerId) === true;
+  }
+
+  /** The newest of those this person may see. */
+  private archivedFor(session: RemotePrincipal): { archived: RemoteArchivedWorkspace[]; archivedTruncated?: true } {
+    const { archives, access, port } = this.deps, approved = this.approvalOnce();
+    const rows = (archives?.list() ?? []).flatMap(binding => {
+      const view = this.recheck(session, "read", workspaceTarget(binding), binding.workspaceId, approved, true).ok ? archives!.view(binding.nativeWorkspaceId) : null;
+      return view ? [{ binding, view }] : [];
+    }).sort((a, b) => b.view.archivedAt - a.view.archivedAt);
+    return {
+      archived: rows.slice(0, REMOTE_ARCHIVED_LIMIT).map(({ binding, view }) => ({
+        workspaceId: binding.workspaceId, ...view, repository: { repositoryId: binding.repositoryId, name: port.repositoryName?.(binding.repositoryId) || binding.repositoryId },
+        ...(access?.summary && { access: access.summary(session.controllerId, binding) }), mayRestore: this.mayArchive(session, binding),
+      })),
+      ...(rows.length > REMOTE_ARCHIVED_LIMIT && { archivedTruncated: true as const }),
+    };
+  }
+
   /**
    * Every workspace this controller may read, with each engine view. Verifying
    * a repository runs synchronous Git probes, so collection verifies each
@@ -2030,6 +2083,7 @@ export class HostAdapter {
       if (destination) return refuse("invalid-request");
       const standing = this.answers(session);
       if (!standing.ok) return refuse(standing.reason);
+      const { archived: both } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.list"]>;
       const collected = await this.collectWorkspaces(session, false);
       // Every row is checked again once the last engine call returns: a row
       // collected early whose repository was retired, grant narrowed or binding
@@ -2039,12 +2093,14 @@ export class HostAdapter {
       const delivering = this.approvalOnce();
       const workspaces = collected
         .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
-        .map(row => ({ ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), ...this.accessOf(session, row.workspaceId) }));
+        .map(row => ({ ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), ...this.accessOf(session, row.workspaceId),
+          ...(both && { mayArchive: this.mayArchive(session, this.trustedBinding(row.workspaceId)!) }) }));
+      const away = both && this.archivedFor(session);
       // Delivery verification runs Git too: a grant that lapsed during it
       // refuses the whole list rather than returning the rows checked earlier.
       const delivered = this.answers(session);
       if (!delivered.ok) return refuse(delivered.reason);
-      return { ok: true, result: { workspaces } };
+      return { ok: true, result: { workspaces, ...away } };
     }
 
     if (operation === "agents.list") {
@@ -2333,14 +2389,14 @@ export class HostAdapter {
   /** Grant, binding and repository approval as they stand now, for a target resolved earlier; the clock is read last. */
   private recheck(
     session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null,
-    approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id),
+    approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id), archived = false,
   ): Allowed {
     if (target.kind === "host") return { ok: false, reason: "invalid-request" };
     const authorized = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
     if (!authorized.ok) return authorized;
     const refused = this.refusedDevice(session);
     if (refused) return { ok: false, reason: refused };
-    const binding = workspaceId ? this.visibleBinding(session, workspaceId) : undefined;
+    const binding = workspaceId ? this.visibleBinding(session, workspaceId, archived) : undefined;
     if (target.kind === "workspace") {
       if (!binding) return { ok: false, reason: "unknown-workspace" };
       if (binding.repositoryId !== target.repositoryId || binding.nativeWorkspaceId !== target.nativeWorkspaceId ||
@@ -2376,9 +2432,9 @@ export class HostAdapter {
 
   /** `recheck` for any operation, one on the host itself included. */
   private standing(
-    session: RemotePrincipal, authority: RemoteCapability | RemoteHostPermission, target: RemoteResolvedTarget, workspaceId: string | null,
+    session: RemotePrincipal, authority: RemoteCapability | RemoteHostPermission, target: RemoteResolvedTarget, workspaceId: string | null, archived = false,
   ): Allowed {
-    if (!isRemoteHostPermission(authority)) return this.recheck(session, authority, target, workspaceId);
+    if (!isRemoteHostPermission(authority)) return this.recheck(session, authority, target, workspaceId, undefined, archived);
     const refused = this.refusedDevice(session);
     if (refused) return { ok: false, reason: refused };
     return authorizeRemoteHost(this.hostGrant(session), session, authority, this.now());
@@ -2392,7 +2448,7 @@ export class HostAdapter {
     const has: Record<HostFeature, boolean> = {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
-      names: !!port.renameChat, agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
+      names: !!port.renameChat, archive: !!this.deps.archives, agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
@@ -2950,8 +3006,8 @@ export class HostAdapter {
    * runs no Git: the last check before a change or a delivery, after a
    * `recheck` that verified the repository. The clock is read last.
    */
-  private finalCheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): Allowed {
-    return this.recheck(session, capability, target, workspaceId, () => true);
+  private finalCheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null, archived = false): Allowed {
+    return this.recheck(session, capability, target, workspaceId, () => true, archived);
   }
 
   private launchDecision(session: RemotePrincipal, binding: RemoteWorkspaceBinding, launch: "setup" | "run" | "mcp" | "terminal"): LaunchDecision {
@@ -2994,22 +3050,22 @@ export class HostAdapter {
   }
 
   private async scriptScope(session: RemotePrincipal, target: WorkspaceTarget, workspaceId: string,
-    launch: "setup" | "run" | "mcp", start: boolean): Promise<ScriptScope | null> {
+    launch: "setup" | "run" | "mcp", start: boolean, archived = false): Promise<ScriptScope | null> {
     const { access, port } = this.deps;
     const { repositoryId, nativeWorkspaceId: native, bindingGeneration: generation } = target;
     const account = access?.member(session.controllerId, repositoryId)?.accountId;
     if (!access || !account || !port.scriptCheckout) return null;
-    const current = () => this.finalCheck(session, "read", target, workspaceId).ok &&
+    const current = () => this.finalCheck(session, "read", target, workspaceId, archived).ok &&
       access.member(session.controllerId, repositoryId)?.accountId === account;
     const shell = () => {
-      const binding = this.visibleBinding(session, workspaceId), decision = binding && this.launchDecision(session, binding, launch);
+      const binding = this.visibleBinding(session, workspaceId, archived), decision = binding && this.launchDecision(session, binding, launch);
       return decision?.ok ? decision.shell : null;
     };
     // It ends when it would start in another way now, also into and out of a space.
     const first = shell(), allowed = () => first !== null && shell() === first;
     if (!current() || (start && !allowed())) return null;
     const checkout = await port.scriptCheckout(native, repositoryId, start);
-    const binding = this.visibleBinding(session, workspaceId);
+    const binding = this.visibleBinding(session, workspaceId, archived);
     if (!checkout || !binding || !current()) return null;
     return { native, generation, cwd: checkout.cwd, account, owner: access.sharing(binding)?.owner === account, ...(first === "space" && { space: true }),
       current: () => current() && checkout.current(), launch: allowed };
@@ -3035,13 +3091,13 @@ export class HostAdapter {
   }
 
   /** Throws when access changed; used before anything the operation would change. */
-  private assertAccess(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): void {
-    const allowed = this.recheck(session, capability, target, workspaceId);
+  private assertAccess(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null, archived = false): void {
+    const allowed = this.recheck(session, capability, target, workspaceId, undefined, archived);
     if (!allowed.ok) throw new AccessChanged(allowed.reason);
   }
 
-  private turnBindingCurrent(turn: Turn): boolean {
-    const binding = this.trustedBinding(turn.workspaceId);
+  private turnBindingCurrent(turn: Turn, archived = false): boolean {
+    const binding = this.trustedBinding(turn.workspaceId, archived);
     return !!binding && binding.nativeWorkspaceId === turn.nativeWorkspaceId &&
       binding.generation === turn.bindingGeneration && binding.repositoryId === turn.repositoryId;
   }
@@ -3087,6 +3143,7 @@ export class HostAdapter {
   stopQueuedTurns(): void {
     this.deps.port.stopPreparations?.();
     this.queueClosed = true;
+    this.deps.archives?.stop();
     this.detachOwner?.();
     for (const timeout of this.localPriority.values()) clearTimeout(timeout);
     this.localPriority.clear();
@@ -3108,8 +3165,8 @@ export class HostAdapter {
     this.turns.delete(turnId);
   }
 
-  private trustedBinding(workspaceId: string): RemoteWorkspaceBinding | undefined {
-    const found = this.deps.bindings.get(workspaceId);
+  private trustedBinding(workspaceId: string, archived = false): RemoteWorkspaceBinding | undefined {
+    const { archives, bindings } = this.deps, found = archived && archives ? archives.binding(workspaceId) : bindings.get(workspaceId);
     const binding = found && RemoteWorkspaceBindingSchema.safeParse(found).success ? found : undefined;
     return binding && binding.workspaceId === workspaceId && binding.hostId === this.deps.hostId &&
       binding.profileId === this.deps.profileId ? binding : undefined;
@@ -3158,7 +3215,8 @@ export class HostAdapter {
     }
     if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) return this.changeAgents(session, operation as HostAgentChange, params);
     if (isRemoteHostPermission(capability)) throw new HostFailure("host-operation-failed");
-    this.assertAccess(session, capability, target, workspaceId);
+    this.assertAccess(session, capability, target, workspaceId, reachesArchived(operation));
+    if (operation === "workspace.archive" || operation === "workspace.restore") return this.moveAway(operationId, operation, params, session, target, workspaceId);
     if (operation === "workspace.createFromBranch") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
       const from = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.createFromBranch"]>;
@@ -3591,6 +3649,37 @@ export class HostAdapter {
       if (!accepted) this.deps.handovers?.stop(chatId, false);
       if (!accepted && active?.turnId === turnId) this.prompts?.failedStop(active);
     }
+  }
+
+  private async moveAway(operationId: string, operation: "workspace.archive" | "workspace.restore", params: unknown,
+    session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string | null): Promise<unknown> {
+    const { archives, access, scripts } = this.deps, binding = workspaceId ? this.visibleBinding(session, workspaceId, true) : undefined;
+    if (!archives || !binding || target.kind !== "workspace") throw new HostFailure("host-operation-failed");
+    const allowed = () => this.mayArchive(session, binding);
+    if (!allowed()) throw new HostFailure("archive-not-yours");
+    if (operation === "workspace.restore")
+      return RemoteWorkspaceRestoreResultSchema.parse(await archives.restore({
+        binding, allowed, full: () => access?.full?.(binding) === true, alone: !this.seenIn(session, binding.repositoryId),
+      }));
+    const { confirmed = [], keepBranch } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.archive"]>;
+    const accountId = access?.member(session.controllerId, binding.repositoryId)?.accountId;
+    return RemoteWorkspaceArchiveResultSchema.parse(await archives.archive({
+      binding, confirmed, ...(keepBranch && { keepBranch }), allowed, others: () => this.othersIn(binding, accountId),
+      script: async () => {
+        const scope = await this.scriptScope(session, target, binding.workspaceId, "setup", true, true);
+        return scope && scripts ? script => scripts.archive(scope, operationId, script) : null;
+      },
+    }));
+  }
+
+  /** Whose work runs in this workspace now beside this person's. On a host nobody enrolled there is only its owner. */
+  private othersIn({ nativeWorkspaceId: native, repositoryId }: RemoteWorkspaceBinding, own: string | undefined): { person: RemotePerson; agent: boolean }[] {
+    const { access, scripts, port } = this.deps;
+    if (!access) return [];
+    const agents = new Set([...this.turns.values()].flatMap(turn => turn.nativeWorkspaceId === native ? turn.sender.accountId ?? [] : []));
+    const everybody = new Set([...agents, ...(scripts?.accountsIn(native) ?? []),
+      ...(port.terminalControllers?.(native) ?? []).flatMap(controllerId => access.member(controllerId, repositoryId)?.accountId ?? [])]);
+    return [...everybody].filter(id => id !== own).map(id => ({ person: access.named?.(id) ?? { accountId: id, name: null }, agent: agents.has(id) }));
   }
 
   private administersSignIns({ controllerId }: RemotePrincipal): boolean {

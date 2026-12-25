@@ -478,6 +478,24 @@ describe("what becomes of work handed over here", () => {
       .toEqual([[removed, archived, off, ruled].map(work => work.handoverId), [PROMPT, PROMPT]]);
   }, 90_000);
 
+  itDirectHost("says at once what became of work in a workspace that an app archives, and starts none of it when it comes back", async () => {
+    const w = await world(), other = await w.workspace("person"), there = () => {
+      const work = w.handover();
+      return { ...work, to: { ...work.to, workspace: { kind: "existing", workspaceId: other } } } as AgentHandover;
+    };
+    await w.choose(w.principals.person, w.always);
+    const runs = there(), elsewhere = w.handover(), waits = there();
+    for (const work of [runs, elsewhere]) { w.server.hand(work); await w.reaches(work, "running"); }
+    w.server.hand(waits);
+    await w.reaches(waits, "queued");
+    // Only this person's own work runs there, so nothing is asked.
+    expect(await w.operate("person", "workspace.archive", other, {})).toMatchObject({ ok: true, result: { workspaceId: other, archivedAt: expect.any(Number) } });
+    await w.reaches(waits, "dropped");
+    await w.reaches(runs, "failed");
+    expect(await w.operate("person", "workspace.restore", other, {})).toMatchObject({ ok: true });
+    expect([last(w, elsewhere)!.state, w.started]).toEqual(["running", [PROMPT, PROMPT]]);
+  }, 60_000);
+
   itDirectHost("names where a person's agents may send work here and which agents can start, and nothing while they turned it off", async () => {
     const w = await world(), { person, other } = w.people, said = (requestId: string) => w.server.others.find(report => report.kind === "repositories" && report.requestId === requestId);
     const ask = async (accountId: string) => {

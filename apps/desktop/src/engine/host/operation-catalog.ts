@@ -17,6 +17,7 @@ import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "./operation-params";
 export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({
   "repository.prepare": 2,
   "git.target": 2,
+  "workspace.list": 2,
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
   "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "chats.queue": 3, "agents.list": 2, "workspace.access": 2, "agent.handover": 2, "agent.handoverApart": 2, "handout.open": 3, AGENT_PROMPT: 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
 });
@@ -40,6 +41,7 @@ export const HOST_FEATURE_OPERATIONS = {
   /** Also for a provider's sign-in terminal, on a host that opens no other. */
   terminalUse: { missing: absent, operations: ["PTY_WRITE", "PTY_RESIZE", "PTY_KILL", "PTY_LIST"] },
   names: { missing: absent, operations: ["workspace.rename", "chats.rename", "workspace.setStatus"] },
+  archive: { missing: absent, operations: ["workspace.archive", "workspace.restore"] },
   agents: { missing: absent, operations: ["agents.list"] },
   choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },
   signIn: { missing: absent, operations: ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"] },

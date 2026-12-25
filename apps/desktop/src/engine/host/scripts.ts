@@ -51,6 +51,8 @@ function meta(scope: ScriptScope, actionId?: string) {
 }
 const actions = (cwd: string) => filterRunActionsForPlatform(resolveRunActions(cwd), normalizeRunPlatform(process.platform));
 const maxActions = 128;
+/** The slot of the repository's archive script. No action's id has a control character. */
+const ARCHIVE = "\0archive";
 const setup = (cwd: string) => resolveSetupCommand({ repoRoot: cwd, inlineCommand: resolveRepoScript(cwd, "setup") });
 const canStop = (scope: ScriptScope, run: Run) => scope.owner || run.scope.account === scope.account;
 
@@ -74,6 +76,11 @@ export class HostScripts {
   /** One runs there on the computer itself. */
   outsideIn(native: string) {
     return [...this.running.values()].some(run => run.scope.native === native && !run.scope.space);
+  }
+
+  /** Whose scripts run there. */
+  accountsIn(native: string): string[] {
+    return [...new Set([...this.running.values()].filter(run => run.scope.native === native).map(run => run.scope.account))];
   }
 
   private active(scope: ScriptScope, actionId?: string) {
@@ -131,17 +138,33 @@ export class HostScripts {
     return [...choices.values()];
   }
 
-  async start(scope: ScriptScope, operationId: string, actionId?: string) {
+  /** Runs the repository's archive script to its end, at most this long. True once it passed. */
+  async archive(scope: ScriptScope, operationId: string, { command, timeoutMs }: { command: string; timeoutMs: number }): Promise<boolean> {
+    await this.start(scope, operationId, ARCHIVE, command);
+    const run = this.active(scope, ARCHIVE);
+    if (run) {
+      const timer = setTimeout(() => void this.end(run).catch(() => {}), timeoutMs);
+      try { await run.done; } finally { clearTimeout(timer); }
+    }
+    const last = this.latest(scope, ARCHIVE);
+    return last?.operationId === operationId && last.state === "finished";
+  }
+
+  /** Nothing here waits for an archive script when the host stops. */
+  endArchives(): void { for (const run of this.running.values()) if (run.actionId === ARCHIVE) void this.end(run).catch(() => {}); }
+
+  /** `given`: a command that is neither the setup nor an action. */
+  async start(scope: ScriptScope, operationId: string, actionId?: string, given?: string) {
     const { native, cwd } = scope;
     const valid = () => !this.closed && scope.current() && scope.launch();
     if (!valid()) throw new ScriptFailure("access-changed");
     if (this.active(scope, actionId)) return { alreadyRunning: true };
-    const action = actionId ? actions(cwd).find(row => row.id === actionId) : undefined;
-    const command = actionId ? action?.command : await setup(cwd);
+    const now = async () => given ?? (actionId ? actions(cwd).find(row => row.id === actionId)?.command : await setup(cwd));
+    const command = await now();
     if (!command) throw new ScriptFailure("script-not-configured");
 
     if (!valid()) throw new ScriptFailure("access-changed");
-    if (scope.space) return this.startInSpace(scope, operationId, command, valid, actionId);
+    if (scope.space) return this.startInSpace(scope, operationId, command, valid, actionId, given !== undefined);
     this.detector.refresh(true);
     await this.detector.settled?.();
     if (!valid()) throw new ScriptFailure("access-changed");
@@ -155,10 +178,9 @@ export class HostScripts {
     try {
       if (!valid()) throw new ScriptFailure("access-changed");
       if (this.running.has(key)) return { alreadyRunning: true };
-      const label = actionId ? this.available(scope).find(item => item.actionId === actionId) : undefined;
-      if (actionId && (!label || actions(cwd).find(row => row.id === actionId)?.command !== command))
-        throw new ScriptFailure("script-not-configured");
-      if ((!actionId && await setup(cwd) !== command) || !valid()) throw new ScriptFailure("access-changed");
+      const listed = given === undefined && actionId, label = listed ? this.available(scope).find(item => item.actionId === actionId) : undefined;
+      if (listed && (!label || await now() !== command)) throw new ScriptFailure("script-not-configured");
+      if (await now() !== command || !valid()) throw new ScriptFailure("access-changed");
       if (this.running.has(key)) return { alreadyRunning: true };
       const log = new ScriptLog(operationId, this.detector);
       const run: Run = { scope, operationId, actionId, label, log, finish: () => boundary.stopAndProve(), stopping: false, done: Promise.resolve() };
@@ -200,10 +222,10 @@ export class HostScripts {
   }
 
   /** The command, its environment and its shell are the space's: nothing of the computer's own goes in with it. */
-  private async startInSpace(scope: ScriptScope, operationId: string, command: string, valid: () => boolean, actionId?: string) {
+  private async startInSpace(scope: ScriptScope, operationId: string, command: string, valid: () => boolean, actionId?: string, given?: boolean) {
     const { native, cwd, account } = scope, key = JSON.stringify([native, meta(scope, actionId)]);
-    const label = actionId ? this.available(scope).find(item => item.actionId === actionId) : undefined;
-    if (!this.spaces || (actionId && !label)) throw new ScriptFailure("script-not-configured");
+    const label = actionId && !given ? this.available(scope).find(item => item.actionId === actionId) : undefined;
+    if (!this.spaces || (actionId && !given && !label)) throw new ScriptFailure("script-not-configured");
     if (this.running.has(key)) return { alreadyRunning: true };
     const log = new ScriptLog(operationId, this.detector);
     let stop: (() => void) | undefined;
