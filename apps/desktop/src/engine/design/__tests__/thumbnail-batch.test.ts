@@ -29,8 +29,8 @@ import { sharedDesignParseStatsForTests } from "../shared-parse";
 import { composeDesignThumbnailBatches, configureDesignThumbnailBatchTailwindForTests, inCaptureTurn, readDesignThumbnails, renderDesignThumbnails } from "../thumbnail-batch";
 import { currentDesignThumbnailPipeline, resetDesignThumbnailStoreForTests, settleDesignThumbnailStoreForTests, storeDesignThumbnail } from "../thumbnail-store";
 
-/** A valid RGBA PNG of the given size; the capture service checks each picture's dimensions. */
-function png(width: number, height: number): Buffer {
+/** A valid RGBA PNG of the given size, filled up to `bytes`; the capture service checks each picture's dimensions. */
+function png(width: number, height: number, bytes = 0): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const length = Buffer.alloc(4);
     length.writeUInt32BE(data.length);
@@ -44,8 +44,9 @@ function png(width: number, height: number): Buffer {
   header.writeUInt32BE(height, 4);
   header[8] = 8;
   header[9] = 6;
-  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header),
-    chunk("IDAT", deflateSync(Buffer.alloc((width * 4 + 1) * height))), chunk("IEND", Buffer.alloc(0))]);
+  const pixels = chunk("IDAT", deflateSync(Buffer.alloc((width * 4 + 1) * height)));
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), pixels,
+    ...(bytes ? [chunk("fiLl", Buffer.alloc(Math.max(0, bytes - pixels.length - 57)))] : []), chunk("IEND", Buffer.alloc(0))]);
 }
 
 const links = (html: string) => [...html.matchAll(/href="zeros-capture:\/\/css\/([a-f0-9]{64})"/g)].map((match) => match[1]!);
@@ -403,8 +404,7 @@ describe("batch Design thumbnails", () => {
     const host = (renderer: string, size = 64) => vi.fn(async (request: DesignBatchCaptureRequest) => ({ version: 1 as const, revision: request.revision, renderer,
       items: request.items.map((item) => {
         const raster = designCaptureRasterSize(item.viewport, item.maxDimension);
-        const bytes = png(raster.width, raster.height);
-        return { id: item.id, width: raster.width, height: raster.height, data: Buffer.concat([bytes, Buffer.alloc(Math.max(0, size - bytes.length))]).toString("base64") };
+        return { id: item.id, width: raster.width, height: raster.height, data: png(raster.width, raster.height, size).toString("base64") };
       }) }));
     const many = async (count: number) => {
       const files = Array.from({ length: count }, (_, index) => `page-1/s${index}.html`);
@@ -553,8 +553,7 @@ describe("batch Design thumbnails", () => {
 
     it("keeps a read within one bridge frame, deferring frames it did not look up", async () => {
       const frames = await many(16);
-      const big = Buffer.alloc(1_000_000);
-      png(1280, 800).copy(big);
+      const big = png(1280, 800, 1_000_000);
       for (const [index] of frames.entries())
         await storeDesignThumbnail(root, directoryId, `frame_${index + 2}`, { theme: null, colorScheme: "light", maxDimension: 1280 },
           { sourceVersion: frames[index]!.sourceVersion, pipeline: "thumbnails-2:x", bytes: big });

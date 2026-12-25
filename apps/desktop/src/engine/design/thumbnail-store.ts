@@ -33,6 +33,7 @@ const SOURCE_VERSION = /^[a-f0-9]{24}$/;
 const PICTURE = /^(\d{2,4}-(?:light|dark)-(?:_|[a-z][a-z0-9_-]{0,63}))~([a-f0-9]{24})~([a-f0-9]{16})\.png$/;
 const TEMPORARY = /^\.[a-f0-9-]{36}\.tmp$/;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
+const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
 
 export interface DesignThumbnailVariant {
   readonly theme: string | null;
@@ -220,7 +221,8 @@ async function readPicture(file: string): Promise<{ width: number; height: numbe
     return null;
   }
   const size = pngSize(bytes);
-  return size && bytes.length <= DESIGN_CAPTURE_PNG_BYTES ? { ...size, bytes } : null;
+  // Without its end a picture was cut short, as a power loss can leave it.
+  return size && bytes.length <= DESIGN_CAPTURE_PNG_BYTES && bytes.subarray(-PNG_END.length).equals(PNG_END) ? { ...size, bytes } : null;
 }
 
 /** The picture folders other workspaces keep for the same Design directory:

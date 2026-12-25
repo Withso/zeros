@@ -15,9 +15,10 @@ import {
   sweepDesignThumbnails,
 } from "../thumbnail-store";
 
-/** A PNG header the store accepts, padded to `size` bytes. */
+/** The start and end of a PNG the store accepts, `size` bytes long. */
 function picture(width: number, height: number, size = 64): Buffer {
-  const bytes = Buffer.alloc(Math.max(size, 24));
+  const bytes = Buffer.alloc(Math.max(size, 36));
+  Buffer.from("0000000049454e44ae426082", "hex").copy(bytes, bytes.length - 12);
   Buffer.from("89504e470d0a1a0a", "hex").copy(bytes);
   bytes.write("IHDR", 12, "latin1");
   bytes.writeUInt32BE(width, 16);
@@ -89,6 +90,10 @@ describe("Design thumbnail store", () => {
     expect(await read(v("1"), "p:1", { ...light, maxDimension: 64 })).toBeNull();
     expect(await readStoredDesignThumbnail(workspace, "design_a", "frame_1", light)).toBeNull();
     expect(await read(v("1"))).toMatchObject({ sourceVersion: v("1"), pipeline: "p:1", height: 81 });
+    // One that was cut short is drawn again instead of handed on.
+    const cut = path.join(designPrivateStorageDirectory(second), "thumbnails", "design_a", "frame_1");
+    await writeFile(path.join(cut, (await readdir(cut))[0]!), picture(128, 82).subarray(0, 50));
+    expect(await read(v("2"))).toBeNull();
     // The workspace that had one is asked first for the next frame.
     expect(siblings[0]).toBe(path.join(designPrivateStorageDirectory(first), "thumbnails", "design_a"));
     await rm(designPrivateStorageDirectory(first), { recursive: true });
