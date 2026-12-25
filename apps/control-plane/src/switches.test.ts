@@ -10,7 +10,7 @@ describe("the switches a server says at its start", () => {
 
   it("says of any other value of ours only that it is set, and of others' nothing", () => {
     const line = switchesLine({ DATABASE_URL: "postgres://user:secret@host/db", REMOTE_RELAY_SECRET: "a".repeat(64), CLOUD_V2_SHARED_BASE_SNAPSHOT: "base-7",
-      CLOUD_V2_ENABLED: "true\nREMOTE_RELAY_SECRET=x", "bad name=": "true", lower_case: "on", RAILWAY_TCP_PROXY: "true", CLOUD_V2_APP_ACCESS_CACHE: "shadow" });
-    expect(line).toBe("[control-plane] switches: CLOUD_V2_APP_ACCESS_CACHE=shadow, CLOUD_V2_ENABLED is set, CLOUD_V2_SHARED_BASE_SNAPSHOT is set, REMOTE_RELAY_SECRET is set");
+      CLOUD_V2_ENABLED: "true\nREMOTE_RELAY_SECRET=x", "bad name=": "true", lower_case: "on", RAILWAY_TCP_PROXY: "true", CLOUD_V2_APP_ACCESS_CACHE: "shadow", ZEROS_CLOUD_TEAM_OWNERSHIP: "1", ZEROS_CLOUD_OTHER: "12" });
+    expect(line).toBe("[control-plane] switches: CLOUD_V2_APP_ACCESS_CACHE=shadow, CLOUD_V2_ENABLED is set, CLOUD_V2_SHARED_BASE_SNAPSHOT is set, REMOTE_RELAY_SECRET is set, ZEROS_CLOUD_OTHER is set, ZEROS_CLOUD_TEAM_OWNERSHIP=1");
   });
 });
