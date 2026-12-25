@@ -3196,8 +3196,7 @@ async function applyDesignHistoryInLane(
       invalidateWorkspaceDesignFoundations(workspaceId);
     }
     if (historyFrame) await groupsKnown;
-    assertDesignMutationOwner(workspaceId, owner);
-    const goesOn = historyFrame && designEditGroupGoesOn(workspaceId, direction, { frame: historyFrame, intent: result.result?.receipt.intent }, (file) => {
+    const goesOn = historyFrame && currentOwner() && designEditGroupGoesOn(workspaceId, direction, { frame: historyFrame, intent: result.result?.receipt.intent }, (file) => {
       const saved = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((candidate) => candidate.file === file);
       return saved && { version: saved.sourceVersion, place: designGroupedPlace({ x: saved.x, y: saved.y, w: saved.width, h: saved.height, z: saved.z }) };
     });
