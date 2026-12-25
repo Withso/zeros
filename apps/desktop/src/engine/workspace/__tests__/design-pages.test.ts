@@ -402,9 +402,14 @@ describe("page operations through WorkspaceService", () => {
         call("design.page.rename", { pageId, title: "Three" }),
       ]);
       const shown = (reply: Scoped) => reply.snapshot.pages.find(({ id }) => id === pageId)!;
-      expect(shown(replies[1])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item] });
-      expect(shown(replies[3])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item, replies[3].item] });
-      expect(shown(replies[4])).toMatchObject({ title: "Three", items: [replies[1].item, replies[3].item] });
+      expect(shown(replies[1]).items).toContainEqual(replies[1].item);
+      expect(shown(replies[3]).items).toContainEqual(replies[3].item);
+      expect(shown(replies[4]).title).toBe("Three");
+      // Calls sent together may reach the lane in any order. Each reply is read
+      // right behind its own write, so the three show one, two and three writes.
+      const writes = [replies[1], replies[3], replies[4]]
+        .map(reply => (shown(reply).items?.length ?? 0) + (shown(reply).title === "Three" ? 1 : 0));
+      expect(writes.sort()).toEqual([1, 2, 3]);
     });
   });
 
