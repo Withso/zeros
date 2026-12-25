@@ -6,7 +6,7 @@ These commands run from the source checkout with Node 24 and a frozen dependency
 
 `zeros setup` takes a Mac or a Linux computer of your own from nothing to a connected device. It asks for its name and for one repository, a folder or an address to copy into `~/zeros` (`~/zeros-repositories` where `~/zeros` is something else), and then waits for your Mac. Press **Add** beside this computer under **Settings › Machines** there, or press **Add machine** and paste the line that setup prints. Type the code the Mac shows; whether that device also gets a full terminal is a question of its own. After **Add**, the Mac asks once whether this computer says “Connected.”, and setup waits for that answer. A Dev build needs `--relay <origin> --preview <slot>/<lease> --profile <new-folder>`.
 
-On a Mac, macOS then says that software from “Node.js Foundation” can run in the background: that is the program Zeros runs on. Leave it on, or the Mac can’t be reached after a restart. You find it later in System Settings › General › Login Items & Extensions.
+On a Mac, macOS then says that software from the company behind Zeros can run in the background, or from “Node.js Foundation” where Zeros was installed before it had a signature of its own. Setup names it. Leave it on, or the Mac can’t be reached after a restart. You find it later in System Settings › General › Login Items & Extensions.
 
 On a Mac with the Zeros app it makes a place of its own beside the app and leaves the app’s folder and keys alone.
 

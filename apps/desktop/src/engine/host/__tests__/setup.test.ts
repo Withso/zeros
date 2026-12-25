@@ -23,7 +23,7 @@ import { PAIRING_ENDED } from "../machine-invite";
 import { parseRepositorySource } from "../repository-source";
 import { SERVICE_EXIT } from "../service-exit";
 import { writeServiceMarker } from "../service-marker";
-import { appRuns, runSetup, type SetupDeps } from "../setup";
+import { appRuns, runSetup, signerIn, type SetupDeps } from "../setup";
 import { chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
 import { failed } from "../relay-host";
 import { openHostProfile } from "../start";
@@ -38,7 +38,7 @@ function computer() {
   const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
   const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
     expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
-  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
+  const now = { signer: "Our Company (OPC) Limited", person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
   const plane = {
     wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
     send: async (url: string, init: RequestInit) => {
@@ -98,7 +98,7 @@ function computer() {
       now.devices++;
       return 0;
     },
-    app: () => now.app, appMs: 60,
+    signer: () => now.signer, app: () => now.app, appMs: 60,
     admin: (async (_root: string, { op }: { op: string }) => {
       if (!now.serving || op !== "status") throw new HostNotRunningError("/none");
       return { ok: true, status: { services: { relay: true }, controllers: { active: now.devices } } };
@@ -478,8 +478,14 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     }
   });
 
+  it("reads whose software it is from what macOS says about its own program", () => {
+    const said = (name: string) => `Executable=/x/node\nIdentifier=build.zeros.host\nAuthority=${name}\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\n`;
+    expect(["Developer ID Application: Our Company (OPC) Limited (ABCDE12345)", "Developer ID Application: Node.js Foundation (HX7739G8FX)", "Self-made"].map(name => signerIn(said(name)))).toEqual(["Our Company (OPC) Limited", "Node.js Foundation", "Self-made"]);
+    expect(signerIn("/x/node: code object is not signed at all\n")).toBeNull();
+  });
+
   it("says on a Mac whose software macOS names, once it is registered and not at a later start", async () => {
-    const world = computer(), sentence = expect.stringMatching(/"Node\.js Foundation" can run in the background\. That is Zeros\./);
+    const world = computer(), sentence = expect.stringMatching(/software from "Our Company \(OPC\) Limited" can run in the background\. That is Zeros\./);
     world.now.platform = "darwin";
     const first = await world.run("Studio", world.repository("web"), "");
     expect(first).toMatchObject({ code: 0, said: expect.arrayContaining([sentence]) });

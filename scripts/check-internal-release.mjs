@@ -36,7 +36,7 @@ function withDamagedFile(file, check) {
 }
 
 const clean = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, USERPROFILE: dir,
-  ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
+  ...(windows && { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, ProgramFiles: process.env.ProgramFiles,
     ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"] }) };
 const consumer = standalone ? { ...clean, PATH: clean.PATH.split(delimiter)
   .filter(part => part && !existsSync(join(part, node))).join(delimiter) } : clean;
@@ -152,7 +152,9 @@ try {
   invoke(installed, ["--help"], false);
   writeFileSync(live, saved);
   assert.match(run("--help"), /Zeros internal CLI/);
-  assert.match(run("update", "--automatic"), /disabled/);
+  // On Windows it goes on alone, without a window, and whoever started it hears nothing more.
+  const automatic = ["update", "--automatic", ...(windows ? ["--detached"] : [])];
+  assert.match(run(...automatic), /disabled/);
   const next = build(3, "automatic");
   const [tag, said, , , listed] = contents(join(next, "release.json")), newer = tag.endsWith(".v2");
   const assets = new Set(["release.json", ...(newer ? [] : ["update.json"]), ...(newer ? said.files : listed).map(file => file.name)]);
@@ -166,7 +168,7 @@ try {
   try {
     writeFileSync(policy, JSON.stringify({ enabled: true, port: feed.address().port }), { flag: "wx", mode: 0o600 });
     const status = await new Promise((resolve, reject) => {
-      const child = spawn(...commandLine(installed, ["update", "--automatic"]), { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
+      const child = spawn(...commandLine(installed, automatic), { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
       child.once("error", reject);
       child.once("close", resolve);
     });

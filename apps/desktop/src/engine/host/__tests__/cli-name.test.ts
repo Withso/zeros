@@ -130,7 +130,8 @@ describe.runIf(process.platform === "win32")("the name of an installed zeros on 
     expect(existsSync(join(apps, "zeros.cmd"))).toBe(false);
   });
 
-  it("is the whole path otherwise, as both windows take it, and never ours where something else has the name", async () => {
+  // With a space in the temporary folder's own path only PowerShell takes it, as in the test before.
+  it.skipIf(tmpdir().includes(" "))("is the whole path otherwise, as both windows take it, and never ours where something else has the name", async () => {
     const { apps, home, launcher, where, addStartFile, commandHere, removeStartFile, powershell, command, installedLauncher, root } = await pc(), full = launcher.slice(0, -4);
     expect([commandHere(launcher, where), ran(powershell(`${full} whoami`)), ran(command(`${full} whoami`))]).toEqual([full, ["it runs whoami", 7], ["it runs whoami", 7]]);
     expect(addStartFile(launcher, { home, path: "C:\\Windows" })).toBe(false);
