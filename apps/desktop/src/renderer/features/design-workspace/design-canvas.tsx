@@ -344,6 +344,7 @@ import {
   subscribePendingDesignEdits,
   retireHiddenDesignFrames,
 } from "./state/design-workspace-cache";
+import { useDesignWordsStore } from "./state/design-words";
 import {
   designWorkspaceView,
   isCurrentDesignPageOwner,
@@ -7334,7 +7335,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (document.visibilityState !== "visible") blur();
     };
     // The window folds the sidebar with the key that makes a text bold, and hears it first.
+    // While words are styled the key is theirs (`listenDesignWordsKeys`).
     const claimBold = (event: KeyboardEvent) => {
+      if (useDesignWordsStore.getState().edit) return;
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) keyDown(event);
     };
     window.addEventListener("keydown", claimBold, true);

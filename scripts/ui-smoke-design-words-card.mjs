@@ -182,10 +182,17 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await mark(9, 4);
   await press("ControlOrMeta+b");
   check("in bold text the key makes words regular", (await look("next")).startsWith("400 "), await look("next"));
+  const saved = await writes();
+  await card.getByRole("combobox", { name: "Weight" }).focus();
+  await press("ControlOrMeta+b");
+  await page.waitForTimeout(300);
+  check("also with the keyboard in the card, where it never means the whole layer", (await look("next")).startsWith("700 ") && await writes() === saved, `${await look("next")}, ${await writes() - saved} writes`);
+  await press("ControlOrMeta+b");
+  await field.focus();
   await press("ControlOrMeta+u");
   await leave();
   await expect.poll(() => html("home-heading")).toBe(`Make the <span style="font-weight: 400"><u>next</u></span> move unmistakable.!`);
-  check("and its words can have styles", true);
+  check("and its words can have styles", await layer("home-heading").evaluate((text) => !text.style.fontWeight), await layer("home-heading").getAttribute("style") ?? "");
 
   await type("home-services");
   await press("ControlOrMeta+a");
