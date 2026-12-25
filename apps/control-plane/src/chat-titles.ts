@@ -121,15 +121,16 @@ export async function generateChatTitle(
     if (!parsed.success) return withoutTitle("OpenAI's answer had another form");
     // Responses can place metadata before the assistant message. Never treat
     // a reasoning item, refusal, or tool call as title text.
-    return sanitizeChatTitle(
-      parsed.data.output
-        .flatMap((item) =>
-          item.type === "message"
-            ? [item.content.map((part) => part.text).join("")]
-            : [],
-        )
-        .join("\n"),
-    );
+    const answer = parsed.data.output
+      .flatMap((item) =>
+        item.type === "message"
+          ? [item.content.map((part) => part.text).join("")]
+          : [],
+      )
+      .join("\n");
+    // Only how long it was: the words are the person's.
+    return sanitizeChatTitle(answer) ??
+      withoutTitle(`OpenAI's answer was no title (${answer.trim().split(/\s+/).filter(Boolean).length} words)`);
   } catch (error) {
     // Never log prompts, generated text, keys, or upstream error bodies.
     return withoutTitle((error as Error | null)?.name === "TimeoutError" ? "OpenAI took too long" : "OpenAI couldn't be reached");

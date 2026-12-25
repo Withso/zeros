@@ -308,6 +308,7 @@ describe("title output contract", () => {
     ["a code that nobody knows", () => Response.json({ error: { code: "Fix the login" } }, { status: 400 }), "OpenAI answered 400"],
     ["an answer without a form", () => new Response("<html>", { status: 502 }), "OpenAI answered 502"],
     ["another form", () => Response.json({ status: "incomplete", output: [] }), "OpenAI's answer had another form"],
+    ["an answer that is no title", () => Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Login redirect" }] }] }), "OpenAI's answer was no title (2 words)"],
     ["a slow answer", () => { throw new DOMException("late", "TimeoutError"); }, "OpenAI took too long"],
     ["no way there", () => { throw new TypeError("fetch failed for Fix the login"); }, "OpenAI couldn't be reached"],
   ])("says in the log why there is no title: %s, once and without a word of the message", async (_words, answer, line) => {
