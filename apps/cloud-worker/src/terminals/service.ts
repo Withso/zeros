@@ -42,6 +42,7 @@ interface Options {
   mirror?: (cols: number, rows: number) => TerminalMirror;
   environment?: NodeJS.ProcessEnv;
   gitEnvironment?: NodeJS.ProcessEnv;
+  currentGitEnvironment?(): NodeJS.ProcessEnv;
   applicationEnvironment?: Readonly<Record<string, string>>;
   /** Read at each spawn: worker-owned ZEROS_* identity and API variables. */
   zerosEnvironment?: () => Readonly<Record<string, string>>;
@@ -311,10 +312,11 @@ export class Terminals {
     try {
       const cwd = await as("cwd_unavailable", () => realpath(descriptorPath(descriptor)));
       const cols = dim(message.cols, record?.cols ?? 80), rows = dim(message.rows, record?.rows ?? 24);
+      const git = this.options.currentGitEnvironment?.() ?? this.options.gitEnvironment;
       const environment = await as("environment_invalid", () => lease
-        ? workerChildEnvironment(this.options.environment, mergeGitEnvironment(this.options.gitEnvironment, lease.git), { ...this.options.applicationEnvironment, ...lease.application },
+        ? workerChildEnvironment(this.options.environment, mergeGitEnvironment(git, lease.git), { ...this.options.applicationEnvironment, ...lease.application },
           { ...withoutApi(this.options.zerosEnvironment?.()), ...lease.zeros })
-        : workerChildEnvironment(this.options.environment, this.options.gitEnvironment, this.options.applicationEnvironment, this.options.zerosEnvironment?.()));
+        : workerChildEnvironment(this.options.environment, git, this.options.applicationEnvironment, this.options.zerosEnvironment?.()));
       native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: "/bin/bash", args: this.options.shellArgs ?? ["-l"],
         // Keep the descriptor owned by the worker while the native fork chdirs.
         cwd: `/proc/${process.pid}/fd/${descriptor.fd}`, cols, rows,

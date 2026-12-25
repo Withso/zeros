@@ -13,6 +13,7 @@ interface GitOptions {
   run?: CommandRunner;
   baseBranch?: () => string;
   githubRepository?: () => string;
+  devFixtureUrl?: () => string | undefined;
   setBaseBranch?: (branch: string) => Promise<void>;
   changed?: () => void;
   historyDiff?: (params: Record<string, unknown>) => Promise<unknown>;
@@ -356,7 +357,7 @@ export class GitService {
           throw new WorkspaceError("GIT_STATE_CHANGED", "The workspace branch changed. Refresh before creating the pull request.");
         if (await this.conflictState()) throw new WorkspaceError("GIT_STATE_CHANGED", "Finish the current Git operation before publishing this branch.");
         const destination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
-        if (githubRemoteRepository(destination)?.toLowerCase() !== repository.toLowerCase())
+        if ((destination === this.options.devFixtureUrl?.() ? this.scope.workspace.repository : githubRemoteRepository(destination))?.toLowerCase() !== repository.toLowerCase())
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.

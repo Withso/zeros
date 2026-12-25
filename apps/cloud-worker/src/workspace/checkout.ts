@@ -105,6 +105,24 @@ class BackgroundRefresh implements CheckoutRefresh {
   }
 }
 
+/** A preview's repository is a stand-in behind Zeros' own address (as #1496 has it). */
+export function fixtureGitEnvironment(base: NodeJS.ProcessEnv, repository: string,
+  fixture: NonNullable<WorkerConfig["workspace"]["devFixture"]>): NodeJS.ProcessEnv {
+  const settings = [
+    [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
+    [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
+    [`http.${fixture.url}/.followRedirects`, "false"],
+    ["user.name", "Zeros Dev Fixture"],
+    ["user.email", "fixture@zeros.example"],
+  ];
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return mergeGitEnvironment(base, env);
+}
+
 /** Run only for the first config in a worker process. Existing branches and
  * dirty files remain owned by the user; Git refuses an unsafe switch itself. */
 export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv = {}, timing?: StartupTimingObserver): Promise<CheckoutResult> {

@@ -51,6 +51,7 @@ const clientId = z.uuid();
 // ── Team sharing phase 2, slice B (team-sharing-2-wire.md "Slice B shapes") ──
 /** Worker feature: leases, contexts and per-person execution. Only an activated workspace's capable boot uses it. */
 export const ACTING_USER_FEATURE = "acting-user-v1";
+export const DEV_FIXTURE_GIT_FEATURE = "dev-fixture-git-v1";
 /** Creator pays: the worker parses an activated config's agentLogins (which agents the current Creator can run). */
 export const CREATOR_AGENT_LOGINS_FEATURE = "creator-agent-logins-v1";
 /** §14.7: the desktop rolls its client token over on the SAME socket (CLOUD_CONNECTION_AUTH / RENEW / RENEWED). Sent as
@@ -304,6 +305,10 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       organizationId: z.uuid(),
       checkoutPath: z.string().min(1).max(1024),
       repository: z.string().min(1).max(512),
+      devFixture: z.object({
+        url: z.string().regex(/^https:\/\/dev-api\.zeros\.build\/p\/zd-[a-z0-9]{8}\/[0-9a-f]{12}\/v1\/github\/fixture\/git$/),
+        capability: z.string().regex(/^[a-f0-9]{64}$/),
+      }).strict().optional(),
       github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
         repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/),
         previousRepositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)).max(102),
