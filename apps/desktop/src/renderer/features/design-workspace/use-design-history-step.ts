@@ -34,8 +34,8 @@ function useHistoryStepLatch(onStep?: () => void): DesignHistoryStep {
  * undo or redo is their own request and must show. A step's result can arrive
  * as more than one value change (the source, then the re-read element), so
  * the hand-back lasts until the surface's own next edit, not one change. */
-export function useDesignHistoryStep(): DesignHistoryStep {
-  return useHistoryStepLatch();
+export function useDesignHistoryStep(onStep?: () => void): DesignHistoryStep {
+  return useHistoryStepLatch(onStep);
 }
 
 /** For an open editor, whose draft can run ahead of the last value published
