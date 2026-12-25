@@ -23,7 +23,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-type There = { state: HandoverChat["state"]; endedAt: number | null } | "silent";
+type There = { state: HandoverChat["state"]; endedAt: number | null; off?: boolean } | "silent";
 function setup() {
   const there = new Map<string, There>(), ready = { is: "now" as ReturnType<ResultsDeps["ready"]> }, answers = { tell: "delivered" as "delivered" | "not_delivered" | "unknown" };
   const deps = {
@@ -130,6 +130,18 @@ describe("work elsewhere that is over", () => {
     expect(s.told()).toEqual([["me", "tower completed"]]);
     s.over(CLOUD, null); await minutes(1);
     expect(s.told().slice(1)).toEqual([["me", "cloud completed"]]);
+  });
+
+  it("starts nothing while Zeros has it off, and tells once it's on again within the day", async () => {
+    const s = setup();
+    for (const [chat, session] of [["me", CLOUD], ["later", TOWER]] as const) { s.results.started(chat, "one", session); s.there.set(session, { state: "idle", endedAt: START + MIN, off: true }); }
+    await minutes(10); await s.results.ended(TOWER);
+    expect([s.told(), localElsewhere("open").length]).toEqual([[], 2]);
+    s.over(CLOUD, START + MIN); await minutes(1);
+    expect(s.told()).toEqual([["me", "cloud completed"]]);
+    await minutes(24 * 60);
+    s.over(TOWER, START + MIN); await s.results.back(() => true);
+    expect([s.told().length, localElsewhere("open")]).toEqual([1, []]);
   });
 
   it("comes never rather than twice when nobody can say whether the turn began, and again when it surely didn't", async () => {

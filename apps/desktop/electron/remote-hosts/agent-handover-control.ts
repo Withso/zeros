@@ -76,8 +76,8 @@ export class AgentHandoverControl {
     hosts: HandoverHosts; cloud: Pick<CloudHandovers, "row" | "deliver" | "read" | "stop">;
     /** Whether main has read that this person may use other places. Zeros' server hears nothing from anybody else's app. */
     entitled(): boolean; person(): Person | null; computerId(accountId: string): string; write(line: string): boolean;
-    /** Tells the engine whether there is any other place. */
-    any(any: boolean): void;
+    /** Tells the engine whether there is any other place, and whether a chat here goes on by itself when its work there is over. */
+    any(any: boolean, results: boolean): void;
   }) {}
 
   /** An agent hears of other places only where there is one: a computer, or Cloud. `computers`: whether there is one. Null: nobody is admitted. */
@@ -86,7 +86,7 @@ export class AgentHandoverControl {
     if (this.reach.account !== account) this.reach = { account, computers: false, askedAt: -Infinity, cloud: false };
     const { reach } = this;
     reach.computers = computers === true;
-    this.deps.any(!!account && (reach.computers || reach.cloud));
+    this.tell();
     if (!account || !this.deps.entitled() || reach.cloud || Date.now() - reach.askedAt < CLOUD_AGAIN_MS) return;
     reach.askedAt = Date.now();
     const row = await this.deps.cloud.row().catch(() => undefined);
@@ -94,7 +94,19 @@ export class AgentHandoverControl {
     // No answer is no no: somebody without a computer has no other event after which the app would ask again.
     if (row === undefined) return void setTimeout(() => { reach.askedAt = -Infinity; if (this.reach === reach) void this.reaches(reach.computers); }, CLOUD_LOST_MS).unref?.();
     reach.cloud = !!row && row.takesWork !== "no";
-    if (reach.cloud) this.deps.any(true);
+    if (reach.cloud) this.tell();
+  }
+
+  /** Zeros' server said so. Without a word from it, a chat goes on. */
+  results(on: boolean): void {
+    if (on === this.goOn) return;
+    this.goOn = on;
+    this.tell();
+  }
+  private goOn = true;
+  private tell(): void {
+    const { account, computers, cloud } = this.reach, any = !!account && (computers || cloud);
+    this.deps.any(any, any && this.goOn);
   }
 
   async receive(raw: unknown): Promise<void> {

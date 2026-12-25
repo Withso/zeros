@@ -16,9 +16,9 @@ const answer = z.union([
   z.object({ state: z.literal("refused"), reason: z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]) }),
   z.object({ state: z.enum(["queued", "running", "started", "dropped"]), organizationId: uuid, workspaceId: uuid, chatId: uuid }),
 ]);
-const places = z.object({ organizations: z.array(z.object({ id: uuid, name: z.string(), agents: z.array(z.string()), projects: z.array(z.object({ projectId: id, name: z.string(), always: z.boolean().default(false) })) })) });
-/** `endedAt`: an older server doesn't say it. */
-const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string(), endedAt: z.number().nullable().optional() });
+const places = z.object({ organizations: z.array(z.object({ id: uuid, name: z.string(), agents: z.array(z.string()), projects: z.array(z.object({ projectId: id, name: z.string(), always: z.boolean().default(false) })) })), results: z.literal(false).optional().catch(undefined) });
+/** `endedAt`: an older server doesn't say it. `results`: false while Zeros has switched off that a chat goes on by itself. */
+const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string(), endedAt: z.number().nullable().optional(), results: z.literal(false).optional().catch(undefined) });
 const stopped = z.object({ result: z.enum(HANDOVER_STOPS) });
 const messages = z.object({ data: z.array(z.object({ id: z.string(), content: z.unknown(), createdAt: z.string() })), hasMore: z.boolean() });
 
@@ -38,7 +38,8 @@ export interface CloudTerms { organization?: string | null; own?: boolean; alway
 /** Cloud as a place for an agent's work. The server decides about each piece and knows what became of it. `organization`: an
  * organization's computer asks, and Zeros then answers for that organization alone. */
 export class CloudHandovers {
-  constructor(private readonly request: MachineRequest) {}
+  /** `results`: hears with each answer whether a chat may go on by itself when its work is over. Only an answer that says no switches it off. */
+  constructor(private readonly request: MachineRequest, private readonly results?: (on: boolean) => void) {}
 
   /** Null where this person can't start work in Cloud. Rejects when it can't be asked now. */
   async row({ organization = null, own = false }: CloudTerms = {}, timeoutMs?: number): Promise<HandoverComputer | null> {
@@ -94,6 +95,7 @@ export class CloudHandovers {
     };
     const busy = () => new HandoverRefused("Cloud is busy right now. Ask again in a few seconds.");
     const now = await get(chatState, "", { ...(known && { known }) });
+    if (now) this.results?.(now.results !== false);
     // Whoever waits goes on waiting. An empty revision: nothing new was heard.
     if (!now) { if (known) return { state: known, revision: "", messages: [] }; throw busy(); }
     if (!whole) return { ...now, messages: [] };
@@ -119,6 +121,7 @@ export class CloudHandovers {
     // Without the way there, or without the right to it: a plain no.
     if (status === 403 || status === 404) return [];
     if (status !== 200 || !read.success) throw new Error("Unavailable");
+    this.results?.(read.data.results !== false);
     return read.data.organizations;
   }
   /** Everything but a missing way it says for itself. */

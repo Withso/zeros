@@ -108,7 +108,7 @@ const handovers = new AgentHandoverControl({
     status: (...input) => service.handoverHosts().status(...input) },
   person,
   computerId: accountId => deviceIdFor({ get: getAppSetting, set: setAppSetting }, accountId),
-  cloud: new CloudHandovers(accountRequest), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: any => handoverPipe.any(any, any),
+  cloud: new CloudHandovers(accountRequest, on => handovers.results(on)), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: (any, results) => handoverPipe.any(any, results),
   write: line => handoverPipe.write(line),
 });
 const handoverPipe = attachHandovers(message => { void handovers.receive(message); });

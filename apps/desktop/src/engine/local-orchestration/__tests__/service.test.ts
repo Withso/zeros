@@ -1877,6 +1877,13 @@ describe("work for another computer", () => {
       expect(turns()).toEqual([]);
     });
 
+    it("not when the answer that says it's over says that Zeros has it off", async () => {
+      await tool("session.create", input, "one");
+      elsewhere.read.mockResolvedValue({ state: "idle", revision: "2", messages: [], endedAt: Date.now(), results: false });
+      service.elsewhereEnded(remote); await end();
+      expect(turns()).toEqual([]);
+    });
+
     it("for a message into a chat there as for new work", async () => {
       await tool("session.create", input, "one"); there("idle"); await tool("session.status", { sessionId: remote });
       await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
