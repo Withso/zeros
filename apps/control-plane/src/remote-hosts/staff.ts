@@ -22,14 +22,14 @@ export const requireMayConnect = async (tx: Tx, userId: string | undefined, read
 
 /**
  * Every route of `app` asks for the role first, but those in `ending`, which only take something away: whoever lost the
- * role can still do that, and so can everybody while connections are paused. Then only reading stays open beside it. A
- * route that is added later asks too. The role is read each time: a sign-in's verdict may be
- * cached, and a machine's pass names none.
+ * role can still do that, and so can everybody while connections are paused. Then only reading stays open beside it, and
+ * what is in `apart`, which connects no computers. A route that is added later asks too. The role is read each time: a
+ * sign-in's verdict may be cached, and a machine's pass names none.
  */
-export function staffOnly(pool: pg.Pool, app: Hono, ending: readonly string[]): Hono {
-  const guarded = new Hono(), left = new Set(ending);
-  const ask: MiddlewareHandler = async (c, next) => {
-    try { await withSystemTx(pool, tx => requireMayConnect(tx, c.get("user")?.id, c.req.method === "GET"), { consistentRead: true }); }
+export function staffOnly(pool: pg.Pool, app: Hono, ending: readonly string[], apart: readonly string[] = []): Hono {
+  const guarded = new Hono(), left = new Set(ending), open = new Set(apart);
+  const ask = (reading: boolean): MiddlewareHandler => async (c, next) => {
+    try { await withSystemTx(pool, tx => requireMayConnect(tx, c.get("user")?.id, reading), { consistentRead: true }); }
     catch (error) {
       if (error instanceof HttpError) return c.json({ error: { code: error.code, message: error.message } }, error.status, { "Cache-Control": "no-store" });
       throw error;
@@ -40,8 +40,8 @@ export function staffOnly(pool: pg.Pool, app: Hono, ending: readonly string[]): 
   for (const route of routes) {
     if (left.delete(route)) continue;
     const [method, path] = route.split(" ") as [string, string];
-    guarded.on(method, path, ask);
+    guarded.on(method, path, ask(open.delete(route) || method === "GET"));
   }
-  if (left.size) throw new Error(`No such route: ${[...left].join(", ")}`);
+  if (left.size || open.size) throw new Error(`No such route: ${[...left, ...open].join(", ")}`);
   return guarded.route("/", app);
 }

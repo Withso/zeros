@@ -4,8 +4,9 @@ import type { CloudAgentProviderId } from "./agent-providers";
 export type CloudPermissionMode = "plan" | "bypass";
 export type CloudInteractionAgent = CloudAgentProviderId;
 
-export function claudeRequiresExplicitApproval(options: { matchedAskRule?: unknown; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean; autoModeUnchecked?: unknown }): boolean {
-  return options.matchedAskRule != null || options.defaultToNo === true || options.suppressAlwaysAllowRule === true ||
+export function claudeRequiresExplicitApproval(options: { matchedAskRule?: unknown; decisionReasonType?: unknown; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean; autoModeUnchecked?: unknown }): boolean {
+  // Claude names an ask rule by `matchedAskRule` only where the request has another reason of its own.
+  return options.matchedAskRule != null || options.decisionReasonType === "rule" || options.defaultToNo === true || options.suppressAlwaysAllowRule === true ||
     options.autoModeUnchecked === true;
 }
 

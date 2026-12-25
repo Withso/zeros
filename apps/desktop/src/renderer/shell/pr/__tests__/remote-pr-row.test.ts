@@ -5,8 +5,8 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const HOST = "33333333-3333-4333-8333-333333333333";
 let KEY = "";
-const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), push: vi.fn(async () => {}), pull: vi.fn(async () => {}), error: vi.fn(), refresh: 0, chat: null as string | null, look: vi.fn(), target: vi.fn(async () => ({ baseBranch: "", conflicts: [] })), open: vi.fn(async () => {}), ask: null as unknown as (op: string) => Promise<never> }));
-vi.mock("../../../features/team/control-plane", async original => ({ ...await original<object>(), controlPlane: { remotePullRequest: h.look } }));
+const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), push: vi.fn(async () => {}), pull: vi.fn(async () => {}), error: vi.fn(), refresh: 0, chat: null as string | null, look: vi.fn(), act: vi.fn(), archive: vi.fn(async () => {}), target: vi.fn(async () => ({ baseBranch: "", conflicts: [] })), open: vi.fn(async () => {}), ask: null as unknown as (op: string) => Promise<never> }));
+vi.mock("../../../features/team/control-plane", async original => ({ ...await original<object>(), controlPlane: { remotePullRequest: h.look, remotePullRequestAct: h.act } }));
 vi.mock("../../../shared/lib/element-activity", async original => ({ ...await original<object>(), documentIsForeground: () => c.front, observeForeground: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge, watchRemoteActivity: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
@@ -17,6 +17,7 @@ vi.mock("../../../platform/git", async original => ({ ...await original<object>(
   // As the shared panels get them: from what the computer answers.
   gitStatus: () => h.ask("git.status"), gitChangeCounts: () => h.ask("git.changeCounts"), gitHasChanges: async () => (await h.ask("git.hasChanges") as { hasChanges: boolean }).hasChanges }));
 vi.mock("../../../features/settings/internal-features", async original => ({ ...await original<object>(), useInternalFeatureActive: () => true }));
+vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => h.archive }));
 vi.mock("../../use-git-refresh-key", async original => ({ ...await original<object>(), useGitRefreshKey: () => h.refresh, triggerGitRefresh: () => {} }));
 vi.mock("../../../state/workspace-store", async original => ({ ...await original<object>(), useActiveChatId: () => h.chat }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: { error: h.error, warning: vi.fn(), success: vi.fn() } }));
@@ -25,7 +26,9 @@ vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await o
 
 import { panelFailure } from "../../../platform/bridge/remote-unavailable";
 import { remotePanelRequest } from "../../../platform/bridge/remote-panel-requests";
+import { autoMergeWhenReady } from "../../../platform/merge-preferences";
 import { PrStatusRow } from "../pr-status-row";
+import { useRemoteCheckout } from "../remote-checkout";
 import { expectRemotePullRequest } from "../remote-pull-request";
 import { AGENT_WORKING_REASON } from "../use-agent-working";
 import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
@@ -36,18 +39,20 @@ const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
 let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; uncommitted: number; all: number; tracking: { ahead: number; behind: number } | null; agentsPush: boolean; operation?: { kind: string }; choice: object;
-  revision: number; fails: boolean; works: boolean; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string; published: string; front: boolean };
+  revision: number; fails: boolean; works: boolean; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string; published: string; front: boolean; archives: string | null };
 const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const mock of [h.push, h.pull, h.error, h.target, h.open]) mock.mockClear();
+  for (const mock of [h.archive, h.push, h.pull, h.error, h.target, h.open]) mock.mockClear();
   h.look.mockReset().mockResolvedValue({ pullRequest: null });
+  // GitHub's part isn't there unless a test says so.
+  h.act.mockReset().mockRejectedValue(new Error("away"));
   // What is known of a workspace outlives the row.
   const workspaceId = crypto.randomUUID();
   KEY = `remote://${HOST}/${workspaceId}`;
   h.chat = `remote:${HOST}:${workspaceId}:55555555-5555-4555-8555-555555555555`;
   c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", uncommitted: 0, all: 1, tracking: { ahead: 0, behind: 0 }, agentsPush: true, revision: 3, fails: false, works: false, acts: [], operated: [], refuses: false, failing: "",
-    agents: [CLAUDE], base: "main", published: "fix-login", front: true, choice: { modeId: "plan", modelId: null } };
+    agents: [CLAUDE], base: "main", published: "fix-login", front: true, archives: null, choice: { modeId: "plan", modelId: null } };
   const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
     "git.hasChanges": () => ({ changed: c.uncommitted > 0 }), "git.status": () => ({ operation: c.operation ?? null, indexFingerprint: "i", files: [], untracked: [], truncated: false }),
     "git.changeCounts": () => ({ all: c.all, uncommitted: c.uncommitted, staged: 0, unstaged: 0 }),
@@ -65,7 +70,7 @@ beforeEach(() => {
     agentLists: { answered: () => true, refresh: async () => {}, view: () => lists.get(c.agents) ?? lists.set(c.agents, { agents: c.agents, checkedAt: 1 }).get(c.agents) },
     operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
     queues: { view: () => ({ choice: c.choice }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
-    panelHost: () => host,
+    panelHost: () => host, rows: { subscribe: () => () => {} }, mayChange: (to: string, operation: string) => to === KEY && operation === "workspace.archive" ? c.archives : null,
   } as never;
 });
 const row = () => ({ id: KEY, path: KEY, repoRoot: KEY, repoSlug: KEY, placement: "remote", branch: "fix-login", baseBranch: "", prNumber: null, prState: null, prUrl: null }) as never;
@@ -161,16 +166,150 @@ it("says no more than a somewhat older computer knows", async () => {
   expect([shown.state, shown.text]).toEqual(["Uncommitted changes", "Commit"]);
 });
 
-it("shows a draft, a merged and a closed one without a button that does nothing there", async () => {
+it("shows a draft, a closed and a merged one, without a button while GitHub is away", async () => {
   open("draft");
   const shown = await show(), turn = async () => { await shown.after({ works: true }); await shown.after({ works: false }); return [shown.state, shown.text]; };
   expect([shown.state, shown.text]).toEqual(["Draft PR open", ""]);
-  open("merged");
-  expect(await turn()).toEqual(["Merged", ""]);
   open("closed");
   expect(await turn()).toEqual(["Closed", ""]);
+  open("merged");
+  expect(await turn()).toEqual(["Merged", ""]);
   await act(async () => shown.chip!.click());
   expect(h.open).toHaveBeenCalledExactlyOnceWith("https://github.com/acme/web/pull/12");
+});
+
+it("archives a merged or closed one's workspace there, once that computer can and this person may", async () => {
+  open();
+  const shown = await show();
+  expect((await shown.after({ archives: "yes" }), shown.text)).toBe("");
+  for (const state of ["closed", "merged"]) {
+    open(state);
+    await shown.after({ archives: null, works: true });
+    await shown.after({ works: false });
+    expect(shown.text).toBe("");
+    await shown.after({ archives: "not-connected" });
+    expect(shown.text).toBe("");
+    await shown.after({ archives: "yes" });
+    expect([shown.text, shown.off]).toEqual(["Archive", null]);
+    h.archive.mockClear();
+    await shown.press();
+    expect(h.archive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: KEY, path: KEY, placement: "remote" }));
+  }
+});
+
+const HEAD = "a".repeat(40), BASE = "b".repeat(40), URL12 = "https://github.com/acme/web/pull/12";
+/** What Zeros answers for GitHub, and what it is asked to change. */
+function github(change: object = {}) {
+  const pr = { number: 12, url: URL12, state: "ready", headSha: HEAD, baseSha: BASE, baseBranch: "main", headBranch: "fix-login", mergeableState: "clean", isMergeable: true, mergedAt: null, canMerge: true, allowedMergeMethods: ["squash"], ...change };
+  const check = (conclusion: string | null) => ({ name: "build", status: conclusion ? "completed" : "in_progress", conclusion, required: true });
+  const state = { pr, checks: [check("success")], check, fails: null as Error | null, changed: [] as unknown[] };
+  h.act.mockImplementation(async ({ op, ...asked }: { op: string; params: { enable?: boolean } }) => {
+    if (op === "gh.prGet") return { ...state.pr };
+    if (op === "gh.prChecks") { const count = (value: string | null) => state.checks.filter(row => row.conclusion === value).length; return { total: state.checks.length, passed: count("success"), failed: count("failure"), pending: count(null), checks: state.checks }; }
+    state.changed.push({ op, ...asked });
+    if (state.fails) throw state.fails;
+    if (op === "gh.prMerge") return { sha: "c".repeat(40) };
+    if (op === "gh.prMarkReady") return Object.assign(state.pr, { state: "ready", mergeableState: "clean" });
+    return Object.assign(state.pr, { autoMerge: asked.params.enable ? { method: "squash", enabledAt: 1 } : null }), { autoMerge: state.pr["autoMerge" as never] };
+  });
+  return state;
+}
+const PULL = { hostId: HOST, project: "acme/web", head: "fix-login" }, SEEN = { prNumber: 12, headSha: HEAD, baseSha: BASE };
+
+it("merges what the row shows, and every view says so before GitHub's list does", async () => {
+  open();
+  const g = github(), shown = await show(), card = document.createElement("div"), root = createRoot(card);
+  onTestFinished(() => act(() => root.unmount()));
+  const Card = () => useRemoteCheckout(row(), false)?.workspace.prState ?? "nothing";
+  await act(async () => root.render(createElement(Card)));
+  expect(card.textContent).toBe("ready");
+  expect([shown.state, shown.text, shown.off]).toEqual(["Ready to merge", "Merge", null]);
+  await shown.press();
+  expect(g.changed).toEqual([{ op: "gh.prMerge", ...PULL, params: { ...SEEN, method: "squash" } }]);
+  expect([shown.state, shown.text, card.textContent, h.error.mock.calls]).toEqual(["Merged", "", "merged", []]);
+});
+
+it("marks a draft ready, lets it merge by itself and stops that", async () => {
+  open("draft");
+  const g = github({ state: "draft", mergeableState: "draft", canEnableAutoMerge: true }), shown = await show();
+  expect([shown.state, shown.text]).toEqual(["Draft PR open", "Ready for review"]);
+  await shown.press();
+  expect([shown.state, shown.text]).toEqual(["Ready to merge", "Merge"]);
+  autoMergeWhenReady.set(true);
+  onTestFinished(() => autoMergeWhenReady.set(false));
+  g.checks = [g.check(null)];
+  await shown.after({});
+  expect([shown.state, shown.text]).toEqual(["1 check pending…", "Merge when ready"]);
+  await shown.press();
+  await shown.after({});
+  expect([shown.state, shown.text]).toEqual(["Auto-merge on· waiting for 1 check", "Cancel"]);
+  await shown.press();
+  await shown.after({});
+  expect(shown.text).toBe("Merge when ready");
+  expect(g.changed).toEqual([{ op: "gh.prMarkReady", ...PULL, params: SEEN }, { op: "gh.prAutoMerge", ...PULL, params: { ...SEEN, enable: true, method: "squash" } },
+    { op: "gh.prAutoMerge", ...PULL, params: { ...SEEN, enable: false } }]);
+});
+
+it("offers what changes the pull request only to who may publish there, also while that computer is away", async () => {
+  open();
+  const g = github();
+  c.capabilities = ["read", "edit", "commit-local", "run-agent"];
+  const shown = await show();
+  expect([shown.state, shown.text]).toEqual(["Ready to merge", ""]);
+  await shown.after({ capabilities: EVERYTHING });
+  expect(shown.text).toBe("Merge");
+  // It takes no part in a merge.
+  await shown.after({ connected: false });
+  expect(shown.text).toBe("Merge");
+  await shown.press();
+  expect(g.changed).toHaveLength(1);
+});
+
+it("says who may not merge on GitHub, and why GitHub or Zeros refused", async () => {
+  open();
+  const g = github({ canMerge: false }), shown = await show();
+  expect([shown.text, shown.off]).toEqual(["Merge", "You don't have permission to merge in acme/web"]);
+  g.pr.canMerge = true;
+  await shown.after({});
+  const refused = async (code: string, message: string) => { h.error.mockClear(); g.fails = Object.assign(new Error(message), { code }); await shown.press(); return h.error.mock.lastCall as [string, { description: string; action?: { label: string } }]; };
+  expect(await refused("github_merge_blocked", "GitHub requires reviews.")).toEqual(["Couldn't merge PR", { description: "GitHub requires reviews." }]);
+  expect(await refused("github_pr_changed", "x")).toMatchObject(["Couldn't merge PR", { action: { label: "Open on GitHub" } }]);
+  expect(await refused("github_connection_required", "Connect GitHub.")).toMatchObject(["Couldn't merge PR", { description: "Connect GitHub.", action: { label: "Open GitHub settings" } }]);
+  expect([shown.state, shown.text]).toEqual(["Ready to merge", "Merge"]);
+});
+
+it("shows failed checks on GitHub, and lets the agent bring the branch up to date only where it can", async () => {
+  open();
+  const g = github(), shown = await show();
+  g.checks = [g.check("failure")];
+  await shown.after({});
+  expect([shown.state, shown.text]).toEqual(["1/1 check failed", "Show checks"]);
+  await shown.press();
+  expect(h.open).toHaveBeenCalledExactlyOnceWith(`${URL12}/checks`);
+  g.checks = [g.check("success")];
+  for (const [mergeableState, label, text] of [["behind", "Update branch", /^Merge origin\/main into this branch.*push/], ["dirty", "Resolve", /^Merge the remote branch \(main\).*push/]] as const) {
+    Object.assign(g.pr, { mergeableState, isMergeable: mergeableState !== "dirty" });
+    await shown.after({ agentsPush: false });
+    expect([shown.text, shown.off]).toEqual([label, "Agents on this computer can't use GitHub."]);
+    await shown.after({ agentsPush: true });
+    c.acts.length = 0;
+    await shown.press();
+    expect(c.acts).toMatchObject([{ text: expect.stringMatching(text) }]);
+  }
+});
+
+it("never sounds ready from half of GitHub's answer, and puts what its files say first", async () => {
+  open();
+  const g = github(), answer = h.act.getMockImplementation()!;
+  h.act.mockImplementation(async asked => { if (asked.op === "gh.prChecks") throw new Error("away"); return answer(asked); });
+  const shown = await show();
+  expect([shown.state, shown.text]).toEqual(["PR open", ""]);
+  h.act.mockImplementation(answer);
+  await shown.after({});
+  expect(shown.state).toBe("Ready to merge");
+  await shown.after({ uncommitted: 1 });
+  expect([shown.state, shown.text]).toEqual(["Uncommitted changes", "Commit & Push"]);
+  expect(g.changed).toEqual([]);
 });
 
 it("goes by the branch's own name on GitHub", async () => {

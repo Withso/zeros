@@ -70,16 +70,18 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
 }
 
 describe("Local PR island activity", () => {
-  it("reads another computer's Git while it is connected, and never asks GitHub from here", async () => {
+  it("reads another computer's Git and GitHub, and goes on without either", async () => {
     const id = "remote://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/22222222-2222-4222-8222-222222222222", status = { ahead: 2 }, counts = { all: 1 };
     const away = mount(id, id, "ready", new Map(), { computer: { connected: false } });
     await vi.advanceTimersByTimeAsync(0); unmount();
-    for (const read of away.reads) expect(read).not.toHaveBeenCalled();
-    const { cache, reads } = mount(id, id, "ready", new Map(), { computer: { connected: true },
-      reads: [vi.fn(async () => status), vi.fn(async () => counts), vi.fn(async () => null), vi.fn(async () => null)] });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(cache.get(`${id}#42`)).toMatchObject({ status, counts, githubLoaded: true });
-    for (const github of reads.slice(2)) expect(github).not.toHaveBeenCalled();
+    expect(away.reads.map(read => read.mock.calls.length)).toEqual([0, 0, 1, 1]);
+    const pr = { number: 42, state: "ready" }, checks = { total: 0 };
+    for (const [answer, known] of [[async () => pr, { pr, checks }], [async () => { throw new Error("away"); }, { pr: null, checks }]] as const) {
+      const { cache } = mount(id, id, "ready", new Map(), { computer: { connected: true },
+        reads: [vi.fn(async () => status), vi.fn(async () => counts), vi.fn(answer), vi.fn(async () => checks)] });
+      await vi.advanceTimersByTimeAsync(0); unmount();
+      expect(cache.get(`${id}#42`)).toMatchObject({ status, counts, githubLoaded: true, ...known });
+    }
   });
   it("refreshes an acknowledged cloud ref change without dropping the confirmed row", async () => {
     const id = "cloud://organization/refs", cache = new Map();

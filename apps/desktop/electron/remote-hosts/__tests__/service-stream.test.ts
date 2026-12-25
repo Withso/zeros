@@ -214,8 +214,8 @@ describe("work that an agent there wants to hand to another computer", () => {
     const tower = { hostId: TOWER, name: "tower", online: true, repositories: {}, labels: { web: "website" } };
     const w = await connected({ shared: "enrolled", registrations: { start: () => {}, forget: () => {}, stop: () => {}, organizationOf: async () => undefined, owners: async () => new Map([[HOST, null], [TOWER, null]]) } as never,
       handouts: (service, now) => new HandoutCarrier({
-        control: { deliver: deliver as never, computers: async () => [there], carriedCloud: () => null },
-        person: () => ({ accountId: ME }), offers: host => service().handoverHosts().asks(host), owners: () => service().handoverHosts().owners(),
+        control: { deliver: deliver as never, computers: async () => [there], carriedCloud: () => null, mayGoOn: async () => true },
+        person: () => ({ accountId: ME }), offers: host => service().handoverHosts().asks(host), dates: host => service().handoverHosts().dates(host), owners: () => service().handoverHosts().owners(),
         hosts: { list: () => { const own = service().handoverHosts().list(); return own.length ? [...own, tower] : []; }, read: (...input) => service().handoverHosts().read(...input) },
         cards: { show: card => service().handoutCards.show(card), over: askId => service().handoutCards.over(askId) }, now,
       }) });
@@ -244,7 +244,7 @@ describe("work that an agent there wants to hand to another computer", () => {
 
   it("tells a computer that can't be read now from one that doesn't know this", async () => {
     const w = await world(), { asks, takes, carries } = w.service.handoverHosts(), read = vi.spyOn(w.service, "read");
-    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true }, true, true]);
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true, ends: true }, true, true]);
     for (const reason of ["no-answer", "revalidating", "not-connected"]) {
       read.mockResolvedValue({ ok: false, reason } as never);
       expect([await asks(HOST), await takes(HOST), await carries(HOST)], reason).toEqual([undefined, null, null]);

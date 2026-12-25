@@ -23,6 +23,7 @@ import { marked, Renderer, type Token, type TokensList } from "marked";
 import DOMPurify, { type Config } from "dompurify";
 import { fileRefLocation, fileRefPath, type FileRefLocation } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
+import { parseComputerLink } from "@zeros/protocol/computer-link";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { fileMediaType } from "@zeros/protocol/file-media";
@@ -60,7 +61,7 @@ DOMPurify.addHook?.("uponSanitizeElement", (node, _data, config) => {
 });
 DOMPurify.addHook?.("uponSanitizeAttribute", (node, data, config) => {
   if (config.ALLOW_DATA_ATTR !== false) return;
-  if (node.nodeName === "A" && data.attrName === "href" && parseLocalLink(data.attrValue))
+  if (node.nodeName === "A" && data.attrName === "href" && (parseLocalLink(data.attrValue) || parseComputerLink(data.attrValue)))
     sanitizedLocalLinks.set(node, data.attrValue);
   if (node.nodeName === "IMG" && data.attrName === "src") {
     const source = data.attrValue;

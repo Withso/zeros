@@ -117,13 +117,15 @@ it("tells an app nothing more once its person may start no agents here", async (
 
 it("tells how work stands, and stops it, only for the computer and the person that sent it", async () => {
   let state: HandoverStanding["state"] = "running"; const watching = new Set<(id: string) => void>(), looked: string[] = [], w = await world();
-  const standing = () => ({ state, reason: null, chat: null, result: state === "done" ? { text: "12 ms", cut: false } : null, personSince: false, senderStopped: false }), stop = vi.spyOn(w.adapter, "stopHandover").mockImplementation(async () => ({ stop: "ended", standing: standing() }));
+  const standing = () => ({ state, reason: null, chat: null, result: state === "done" ? { text: "12 ms", cut: false } : null, personSince: false, senderStopped: false, endedAt: state === "done" ? 90_000 : null }), stop = vi.spyOn(w.adapter, "stopHandover").mockImplementation(async () => ({ stop: "ended", standing: standing() }));
   vi.spyOn(w.adapter, "handoverStanding").mockImplementation(id => { looked.push(id); return standing(); });
   vi.spyOn(w.adapter, "watchHandovers").mockImplementation(changed => { watching.add(changed); return () => { watching.delete(changed); }; });
   const work = handoutHandover(draft(), ME, TOWER)!, { handoverId } = work, mac = await w.app(), theirs = await w.app(OTHER);
   new HostHandovers(w.db).arrive(work, 1);
   const ask = (app: typeof mac, change: object = {}) => app.read("agent.handoverState", { handoverId, from: TOWER, known: null, waitMs: 0, ...change });
   expect(await ask(mac)).toEqual({ ok: true, result: { standing: { state: "running", reason: null, chat: null, result: null } } });
+  // An older app asks as before, and gets the answer that it knows.
+  expect(await ask(mac, { ends: true })).toEqual({ ok: true, result: { standing: { state: "running", reason: null, chat: null, result: null, endedAt: null } } });
   const nothing = { ok: true, result: { standing: null } };
   expect([await ask(theirs), await ask(mac, { from: randomUUID() }), await ask(mac, { handoverId: randomUUID() })]).toEqual([nothing, nothing, nothing]);
   expect([await theirs.read("agent.handoverStop", { handoverId, from: TOWER }), await mac.read("agent.handoverStop", { handoverId, from: randomUUID() })]).toEqual(Array(2).fill({ ok: true, result: { stop: null } }));
@@ -137,6 +139,7 @@ it("tells how work stands, and stops it, only for the computer and the person th
   expect([await held, watching.size]).toEqual([{ ok: true, result: { standing: { state: "done", reason: null, chat: null, result: { text: "12 ms", cut: false } } } }, 0]);
   expect(await ask(mac, { known: "running", waitMs: 15_000 })).toMatchObject({ result: { standing: { state: "done" } } });
   expect(await ask(mac, { known: "done", waitMs: 20 })).toMatchObject({ result: { standing: { state: "done" } } });
+  expect(await ask(mac, { ends: true })).toMatchObject({ result: { standing: { state: "done", endedAt: 90_000 } } });
   const halt = () => mac.read("agent.handoverStop", { handoverId, from: TOWER });
   expect(await halt()).toEqual({ ok: true, result: { stop: "ended" } });
   stop.mockResolvedValueOnce({ stop: "person-since", standing: null }); expect(await halt()).toEqual({ ok: true, result: { stop: "person-since" } });
@@ -155,6 +158,18 @@ it("asks only an app that says it can how work stands", async () => {
   await mac.read("handout.answer", { askId: ask.askId, answer: { standing: null } });
   expect(await news).toEqual({ state: "told", told: null });
   expect(older.client.frames.filter(frame => frame.type === "handout")).toHaveLength(1);
+});
+
+it("asks which work is over only an app that opened with that word", async () => {
+  const w = await world(), older = await w.app(), work = [{ handoverId: randomUUID(), computerId: TOWER, workspaceId: randomUUID(), chatId: randomUUID() }];
+  await older.read("handout.open", { follows: true });
+  expect([w.handouts.hears(ME), await w.handouts.over(ME, work)]).toEqual([false, null]);
+  const mac = await w.app(); await mac.read("handout.open", { follows: true, ends: true });
+  const said = w.handouts.over(ME, work), { ask } = await mac.next("ask"), over = [{ handoverId: work[0]!.handoverId, ended: "completed", endedAt: 90_000 }];
+  expect(ask).toEqual({ askId: expect.any(String), kind: "over", work });
+  await mac.read("handout.answer", { askId: ask.askId, answer: { over } });
+  expect([w.handouts.hears(ME), await said]).toEqual([true, { on: true, ends: over }]);
+  expect(older.client.frames.filter(frame => frame.type === "handout")).toEqual([]);
 });
 
 it("lets nothing out for somebody who may run no agents any more, though another app of theirs says yes", async () => {

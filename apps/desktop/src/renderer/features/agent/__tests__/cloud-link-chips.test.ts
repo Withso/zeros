@@ -37,6 +37,7 @@ vi.mock("../markdown", () => ({
   fileRefPath: () => null,
 }));
 
+import type { LocalLink } from "@zeros/protocol/local-orchestration";
 import type { CloudWorkspaceDocument } from "../../../platform/cloud-workspace-contract";
 import { APP_BASE_URL } from "../../team/organization-links";
 import { cloudLinkLabel, type CloudLinkSources } from "../local-links/cloud";
@@ -77,7 +78,7 @@ const sources = (extra: Partial<CloudLinkSources> = {}): CloudLinkSources => ({
   chats: [],
   ...extra,
 });
-const link = (href: string) => chipLink(href, "zeros-dev")!;
+const link = (href: string) => chipLink(href, "zeros-dev") as LocalLink;
 
 const context: LocalLinksContextValue = {
   enabled: false,
