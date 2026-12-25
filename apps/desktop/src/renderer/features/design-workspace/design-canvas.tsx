@@ -313,6 +313,8 @@ import {
   createDesignFrameAndRefresh,
   designFoundationCache,
   designFoundationKey,
+  designFrameVersionHolds,
+  designFrameVersionSince,
   designWorkspaceSnapshotCache,
   duplicateDesignFrameCached,
   fetchDesignFoundation,
@@ -2460,8 +2462,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // the same microtask, then unmount and persist selection independently.
   useLayoutEffect(() => {
     const edit = inlineTextEdit;
-    if (!workspaceId || !folder || !edit || edit.status !== "settling") return;
-    const editedFrame = inlineTextSettleFrame(frameViews.filter(isPreparedDesignFrame), edit);
+    if (!workspaceId || !folder || !edit?.frame || !edit.sourceVersion || edit.status !== "settling") return;
+    // A value changed right after typing makes a version of its own, and only
+    // that one is ever displayed.
+    const sourceVersion = designFrameVersionSince(workspaceId, edit.frame, edit.sourceVersion);
+    const editedFrame = inlineTextSettleFrame(frameViews.filter(isPreparedDesignFrame), { frame: edit.frame, sourceVersion });
     if (!editedFrame) return;
     const viewport = viewportRef.current;
     const frameElement = viewport?.querySelector<HTMLElement>(
@@ -2474,9 +2479,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const displayed = frameElement.querySelector<HTMLIFrameElement>(
         'iframe[data-design-document-buffer="displayed"]',
       );
-      if (
-        displayed?.dataset.designDocumentSourceVersion !== edit.sourceVersion
-      ) {
+      if (!designFrameVersionHolds(workspaceId, edit.frame!, edit.sourceVersion!, displayed?.dataset.designDocumentSourceVersion)) {
         return false;
       }
       settled = true;
@@ -2493,7 +2496,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!inlineTextKeepsSelection(designWorkspaceView(workspaceId), edit)) return true;
       const exactDetails =
         selectedNodeDetails?.oid === edit.nodeId &&
-        selectedNodeDetails.sourceVersion === edit.sourceVersion
+        selectedNodeDetails.sourceVersion === sourceVersion
           ? selectedNodeDetails
           : undefined;
       void selectDesignNode({
