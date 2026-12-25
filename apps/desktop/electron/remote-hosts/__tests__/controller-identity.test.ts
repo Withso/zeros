@@ -295,6 +295,20 @@ describe("the paired-host records", () => {
     expect(() => store.list()).toThrow(PairedHostStoreError);
   });
 
+  it("counts three codes in ten minutes for each computer, kept over a restart and out of what an earlier version reads", () => {
+    const profile = controllerProfile(fresh()), at = 1_800_000_000_000, minute = 60_000, studio = id("1", 1), tower = id("1", 2);
+    new PairedHostStore(profile.hosts).add(record(1));
+    const network = fs.readFileSync(profile.hosts), count = (hostId: string, now: number) => new PairedHostStore(profile.hosts).countCode(hostId, now);
+    expect([count(studio, at), count(studio, at + minute), count(studio, at + 2 * minute), count(studio, at + 3 * minute), count(tower, at + 3 * minute)]).toEqual([true, true, true, false, true]);
+    // The first one is over then, and the others still count. A refused one never does.
+    expect([count(studio, at + 10 * minute - 1), count(studio, at + 10 * minute), count(studio, at + 10 * minute)]).toEqual([false, true, false]);
+    // A clock that was set back doesn't lock a computer out for longer.
+    expect(count(studio, at - 60 * minute)).toBe(true);
+    expect(fs.readFileSync(profile.hosts)).toEqual(network);
+    fs.writeFileSync(profile.hosts + ".codes", "{}");
+    expect(() => count(studio, at)).toThrow();
+  });
+
   it("keeps only identity, reachability, pins and the confirmed grant, written atomically", () => {
     const profile = controllerProfile(fresh());
     const store = new PairedHostStore(profile.hosts);

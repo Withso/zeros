@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs, { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { archiveContext, ARCHIVED_CONTEXT_LIMITS } from "../archived-contexts";
+import { archiveContext, ARCHIVED_CONTEXT_LIMITS, bringContextBack } from "../archived-contexts";
 
 describe("visible archived contexts", () => {
   let root: string, source: string, channel: string;
@@ -40,6 +40,45 @@ describe("visible archived contexts", () => {
     const next = await copy({}, { ...limits, bytes: 8 });
     expect(next).toMatchObject({ files: 2, bytes: 8, limited: true, path: first!.path });
     expect(await readdir(next!.path)).toEqual(["b", "c"]);
+  });
+
+  it.each(["here", "Windows"])("moves the copy back beside what is there already, and only once (%s)", async (where) => {
+    if (where === "Windows") vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const context = path.join(source, ".context"), at = (...name: string[]) => path.join(context, ...name);
+    const back = () => bringContextBack({ sourceRoot: source, channelRoot: channel, identity: "local:workspace-7" });
+    await back();
+    await mkdir(at("plans", "old"), { recursive: true });
+    await writeFile(at("plan.md"), "a"); await writeFile(at("plans", "b.md"), "b"); await writeFile(at("plans", "old", "c.md"), "c");
+    const saved = await copy();
+    await copy({ identity: "local:workspace-8", workspace: "w-8" });
+    // As the way back leaves it: attachments and one file are there, and what lies behind a link isn't the workspace's.
+    await rm(context, { recursive: true });
+    await mkdir(at("attachments"), { recursive: true }); await mkdir(at("plans"));
+    await writeFile(at("attachments", "picture"), "kept"); await writeFile(at("plans", "b.md"), "newer");
+    await mkdir(path.join(root, "outside")); await symlink(path.join(root, "outside"), at("plans", "old"));
+    await back();
+    expect(await readFile(at("plan.md"), "utf8")).toBe("a");
+    expect(await readFile(at("plans", "b.md"), "utf8")).toBe("newer");
+    expect(await readFile(at("attachments", "picture"), "utf8")).toBe("kept");
+    expect(await readdir(path.join(root, "outside"))).toEqual([]);
+    expect(await readdir(path.dirname(saved!.path))).toEqual(["w-8"]);
+    await rm(at("plan.md"));
+    await back();
+    expect(await readdir(context)).toEqual(["attachments", "plans"]);
+  });
+
+  it("goes on where moving the copy back ended", async () => {
+    for (const name of ["a", "b", "c"]) await writeFile(path.join(source, ".context", name), name);
+    const saved = await copy();
+    await rm(path.join(source, ".context"), { recursive: true });
+    const back = () => bringContextBack({ sourceRoot: source, channelRoot: channel, identity: "local:workspace-7" });
+    const rename = fs.rename;
+    let moved = 0;
+    vi.spyOn(fs, "rename").mockImplementation(async (...args) => { if (++moved === 2) throw Object.assign(new Error("full"), { code: "ENOSPC" }); return rename(...args); });
+    await expect(back()).rejects.toThrow("full");
+    expect((await readdir(saved!.path)).length).toBe(2);
+    await back();
+    expect(await Promise.all(["a", "b", "c"].map(name => readFile(path.join(source, ".context", name), "utf8")))).toEqual(["a", "b", "c"]);
   });
 
   it("copies a file across several bounded reads without truncating or repeating bytes", async () => {

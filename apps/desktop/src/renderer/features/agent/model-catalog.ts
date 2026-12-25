@@ -421,6 +421,12 @@ function hiddenCompatibilityModel(
     : null;
 }
 
+/** The id this app's catalog has for a model another computer lists. The catalog keeps `[1m]` for chats saved with it, computers list the id without. */
+export function catalogModelId(agentId: string | null, id: string): string {
+  const plain = (value: string) => value.replace(/\[1m\]$/i, "");
+  return (CURATED_FAMILIES[agentFamily(agentId)] ?? []).find(model => plain(model.value) === plain(id))?.value ?? id;
+}
+
 /** Agents with a discrete reasoning-effort level: Claude's SDK effort option,
  *  Codex's turn/start effort, and Cursor models with an advertised ladder. */
 export function agentSupportsEffort(
@@ -653,13 +659,14 @@ export function configuredModelLabelParts(
   agentId: string | null,
   model: string | null,
   label: string,
-  effort: ChatEffort,
+  /** Null: as its agent starts it, on a computer that doesn't say how. */
+  effort: ChatEffort | null,
   fast: boolean,
   initialize: InitializeResponse | null = null,
   speed?: ChatSpeed,
 ): ConfiguredModelLabelParts {
   const metadata: string[] = [];
-  if (agentSupportsEffort(agentId, model, initialize)) {
+  if (effort !== null && agentSupportsEffort(agentId, model, initialize)) {
     metadata.push(
       effortLabel(agentId, effectiveEffort(agentId, model, effort, initialize)),
     );
@@ -1005,6 +1012,9 @@ export function resolveModelOption(
 ): ModelOption | null {
   const family = agentFamily(agentId);
   const list = modelsForAgent(agentId, initialize, undefined, false, openCodeModels);
+  // What another computer means by a short name isn't known here, and neither is its default.
+  if (initialize?._meta?.modelsElsewhere)
+    return model === null ? null : list.find((m) => m.value === model) ?? list.find((m) => catalogModelId(agentId, m.value) === catalogModelId(agentId, model)) ?? null;
   // Resolve null through the same favorite-first chain the pill displays, so the
   // Effort and Fast gates match what is on screen.
   if (!model) {
@@ -1117,6 +1127,7 @@ function catalogModels(
   const curated = CURATED_FAMILIES[family] ?? [];
   const advertised = extractMetaModels(initialize);
 
+  if (initialize?._meta?.modelsElsewhere) return advertised ?? [];
   if (family === "opencode") {
     const available = new Map(advertised?.map(model => [model.value, model]));
     return (openCodeModels ?? getOpenCodeSelectedModels()).map(model => {
@@ -1174,6 +1185,14 @@ export function displayNameForModelValue(
       continues(normalizeModelSlug(family, m.value)),
   );
   return hit ? displayModelLabel(owner, hit.label) : id;
+}
+
+/** The catalog's name for exactly this ID, and nothing for a short word or another spelling. The catalog keeps some with `[1m]`,
+ * which a computer lists without. */
+export function catalogNameForModel(agentId: string, id: string): string | undefined {
+  const plain = (value: string) => value.replace(/\[1m\]$/i, "");
+  const hit = CURATED_FAMILIES[agentFamily(agentId)]?.find(model => plain(model.value) === plain(id));
+  return hit && displayModelLabel(agentId, hit.label);
 }
 
 /** Resolve the env var name for a model override. Agent's

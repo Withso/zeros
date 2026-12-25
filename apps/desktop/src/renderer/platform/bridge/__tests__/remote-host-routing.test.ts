@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -9,6 +10,7 @@ import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner,
 import { onRemoteRouterChange, remoteRouter, setRemoteRouter } from "../remote-router";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { remoteMachines, connectMachine, disconnectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
+import { pickedModel, sentChoice } from "../../../features/remote-hosts/offered-agents";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -141,11 +143,12 @@ describe("what a chat's next message runs with", () => {
   };
 
   it("is asked for only where the host announces it", async () => {
-    const before = setup(1), now = setup(2);
-    for (const { instance } of [before, now]) instance.queues.subscribe(chatKey, () => {});
+    const before = setup(1), now = setup(2), reasons = setup(4);
+    for (const { instance } of [before, now, reasons]) instance.queues.subscribe(chatKey, () => {});
     await vi.waitFor(() => expect(now.instance.queues.view(chatKey)?.choice).toEqual({ modeId: null, modelId: null }));
     await vi.waitFor(() => expect(before.reads()).toEqual([{ chatId: CHAT }]));
     expect(now.reads()).toEqual([{ chatId: CHAT, includeChoice: true }]);
+    await vi.waitFor(() => expect(reasons.reads()).toEqual([{ chatId: CHAT, includeChoice: true, includeEffort: true, includeReason: true }]));
     expect(before.instance.queues.view(chatKey)?.choice).toBeUndefined();
   });
 
@@ -159,6 +162,52 @@ describe("what a chat's next message runs with", () => {
     expect(sent()).toEqual([[HOST_A, "AGENT_SET_MODE", { chatId: CHAT, modeId: "plan" }], [HOST_A, "AGENT_SET_MODEL", { chatId: CHAT, modelId: null }]]);
     operate.mockResolvedValueOnce({ ok: false, reason: "failed", error: { code: "agent-choice-invalid", message: "No" }, operationId: CHAT });
     await expect(instance.queues.choose(chatKey, { modeId: "default" })).rejects.toMatchObject({ reason: "agent-choice-invalid" });
+  });
+});
+
+describe("a model's effort and speed", () => {
+  const model = { id: "opus", name: "Opus 5.6", efforts: ["low", "high"] }, now = { ...model, speeds: ["fast"] };
+  const row = (models: object[]) => ({ provider: "claude", installed: null, runtime: null, signIn: "signed-in", allowed: true, unavailable: [], models });
+  // Word for word what a computer took before it knew either, and what it takes since.
+  const chat = z.uuid(), id = z.string().max(128).nullable(), yes = z.literal(true).optional();
+  const ages = {
+    before: { revisions: { "agents.list": 1, "chats.queue": 2, AGENT_SET_MODEL: 1 },
+      "agents.list": z.strictObject({ refresh: z.boolean().optional(), models: z.boolean().optional() }), "chats.queue": z.strictObject({ chatId: chat, includeChoice: yes }),
+      AGENT_SET_MODEL: z.strictObject({ chatId: chat, modelId: id }) },
+    now: { revisions: { "agents.list": 2, "chats.queue": 3, AGENT_SET_MODEL: 2 },
+      "agents.list": z.strictObject({ refresh: z.boolean().optional(), models: z.boolean().optional(), speeds: yes }), "chats.queue": z.strictObject({ chatId: chat, includeChoice: yes, includeEffort: yes }),
+      AGENT_SET_MODEL: z.strictObject({ chatId: chat, modelId: id, effort: id.optional(), speed: z.enum(["off", "fast", "ultrafast"]).optional() }) },
+  };
+  it.each(["before", "now"] as const)("goes only to a computer that takes them: %s", async age => {
+    const { revisions, ...takes } = ages[age], refused = vi.fn();
+    const ask = (operation: string, params: unknown) => {
+      const checked = takes[operation as keyof typeof takes]?.safeParse(params);
+      if (checked && !checked.success) refused(operation, params);
+      return !checked || checked.success;
+    };
+    const read = vi.fn(async (_host: string, operation: string, _to?: unknown, params: Record<string, unknown> = {}): Promise<{ ok: boolean; result?: unknown; reason?: string }> => {
+      if (!ask(operation, params)) return { ok: false, reason: "invalid-params" };
+      if (operation === "agents.list") return { ok: true, result: { checkedAt: 1, agents: [row([params.speeds ? now : model])] } };
+      return { ok: true, result: operation === "chats.queue"
+        ? { chatId: CHAT, paused: null, waiting: [], choice: { modeId: null, modelId: "opus", ...(params.includeEffort ? { effort: "high", speed: "fast" } : {}) } } : hostRead(operation, 1, params) };
+    });
+    const operate = vi.fn(async (_host: string, operation: string, _to: unknown, params: Record<string, unknown>) => ask(operation, params) ? { ok: true } : { ok: false, reason: "invalid-params" });
+    const { instance } = bridge({ hosts: [hostView({ grant: { repositories: { web: ["read", "run-agent"] } } })], commands: commands({
+      operations: async () => ({ ok: true, result: { operations: Object.entries(revisions).map(([operation, revision]) => ({ operation, revision, state: "available" })) } }), read, operate: operate as never,
+      prompts: async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: CHAT } }),
+    }) });
+    instance.agentLists.subscribe(HOST_A, () => {});
+    instance.queues.subscribe(chatKey, () => {});
+    await vi.waitFor(() => expect([instance.agentLists.view(HOST_A), instance.queues.view(chatKey)?.choice]).not.toContain(undefined));
+    // An earlier computer names efforts, but a chat there can't have one: the menu is told of none.
+    const [claude] = instance.agentLists.view(HOST_A)!.agents, choice = instance.queues.view(chatKey)!.choice!;
+    expect(claude!.models).toEqual([age === "now" ? now : { id: "opus", name: "Opus 5.6" }]);
+    expect(choice).toEqual({ modeId: null, modelId: "opus", ...(age === "now" && { effort: "high", speed: "fast" }) });
+    await instance.queues.choose(chatKey, pickedModel(claude!, "opus"));
+    await instance.queues.choose(chatKey, pickedModel(claude!, null));
+    expect(operate.mock.calls.map(([, , , params]) => params)).toEqual([{ chatId: CHAT, modelId: "opus", ...(age === "now" && { effort: "high", speed: "off" }) }, { chatId: CHAT, modelId: null }]);
+    expect(sentChoice(claude!, { modeId: null, modelId: "opus" })).toEqual({ modeId: null, modelId: "opus", ...(age === "now" && { effort: null, speed: "off" }) });
+    expect(refused).not.toHaveBeenCalled();
   });
 });
 

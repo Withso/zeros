@@ -1,7 +1,6 @@
 import type Database from "better-sqlite3";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
-import { headRev } from "../db/sync";
 import { HostAdapter } from "./adapter";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, type HostControllers } from "./controllers";
@@ -13,6 +12,7 @@ import { HostPairings } from "./pairing";
 import { SqlitePromptStore } from "./prompt-store";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recordMachinePayer } from "./transcript";
+import { watchNames } from "./workspace-names";
 
 type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   db: Database.Database;
@@ -38,6 +38,8 @@ export function composeMacHost(options: Options) {
   if (!directory) throw new Error("This Mac needs its own signed directory.");
   const requests = new DirectoryRequests(directory, options.askDirectory, { problem: reason => { if (reason === "refused") options.doubted(); } });
   const bindings = new HostWorkspaceBindings(db);
+  // A Mac takes no work from other places. Before it does, results there need two rules of the computers: the turn that one begins has the
+  // rights of the work it belongs to, never the person's "Always allow", and what can't start is tried again by the minute's look.
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
     ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db),
@@ -89,16 +91,7 @@ export function composeMacHost(options: Options) {
     for (const id of controllers.activeControllerIds()) controllers.accessChanged(id);
   }
 
-  let named = headRev(), names = port.names();
-  // A chat gets its name a while after its first turn, and its workspace with it. Nothing else tells a device that has it open.
-  function rename() {
-    const head = headRev();
-    if (head === named) return;
-    named = head;
-    const before = names;
-    names = port.names();
-    for (const [id, now] of names) if (before.has(id) && before.get(id) !== now) transport.workspaceChanged(id);
-  }
+  const names = watchNames(() => port.names(), id => transport.workspaceChanged(id));
 
   let sweep: NodeJS.Timeout | undefined;
   let sweeping: Promise<unknown> | undefined;
@@ -127,7 +120,7 @@ export function composeMacHost(options: Options) {
       await transport.start();
       sweep = setInterval(() => {
         if (sweeping) return;
-        try { refresh(); rename(); options.swept?.(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
+        try { refresh(); names(); options.swept?.(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
         observe();
         sweeping = adapter.expirePending()
           .catch(() => undefined).finally(() => { sweeping = undefined; });

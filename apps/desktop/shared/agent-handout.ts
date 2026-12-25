@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { AGENT_HANDOVER_REFUSALS, AgentChatPlaceSchema, AgentHandoverSchema, type AgentHandover, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
-import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, type AgentHandoverAnswerRefusal } from "@zeros/protocol/agent-handover-server";
-import { HANDOVER_RESULTS, HandoverAnswerSchema, type HandoverComputer } from "./agent-handover";
+import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, agentHandoverResult, type AgentHandoverAnswerRefusal } from "@zeros/protocol/agent-handover-server";
+import { HANDOVER_CHAT_STATES, HANDOVER_RESULTS, HandoverAnswerSchema, HandoverInCloudSchema, HandoverPlaceSchema, type HandoverChat, type HandoverComputer } from "./agent-handover";
 
 /**
  * What the agents of a connected computer ask of their person's open apps, so that work reaches another of the person's
- * computers. An app says that it can carry work by reading `handout.open`: from then on the computer sends that one connection
+ * computers, or Cloud. An app says that it can carry work by reading `handout.open`: from then on the computer sends that one connection
  * a `handout` frame for each question. The app writes the person and the sending computer itself, and a yes comes only from its
  * own card, never from the computer.
  */
@@ -13,14 +13,18 @@ export const HANDOUT_LIMITS = Object.freeze({
   /** Questions of one person that wait for an answer at once. */
   cards: 8,
   cardMs: 30 * 60_000,
-  /** How long the slowest app may take to say which computers it reaches. */
-  placesMs: 3_000,
+  /** How long a computer waits for an app that doesn't say at all which places it reaches. Each app limits what it reads for it. */
+  placesMs: 25_000,
+  /** And for the others in all, once one of them has said it. */
+  restMs: 8_000,
   /** With a new workspace of a large repository. */
   sendMs: 6 * 60_000,
   /** How long a computer holds a question about work that an agent waits for: less than an app waits for any answer of it. */
   holdMs: 15_000,
   /** And how long the app may take for it in all. */
   aboutMs: 45_000,
+  /** All words of a chat in Cloud that one answer brings. What came later follows with the next question. */
+  chatBytes: 256 * 1024,
 });
 const uuid = z.uuid(), work = AgentHandoverSchema.shape;
 const from = work.from.omit({ chat: true }).extend({ workspaceId: uuid, chatId: uuid });
@@ -63,7 +67,11 @@ export const HandoutAskSchema = z.discriminatedUnion("kind", [
   z.strictObject({ askId, kind: z.literal("card"), draft: HandoutDraftSchema, leftMs: z.int().positive().max(HANDOUT_LIMITS.cardMs) }),
   /** To one app that said `follows`: how work stands that an agent here sent there, and to stop it. */
   z.strictObject({ askId, kind: z.literal("state"), computerId: uuid, handoverId: uuid, known: z.enum(AGENT_HANDOVER_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs) }),
-  z.strictObject({ askId, kind: z.literal("stop"), computerId: uuid, handoverId: uuid }),
+  z.strictObject({ askId, kind: z.literal("stop"), computerId: HandoverPlaceSchema, handoverId: uuid }),
+  /** How a chat in Cloud stands to which an agent here sent work, and with `messages` its words after `after`. With `known` it
+   * answers once the state is another one, or the time is up. Only for an app that named Cloud among its places. */
+  z.strictObject({ askId, kind: z.literal("read"), workspaceId: uuid, chatId: uuid, messages: z.boolean(), after: z.string().min(1).max(256).nullable(),
+    known: z.enum(HANDOVER_CHAT_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs) }),
 ]);
 export type HandoutAsk = z.infer<typeof HandoutAskSchema>;
 export const HandoutFrameSchema = z.union([
@@ -75,12 +83,16 @@ export type HandoutFrame = z.infer<typeof HandoutFrameSchema>;
 
 const failed = z.strictObject({ state: z.literal("failed"), message: z.string().max(1000) });
 /** `elsewhere`: this app doesn't reach that computer. `unknown`: it may have begun there. */
-const sent = z.union([HandoverAnswerSchema, failed, z.strictObject({ state: z.literal("elsewhere") }), z.strictObject({ state: z.literal("unknown") })]);
+const sent = z.union([HandoverAnswerSchema, HandoverInCloudSchema, failed, z.strictObject({ state: z.literal("elsewhere") }), z.strictObject({ state: z.literal("unknown") })]);
 export type HandoutSent = z.infer<typeof sent>;
-/** `away`: this app doesn't reach that computer now. */
+/** `away`: this app doesn't reach that computer now, or can't say now which places it reaches. */
 export const HandoutAnswerSchema = z.union([
   z.strictObject({ places: HANDOVER_RESULTS.computers.max(200) }), z.strictObject({ sent }),
   z.strictObject({ standing: HandoutStandingSchema.nullable() }), z.strictObject({ stop: z.enum(HANDOUT_STOPS).nullable() }), z.strictObject({ away: z.literal(true) }),
+  /** To `places`: Zeros' list of this person's computers doesn't have the one that asks, so its agents hand nothing on. */
+  z.strictObject({ unlisted: z.literal(true) }),
+  /** Null: Cloud doesn't have it, or not for whoever's computer asks. */
+  z.strictObject({ chat: HANDOVER_RESULTS.read.nullable() }),
 ]);
 export type HandoutAnswer = z.infer<typeof HandoutAnswerSchema>;
 export const HANDOUT_READS = {
@@ -96,10 +108,11 @@ export const HANDOUT_READS = {
 export type HandoutRead = keyof typeof HANDOUT_READS;
 /** A question that the person answers in this app, with the names that this app has for the other computer and its repository.
  * `hostId`: the connected computer with the chat that asks, or null for a chat in Cloud. `refused`: why the other computer didn't
- * take their last answer to it. `always`: the name of the project that they can allow there for good. */
+ * take their last answer to it. `always`: the name of the project that they can allow there for good. `owner`: the organization in
+ * Cloud that it goes to. `goesOn`: the chat that asks goes on by itself once the work is over. */
 export interface HandoutCard {
-  askId: string; hostId: string | null; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; until: number;
-  refused?: AgentHandoverAnswerRefusal; always?: string;
+  askId: string; hostId: string | null; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; owner?: string | undefined; until: number;
+  refused?: AgentHandoverAnswerRefusal; always?: string; goesOn?: "cloud";
 }
 export type ComputerHandoutCard = HandoutCard & { hostId: string };
 /** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
@@ -117,4 +130,15 @@ export type HandoutPlaces = HandoverComputer[];
 export function handoutHandover({ beganIn, from: { workspaceId, chatId, ...sender }, ...rest }: HandoutDraft, accountId: string, computerId: string): AgentHandover | null {
   const chat = { at: "computer" as const, computerId, workspaceId, chatId };
   return AgentHandoverSchema.safeParse({ version: 1, sentBy: "agent", ...rest, startedBy: { accountId, name: null, chat: beganIn ?? chat }, from: { ...sender, chat } }).data ?? null;
+}
+
+/** As much of a chat as one answer may bring: whole messages, the first one cut when it alone is too long. */
+export function handoutChat({ endedAt: _endedAt, stopped: _stopped, results: _results, ...chat }: HandoverChat): HandoverChat {
+  const messages: HandoverChat["messages"] = []; let left: number = HANDOUT_LIMITS.chatBytes;
+  for (const message of chat.messages) {
+    const { text, cut } = agentHandoverResult(message.text), bytes = new TextEncoder().encode(text).length;
+    if (bytes > left) return { ...chat, messages, more: true };
+    messages.push({ ...message, text, ...(cut && { cut: true as const }) }); left -= bytes;
+  }
+  return { ...chat, messages };
 }

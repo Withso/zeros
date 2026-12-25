@@ -532,6 +532,9 @@ export type CloudV2Config = {
   /** CLOUD_V2_AGENT_HANDOVERS: an agent in a Cloud workspace hands work to one on its person's computer
    * (remote-hosts/handovers.ts); only with REMOTE_MACHINES_ENABLED. Default off. */
   agentHandovers?: boolean;
+  /** CLOUD_V2_AGENT_HANDOVER_RESULTS: a chat goes on by itself once that work is over (remote-hosts/handover-results.ts).
+   * Default on; only with agentHandovers. */
+  agentHandoverResults?: boolean;
   /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links).
    * Default off: no routes, no runner and no query. */
   fileLinks?: boolean;
@@ -704,6 +707,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(workspaceCommands)) throw new Error("Invalid environment: CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
   const agentHandovers = env.CLOUD_V2_AGENT_HANDOVERS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(agentHandovers)) throw new Error("Invalid environment: CLOUD_V2_AGENT_HANDOVERS must be off or on");
+  const agentHandoverResults = env.CLOUD_V2_AGENT_HANDOVER_RESULTS?.trim().toLowerCase() || "on";
+  if (!["off", "on"].includes(agentHandoverResults)) throw new Error("Invalid environment: CLOUD_V2_AGENT_HANDOVER_RESULTS must be off or on");
   const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
@@ -812,6 +817,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceCommands: deviceCommands === "on",
     workspaceCommands: workspaceCommands === "on",
     agentHandovers: agentHandovers === "on",
+    agentHandoverResults: agentHandoverResults === "on",
     fileLinks: fileLinks === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",

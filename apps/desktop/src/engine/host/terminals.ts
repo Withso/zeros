@@ -39,7 +39,7 @@ export class HostTerminals {
   private readonly sessions = new Map<string, Active>();
   private readonly draining = new Set<Promise<void>>();
   /** Each shell's folder until its process exits, closed or not. */
-  private readonly running = new Map<Promise<void>, { directory: string; space: boolean }>();
+  private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string }>();
   private stopped = false;
   constructor(private readonly spawn?: IsolatedShell) {}
 
@@ -73,7 +73,7 @@ export class HostTerminals {
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
     this.draining.add(ended);
-    this.running.set(ended, { directory, space: scope.space !== undefined });
+    this.running.set(ended, { directory, space: scope.space !== undefined, controllerId: scope.controllerId });
     const deadline = performance.now() + Math.min(options.lifetimeMs ?? 30 * 60_000, 30 * 60_000);
     const monitor = setInterval(() => session.live(), 1000);
     monitor.unref();
@@ -168,6 +168,11 @@ export class HostTerminals {
   /** A shell started in this folder has not exited yet. `outsideOnly`: one that isn't in a closed space. */
   usesDirectory(directory: string, outsideOnly = false): boolean {
     return [...this.running.values()].some(shell => shell.directory === directory && !(outsideOnly && shell.space));
+  }
+
+  /** The devices whose shells run in this folder. */
+  controllersIn(directory: string): string[] {
+    return [...new Set([...this.running.values()].filter(shell => shell.directory === directory).map(shell => shell.controllerId))];
   }
 
   get activeForUpdate(): boolean {

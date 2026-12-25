@@ -971,6 +971,19 @@ export interface McpToolApproval {
   account?: string;
 }
 
+export interface PermissionRule { toolName: string; ruleContent?: string }
+
+export interface HostPermissionFacts {
+  /** What "for this project" would save. */
+  rules?: PermissionRule[];
+  /** Whether the action stays in the agent's own sandbox, for an agent that has one and says so. */
+  contained?: boolean;
+  /** The agent itself reads the command as one that only shows files. */
+  reads?: true;
+  /** "Always" stands for a rule of the agent's own that would outlast the chat. */
+  outlastsChat?: true;
+}
+
 export interface RequestPermissionRequest {
   sessionId: SessionId;
   /** Exact native resolver owner, preserved across cloud conversation aliases. */
@@ -1015,6 +1028,8 @@ export interface RequestPermissionRequest {
    * The card names the server and tool and shows the call's arguments
    * (`toolCall.rawInput`). Older clients show the ordinary card. */
   mcpTool?: McpToolApproval;
+  /** Only for a remote host, which keeps what a person allows for longer and never sends this on. */
+  host?: HostPermissionFacts;
   /** Vendor correlation id (SDK control request_id / Codex RequestId).
    *  Used by the renderer to dedupe a replayed request on reconnect — the
    *  SDK re-arms in-flight requests on initialize and the adapter mints a
@@ -1436,6 +1451,8 @@ export interface AgentInitializeMetadata {
   /** Complete Codex account list for the unified menu when another cloud
    * agent is selected. Missing means unknown; it is never that agent's list. */
   cloudCodexModels?: AdvertisedModel[];
+  /** `models` is what another computer lists: all of it, by its own ids and names. Nothing of this app's catalog is mixed in. */
+  modelsElsewhere?: boolean;
   /** Compatibility for existing agent-owned metadata. Known product keys stay
    * explicitly typed above; new keys should become typed before consumers use
    * them for product behavior. */

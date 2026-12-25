@@ -47,9 +47,11 @@ import {
   setStateRootForTesting,
 } from "..";
 import { resetFetchFreshness } from "../default-branch";
+import { setHostGitEnvironment } from "../host-git-environment";
 import { recoverMissingWorkspace } from "../worktree";
 import {
   isTransientWorktreeRegistryRead,
+  keepWorktrees,
   runWorktreeRegistryMutation,
 } from "../worktree-registry";
 
@@ -682,6 +684,85 @@ describe("Git worktree registry mutations", () => {
       expect(attempts).toBe(1);
     },
   );
+
+  describe("in a host profile", () => {
+    beforeEach(() => {
+      setHostGitEnvironment({
+        home: workdir,
+        xdgConfigHome: workdir,
+        globalConfig: path.join(workdir, "gitconfig"),
+        workspacesRoot: workdir,
+      });
+    });
+    afterEach(() => {
+      setHostGitEnvironment(null);
+      vi.restoreAllMocks();
+    });
+
+    const reasonOf = (id: string) =>
+      readFile(path.join(repoRoot, ".git/worktrees", id, "locked"), "utf8").catch(() => null);
+    const add = async (id: string) => {
+      const target = path.join(workdir, id);
+      await git(repoRoot, "branch", id);
+      await runWorktreeRegistryMutation(repoRoot, ["worktree", "add", target, id]);
+      return target;
+    };
+
+    it("locks the worktree it adds, carries the lock along in a move and lifts it to remove", async () => {
+      const first = await add("first"), moved = path.join(workdir, "moved");
+      expect(await reasonOf("first")).toBe("Zeros workspace\n");
+      await runWorktreeRegistryMutation(repoRoot, ["worktree", "move", first, moved]);
+      expect(await git(repoRoot, "worktree", "list", "--porcelain")).toContain(`worktree ${realpathSync(moved)}\n`);
+      expect(await reasonOf("first")).toBe("Zeros workspace\n");
+      // Archiving moves the folder aside before it removes the registration.
+      await rm(moved, { recursive: true });
+      await runWorktreeRegistryMutation(repoRoot, ["worktree", "remove", "--force", moved]);
+      expect(await git(repoRoot, "worktree", "list", "--porcelain")).not.toContain(moved);
+    });
+
+    it("locks it again when the removal fails", async () => {
+      const first = await add("first");
+      await writeFile(path.join(first, "unsaved.txt"), "mine\n");
+      await expect(runWorktreeRegistryMutation(repoRoot, ["worktree", "remove", first])).rejects.toMatchObject({ code: "GIT_COMMAND_FAILED" });
+      expect([await reasonOf("first"), existsSync(path.join(first, "unsaved.txt"))]).toEqual(["Zeros workspace\n", true]);
+    });
+
+    it("leaves a lock that somebody else made, or one it can't read", async () => {
+      const first = await add("first"), locked = path.join(repoRoot, ".git/worktrees/first/locked"), elsewhere = path.join(workdir, "reason");
+      await writeFile(elsewhere, "Zeros workspace\n");
+      for (const make of [() => writeFile(locked, "on a USB disk\n"), () => symlink(elsewhere, locked)]) {
+        await rm(locked);
+        await make();
+        await keepWorktrees(repoRoot, [first]);
+        await expect(runWorktreeRegistryMutation(repoRoot, ["worktree", "remove", "--force", first])).rejects.toMatchObject({ code: "GIT_COMMAND_FAILED" });
+        expect(existsSync(first)).toBe(true);
+      }
+    });
+
+    it("still adds a worktree it can't lock, says so in the log and locks it at the next start", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      probe.intercept = ({ args, run }) => args[1] === "lock" ? Promise.reject(new Error("no space left")) : run();
+      const first = await add("first");
+      expect([existsSync(path.join(first, ".git")), await reasonOf("first")]).toEqual([true, null]);
+      expect(logged.mock.calls).toEqual([["[worktree] could not lock a workspace's Git registration"]]);
+      probe.intercept = null;
+      const missing = path.join(workdir, "never-made");
+      await keepWorktrees(repoRoot, [missing, first]);
+      expect(await reasonOf("first")).toBe("Zeros workspace\n");
+      expect(logged).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("locks nothing in Local", async () => {
+    const seen: string[] = [];
+    probe.intercept = ({ args, run }) => { seen.push(args[1]!); return run(); };
+    const target = path.join(workdir, "first");
+    await git(repoRoot, "branch", "first");
+    await runWorktreeRegistryMutation(repoRoot, ["worktree", "add", target, "first"]);
+    await keepWorktrees(repoRoot, [target]);
+    await runWorktreeRegistryMutation(repoRoot, ["worktree", "remove", target]);
+    expect(seen).toEqual(["add", "remove"]);
+  });
 
   it("only runs worktree registry mutations", async () => {
     for (const args of [

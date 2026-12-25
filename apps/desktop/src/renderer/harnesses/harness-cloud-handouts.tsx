@@ -6,6 +6,8 @@ import "../../../../../styles/globals.css";
 import "./isolated-editor-drafts";
 import { createRoot } from "react-dom/client";
 import type { AgentHandoverAnswerRefusal } from "@zeros/protocol/agent-handover-server";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver } from "@zeros/protocol/agent-handover-result";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { HandoutPressed } from "../../../shared/agent-handout";
 import { AgentChat } from "../features/agent/agent-chat";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
@@ -14,11 +16,13 @@ import { BLANK, useAnyChatAwaitingKind, useAnyChatWorkingActivity, useSessionsSt
 import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
 import { loadAgents } from "../features/agent/agents-cache";
 import { CloudHandoutHost } from "../features/remote-hosts/cloud-handouts";
+import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
+import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { cloudScopedId, cloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
-import { RemoteHostBridge } from "../platform/bridge/remote-host-bridge";
-import { setRemoteRouter } from "../platform/bridge/remote-router";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
+import { acceptOrganizationSnapshot } from "../features/team/team-store";
+import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { cloudV2Document, CloudV2WorkspaceSchema } from "../platform/cloud-v2";
 import { TooltipProvider } from "../shared/ui/primitives";
 import { Toaster } from "../shared/ui/primitives/elements/toast";
@@ -41,13 +45,18 @@ restoreCloudWorkspaceCatalog([cloudV2Document(CloudV2WorkspaceSchema.parse({ id:
   creatorUserId: "33333333-3333-4333-8333-333333333333", name: "w-7", repository: "example/website", branch: "zeros/w-7", baseBranch: "main", state: "running",
   errorCode: null, archivedAt: null, createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", version: 2,
   capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude"] } }))]);
-const bridge = new RemoteHostBridge({ active: () => true, commands: { handout: async (askId: string, yes: boolean, always?: boolean) => {
-  calls.push(`${askId}:${always ? "always" : yes}`);
-  const result = next ?? await new Promise<HandoutPressed>(resolve => { held = resolve; });
-  return { ok: true, result };
-} } as never });
-setRemoteRouter(bridge);
-bridge.apply({ kind: "hosts", enabled: true, hosts: [] });
+/** The app's own start, so that the page knows its computers as the app does. */
+const hosts = [{ hostId: TOWER, name: "tower", hostKeyFingerprint: "SHA256:tower", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: true, state: null, grant: { repositories: {} }, pairing: "a".repeat(32) }];
+acceptOrganizationSnapshot({ user: { id: "33333333-3333-4333-8333-333333333333", email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
+setInternalFeatureEnabled("remoteWorkspaces", true);
+startRemoteWorkspaces({ active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) },
+  commands: { list: async () => ({ enabled: true, hosts }), handout: async (askId: string, yes: boolean, always?: boolean) => {
+    calls.push(`${askId}:${always ? "always" : yes}`);
+    const result = next ?? await new Promise<HandoutPressed>(resolve => { held = resolve; });
+    return { ok: true, result };
+  } } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
+const bridge = activeRemoteHostBridge()!;
+bridge.apply({ kind: "hosts", enabled: true, hosts: hosts as never });
 
 const now = Date.now();
 useWorkspaceStore.setState({ chats: [{ id: chatId, folder, agentId: "claude", agentName: "Claude", title: "Benchmarks", model: null, effort: "medium" as const,
@@ -77,6 +86,24 @@ Object.assign(window, { cloudHandouts: {
     useWorkspaceStore.setState({ chats: chats.map(chat => ({ ...chat, agentId })) });
     useSessionsStore.getState().patchSession(chatId, { agentId, status: on ? "ready" : "streaming", foregroundTurnId: on ? null : "turn",
       messages: on ? [...messages, { id: "plan", kind: "text", role: "agent", messageId: "plan", text: "Measure, then compare.", codexPlanReady: true, createdAt: now }] as never : messages.filter(({ id }) => id !== "plan") });
+  },
+  /** The turn has ended, and later the agent goes on because work that it handed on is over. `local`: as a chat on this Mac keeps it. */
+  over: (local = false) => {
+    const { messages } = useSessionsStore.getState().sessions[chatId]!, work = [
+      { sessionId: remoteScopedId({ hostId: TOWER, workspaceId: target.workspaceId }, "66666666-6666-4666-8666-666666666666"), ended: "completed" as const },
+      { sessionId: remoteScopedId({ hostId: target.organizationId, workspaceId: target.workspaceId }, "77777777-7777-4777-8777-777777777777"), ended: "failed" as const },
+      { sessionId: cloudScopedId(target, "88888888-8888-4888-8888-888888888888"), ended: "completed" as const },
+    ];
+    const { chats } = useWorkspaceStore.getState(), named = ["Benchmarks of the new build", "Compare the numbers with last week's and write down what changed"];
+    useWorkspaceStore.setState({ chats: [...chats, ...[work[0]!, work[2]!].map(({ sessionId }, n) => ({ ...chats[0]!, id: sessionId, folder: `elsewhere-${n}`, agentId: n ? "claude" : "codex", title: named[n]! }))] });
+    useSessionsStore.getState().patchSession(chatId, { status: "ready", foregroundTurnId: null, messages: [
+      ...messages.map(message => message.kind === "tool" ? { ...message, status: "completed" } : message),
+      { id: "waits", kind: "text", role: "agent", messageId: "waits", text: "The benchmarks run on tower. I go on once they are done.", createdAt: now },
+      { id: "over", kind: "text", role: "user", createdAt: now, ...(local ? { text: "Work in 3 chats elsewhere is over.",
+        localNote: { chatId, title: "Benchmarks", agentId: "claude", link: "zeros-dev://chat/chat", event: "done", elsewhere: work.map((row, n) => ({ ...row, title: n === 1 ? "Lint" : null })) } }
+        : { text: AGENT_HANDOVER_OVER_LABEL, retryText: agentHandoverOver(work), autoAction: AGENT_HANDOVER_OVER_ACTION }) },
+      { id: "answer", kind: "text", role: "agent", messageId: "answer", text: "The new build is 12% faster than the last one.", createdAt: now },
+    ] as never });
   },
   question: (on: boolean) => useSessionsStore.getState().patchSession(chatId, { pendingQuestions: on ? [{ agentId: "claude", questionId: "q", request: { sessionId: "session", questionId: "q", nativeRequestId: "n", source: "native_dialog", blocking: false,
     questions: [{ id: "one", prompt: "Which suite?", options: [{ id: "fast", label: "Fast" }, { id: "full", label: "Full" }] }] } }] as never : [] }),

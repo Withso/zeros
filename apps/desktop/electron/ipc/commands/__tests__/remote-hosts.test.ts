@@ -200,7 +200,8 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: {} }],
       ...[
         { do: "send" }, { do: "list", operationId: CHAT }, { do: "cancel" }, { do: "retry", operationId: "../x" },
-        { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" },
+        { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" }, { do: "save", operationId: CHAT, text: "go", modelId: "opus", speed: "slow" },
+        { do: "save", operationId: CHAT, text: "go", modelId: "opus", effort: "very hard" },
         { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
       ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
       [remoteHostsDisconnect, { hostId: "studio" }],

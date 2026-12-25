@@ -2,6 +2,7 @@ import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteTargetForValue, rem
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { activeRemoteHostBridge, type RemoteChatView, type RemoteHostBridge, type RemoteWorkspaceView } from "../../platform/bridge/remote-host-bridge";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
+import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNAVAILABLE_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { toast } from "../../shared/ui/primitives/elements";
 import { closeShellTabsForWorkspace, openShellWorkspace } from "../../shell/shell-tabs-actions";
@@ -68,10 +69,56 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
   }
   if (moved(bridge, navigationVersion)) return false;
   if (chatId && !chats.some(chat => chat.key === chatId)) return refuse("That chat or workspace couldn't be found.");
-  publish(row, chats);
-  setRemoteChatsKnown(key, true);
-  unconfirmed.delete(key);
+  known(row, chats);
   return show(key, chatId);
+}
+
+function known(row: RemoteWorkspaceView, chats: readonly RemoteChatView[]): void {
+  publish(row, chats);
+  setRemoteChatsKnown(row.key, true);
+  unconfirmed.delete(row.key);
+}
+
+/** Has the window know a workspace there without going to it, for a tab that comes back. */
+export async function readRemoteWorkspace(key: string): Promise<boolean> {
+  const bridge = activeRemoteHostBridge(), read = bridge && await Promise.all([bridge.workspace(key), bridge.chats(key)]).catch(() => null);
+  if (!read || activeRemoteHostBridge() !== bridge) return false;
+  known(...read);
+  return true;
+}
+
+/** How long a start may take to name its computers' workspaces, and to connect them again. */
+const LINK_WAIT_MS = 10_000;
+
+/**
+ * Opens what a computer link names, if this device lists it: nothing connects or is asked for on
+ * its account. An app that has only just started first hears of its computers.
+ */
+export async function openRemoteLink(destination: string, current: () => boolean): Promise<boolean> {
+  const target = remoteTargetForValue(destination);
+  if (!target) return false;
+  const key = remoteWorkspaceKey(target), listed = () => !!activeRemoteHostBridge()?.rows.view().some(row => row.key === key);
+  // One that connects by itself is about to answer. Any other opens as this device kept it.
+  const ready = () => activeRemoteHostBridge()?.has(target.hostId) === false
+    || listed() && (activeRemoteHostBridge()!.connected(key) || !activeRemoteHostBridge()!.host(target.hostId)?.reconnects);
+  await new Promise<void>(resolve => {
+    let bridge: RemoteHostBridge | null = null, stopRows = () => {};
+    const done = () => { clearTimeout(timer); stopRouter(); stopRows(); resolve(); };
+    const look = () => {
+      if (bridge !== activeRemoteHostBridge()) {
+        stopRows();
+        bridge = activeRemoteHostBridge();
+        stopRows = bridge?.rows.subscribe(() => { if (ready() || !current()) done(); }) ?? (() => {});
+      }
+      if (ready() || !current()) done();
+    };
+    const timer = setTimeout(() => done(), LINK_WAIT_MS), stopRouter = onRemoteRouterChange(() => look());
+    look();
+  });
+  if (!current()) return false;
+  if (listed()) return openRemoteWorkspace(destination);
+  toast.info("That chat or workspace couldn't be found.");
+  return false;
 }
 
 /** Shown as this device last knew them, until their computer answers. Whatever a start brings back is. */
@@ -83,7 +130,7 @@ const unnamed = new Set<string>(restoredRemoteChats().map(chat => chat.id));
 const moved = (bridge: RemoteHostBridge, version: number | undefined) =>
   useWorkspaceStore.getState().navigationVersion !== version || activeRemoteHostBridge() !== bridge;
 
-function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository">, chats: readonly RemoteChatView[]): void {
+function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository"> & { status?: string }, chats: readonly RemoteChatView[]): void {
   const { key } = row, { chats: open, dispatch } = useWorkspaceStore.getState(), places = new Map(open.map(chat => [chat.id, chat.createdAt]));
   publishRemoteProject(key, row.repository.name);
   publishRemoteWorkspaceRow(remoteWorkspaceRow({ hostId: row.hostId, workspaceId: row.workspaceId }, row));

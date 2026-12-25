@@ -6,6 +6,7 @@ import type { AgentHandover } from "../remote-hosts/handover-contract.js";
 import { CloudV2Computers } from "./computer.js";
 import { nextAgentHandOn } from "./agent-hand-ons.js";
 import { withSystemTx } from "../db.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
 import * as runtime from "./runtime-capabilities.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 
@@ -87,6 +88,22 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
   };
   const chat = (id: string, row: object = { agentId: "claude" }, workspaceId = f.workspace.id) => pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,$2,$3) ON CONFLICT(workspace_id,chat_id) DO UPDATE SET row=excluded.row", [workspaceId, id, { id, ...row }]);
   const toChat = (id: string, workspaceId = f.workspace.id) => ({ kind: "chat", chat: { at: "cloud", workspaceId, chatId: id } });
+
+  it("begins with exactly the model that was named, or says which ones there are and leaves nothing", async () => {
+    await ready();
+    const before = await everything(), goals = (model: string) => [toNew({ model }), { ...toNew({ model }), workspace: { kind: "existing", workspaceId: f.workspace.id } }];
+    // Neither a short word nor an ID with something missing stands for one of them.
+    for (const model of ["haiku", "claude-opus-5-5"]) for (const to of goals(model)) for (const agreed of [false, true]) {
+      const [status, { error }] = await send(work({ to }), agreed);
+      expect([status, error.code]).toEqual([409, "model_unavailable"]);
+      expect(error.message).toMatch(new RegExp(`^Claude in Cloud has no model "${model}"\\. It has: claude-.*, claude-haiku-5-5.*\\. Without a model it takes its default\\.$`));
+    }
+    expect(await everything()).toEqual(before);
+    const known = work({ to: goals("claude-opus-5-5[1m]")[1] });
+    expect((await send(known))[1]).toMatchObject({ state: "ask" });
+    expect((await send(known, true))[1]).toMatchObject({ state: "queued" });
+    expect((await outbox(known.handoverId))[0].payload).toMatchObject({ agentId: "claude", model: "claude-opus-5-5[1m]" });
+  });
 
   it("makes a new workspace once, whole or not at all", async () => {
     const head = await ready(), handover = work({ to: toNew({ workspace: { kind: "new", name: "Launch benchmarks", baseBranch: null } }) });
@@ -211,6 +228,43 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     }
   });
 
+  it("stays in the organization whose computer sends it, and leaves nothing behind elsewhere", async () => {
+    await ready(); await chat("closed"); const other = randomUUID(), before = await everything();
+    const sent = async (handover: AgentHandover, agreed: boolean, organization?: unknown) => { const reply = await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover, agreed, ...(organization !== undefined && { organization }) }, f.creator); return [reply.status, await reply.json()]; };
+    for (const agreed of [false, true]) {
+      // The project's name is the sender's word, so an existing workspace counts by whose it is.
+      for (const to of [toNew(), toNew({ workspace: { kind: "existing", workspaceId: f.workspace.id } }), toNew({ projectId: `${other}/x/y`, workspace: { kind: "existing", workspaceId: f.workspace.id } })])
+        expect(await sent(work({ to }), agreed, other)).toEqual(refused("no-access"));
+      expect(await sent(work({ to: toChat("closed") }), agreed, other)).toEqual(refused("no-chat"));
+    }
+    expect(await everything()).toEqual(before);
+    expect((await sent(work(), false, "everywhere"))[0]).toBe(400);
+    const handover = work();
+    expect(await sent(handover, false, f.organizationId)).toMatchObject([200, { state: "ask", organization: { id: f.organizationId } }]);
+    expect(await sent(handover, true, f.organizationId)).toMatchObject([200, { state: "queued", organizationId: f.organizationId }]);
+    expect(await sent(handover, true, other)).toEqual(refused("no-access"));
+    const stop = async (organization: string) => { const reply = await f.call(`/v1/cloud-v2/agent-handovers/${handover.handoverId}/stop?organization=${organization}`, "POST", {}, f.creator); return [reply.status, await reply.json()]; };
+    for (const [wrong, status, code] of [[other, 404, "not_found"], ["everywhere", 400, "invalid_request"]] as const) expect(await stop(wrong)).toMatchObject([status, { error: { code } }]);
+    expect((await outbox(handover.handoverId))[0].state).toBe("queued");
+    expect(await stop(f.organizationId)).toEqual([200, { result: "ended" }]);
+  });
+
+  it("knows the computer that sent it, and is stopped by that one alone", async () => {
+    const handover = work(), path = `/v1/cloud-v2/agent-handovers/${handover.handoverId}/stop`; expect((await send(handover, true))[1]).toMatchObject({ state: "queued" });
+    expect((await outbox(handover.handoverId))[0].sender_computer_id).toBe(MAC);
+    const stop = async (query: string) => { const reply = await f.call(path + query, "POST", {}, f.creator); return [reply.status, await reply.json()]; };
+    expect(await stop(`?computer=${randomUUID()}`)).toMatchObject([404, { error: { message: "That work isn't here." } }]);
+    // What this server can't read says nothing about the work, so it never sounds as if that were gone.
+    for (const query of ["?computer=mine", `?computer=${MAC}&later=1`]) expect((await stop(query))[0]).toBe(400);
+    // Work from before names none, so no computer can claim it. An app from before still stops its own.
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET sender_computer_id=NULL WHERE sender_credential_id=$1", [handover.handoverId]);
+    expect((await stop(`?computer=${MAC}`))[0]).toBe(404);
+    expect((await outbox(handover.handoverId))[0].state).toBe("queued");
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET sender_computer_id=$2 WHERE sender_credential_id=$1", [handover.handoverId, MAC]);
+    expect(await stop(`?computer=${MAC}`)).toEqual([200, { result: "ended" }]);
+    expect(await stop("")).toEqual([200, { result: "over" }]);
+  });
+
   it("isn't there while the switch is off, and refuses what isn't the document", async () => {
     expect((await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover: { ...work(), to: toNew({ mode: "full" }) }, agreed: true })).status).toBe(400);
     expect((await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover: work() })).status).toBe(400);
@@ -297,5 +351,125 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect(await send(work())).toEqual(refused("busy"));
     const theirs = toNew({ workspace: { kind: "existing", workspaceId: f.own.id } });
     expect((await send(work({ to: theirs }, f.viewer), false, f.viewer))[1].state).toBe("ask");
+  });
+
+  describe("without a question, once the person has chosen a project", () => {
+    let project: string;
+    const add = async (name = "Web", owner: string | null = null, repository = "example/project") => {
+      const id = randomUUID();
+      await pool.query("INSERT INTO cloud_projects(id,org_id,name,level,owner_user_id,created_by) VALUES($1,$2,$3,$4,$5,$6)", [id, f.organizationId, name, owner ? "personal" : "organization", owner, f.creator.id]);
+      await pool.query("INSERT INTO cloud_project_repositories(project_id,position,repository,repository_id) VALUES($1,0,$2,'42')", [id, repository]);
+      return id;
+    };
+    beforeEach(async () => { await f.close(); await start({ agentHandovers: true, readyCopies: true }); await ready(); project = await add(); });
+    const name = (id = project) => `${f.organizationId}/${id}`, inProject = (change: object = {}) => toNew({ projectId: name(), ...change });
+    const ask = async (handover: AgentHandover, terms = "?begin=1", agreed = false, organization?: string) => {
+      const reply = await f.call(`/v1/cloud-v2/agent-handovers${terms}`, "POST", { handover, agreed, ...(organization && { organization }) }, f.creator); return [reply.status, await reply.json()] as [number, any];
+    };
+    const choose = async (projects: string[], user: AuthedUser = f.creator) => { const reply = await f.call("/v1/cloud-v2/agent-handovers/always", "PUT", { projects }, user); return [reply.status, await reply.json()] as [number, any]; };
+    const chosen = async () => (await pool.query("SELECT project_id FROM cloud_agent_always WHERE user_id=$1 ORDER BY created_at", [f.creator.id])).rows.map(row => row.project_id);
+    const asks = [200, { state: "ask", organization: expect.any(Object), always: "Web" }], begins = [200, expect.objectContaining({ state: "queued" })], plain = [200, { state: "ask", organization: expect.any(Object) }];
+
+    it("offers the project's own name, saves the choice with the work it came with, and then begins without asking", async () => {
+      expect(await ask(work({ to: inProject() }))).toEqual(asks);
+      const first = work({ to: inProject() });
+      vi.mocked(f.cp.routes.remoteHead).mockRejectedValueOnce(new Error("GitHub is away"));
+      expect((await ask(first, "?always=1", true))[0]).toBeGreaterThanOrEqual(500);
+      // The choice stands only once the work has begun.
+      expect(await chosen()).toEqual([]);
+      expect(await ask(first, "?always=1", true)).toEqual(begins); expect(await chosen()).toEqual([project]);
+      const next = work({ to: inProject() }), [, begun] = await ask(next);
+      expect([begun, (await outbox(next.handoverId)).length]).toMatchObject([{ state: "queued", chatId: next.handoverId }, 1]);
+      expect(await ask(next)).toEqual([200, begun]);
+      // An app that doesn't know that work may begin without a question is asked each time.
+      expect(await ask(work({ to: inProject() }), "")).toEqual(plain);
+      const { organizations } = (await (await f.call("/v1/cloud-v2/agent-handovers/places", "GET", undefined, f.creator)).json()) as any;
+      expect(organizations.flatMap((row: any) => row.projects)).toContainEqual({ projectId: name(), name: "Web", always: true });
+    });
+
+    it("goes by the workspace's own project for work in one that is there, and offers nothing where there is none", async () => {
+      const existing = toNew({ projectId: `${f.organizationId}/x/y`, workspace: { kind: "existing", workspaceId: f.workspace.id } }); await chat("closed");
+      for (const to of [existing, toChat("closed")]) expect(await ask(work({ to }))).toEqual([200, { state: "ask", organization: expect.any(Object) }]);
+      await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [f.workspace.id, project]);
+      for (const to of [existing, toChat("closed")]) expect(await ask(work({ to }))).toEqual(asks);
+      await choose([name()]);
+      for (const to of [existing, toChat("closed")]) expect(await ask(work({ to }))).toEqual(begins);
+    });
+
+    it("still asks for a chat that only plans and for work from an organization's computer, and offers them nothing", async () => {
+      await choose([name()]);
+      const planning = { chat: lead, title: null, depth: 0, mode: "plan" }; await chat("closed"); await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [f.workspace.id, project]);
+      for (const change of [{ to: inProject({ mode: "plan" }), from: planning }, { to: inProject({ mode: "plan" }) }, { to: toChat("closed"), from: planning }]) expect(await ask(work(change))).toEqual(plain);
+      expect(await ask(work({ to: inProject() }), "?begin=1", false, f.organizationId)).toEqual(plain);
+      expect(await ask(work({ to: inProject(), from: { chat: lead, title: null, depth: 0, mode: "full" } }))).toEqual(begins);
+    });
+
+    it("begins ten new workspaces within an hour, also when twelve come at once, and asks for the others", async () => {
+      await choose([name()]);
+      const all = await Promise.all(Array.from({ length: 12 }, () => ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: randomUUID() } } }))));
+      expect(all.map(([status]) => status)).toEqual(Array(12).fill(200));
+      expect([all.filter(([, reply]) => reply.state === "queued").length, all.filter(([, reply]) => reply.state === "ask" && !("always" in reply)).length]).toEqual([10, 2]);
+      const made = async () => (await pool.query("SELECT count(*)::int AS n FROM cloud_v2_create_requests WHERE request_key LIKE 'agent-handover:%'")).rows[0].n;
+      expect(await made()).toBe(10);
+      // A yes is worth more than the count, and work in a workspace that is there makes none.
+      expect(await ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: "other" } } }), "", true)).toEqual(begins);
+      await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [f.workspace.id, project]);
+      expect(await ask(work({ startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: "third" } } }))).toEqual(begins);
+      await pool.query("UPDATE cloud_v2_workspaces SET created_at=created_at-interval '1 hour'");
+      expect(await ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: "fourth" } } }))).toEqual(begins);
+    }, 60_000);
+
+    // Within one organization the number of the next workspace lines them up already. In two nothing else would.
+    it("waits for another beginning of this person's that isn't written yet, and counts it", async () => {
+      await choose([name()]);
+      const next = () => ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: randomUUID() } } }));
+      for (let i = 0; i < 10; i += 1) expect(await next()).toEqual(begins);
+      const { id } = (await pool.query("SELECT workspace_id AS id FROM cloud_v2_create_requests WHERE starts_with(request_key,'agent-handover:') LIMIT 1")).rows[0];
+      await pool.query("UPDATE cloud_v2_workspaces SET created_at=created_at-interval '1 hour' WHERE id=$1", [id]);
+      const other = new pg.Client({ connectionString: url });
+      await other.connect();
+      try {
+        // The tenth of this hour, begun a moment ago.
+        await other.query("BEGIN");
+        await other.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`cloud-agent-always:${f.creator.id}`]);
+        await other.query("UPDATE cloud_v2_workspaces SET created_at=now() WHERE id=$1", [id]);
+        const asked = next();
+        await vi.waitFor(async () => expect((await pool.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")).rows[0].n).toBe(1), 5_000);
+        await other.query("COMMIT");
+        expect(await asked).toEqual(plain);
+      } finally { await other.end(); }
+      await pool.query("UPDATE cloud_v2_workspaces SET created_at=created_at-interval '1 hour' WHERE id=$1", [id]);
+      expect(await next()).toEqual(begins);
+    }, 60_000);
+
+    it("ends in Settings, with the project and with the membership", async () => {
+      const own = await add("Mine", f.creator.id), theirs = await add("Theirs", f.viewer.id);
+      expect(await choose([name(), name(own)])).toEqual([200, { saved: true }]); expect((await chosen()).sort()).toEqual([project, own].sort());
+      for (const wrong of [[name(theirs)], [name(randomUUID())], ["x"]]) expect(await choose(wrong)).toMatchObject([409, { error: { code: "project_unavailable" } }]);
+      expect((await chosen()).length).toBe(2);
+      await choose([name(own)]); expect(await chosen()).toEqual([own]); expect(await ask(work({ to: inProject() }))).toEqual(asks);
+      // Somebody else's own now: the choice opens nothing, and nobody is told that it was there.
+      await choose([name(), name(own)]); await pool.query("UPDATE cloud_projects SET level='personal',owner_user_id=$2 WHERE id=$1", [project, f.viewer.id]);
+      expect((await ask(work({ to: inProject() })))[1].state).not.toBe("queued");
+      expect(await choose([name(own)])).toEqual([200, { saved: true }]);
+      await pool.query("DELETE FROM cloud_projects WHERE id=$1", [project]); expect(await chosen()).toEqual([own]);
+      // Once the organization allows no projects of one's own, the choice for one is over. It doesn't come back with them.
+      const shared = await add("Shared"); await choose([name(own), name(shared)]);
+      const levels = new CloudRepositoryLevels(pool), { rows: [{ user_id: admin }] } = await pool.query("SELECT user_id FROM organization_members WHERE org_id=$1 AND role IN ('owner','admin') LIMIT 1", [f.organizationId]);
+      for (const allowed of [true, false, true]) await levels.setPersonalAllowed(f.organizationId, admin, allowed);
+      expect(await chosen()).toEqual([shared]); await choose([name(own)]);
+      await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]); expect(await chosen()).toEqual([]);
+    });
+
+    it("begins nothing any more once the choice was taken back", async () => {
+      await choose([name()]); const holder = await pool.connect();
+      try {
+        // Taken back while the work is on its way: it waits, looks again, and asks.
+        await holder.query("BEGIN"); await holder.query("SELECT set_config('app.system','on',true)"); await holder.query("DELETE FROM cloud_agent_always WHERE user_id=$1", [f.creator.id]);
+        const sent = ask(work({ to: inProject() }));
+        await vi.waitFor(async () => expect((await pool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%cloud_agent_always%'")).rowCount).toBeGreaterThan(0), { timeout: 4_000 });
+        await holder.query("COMMIT"); expect(await sent).toEqual(asks);
+      } finally { await holder.query("ROLLBACK").catch(() => {}); holder.release(); }
+    });
   });
 });

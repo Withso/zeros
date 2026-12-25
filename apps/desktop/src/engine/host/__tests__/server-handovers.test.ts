@@ -19,6 +19,9 @@ import { loopbackHandovers } from "./handover-fixtures";
 import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
 
+// A computer on which few agents run at once, so that work soon waits.
+vi.mock("../turn-limits", async load => ({ ...await load<object>(), hostTurnLimits: () => ({ running: 2, open: 4 }) }));
+
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const wait = { timeout: 15_000, interval: 20 };
@@ -359,7 +362,7 @@ describe("what becomes of work handed over here", () => {
     const w = await world(), works = [w.handover(), w.handover(), w.handover()];
     await w.choose(w.principals.person, w.always);
     for (const work of works) w.server.hand(work);
-    // One app runs two turns at most here: the third waits.
+    // Two run at most here: the third waits.
     await vi.waitFor(() => expect(works.map(work => last(w, work)?.state).sort()).toEqual(["queued", "running", "running"]), wait);
     const waiting = works.find(work => last(w, work)!.state === "queued")!, [running, going] = works.filter(work => work !== waiting) as [AgentHandover, AgentHandover];
     w.server.offer([{ kind: "stop", handoverId: waiting.handoverId }, { kind: "stop", handoverId: running.handoverId }]);
@@ -452,7 +455,7 @@ describe("what becomes of work handed over here", () => {
     const running = [w.handover(), w.handover()];
     for (const work of running) w.server.hand(work);
     for (const work of running) await w.reaches(work, "running");
-    // One app runs two turns at most here: what comes next waits.
+    // Two run at most here: what comes next waits.
     const removed = w.handover(), archived = w.handover(), off = w.handover();
     archived.to = { ...archived.to, workspace: { kind: "existing", workspaceId: other } } as AgentHandover["to"];
     await queued(removed, archived, off);
@@ -474,6 +477,24 @@ describe("what becomes of work handed over here", () => {
     expect([[removed, archived, off, ruled].map(work => last(w, work)!.chat?.chatId), w.started])
       .toEqual([[removed, archived, off, ruled].map(work => work.handoverId), [PROMPT, PROMPT]]);
   }, 90_000);
+
+  itDirectHost("says at once what became of work in a workspace that an app archives, and starts none of it when it comes back", async () => {
+    const w = await world(), other = await w.workspace("person"), there = () => {
+      const work = w.handover();
+      return { ...work, to: { ...work.to, workspace: { kind: "existing", workspaceId: other } } } as AgentHandover;
+    };
+    await w.choose(w.principals.person, w.always);
+    const runs = there(), elsewhere = w.handover(), waits = there();
+    for (const work of [runs, elsewhere]) { w.server.hand(work); await w.reaches(work, "running"); }
+    w.server.hand(waits);
+    await w.reaches(waits, "queued");
+    // Only this person's own work runs there, so nothing is asked.
+    expect(await w.operate("person", "workspace.archive", other, {})).toMatchObject({ ok: true, result: { workspaceId: other, archivedAt: expect.any(Number) } });
+    await w.reaches(waits, "dropped");
+    await w.reaches(runs, "failed");
+    expect(await w.operate("person", "workspace.restore", other, {})).toMatchObject({ ok: true });
+    expect([last(w, elsewhere)!.state, w.started]).toEqual(["running", [PROMPT, PROMPT]]);
+  }, 60_000);
 
   itDirectHost("names where a person's agents may send work here and which agents can start, and nothing while they turned it off", async () => {
     const w = await world(), { person, other } = w.people, said = (requestId: string) => w.server.others.find(report => report.kind === "repositories" && report.requestId === requestId);

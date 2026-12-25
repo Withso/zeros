@@ -285,6 +285,13 @@ export class HostRepositories {
     return RemoteGithubProjectSchema.safeParse(name).data ?? null;
   }
 
+  /** The repositories in use here that have a GitHub name. */
+  githubCheckouts(): { project: string; gitDir: string }[] {
+    return (this.db.prepare(`SELECT project, git_dir FROM host_repositories JOIN host_repository_github USING (repository_id) WHERE retired_at IS NULL ORDER BY repository_id`)
+      .all() as { project: string; git_dir: string }[]).filter(({ project }) => RemoteGithubProjectSchema.safeParse(project).success)
+      .map(({ project, git_dir }) => ({ project, gitDir: nativePath(git_dir) }));
+  }
+
   confirmGithub(repositoryId: string, project: string) {
     if (!RemoteGithubProjectSchema.safeParse(project).success) throw new HostRepositoryError("Use a GitHub repository name like owner/name.");
     const saved = this.db.prepare(`INSERT INTO host_repository_github(repository_id, project, confirmed_at)

@@ -43,7 +43,7 @@ export const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).stric
 const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
 export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
 ]) });
 export const HistoryArgs = z.discriminatedUnion("do", [
@@ -101,6 +101,11 @@ export const MacArgs = z.union([
   z.strictObject({ action: z.enum(["read", "enable", "disable", "outcome"]) }),
   z.strictObject({ action: z.literal("select"), selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]) }),
 ]);
+/** GitHub for the person's own computers. `added`: the one this window just added. `shown`: they saw what that answered. */
+export const GithubArgs = z.union([
+  z.strictObject({ action: z.literal("read") }), z.strictObject({ action: z.literal("set"), on: z.boolean() }),
+  z.strictObject({ action: z.enum(["added", "shown"]), hostId: uuid }),
+]);
 export const RemoveMachineArgs = z.strictObject({ machineId: uuid });
 const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
 const deviceRemoval = deviceChange.pick({ key: true }).extend({ remove: z.literal(true) });
@@ -117,5 +122,5 @@ export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_pair_abandon: AbandonArgs, remote_hosts_forget: ForgetArgs, remote_hosts_resync: HostArgs, remote_hosts_uncertain: HostArgs,
   remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,
   remote_hosts_ssh_identity: IdentityArgs, remote_hosts_ssh_scan: ScanArgs, remote_hosts_pair_recover: RecoverArgs,
-  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
+  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_github: GithubArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
 };

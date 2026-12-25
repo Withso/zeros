@@ -3,22 +3,26 @@ import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import type { RemoteSignedText } from "@zeros/protocol/remote-directory";
 import {
   remoteGithubIntent, RemoteGithubReplySchema, remoteGithubSigned, remotePullRequestText,
-  type RemoteGithubReply, type RemoteGithubRequest, type RemotePullRequest, type RemoteSignedIntent,
+  type RemoteGithubReply, type RemoteGithubRequest, type RemoteGithubUseReply, type RemotePullRequest, type RemoteSignedIntent,
 } from "@zeros/protocol/remote-github";
+import type { z } from "zod";
 import { canonicalRemoteJson } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { nodeRemoteCrypto } from "./device-keys";
+import { openPullRequest, type OpenedPullRequest } from "./github-pull-request";
+import type { HostGithubStanding } from "./github-standing";
 import { TransferStopped, type PublishBinding, type TransferStop } from "./publish-branch";
 
 type Transfer = Extract<CheckoutWrite, { operation: "git.push" | "git.fetch" }>;
 type Github = Extract<PublishBinding["target"], { kind: "github" }>;
-type Ask = (request: RemoteSignedText) => Promise<Buffer>;
+export type AskGithub = (request: RemoteSignedText) => Promise<Buffer>;
+type Standing = Pick<HostGithubStanding, "access" | "projects">;
 type Refusal = RemoteAuthorityRefusal | "capability-not-granted" | TransferStop;
 const MAX_REPLY = 4096;
 
-export function askGithubAt(origin: string, fetcher = fetch): Ask {
-  const url = new URL(origin + "/v1/remote-hosts/github-access");
+export function askGithubAt(origin: string, fetcher = fetch, route: "github-access" | "github-use" = "github-access"): AskGithub {
+  const url = new URL(origin + "/v1/remote-hosts/" + route);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("GitHub access requires HTTPS");
   return async signed => {
@@ -44,7 +48,7 @@ export function askGithubAt(origin: string, fetcher = fetch): Ask {
 
 // The route emits compact JSON. Mask the token before decoding any metadata, so
 // the raw credential never becomes an immutable JavaScript string on the host.
-function decode(bytes: Buffer) {
+export function decodeGithubReply<Reply extends RemoteGithubReply | RemoteGithubUseReply>(bytes: Buffer, schema: z.ZodType<Reply>) {
   const field = '"token":"';
   const key = bytes.indexOf(field);
   const start = key + field.length;
@@ -56,9 +60,9 @@ function decode(bytes: Buffer) {
     bytes.fill(120, start, end);
   }
   try {
-    const parsed = RemoteGithubReplySchema.safeParse(JSON.parse(bytes.toString("utf8")));
+    const parsed = schema.safeParse(JSON.parse(bytes.toString("utf8")));
     if (!parsed.success) return;
-    if (parsed.data.state !== "token") return parsed.data;
+    if (parsed.data.state !== "token") return parsed.data as Exclude<Reply, { state: "token" }>;
     if (!token || !token.every(c => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 45 || c === 46 || c === 95)) return;
     const result = { state: "token" as const, token, expiresInMs: parsed.data.expiresInMs };
     token = undefined;
@@ -73,7 +77,8 @@ export class HostGithubAccess {
     signer: RemoteDeviceSigner;
     deviceKey(controllerId: string): string | undefined;
     project(repositoryId: string): string | null;
-    ask: Ask;
+    ask: AskGithub;
+    fetcher?: typeof fetch;
     /** One line for each push, fetch or pull request that stops: where, why, and after how long. Never the access, a URL, a name or Git's text. */
     log?: (line: string) => void;
   }) {}
@@ -84,10 +89,46 @@ export class HostGithubAccess {
 
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
     run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
-    const started = Date.now(), use = change.operation === "git.push" ? "push" : "fetch";
+    return this.guarded(change.operation === "git.push" ? "push" : "fetch", refused => this.exchange(scope, operationId, change, allowed, run, refused));
+  }
+
+  /** A push that nobody signs, with the access that this repository has on its person's own computer. */
+  pushStanding<T>(repositoryId: string, standing: Standing, allowed: () => boolean,
+    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
+    return this.guarded("push", refused => this.withStanding(repositoryId, standing, allowed, run, refused));
+  }
+
+  /** The same for a pull request. */
+  async openStanding(repositoryId: string, standing: Standing, pull: RemotePullRequest, allowed: () => boolean): Promise<OpenedPullRequest | null> {
+    const started = Date.now();
+    const reply = await this.withStanding(repositoryId, standing, allowed, ({ owner, name, token }) => openPullRequest(token.toString("ascii"), `${owner}/${name}`, pull, this.deps.fetcher), refusal => ({ refusal }));
+    const answer = "result" in reply ? reply.result : null;
+    if (answer?.state !== "pull-request") this.stopped("pull request", started, answer?.reason ?? "pull-request-unavailable", "open");
+    return answer;
+  }
+
+  private async withStanding<T>(repositoryId: string, standing: Standing, allowed: () => boolean, run: (target: Github, current: () => boolean) => Promise<T>,
+    refused: (refusal: Refusal) => { refusal: Refusal }): Promise<{ refusal: Refusal } | { result: T }> {
+    const project = this.deps.project(repositoryId);
+    if (!project) return refused("github-not-set");
+    const given = await standing.access(project);
+    // Asked again, the tool shows its card, or says what is missing.
+    if (given.state !== "token") return refused("github-unavailable");
+    const token = Buffer.from(given.token, "ascii"), [owner, name] = project.split("/");
+    const current = () => Date.now() < given.expiresAt && this.deps.project(repositoryId) === project && standing.projects().includes(project) && allowed();
+    try {
+      return current() ? { result: await run({ kind: "github", owner: owner!, name: name!, token }, current) } : refused("access-changed");
+    } catch (error) {
+      if (error instanceof TransferStopped && error.reason === "github-denied") void standing.access(project, createHash("sha256").update(token).digest("hex")).catch(() => undefined);
+      throw error;
+    } finally { token.fill(0); }
+  }
+
+  private async guarded<T>(use: "push" | "fetch", work: (refused: (refusal: Refusal, step?: string, detail?: string) => { refusal: Refusal }) => Promise<T>): Promise<T | { refusal: Refusal }> {
+    const started = Date.now();
     const refused = (refusal: Refusal, step = "access", detail?: string) => { this.stopped(use, started, refusal, step, detail); return { refusal }; };
     try {
-      return await this.exchange(scope, operationId, change, allowed, run, refused);
+      return await work(refused);
     } catch (error) {
       if (error instanceof CheckoutUncertain) {
         // The push or the record of it began: whatever happened stays to be checked.
@@ -120,7 +161,7 @@ export class HostGithubAccess {
       try {
         const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
           signature: signer.sign(remoteGithubSigned("request", payload)) });
-        try { reply = decode(bytes); } finally { bytes.fill(0); }
+        try { reply = decodeGithubReply(bytes, RemoteGithubReplySchema); } finally { bytes.fill(0); }
       } catch { return refused("github-unavailable"); }
       if (!reply) return refused("github-unavailable");
       if (reply.state === "pull-request" || (reply.state === "refused" && reply.reason.startsWith("pull-request"))) return refused("github-unavailable");
@@ -161,7 +202,7 @@ export class HostGithubAccess {
       const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
         signature: signer.sign(remoteGithubSigned("request", payload)) });
       try {
-        const reply = decode(bytes);
+        const reply = decodeGithubReply(bytes, RemoteGithubReplySchema);
         if (reply?.state === "token") reply.token.fill(0);
         return reply && reply.state !== "token" ? reply : null;
       } finally { bytes.fill(0); }

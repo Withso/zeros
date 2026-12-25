@@ -9,6 +9,7 @@ import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { runGit, runGitRead } from "../git/git-exec";
+import { workspaceBranch, type PublishedBranch } from "./published-branch";
 
 const scope = RemotePrincipalSchema.extend({
   repositoryId: z.string().min(1).max(256),
@@ -85,7 +86,7 @@ export function approvedScope(binding: PublishBinding, current: PublishBinding["
 // rewrites cannot select a different peer or helper. Ordinary host Git stays offline.
 export async function exchangeBranch(
   binding: PublishBinding, current: PublishBinding["scope"] & { enrolled?: boolean }, root: string, checkout: string,
-  change: Transfer, authorized: () => boolean, beforeMutation: () => void,
+  change: Transfer, authorized: () => boolean, beforeMutation: () => void, published: PublishedBranch = workspaceBranch(current.workspaceId),
 ) {
   if (!approvedScope(binding, current)) return null;
   const { target } = binding;
@@ -93,9 +94,8 @@ export async function exchangeBranch(
   if (change.operation === "git.push" && project !== change.params.project) return null;
   const url = target.kind === "github" ? "https://github.com/" + project + ".git"
     : "http://127.0.0.1:" + target.port + "/published.git";
-  const branch = "zeros/" + current.workspaceId;
+  const { name: branch, tracking, follows } = published;
   const ref = "refs/heads/" + branch;
-  const tracking = "refs/remotes/" + branch;
   const objects = join(root, ".git", "objects");
   let step: TransferStep = "check";
   const stop = (reason: TransferStop, detail?: string) => new TransferStopped(reason, step, detail);
@@ -213,6 +213,9 @@ export async function exchangeBranch(
     }
     step = "track";
     await track(expectedHead);
+    // The push is done, also when this isn't.
+    if (follows) for (const [key, value] of [["remote", follows.remote], ["merge", ref]] as const)
+      await runGit(checkout, ["config", `branch.${follows.branch}.${key}`, value], { beforeSpawn: () => { check(); beforeMutation(); }, timeoutMs: 10_000 }).catch(() => undefined);
     return { project, branch, sha: expectedHead, state: "published" };
   } catch (error) {
     throw error instanceof TransferStopped ? error : new TransferStopped("host-operation-failed", step);

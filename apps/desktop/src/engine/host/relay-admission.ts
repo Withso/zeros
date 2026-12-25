@@ -7,16 +7,16 @@ import { REMOTE_RELAY_RECOVERY_RENEW_MS } from "@zeros/protocol/remote-agents";
 import { remoteGrantStanding, type RemoteGrant } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { RelayChallenge, type RelayHost, type VerifiedRequest } from "@zeros/protocol/relay/admission";
-import { encoded, type RelayCertificate } from "@zeros/protocol/relay/credentials";
+import { encoded, randomToken, type CommittedCode, type RelayCertificate } from "@zeros/protocol/relay/credentials";
 import type { RelaySession } from "@zeros/protocol/relay/noise";
 import { openInvitation } from "@zeros/protocol/relay/pairing";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { BODY } from "@zeros/protocol/relay/records";
-import { comparisonCode, signReply, verifyDecision, type SignedReply } from "@zeros/protocol/relay/replies";
+import { signReply, verifyDecision, type SignedReply } from "@zeros/protocol/relay/replies";
 import type { EngineStream } from "../transport/relay-sockets";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 import { type DeviceApproval, HostControllers, principalOf } from "./controllers";
-import { RECOVERY_ISSUE_INTERVAL_MS, RECOVERY_PASS_MS, RelayRoutes, type RelayBroker } from "./relay-routes";
+import { PAIRING_OFFERS, RECOVERY_ISSUE_INTERVAL_MS, RECOVERY_PASS_MS, RelayRoutes, type RelayBroker } from "./relay-routes";
 
 interface Options {
   environment?: HostRelayEnvironment;
@@ -37,7 +37,7 @@ interface Attempt {
   passId: string;
   request: Extract<VerifiedRequest, { mode: "pair" }>;
   live(): boolean;
-  confirmed: boolean;
+  code?: string;
   finish(result: RemoteGrant | "refused" | "expired" | "cancelled" | "disconnected"): void;
 }
 
@@ -69,9 +69,9 @@ export class HostRelayAdmission {
   }
 
   /** Local owner only. Never written into the authority database. */
-  async invite(certificate: RelayCertificate, mode: "pair" | "reentry" = "pair") {
+  async invite(certificate: RelayCertificate, mode: "pair" | "reentry" = "pair", code?: CommittedCode) {
     const { hostId, profileId, hostKey } = this.options.host;
-    const invitation = await this.routes.invite(mode);
+    const invitation = await this.routes.invite(mode, code);
     try {
       return openInvitation({ version: 4, ...this.room, hostId, profileId, hostKey, certificate, ...invitation }, this.room, undefined, this.now());
     } catch (error) {
@@ -92,14 +92,13 @@ export class HostRelayAdmission {
     if (!a || !a.live() || a.passId !== row.pass_id) return { ...common, state: "suspended" as const };
     return {
       ...common, state: "connected" as const, name: a.request.controllerName,
-      pairingId: a.pairingId, controllerKey: a.request.controllerKey, confirmed: a.confirmed,
+      pairingId: a.pairingId, controllerKey: a.request.controllerKey, confirmed: a.code !== undefined,
     };
   }
 
   approve(pairingId: string, code: string, input: DeviceApproval) {
     const a = this.attempt;
-    check(a && a.live() && a.confirmed && a.pairingId === pairingId);
-    check(comparisonCode(a.request.transcript, pairingId) === code);
+    check(a && a.live() && a.pairingId === pairingId && a.code !== undefined && a.code === code);
     const { controllerName, controllerKey, emptyGrant } = a.request;
     const grant = this.options.controllers.register({
       ...input, displayName: controllerName, deviceKey: controllerKey, takesEmptyGrant: emptyGrant,
@@ -281,22 +280,27 @@ export class HostRelayAdmission {
         check(!this.attempt.live() || !this.routes.find(this.attempt.passId));
         this.attempt.finish("disconnected");
       }
+      if (request.commitment && !this.routes.offer(passId)) {
+        this.cancel(request.invitationId);
+        check(false);
+      }
+      const number = request.commitment && randomToken(32);
       let resolve!: Attempt["finish"];
       const promise = new Promise<Parameters<Attempt["finish"]>[0]>(done => { resolve = done; });
       let waiting = false;
-      const a: Attempt = { request, passId, live, confirmed: false, pairingId, invitationId: request.invitationId, finish: resolve };
+      const a: Attempt = { request, passId, live, pairingId, invitationId: request.invitationId, finish: resolve };
       this.attempt = offered = a;
       return {
         kind: "offer" as const,
-        reply: sign({ type: "pair-offer", pairingId, expiresAt: row.deadline }),
+        reply: sign({ type: "pair-offer", pairingId, expiresAt: row.deadline, ...(number && { number }) }),
         current: () => check(this.attempt === a && route()),
         decide: (input: unknown) => {
           check(this.attempt === a && route());
-          const decision = verifyDecision(controllerKey, transcript, pairingId, input);
-          if (decision === "cancel") this.cancel(a.invitationId, "cancelled");
+          const decision = verifyDecision(controllerKey, transcript, { pairingId, number }, input);
+          if (decision.type === "cancel") this.cancel(a.invitationId, "cancelled");
           else {
-            check(!a.confirmed);
-            a.confirmed = true;
+            check(a.code === undefined);
+            a.code = decision.code;
           }
         },
         verdict: async () => {
@@ -316,15 +320,20 @@ export class HostRelayAdmission {
       close: () => {
         closed = true;
         this.active.delete(channel);
+        const waited = !!offered && this.attempt === offered;
         if (offered && this.attempt === offered) {
           this.attempt = undefined;
           offered.finish("disconnected");
         }
         // The room counts opens across disconnects. A fourth interrupted
-        // stream has no remaining chance to reattach this invitation.
-        if (scope === "pairing" && peer.info.generation >= 4) {
-          const row = this.routes.find(passId);
-          if (row?.invitation_id && !row.controller_id) this.cancel(row.invitation_id);
+        // stream has no remaining chance to reattach this invitation, nor has
+        // the last code it gives.
+        if (scope === "pairing" && (peer.info.generation >= 4 || waited)) {
+          try {
+            const row = this.routes.find(passId);
+            if (row?.invitation_id && !row.controller_id && (peer.info.generation >= 4 || row.offers >= PAIRING_OFFERS))
+              this.cancel(row.invitation_id);
+          } catch { /* This computer is stopping and its database closed. The count is saved, so the next try ends it. */ }
         }
       },
     };

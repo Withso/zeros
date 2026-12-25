@@ -17,7 +17,7 @@ import { signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
-export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities" | "sharedTurns" | "accessFrames"> = {}) {
+export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities" | "sharedTurns" | "accessFrames" | "directory" | "hostId"> = {}) {
   const dir = tempDir("zrw-");
   const { headers, slot, pair, roomId, ledger, owner } = await ticket();
   const room = { roomId, environment: "dev" as const };
@@ -26,7 +26,7 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
   const device = generateDeviceKey().signer;
   const roomKey = signed(pair);
   const clock = { now: Date.now() - (rotateSoon ? 1000 : 0) };
-  const pin = { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey };
+  const pin = { hostId: harness.hostId ?? HOST, profileId: PROFILE, hostKey: host.publicKey };
   let ingress!: RelayIngress;
   const h = await startHarness(dir, { ...harness, clock, device: { signer: host, relay(db, controllers) {
     return ingress = new RelayIngress({
@@ -65,14 +65,15 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
       return entry.frame;
     };
     const send = (frame: unknown) => relaySend(link, frame);
-    const authenticate = async (identity: Parameters<typeof introduce>[2]) => {
+    const authenticate = async (given: Parameters<typeof introduce>[2]) => {
+      const number = randomToken(32), identity = { ...given, number };
       const intro = introduce(link.channel, device, identity);
       send(intro);
       const request = answerChallenge(link.channel, room, cert.generation, pin, device, identity, intro, await take());
       send(request.frame);
       return {
         verify: (reply: unknown) => verifyReply(pin, request.transcript, reply, Date.now()),
-        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now()),
+        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now(), number),
       };
     };
     return { take, send, link, messages, authenticate };

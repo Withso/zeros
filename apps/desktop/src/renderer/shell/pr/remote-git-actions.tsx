@@ -4,18 +4,18 @@ import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-
 import { useInternalFeatureActive } from "../../features/settings/internal-features";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import type { PanelActions } from "../../platform/bridge/remote-panel-actions";
+import { branchTarget } from "../../platform/bridge/remote-panel-requests";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { GithubDeclined, panelFailure, REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { gitPull, gitPush, type Workspace } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
-import { newRemoteChoice, useIsNewRemoteChat } from "../../state/remote-new-chats";
+import { newRemotePicks, useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
-import { agentForNewChat, readyAgents, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
-import { useRemoteAgents } from "../../features/remote-hosts/remote-chat-controls";
+import { agentForNewChat, readyAgents, startChoice, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
+import { noAgentReady, sentChoice, useRemoteAgents } from "../../features/remote-hosts/offered-agents";
 import { refusalText } from "../../features/remote-hosts/remote-chat-words";
-import { noAgentReady } from "../../features/remote-hosts/remote-model-picker";
 import { useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
@@ -43,6 +43,8 @@ interface Checkout {
   action: Exclude<Action, "create"> | null;
   /** The GitHub repository that computer names for it. */
   github: string | null;
+  /** The branch's name there. */
+  head: string;
   /** The branch has work that its target doesn't have. */
   work: boolean;
   /** What it merges into. Null on a computer that doesn't say. */
@@ -59,20 +61,20 @@ async function readCheckout(host: PanelActions): Promise<Checkout> {
   const [{ github, may }, push, fetch, merge, rename, target, { changed }, status, { commits }, counts] = await Promise.all([
     host.access(), host.supports("git.push", 2), host.supports("git.fetch", 2), host.supports("git.merge", 2),
     host.supports("git.renameBranch", 1),
-    host.supports("git.target", 1).then(says => says ? host.read<{ base: string }>("git.target") : null).catch(() => null), host.read<{ changed: boolean }>("git.hasChanges"),
+    branchTarget(host), host.read<{ changed: boolean }>("git.hasChanges"),
     host.read<{ operation?: unknown; files: { index: string; worktree: string }[] }>("git.status", { includeOperation: true }).catch(() => ({ operation: undefined, files: [] })),
     host.read<{ commits: { sha: string }[] }>("git.log", { limit: 1 }).catch(() => ({ commits: [] })),
     // Too many to count is more than none: Push asks GitHub first, and then has nothing to send.
     host.read<{ all: number }>("git.changeCounts").catch(() => ({ all: 1 })),
   ]);
-  const { publication } = host, known = !!github && publication.project === github;
+  const { publication } = host, head = target?.published ?? `zeros/${host.target.workspaceId}`, known = !!github && publication.project === github && publication.branch === head;
   // Until this computer has asked GitHub, a branch with work of its own counts as unpublished.
   const unpublished = known && publication.sha ? commits[0]?.sha !== publication.sha : counts.all > 0;
   const stopped = !!status.operation || status.files.some(({ index, worktree }) => index === "U" || worktree === "U" || (index === worktree && "AD".includes(index)));
   const commit = may.capabilities.includes("commit-local");
   return {
     action: stopped ? "resolve" : changed ? "commit" : known && publication.newer ? "pull" : unpublished ? "push" : null,
-    github: github ?? null, work: counts.all > 0, base: target?.base ?? null,
+    github: github ?? null, head, work: counts.all > 0, base: target?.base ?? null,
     commit: commit && may.agents, publish: push && fetch && !!github && may.capabilities.includes("push-publish"),
     pull: commit, merge, rename: rename && commit,
   };
@@ -111,7 +113,7 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
     read();
     return () => { current = false; clearTimeout(timer); };
   }, [live, bridge, id, scope, refresh, working]);
-  const { pull, url, settled } = useRemotePullRequest(id, checkout?.github ?? null, shown, working || !!claimed);
+  const { pull, url, settled } = useRemotePullRequest(id, checkout?.github ?? null, checkout?.head ?? "", shown, working || !!claimed);
   if (!enabled) return null;
   const access = live && checkout?.scope === scope ? checkout : null;
   const branch = checked?.data;
@@ -147,12 +149,14 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       if (text) {
         const parsed = chat && parseRemoteScopedId(chat);
         if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id) return;
-        const choice = isNew ? newRemoteChoice(chat) : bridge.queues.view(chat)?.choice;
+        const provider = useWorkspaceStore.getState().chats.find(row => row.id === chat)?.agentId;
+        const its = starter ?? bridge.agentLists.view(parsed.hostId)?.agents.find(row => row.provider === provider) ?? null;
+        const choice = !isNew ? bridge.queues.view(chat)?.choice : starter ? startChoice(starter, newRemotePicks(chat)) : undefined;
         if (isNew && thread && starter) {
-          await startRemoteChat(thread, starter.provider, text, dispatch);
+          await startRemoteChat(thread, starter, text, dispatch);
           void sessions?.hydrateChat(chat).catch(() => {});
         }
-        await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(), text, ...choice });
+        await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(), text, ...(choice && sentChoice(its, choice)) });
       } else if (action === "push") await gitPush({ workspaceId: id });
       else await gitPull({ workspaceId: id });
     } catch (error) {
