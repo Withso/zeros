@@ -123,6 +123,15 @@ Object.assign(window, { cloudHandouts: {
       text: `The change is in ${workspace}, and the numbers are in ${chat}. I can't see ${foreign}.` }] as never });
     return [workspace, chat];
   },
+  /** The work went to a chat on tower, which waits for the person there. */
+  handed: (waits: "permission" | "question" | null) => {
+    const { messages } = useSessionsStore.getState().sessions[chatId]!, sessionId = remoteScopedId({ hostId: TOWER, workspaceId: target.workspaceId }, THERE);
+    const prompts = waits ? { p: { chatId: THERE, workspaceId: target.workspaceId, kind: waits, title: "Bash: pnpm bench", prompt: "Which suite?" } } : {};
+    bridge.content = hostId => hostId === TOWER ? { workspaces: {}, transcripts: {}, live: {}, prompts } as never : null;
+    bridge.apply({ kind: "handouts", cards: [], elsewhere: [] }); bridge.apply({ kind: "hosts", enabled: true, hosts: [...hosts] as never });
+    useSessionsStore.getState().patchSession(chatId, { status: "ready", foregroundTurnId: null, messages: messages.map(message => message.id !== "call" ? message : { ...message, status: "completed",
+      rawOutput: { structuredContent: { version: 1, placement: "local", ok: true, data: { sessionId, workspaceId: target.workspaceId, name: "Benchmarks of the new build", agent: "codex", link: null } } } }) as never });
+  },
   question: (on: boolean) => useSessionsStore.getState().patchSession(chatId, { pendingQuestions: on ? [{ agentId: "claude", questionId: "q", request: { sessionId: "session", questionId: "q", nativeRequestId: "n", source: "native_dialog", blocking: false,
     questions: [{ id: "one", prompt: "Which suite?", options: [{ id: "fast", label: "Fast" }, { id: "full", label: "Full" }] }] } }] as never : [] }),
 } });

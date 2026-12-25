@@ -244,15 +244,15 @@ export function runningTurn(content: RemoteHostContent | null, chatId: string): 
   return last && last.kind !== "done" && last.kind !== "gap" ? last.turnId : null;
 }
 
-/** Of all chats in a workspace. What waits for this person comes first, as in a Local workspace. */
-export function workspaceActivity(content: RemoteHostContent, workspaceId: string): RemoteActivity {
-  const asks = Object.values(content.prompts).filter(prompt => prompt.workspaceId === workspaceId);
+/** Of all chats in a workspace, or of one of them. What waits for this person comes first, as in a Local workspace. */
+export function workspaceActivity(content: RemoteHostContent, workspaceId: string, only?: string): RemoteActivity {
+  const asks = Object.values(content.prompts).filter(prompt => prompt.workspaceId === workspaceId && (only === undefined || prompt.chatId === only));
   if (asks.some(prompt => prompt.kind === "question")) return "input";
   if (asks.length) return "approval";
   const chats = new Set<string>();
   for (const { workspaceId: of, chatId } of Object.values(content.live)) if (of === workspaceId) chats.add(chatId);
   for (const [chatId, { workspaceId: of }] of Object.entries(content.transcripts)) if (of === workspaceId) chats.add(chatId);
-  return [...chats].some(chatId => runningTurn(content, chatId) !== null) ? "working" : null;
+  return [...chats].some(chatId => (only === undefined || chatId === only) && runningTurn(content, chatId) !== null) ? "working" : null;
 }
 
 export function hostBusy(content: RemoteHostContent): boolean {
