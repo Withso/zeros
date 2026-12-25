@@ -10,7 +10,7 @@ import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
 import { isDesignCanvasGliding } from "./design-canvas-room";
 import { DesignComponentSign } from "./design-component-sign";
 import { Adjust, Agent, Layers } from "./design-icons";
-import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
+import { designSelectionSpansFrames, designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
 import { DESIGN_FRAME_NAME_LINE, designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "./design-selection-placement";
 import { publishDesignSelectionRest, type DesignSelectionRest } from "./design-selection-rest";
 import { observeDesignValueChange } from "./design-value-change";
@@ -150,10 +150,13 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const layerRects = useDesignRuntimeStore(useShallow((state) => targets.map((target) => target.nodeId
     ? state.byWorkspace[workspaceId]?.frames[target.frame]?.detailsByNode[target.nodeId]?.rect
     : undefined)));
+  /** In different frames the tools stand at what was selected last. */
+  const front = designSelectionSpansFrames(targets) ? targets[0]!.frame : null;
   /** The box around the rect of each member, or null until all are measured. */
   const boundsOf = (rectOf: (frame: CanvasFrame, nodeId: string | undefined, layer: DesignCanvasRect | undefined) => DesignCanvasRect) => {
     const rects: DesignCanvasRect[] = [];
     for (const [index, target] of targets.entries()) {
+      if (front && target.frame !== front) continue;
       const frame = framesByFile.get(target.frame), layer = layerRects[index];
       if (!frame || (target.nodeId && !layer)) return null;
       rects.push(rectOf(frame, target.nodeId, layer));
@@ -185,7 +188,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
         width: rect.width * camera.zoom, height: rect.height * camera.zoom };
     });
     if (!bounds) return false;
-    const framed = targets.every((target) => framesByFile.get(target.frame)?.kind !== "text" &&
+    const framed = targets.every((target) => front && target.frame !== front || framesByFile.get(target.frame)?.kind !== "text" &&
       (!target.nodeId || frameElement(target.frame)?.querySelector(FRAME_PROBLEM)));
     const insets = measureDesignCanvasInsets(canvas);
     const size = { width: element.offsetWidth, height: element.offsetHeight };
@@ -197,6 +200,10 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     const chrome = [...rectsOf(`${PASSING_CHROME}, ${FRAME_RETRY}`), ...[...cards].map((card) => inCanvas(card.getBoundingClientRect()))];
     const selected = new Set(targets.map(({ frame }) => frame));
     const marks = rectsOf(HANDLES);
+    for (const { frame, nodeId } of targets) {
+      const beside = front && frame !== front && nodeId ? outlineOf(frame, nodeId)?.getBoundingClientRect() : undefined;
+      if (beside?.width) marks.push(inCanvas(beside));
+    }
     for (const frame of frames) {
       const x = frame.x * camera.zoom + camera.panX, y = frame.y * camera.zoom + camera.panY - DESIGN_FRAME_NAME_LINE;
       // Of the selected frame only its name; the rest of it is the selection's.

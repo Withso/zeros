@@ -21,7 +21,8 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   const layer = ([file, id]) => page.frameLocator(`[data-design-frame="${file}"] iframe[data-design-document-buffer="displayed"]`).locator(`[data-oid="${id}"]`);
   /** What the frames show, in the order of the layers. */
   const shown = (property, ...layers) => Promise.all(layers.map((each) =>
-    layer(each).evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property)));
+    // A frame that is replaced this moment shows nothing.
+    layer(each).evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property).catch(() => null)));
   /** What a save wrote, which a value that is only shown cannot fake. */
   const versions = () => page.evaluate(async (id) => {
     const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
@@ -65,6 +66,11 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   check("it has the look of texts, without place and size", /^2 layers in 2 frames Font Size .*Align .*Color/.test(await words()) && !/Width|Layout|Fill/.test(await words()), await words());
   await expect.poll(() => beside(PRICING)).toBe(12);
   check("it stands at the frame of the layer clicked last", true);
+  await expect.poll(async () => {
+    const tools = await page.locator("[data-design-selection-tools]").boundingBox(), text = await page.locator('[data-design-element-overlay="pricing-heading"]').boundingBox();
+    return tools && text && Math.abs(tools.y - text.y - text.height - 16) < 2 && Math.abs(tools.x + tools.width - text.x - text.width) < 2;
+  }).toBe(true);
+  check("the three icons stand at that layer", true);
   await shot("1-texts");
 
   // One value for both.
@@ -117,10 +123,14 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   await shot("3-text-and-box");
   const colors = async () => [...await shown("color", headings[0]), ...await shown("background-color", start)];
   const plain = await colors();
-  await rows.locator('[data-design-style-property="background-color"] input').first().fill("teal");
+  const color = rows.locator('[data-design-style-property="background-color"] input').first();
+  await expect(color).toHaveAttribute("placeholder", "Mixed");
+  await color.fill("teal");
   await page.keyboard.press("Enter");
   await expect.poll(async () => new Set(await colors()).size).toBe(1);
   check("one color is the ink of the text and the fill of the box", (await colors())[0] !== plain[0], await colors());
+  await expect(color).toHaveValue("008080");
+  check("and the card then shows that color", true);
   await shot("4-color");
   await press("ControlOrMeta+z");
   await expect.poll(colors).toEqual(plain);
@@ -130,6 +140,19 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   await press("ControlOrMeta+z");
   await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["1", "1"]);
   check("opacity of both, one step back", true);
+  for (const value of ["80", "60", "40"]) {
+    await field("Opacity").fill(value);
+    await page.keyboard.press("Enter");
+  }
+  await press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["0.8", "0.8"]);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["0.4", "0.4"]);
+  for (let step = 0; step < 3; step++) await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["1", "1"]);
+  check("presses one after the other take one change each", true);
 
   // A click takes one out again, or picks it alone.
   const click = async (target, ...keys) => {

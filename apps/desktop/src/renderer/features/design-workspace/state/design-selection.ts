@@ -2480,20 +2480,7 @@ export function reconcileDesignRuntimeSnapshot(input: {
     void selectDesignTargets({ workspaceId, folder, targets: survivingTargets, frames: [frame, ...designFrameViews(readSelectionSnapshot(workspaceId))], explicit: false }).catch(() => {});
     return;
   }
-  if (view.selectedFrame !== frame.file) {
-    const runtime = designFrameRuntime(workspaceId, frame.file);
-    const owner = captureDesignPageOwner(workspaceId);
-    const wanted = view.selectedTargets.filter(target => target.frame === frame.file && target.nodeId);
-    for (const target of wanted) {
-      if (!runtime || designRuntimeFrameState(workspaceId, frame.file)?.detailsByNode[target.nodeId!]?.sourceVersion === frame.sourceVersion) continue;
-      void runtime.getNodeDetails(target.nodeId!).then(details => {
-        if (!selectionPageOwnerIsCurrent(owner) || designFrameRuntime(workspaceId, frame.file) !== runtime ||
-          (runtime.sourceVersion !== undefined && runtime.sourceVersion !== frame.sourceVersion) ||
-          details.sourceVersion !== frame.sourceVersion || !designWorkspaceView(workspaceId).selectedTargets.some(candidate => designSelectionTargetKey(candidate) === designSelectionTargetKey(target))) return;
-        useDesignRuntimeStore.getState().publishNodeDetails(workspaceId, folder, frame.file, details, frame.sourceVersion);
-      }).catch(() => {});
-    }
-  }
+  if (view.selectedFrame !== frame.file) readDesignTargetsBeside(workspaceId, frame);
   if (view.selectedFrame !== frame.file) return;
   const nodeId = view.selectedNodeId;
   if (!nodeId) return;
@@ -2503,6 +2490,24 @@ export function reconcileDesignRuntimeSnapshot(input: {
     ...(nodeId === snapshot.frame.oid ? { details: [snapshot.frame] } : {}),
     forceRuntimeRead: previousRuntimeRevision !== snapshot.revision,
   });
+}
+
+/** Selected layers in a frame beside the one in front, whose own are read with
+ * the selection. */
+export function readDesignTargetsBeside(workspaceId: string, frame: DesignCanvasFrameWire): void {
+  const runtime = designFrameRuntime(workspaceId, frame.file), owner = captureDesignPageOwner(workspaceId);
+  const folder = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder;
+  if (!runtime || folder === undefined) return;
+  for (const target of designWorkspaceView(workspaceId).selectedTargets) {
+    if (target.frame !== frame.file || !target.nodeId ||
+      designRuntimeFrameState(workspaceId, frame.file)?.detailsByNode[target.nodeId]?.sourceVersion === frame.sourceVersion) continue;
+    void runtime.getNodeDetails(target.nodeId).then(details => {
+      if (!selectionPageOwnerIsCurrent(owner) || designFrameRuntime(workspaceId, frame.file) !== runtime ||
+        (runtime.sourceVersion !== undefined && runtime.sourceVersion !== frame.sourceVersion) ||
+        details.sourceVersion !== frame.sourceVersion || !designWorkspaceView(workspaceId).selectedTargets.some(candidate => designSelectionTargetKey(candidate) === designSelectionTargetKey(target))) return;
+      useDesignRuntimeStore.getState().publishNodeDetails(workspaceId, folder, frame.file, details, frame.sourceVersion);
+    }).catch(() => {});
+  }
 }
 
 /** Share one exact-generation runtime-audit publication between ready events,

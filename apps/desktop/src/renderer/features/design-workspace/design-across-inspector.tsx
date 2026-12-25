@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { designComponentSlotOf, type DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { useShallow } from "zustand/react/shallow";
 
@@ -26,8 +26,9 @@ import { cancelDesignLayersAcross, previewDesignLayersAcross, saveDesignLayersAc
 import { designControlLabels, designLayerBoundStyles } from "./state/design-component-bindings";
 import { isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designComponentCopyCapture, useDesignComponentVariantStore } from "./state/design-component-variants";
-import { designPresentedFrame, type DesignFrameView } from "./state/design-frame-view";
+import { designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
+import { readDesignTargetsBeside } from "./state/design-selection";
 import { useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
 type Styles = Record<string, string | null>;
@@ -96,6 +97,18 @@ export function DesignAcrossInspector({ workspaceId, targets, frames, active, fo
   );
 }
 
+const READING_MS = 400;
+
+/** A layer can only be read while its frame is on the canvas. */
+function OutOfView() {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setLate(true), READING_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return late ? <p className="text-fg3 text-xs">Bring all of them into view.</p> : null;
+}
+
 /** One color for texts and boxes together. */
 function SharedColorRow({ details, mixed, disabled, onPreview, onCancelPreview, onCommit }: {
   details: DesignRuntimeNodeDetails;
@@ -146,9 +159,16 @@ function AcrossFields({ workspaceId, layers, files, frames, active, ownerKey }: 
     });
   }, designFieldOrigins(selection, originsContext, null)), [frames, layers, originsContext, read, selection, workspaceId]);
 
+  // The selection reads the layers of its first frame only.
+  const missing = selection.length < layers.length;
+  useEffect(() => {
+    if (!missing) return;
+    for (const frame of frames) if (files.includes(frame.file) && isPreparedDesignFrame(frame)) readDesignTargetsBeside(workspaceId, frame);
+  }, [files, frames, missing, workspaceId]);
+
   const { frame: file, nodeId } = layers[0]!, details = read[0];
-  if (!details) return null;
-  const alike = read.every((other) => !other || isText(other) === isText(details));
+  if (!details || missing) return <OutOfView />;
+  const alike = read.every((other) => isText(other!) === isText(details));
 
   /** Each layer's own part of a change. The color of a text is the fill of a box. */
   const own = (styles: Styles, perNode?: (id: string) => Styles): DesignLayerStyles[] => layers.flatMap((layer, index) => {

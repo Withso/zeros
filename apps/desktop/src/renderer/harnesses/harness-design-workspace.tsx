@@ -2450,7 +2450,7 @@ async function main() {
           textTransactionCounter += 1;
           const nextSourceVersion = textTransactionCounter
             .toString(16)
-            .padStart(24, "b")
+            .padStart(24, "b0")
             .slice(-24);
           const nextWorkspaceSnapshot = {
             ...currentWorkspaceSnapshot,

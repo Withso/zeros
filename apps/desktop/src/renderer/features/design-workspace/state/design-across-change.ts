@@ -57,7 +57,7 @@ export async function saveDesignLayersAcross(workspaceId: string, updates: reado
   if (updates.some(({ frame, nodeId }) => designHeldStateHolds(workspaceId, frame, [nodeId]))) return;
   const owner = captureDesignPageOwner(workspaceId);
   const files = [...new Set(updates.map(({ frame }) => frame))];
-  const saves = await Promise.allSettled(files.map(async (file) => {
+  const saving = Promise.allSettled(files.map(async (file) => {
     const frame = preparedFrame(workspaceId, file);
     if (!frame) throw new Error("A selected frame is still loading.");
     const layers = updates.flatMap(({ frame: own, nodeId, styles }) => {
@@ -89,8 +89,9 @@ export async function saveDesignLayersAcross(workspaceId: string, updates: reado
     const after = reply.snapshot?.frames.find((saved) => saved.file === file)?.sourceVersion;
     return after && after !== before ? { frame: file, before, after } : null;
   }));
+  rememberDesignEditGroup(workspaceId, saving.then((saves) => saves.flatMap((save) => save.status === "fulfilled" && save.value ? [save.value] : [])));
+  const saves = await saving;
   if (!isCurrentDesignPageOwner(owner)) return;
-  rememberDesignEditGroup(workspaceId, saves.flatMap((save) => save.status === "fulfilled" && save.value ? [save.value] : []));
   const failed = files.filter((_, index) => saves[index]!.status === "rejected");
   if (!failed.length) return;
   await cancelDesignLayersAcross(workspaceId, updates.filter(({ frame }) => failed.includes(frame)));
