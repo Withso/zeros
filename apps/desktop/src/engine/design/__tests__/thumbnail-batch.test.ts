@@ -461,6 +461,29 @@ describe("batch Design thumbnails", () => {
       expect(other).toHaveBeenCalledTimes(1);
     });
 
+    it("draws a frame again in a new worktree when only a file beside it differs", async () => {
+      named("fixture");
+      const assets = [`${DESIGN_DIRECTORY_NAME}/shown.png`, `${DESIGN_DIRECTORY_NAME}/linked.png`, "styles/imported.png", "styles/tailwind.png"];
+      for (const asset of assets) await writeFile(path.join(root, asset), png(1, 1));
+      await writeFile(path.join(folder, "tokens.css"), ".hero { background: url(linked.png); }");
+      await writeFile(path.join(root, "styles/app.css"), ".card { background: url(imported.png); }");
+      await writeFile(path.join(root, "styles/tw.css"), '@import "tailwindcss"; .p-tile { background: url(tailwind.png); }');
+      const file = "page-1/a.html";
+      await writeFile(path.join(folder, file), frame("a", "hero card p-tile").replace("x</main>", 'x<img data-oid="i" src="../shown.png"></main>'));
+      await renderDesignThumbnails(root, input([{ file, sourceVersion: (await versions([file])).get(file)! }]), { capture: host("fixture") });
+      const drawnWith = async (changed: string | null) => {
+        const worktree = path.join(root, `worktree-${changed ? assets.indexOf(changed) : "same"}`);
+        for (const name of [DESIGN_DIRECTORY_NAME, "styles"]) await cp(path.join(root, name), path.join(worktree, name), { recursive: true });
+        if (changed) await writeFile(path.join(worktree, changed), png(2, 1));
+        const { catalogRevision } = await readDesignNavigationSnapshot(worktree);
+        const capture = host("fixture");
+        expect((await renderDesignThumbnails(worktree, { ...input([{ file }] as never), catalogRevision }, { capture })).pictures).toHaveLength(1);
+        return capture.mock.calls.length;
+      };
+      expect(await drawnWith(null)).toBe(0);
+      for (const asset of assets) expect(await drawnWith(asset), asset).toBe(1);
+    });
+
     it("prepares a frame sent without its version once, returning the record design.frames.prepare would", async () => {
       await writeFile(path.join(folder, "page-1/b.html"), frame("b", "hero m-2 card").replace("x</main>",
         `x<img data-oid="i" src="data:image/png;base64,${png(2, 2).toString("base64")}"><svg data-oid="s" viewBox="0 0 4 4"><path d="M0 0h4"/></svg></main>`));
