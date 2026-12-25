@@ -94,4 +94,16 @@ export async function runDesignCopySeveralSmoke({ page, check }) {
   await expect.poll(frames).toEqual(before);
   await expect.poll(selected).toBe(`${HOME}#,${PRICING}#pricing-heading`);
   check("a frame and a layer of another go together too", await page.locator("[data-sonner-toast]").count() === 0);
+
+  // One is deleted after the other, and the undo comes before the last.
+  await select(...HEADINGS);
+  await press("Backspace", "ControlOrMeta+z");
+  await page.waitForTimeout(500);
+  await expect.poll(headings).toEqual([1, 1]);
+  await expect.poll(selected).toBe(`${HOME}#home-heading,${PRICING}#pricing-heading`);
+  await press("ControlOrMeta+Shift+z");
+  await expect.poll(headings).toEqual([0, 0]);
+  await press("ControlOrMeta+z");
+  await expect.poll(headings).toEqual([1, 1]);
+  check("an undo right after a delete brings all of it back, and redo takes all of it again", true);
 }
