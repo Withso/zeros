@@ -113,6 +113,7 @@
     "./agent-control": "./src/agent-control.ts",
     "./agent-handover": "./src/agent-handover.ts",
     "./agent-handover-server": "./src/agent-handover-server.ts",
+    "./agent-handover-result": "./src/agent-handover-result.ts",
     "./agent-control-rollout": "./src/agent-control-rollout.ts",
     "./simulators": "./src/simulators.ts",
     "./simulator-captures": "./src/simulator-captures.ts",
