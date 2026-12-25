@@ -88,6 +88,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.status': 3,
   /** `staged` removes a reviewed addition from the index and the worktree together. */
   'git.clean': 2,
+  /** `includeCompaction`: how long "Compact now" really takes there, and how it ended. */
+  'chats.agent': 2,
   /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. 3: `includeEffort`, its effort and speed with them. 4: `includeReason`. 5: `whole`. */
   'chats.queue': 5,
   /** `candidates`: who the workspace's owner could share it with. */

@@ -408,6 +408,8 @@ export type HostAgentEvent =
   | { kind: "freed"; turnId: string }
   /** The host itself saved another mode, model or setting for the turn's chat. */
   | { kind: "choice"; turnId: string }
+  /** What the chat's agent makes of "Compact now", or how full its context is after it. Between two turns: this was the last. */
+  | { kind: "compaction"; turnId: string; chatId: string }
   | { kind: "done"; turnId: string; stopReason: RemoteStopReason };
 
 /** What a controller may see of agent activity: remote ids only. */
@@ -707,6 +709,8 @@ export class HostAdapter {
   private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
   private turnEndedAt = -Infinity;
+  /** Chats whose agent was asked to compact, for what it says of it without a turn. */
+  private readonly compacted = new Map<string, PromptChat>();
   private readonly pending = new Map<string, Pending>();
   private readonly starting = new Map<string, Array<() => void>>();
   /** Creates this run started and has not finished; reconciliation leaves them alone. */
@@ -1520,6 +1524,13 @@ export class HostAdapter {
    * running on the host, but nothing it reports is published under the new mapping.
    */
   onAgentEvent(event: HostAgentEvent): void {
+    if (event.kind === "compaction") {
+      const at = this.compacted.get(event.chatId);
+      if (!at) return;
+      this.prompts?.announce(at);
+      // What waits begins once it is over.
+      return this.prompts?.recheck();
+    }
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
     // Nobody stopped a turn that ends because this host does.
@@ -2459,12 +2470,14 @@ export class HostAdapter {
       return result ? { ok: true, result } : refuse("invalid-request");
     }
     if (operation === "chats.agent") {
-      const { chatId } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.agent"]>;
+      const { chatId, includeCompaction } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.agent"]>;
       if (!this.deps.port.chatAgent) return refuse("not-available");
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
       if (!this.agentAllowed(session, target, binding.workspaceId)) return refuse("capability-not-granted");
       const state = this.deps.port.chatAgent(chatId, session.controllerId, binding.nativeWorkspaceId);
-      return state ? { ok: true, result: RemoteChatAgentSchema.parse(state) } : refuse("not-available");
+      if (!state) return refuse("not-available");
+      const { compaction, ...before } = state;
+      return { ok: true, result: RemoteChatAgentSchema.parse(includeCompaction ? { ...before, compaction: compaction ?? null } : before) };
     }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
@@ -3878,6 +3891,7 @@ export class HostAdapter {
       if (!authorize()) throw new HostFailure("access-changed");
       if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK") {
         const command = { operation, params } as SessionCommand;
+        if (operation === "AGENT_COMPACT") this.compacted.set(chatId, { workspaceId: workspaceId!, chatId, target });
         const value = await this.deps.port.sessionCommand!(native, session.controllerId, command, authorize)
           .catch(() => { throw new OutcomeUnknown(); })
           .finally(() => {

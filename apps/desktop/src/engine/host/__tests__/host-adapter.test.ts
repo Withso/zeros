@@ -41,6 +41,7 @@ import { WorkspaceLimitReached } from "../host-directory";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
 import { hostTurnLimits } from "../turn-limits";
+import { HostPromptQueue } from "../prompt-queue";
 
 vi.mock("../turn-limits", async load => {
   const real = await load<typeof import("../turn-limits")>();
@@ -3242,6 +3243,37 @@ describe("shared host turns", () => {
     await flush();
     expect(host.port.provider.running(host.chatId)).toBe(true);
     expect(host.port.provider.invocations).toBe(2);
+  });
+
+  it("tells whoever shows the chat what its agent makes of Compact now, and begins what waits once it is over", async () => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    const params = { chatId: host.chatId, turnId: host.turnId }, moved = vi.spyOn(HostPromptQueue.prototype, "announce");
+    onTestFinished(() => moved.mockRestore());
+    let compaction: "running" | "done" = "running";
+    Object.assign(host.port, { sessionCommand: async () => ({ ...params, started: true }),
+      chatAgent: () => ({ commands: null, context: null, compact: null, compacting: compaction === "running", compaction }) });
+    const says = () => host.adapter.onAgentEvent({ kind: "compaction", ...params });
+    // Nobody asked for one here.
+    says();
+    expect(moved).not.toHaveBeenCalled();
+    expect(await host.run(request("AGENT_COMPACT", host.destination, params))).toMatchObject({ ok: true });
+    says();
+    expect(moved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: host.workspaceId, chatId: host.chatId }));
+    const read = (more: object) => host.adapter.read(me, { principal: me, operation: "chats.agent", destination: host.destination, params: { chatId: host.chatId, ...more } });
+    expect([await read({ includeCompaction: true }), await read({})]).toEqual([
+      { ok: true, result: { commands: null, context: null, compact: null, compacting: true, compaction: "running" } },
+      // An app from before knows no such word.
+      { ok: true, result: { commands: null, context: null, compact: null, compacting: true } }]);
+    host.start.mockResolvedValueOnce(false);
+    await host.run(host.send(me, "after"));
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    compaction = "done";
+    says();
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
   });
 
   it.each([true, false])("holds a message sent before Stop that the host was still checking, enrolled=%s", async enrolled => {

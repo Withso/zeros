@@ -41,7 +41,7 @@ import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteHostAgents } from "./remote-host-agents";
 import type { RemoteDraftAction } from "./remote-chat-drafts";
-import { RemoteChatAgents } from "./remote-chat-agents";
+import { RemoteChatAgents, withCompaction } from "./remote-chat-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
@@ -598,16 +598,24 @@ export class RemoteHostBridge implements RemoteRouter {
     hostOf: chatKey => chatTarget(chatKey).target.hostId,
     connected: hostId => this.connectedHost(hostId),
     read: async chatKey => {
-      const { target, chatId } = chatTarget(chatKey), asked = await this.connection(target).supports(REMOTE_CHAT_AGENT_READ, 1);
+      const { target, chatId } = chatTarget(chatKey), connection = this.connection(target);
+      const [asked, compacts] = await Promise.all([connection.supports(REMOTE_CHAT_AGENT_READ, 1), connection.supports(REMOTE_CHAT_AGENT_READ, 2)]);
       if ("reason" in asked) throw new RemoteRefusedError(asked.reason);
       if (!asked.supported) return null;
+      const includeCompaction = "supported" in compacts && compacts.supported;
       try {
-        return (await this.prepareRead(REMOTE_CHAT_AGENT_READ, target.hostId, { kind: "workspace", ...target }, { chatId }))();
+        return (await this.prepareRead(REMOTE_CHAT_AGENT_READ, target.hostId, { kind: "workspace", ...target }, { chatId, ...(includeCompaction && { includeCompaction }) }))();
       } catch (error) {
         if (error instanceof RemoteRefusedError && (error.reason === "capability-not-granted" || error.reason === "not-available")) return null;
         throw error;
       }
     },
+    compact: async (chatKey, turnId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_COMPACT", { chatId, turnId });
+      if (!answer.ok) throw refusedBy(answer);
+    },
+    compactionMoved: chatKey => { const { target, chatId } = chatTarget(chatKey); this.messagesMoved(target, chatId); },
   });
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
@@ -1215,7 +1223,7 @@ export class RemoteHostBridge implements RemoteRouter {
       latest: async chatId => {
         const window = await storesHistory(panel) ? await this.stored.latest(panel, chatId) : { messages: await this.transcripts.latest(panel, chatId) };
         if (this.hosts.get(target.hostId)?.savesHistory) this.saved.keep(remoteScopedId(target, chatId), window.messages);
-        return window;
+        return { ...window, messages: withCompaction(window.messages, this.chatAgents.view(remoteScopedId(target, chatId))) };
       },
       supports: async (operation, revision) => {
         current();

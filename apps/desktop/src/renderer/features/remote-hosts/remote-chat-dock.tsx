@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BotOff } from "lucide-react";
+import { bareInlineSlashCommand } from "@zeros/protocol/builtin-commands";
 import { parseRemoteScopedId, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
@@ -151,7 +152,15 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   };
 
   const provider = agent?.provider ?? agentId ?? "";
-  const there = useRemoteChatAgent({ bridge, chatId, provider, isNew, active: surfaceActive });
+  const compact = useLatestCallback(() => void attempt(() => bridge?.chatAgents.compact(chatId)));
+  const there = useRemoteChatAgent({ bridge, chatId, provider, isNew, active: surfaceActive, connected, onCompact: compact });
+  /** Compacting is no message: the computer does it by itself. False where it's one there. */
+  const compactInstead = () => {
+    if (!there.compacts) return false;
+    if (there.canCompact) compact();
+    else toast.info("Nothing to compact right now.");
+    return true;
+  };
 
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING);
   const composer = useComposerEditor({
@@ -159,6 +168,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     stageIntoContextGraph: false, discoverSkills: false, sourceFilesOpen: false, attachmentImagesActive: surfaceActive, without: NO_FILES,
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
     onSubmit: () => submitRef.current(),
+    onSlashCommand: name => name === "compact" && compactInstead(),
     onEscape: () => keysRef.current.escape(),
     onModEnter: () => keysRef.current.modEnter(),
     onArrowUp: () => keysRef.current.arrowUp(),
@@ -194,6 +204,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   }, [chatId, composer.editor, queues, showEarlier]);
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
+  const clear = () => { composer.clear(); draftRef.current(); };
   const busy = useRef(false);
   /** A plan that waits is answered first, as on this Mac: a message refuses it, and "Approve" takes along what is written. */
   const submit = async (decision: "allow" | "deny" = "deny") => {
@@ -202,6 +213,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     const text = typed.displayText;
     // Right after the app's start. What was typed stays in the box.
     if (!queues) return void toast.info(CONNECTING);
+    if (bareInlineSlashCommand(provider, text, false) === "compact" && compactInstead()) return there.canCompact ? clear() : undefined;
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     if (isNew && !connected) return void toast.info(firstWaits(host, machine));
     if (isNew && !agent) return;
@@ -221,9 +233,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     busy.current = false;
     setStarting(false);
     // What was written since then stays.
-    if (!saved || !isSubmittedComposerDocument(typed.json, composer.serialize()?.json)) return;
-    composer.clear();
-    draftRef.current();
+    if (saved && isSubmittedComposerDocument(typed.json, composer.serialize()?.json)) clear();
   };
   const queue: QueueActions = {
     rows, messages: changeable,

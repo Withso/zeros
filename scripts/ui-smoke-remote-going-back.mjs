@@ -97,6 +97,15 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("131.0k / 200.0k").or(page.getByText("131k / 200k"))).toBeVisible();
   await shot("context");
   check("The box offers the commands of the agent there, and says how full its context is", true);
+  await button("Compact now").click();
+  await expect(page.getByText(/^Compacting/).first()).toBeVisible();
+  await expect(button("Compact now")).toBeDisabled();
+  await shot("compacting");
+  await page.evaluate(() => globalThis.goingBack.compacted());
+  await expect(page.getByText("Context compacted").first()).toBeVisible();
+  await expect(page.getByText(/^Compacting/)).toHaveCount(0);
+  await expect(button("Context · 11% used")).toBeVisible();
+  check("Compact now shows that it goes on until the agent there is done", true);
 
   // The plan that waits stands above its bar, though the steps before it are folded.
   await open("?plan");

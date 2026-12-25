@@ -62,6 +62,7 @@ const back = (from: number, who = ME) => {
   deliver({ kind: "rewound", from, to, undone: false });
   return { state: "rewound", rewindId, from, to };
 };
+let compaction: "running" | "done" | null = null;
 const operate = async (_host: string, operation: string, _to: unknown, params: { at?: { from: number }; rewinds?: { from: number }; rewindId?: string; prompt?: string }) => {
   calls.push(`${operation} ${JSON.stringify({ ...params, chatId: undefined })}`);
   if (operation === "chats.rewind") return ok(back(params.at!.from));
@@ -72,6 +73,8 @@ const operate = async (_host: string, operation: string, _to: unknown, params: {
     deliver({ kind: "rewound", from: last!.from, to: last!.to, undone: true });
     return ok({ state: "undone" });
   }
+  // As a real agent does: it only begins, and says later that it is done.
+  if (operation === "AGENT_COMPACT") { compaction = "running"; return ok({ chatId: CHAT, turnId: id(1_000 + turns), started: true }); }
   if (operation !== "AGENT_PROMPT") return { ok: false, reason: "not-available" };
   back(params.rewinds!.from);
   turns += 1;
@@ -90,8 +93,8 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
   }
   if (operation === "chats.agent") return ok({
     commands: [{ name: "init", description: "Write a CLAUDE.md for this repository" }, { name: "deploy", description: "Ship a branch to a place", hint: "[place]" }, { name: "house-style", description: "How we write", kind: "skill" }, { name: "mcp", description: "Manage servers" }],
-    context: { used: 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
-    compact: null, compacting: false });
+    context: { used: compaction === "done" ? 21_000 : 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
+    compact: compaction ? null : { turnId: id(1_000 + turns) }, compacting: compaction === "running", compaction });
   if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
   if (operation !== "messages.window") return { ok: false, reason: "not-available" };
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
@@ -108,8 +111,8 @@ const commands = {
   },
   open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } }),
-  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "chats.agent", "workspace.access"].map(operation =>
-    ({ operation, revision: operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : 1, state: "available" })) }),
+  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "chats.agent", "AGENT_COMPACT", "workspace.access"].map(operation =>
+    ({ operation, revision: operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : operation === "chats.agent" ? 2 : 1, state: "available" })) }),
 } as unknown as RemoteHostCommands;
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
@@ -146,7 +149,7 @@ const actions = {
   hydrateChat: show, ensureSession: async () => {}, holdQueue: () => {}, releaseQueue: () => {},
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
-Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
+Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
 
 function Chat() {
   const chat = useWorkspaceStore(state => state.chats.find(row => row.id === chatId))!;

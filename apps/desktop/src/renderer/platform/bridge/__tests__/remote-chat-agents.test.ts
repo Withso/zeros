@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
-import { RemoteChatAgents } from "../remote-chat-agents";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { RemoteChatAgents, withCompaction } from "../remote-chat-agents";
 
 const said = (used: number, more: Partial<RemoteChatAgent> = {}): RemoteChatAgent => ({ commands: [{ name: "init", description: "Write a CLAUDE.md" }], context: { used, size: 200_000, autoCompactAt: null }, compact: null, compacting: false, ...more });
-let connected: boolean, answers: (RemoteChatAgent | null)[], read: ReturnType<typeof vi.fn<(chatKey: string) => Promise<RemoteChatAgent | null>>>, agents: RemoteChatAgents;
+let connected: boolean, answers: (RemoteChatAgent | null)[], read: ReturnType<typeof vi.fn<(chatKey: string) => Promise<RemoteChatAgent | null>>>, compact: ReturnType<typeof vi.fn<(chatKey: string, turnId: string) => Promise<void>>>, moved: ReturnType<typeof vi.fn<(chatKey: string) => void>>, agents: RemoteChatAgents;
 const settle = () => vi.advanceTimersByTimeAsync(0), used = () => agents.view("host/chat")?.context?.used;
 
 beforeEach(() => {
   vi.useFakeTimers();
   connected = true; answers = [said(1)];
   read = vi.fn(async () => answers.length > 1 ? answers.shift()! : answers[0]!);
-  agents = new RemoteChatAgents({ hostOf: key => key.split("/")[0]!, connected: () => connected, read });
+  compact = vi.fn(async () => {});
+  moved = vi.fn();
+  agents = new RemoteChatAgents({ hostOf: key => key.split("/")[0]!, connected: () => connected, read, compact, compactionMoved: moved });
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -72,6 +75,43 @@ it("forgets what was said where it may not be known any more, and keeps it where
   agents.event("host/chat", "done"); await settle();
   agents.forget("host");
   expect(agents.view("host/chat")).toBeUndefined();
+});
+
+it("shows that the agent there compacts from the press until the computer says that it is over", async () => {
+  answers = [said(9, { compact: { turnId: "turn-1" }, compaction: null })];
+  const stop = agents.subscribe("host/chat", () => {}); await settle();
+  // Its agent takes the request at once, and only began.
+  answers = [said(9, { compacting: true, compaction: "running" })];
+  const pressed = agents.compact("host/chat");
+  expect([agents.view("host/chat"), moved.mock.calls]).toEqual([expect.objectContaining({ compact: null, compacting: true, compaction: "running" }), [["host/chat"]]]);
+  await pressed;
+  expect(compact).toHaveBeenCalledExactlyOnceWith("host/chat", "turn-1");
+  await agents.compact("host/chat");
+  expect(compact).toHaveBeenCalledOnce();
+  // Nobody looks at it any more, and the sidebar still shows that it compacts.
+  stop();
+  answers = [said(9, { compaction: "done" })];
+  agents.event("host/chat", "queue"); await settle();
+  expect([agents.view("host/chat")?.compaction, moved.mock.calls.length]).toEqual(["done", 2]);
+  const before = read.mock.calls.length;
+  agents.event("host/chat", "queue"); await settle();
+  expect(read).toHaveBeenCalledTimes(before);
+});
+
+it("says so when the computer didn't take it", async () => {
+  answers = [said(9, { compact: { turnId: "turn-1" }, compaction: null })];
+  agents.subscribe("host/chat", () => {}); await settle();
+  compact.mockRejectedValueOnce(new Error("refused"));
+  await expect(agents.compact("host/chat")).rejects.toThrow("refused");
+  expect(agents.view("host/chat")).toMatchObject({ compaction: null, compact: { turnId: "turn-1" } });
+});
+
+it("puts Local's row below the chat, until its next message", () => {
+  const messages = [{ id: "m1", turnId: "t1", kind: "text", role: "user", text: "Go", createdAt: 5 }, { id: "m2", turnId: "t1", kind: "text", role: "agent", text: "Done", createdAt: 6 }] as unknown as AgentMessage[];
+  for (const none of [undefined, null, said(1), said(1, { compaction: null })]) expect(withCompaction(messages, none)).toBe(messages);
+  expect(withCompaction([], said(1, { compaction: "running" }))).toEqual([]);
+  expect((["running", "done", "failed"] as const).map(compaction => withCompaction(messages, said(1, { compaction })).slice(2))).toEqual([["Compacting context", "in_progress"], ["Context compacted", "completed"], ["Compaction failed", "failed"]]
+    .map(([title, status]) => [expect.objectContaining({ id: "m2-compaction", turnId: "t1", kind: "tool", toolKind: "compaction", title, status, rawInput: { trigger: "manual" }, createdAt: 6 })]));
 });
 
 it("reads once more where something happened while it was reading, and never two at a time", async () => {
