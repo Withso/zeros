@@ -474,3 +474,13 @@ it("says why an empty workspace was refused", async () => {
   expect(refused()).toContain("You have reached the number of workspaces");
   expect(off()).toBe(false);
 });
+
+it("goes through a computer's modes in the order of this Mac", async () => {
+  // As a computer lists them.
+  const permissionModes = [["default", "Manual"], ["plan", "Plan"], ["accept-edits", "Accept Edits"], ["auto", "Auto"], ["bypass", "Bypass"]].map(([id, name]) => ({ id, name }));
+  c.agents[0] = agent("claude", { models: [{ id: "claude-sonnet-5", name: "Claude Sonnet 5" }], permissionModes });
+  await show();
+  const mode = () => [...document.querySelectorAll("button")].map(element => element.getAttribute("aria-label")).find(label => label?.startsWith("Permission mode: "))!, seen = [mode()];
+  for (let n = 0; n < 5; n++) { await click(mode()); seen.push(mode()); }
+  expect(seen.map(label => label.slice(17))).toEqual(["Manual", "Accept Edits", "Plan", "Auto", "Bypass", "Manual"]);
+});

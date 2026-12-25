@@ -33,6 +33,7 @@ import { repositoryOriginKey } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { useCachedRead } from "../../state/use-cached-read";
 import { AgentModelPicker } from "./agent-model-picker";
+import { shownModes } from "../../features/remote-hosts/offered-agents";
 
 const NOTHING = () => {};
 const NO_ROWS: ReturnType<NonNullable<ReturnType<typeof activeRemoteHostBridge>>["rows"]["view"]> = [];
@@ -203,7 +204,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
                         if (next) pickModel(next.provider, pickedModel(next, model || null));
                       }} />
                     {!empty && agent && !!agent.permissionModes?.length && (
-                      <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
+                      <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={shownModes(agent, choice.modelId)} currentModeId={currentRemoteMode(agent, choice)}
                         disabled={busy || holding || !host?.connected} cycleRef={cycle}
                         onSelectMode={modeId => pick({ choices: { ...choices, [agent.provider]: { ...choices[agent.provider], modeId } } })} />
                     )}
