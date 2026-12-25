@@ -13,7 +13,7 @@ import { SessionMarks } from "../session-marks";
 
 /** Real Git, a real bash and Zeros' own program; only GitHub's `gh` is a script that says what it got. */
 const TOKEN = "ghu_from_zeros";
-let root: string, home: string, tools: string, repo: string, commands: HostGithubCommands;
+let root: string, home: string, tools: string, system: string, repo: string, commands: HostGithubCommands;
 let answers: Record<string, GithubHandOut>;
 let checkouts: { project: string; gitDir: string }[], away: string[];
 const standing = { projects: vi.fn<() => string[]>(), checkouts: () => checkouts, away: () => away, access: vi.fn<(project: string, rejected?: string) => Promise<GithubHandOut>>(), onChange: () => {} };
@@ -25,7 +25,7 @@ const start = (file: string, args: string[], { input = "", cwd = repo, env = {} 
   // Most commands end without reading it.
   child.stdin!.on("error", () => undefined).end(input);
 });
-const bare = () => ({ HOME: home, PATH: [tools, "/usr/bin", "/bin"].join(delimiter), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", LANG: "C" });
+const bare = () => ({ HOME: home, PATH: [tools, system].join(delimiter), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", LANG: "C" });
 /** What an agent gets: the host puts the folder first on its PATH. */
 const session = (more: Record<string, string> = {}) => ({ ...commands.environment({ ...bare(), ...more }), PATH: [commands.bin, bare().PATH].join(delimiter) });
 const git = (...args: string[]) => start("git", args);
@@ -39,8 +39,10 @@ const gh = async (args: string[], more: Parameters<typeof start>[2] = {}) => {
 beforeEach(async () => {
   // A socket's path must be short on macOS.
   root = realpathSync(mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "ghc-")));
-  [home, tools, repo] = ["home", "tools", "re[p]o *"].map(name => join(root, name)) as [string, string, string];
-  for (const folder of [home, tools, repo]) mkdirSync(folder);
+  [home, tools, system, repo] = ["home", "tools", "system", "re[p]o *"].map(name => join(root, name)) as [string, string, string, string];
+  for (const folder of [home, tools, system, repo]) mkdirSync(folder);
+  // Not the system's own folders: some computers have a `gh` there.
+  for (const name of ["git", "bash", "cat"]) writeFileSync(join(system, name), `#!/bin/sh\nexec ${["/usr/bin", "/bin"].map(folder => join(folder, name)).find(existsSync)} "$@"\n`, { mode: 0o755 });
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   // This computer's own login, which knows every address.
@@ -310,6 +312,9 @@ describe.skipIf(process.platform === "win32")("gh", () => {
       expect((await gh(["--version"])).out).toBe("ours token= path=gh quiet=1 reports=false --version\n");
       rmSync(place, { recursive: true });
       expect((await gh(["--version"])).out).toBe(`${process.version}\n`);
+      // An installed one where nobody is signed in has Zeros' login as well.
+      signOut();
+      expect((await gh(["-p", "process.env.GH_TOKEN"])).out).toBe(`${TOKEN}\n`);
       expect(bring).not.toHaveBeenCalled();
     });
 
