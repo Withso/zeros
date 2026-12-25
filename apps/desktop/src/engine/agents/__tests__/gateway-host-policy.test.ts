@@ -123,8 +123,10 @@ describe("a remote host's session environment", () => {
     const context = async (gateway: AgentGateway) =>
       (await (gateway as unknown as { adapterFor(agentId: string): Promise<{ ctx: AgentAdapterContext }> }).adapterFor("codex")).ctx;
     const denied = [path.join(root, "profile"), path.join(root, "home", ".netrc")];
-    const host = await context(fixture({ ...policy, sandboxDenied: () => denied }).gateway);
+    const shown = [path.join(root, "profile", "shells")];
+    const host = await context(fixture({ ...policy, sandboxDenied: () => denied, sandboxShown: () => shown }).gateway);
     expect(host.hostSandboxDenied?.()).toEqual(denied);
+    expect(host.hostSandboxShown?.()).toEqual(shown);
     expect(await context(fixture().gateway)).not.toHaveProperty("hostSandboxDenied");
   });
 

@@ -27,7 +27,7 @@ import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
 import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
-import { AgentHandoverControl } from "../../remote-hosts/agent-handover-control";
+import { AgentHandoverControl, handoverAlways } from "../../remote-hosts/agent-handover-control";
 import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
 import { CloudQuestions } from "../../remote-hosts/cloud-questions";
@@ -120,6 +120,7 @@ const handouts = new HandoutCarrier({
 
 const cloudQuestions = new CloudQuestions({
   seat: () => service.cloudSeat(), request: accountRequest, sign: (...input) => service.signHandover(...input), changed: () => service.tellHandouts(),
+  always: handover => handoverAlways(service.handoverHosts(), handover, "server"),
 });
 /** The app's stream to Zeros says that something waits for this person, or it opened. */
 export function remoteQuestionsHeard(opened: boolean): void { cloudQuestions.heard(opened); }
@@ -536,8 +537,8 @@ export const remoteHostsAnswer: CommandHandler = (args, event) => {
   return service.answer(caller, hostId, answer, response, githubQuestion(caller));
 };
 export const remoteHostsHandout: CommandHandler = (args, event) => {
-  const { askId, yes } = parsed(HandoutArgs, args);
-  return service.pressHandout(callerOf(event), askId, yes);
+  const { askId, yes, always } = parsed(HandoutArgs, args);
+  return service.pressHandout(callerOf(event), askId, yes, always);
 };
 export const remoteHostsPending: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);

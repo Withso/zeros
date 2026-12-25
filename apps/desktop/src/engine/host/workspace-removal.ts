@@ -22,6 +22,8 @@ export class HostWorkspaceAdmin {
     port: Pick<RealHostEnginePort, "removeRetiredCheckout" | "reclaimStagedCheckouts">;
     /** A running host's turns and terminals in a native workspace. Without a running host nothing can use one. */
     inUse?: (nativeWorkspaceId: string) => boolean;
+    /** Ends what agents left running there. */
+    endCommands?: (nativeWorkspaceId: string) => Promise<void>;
   }) {}
 
   list() {
@@ -49,6 +51,7 @@ export class HostWorkspaceAdmin {
         return { state: "options-changed" };
       const inUse = () => this.deps.inUse?.(binding.nativeWorkspaceId) ?? false;
       if (inUse()) return { state: "busy" };
+      try { await this.deps.endCommands?.(binding.nativeWorkspaceId); } catch { return { state: "busy" }; }
       let recorded = !!earlier, busy = false;
       const record = () => recorded ||= bindings.beginRemoval(binding, options);
       // Checked again just before anything on disk changes, in the same synchronous step that records the intent:

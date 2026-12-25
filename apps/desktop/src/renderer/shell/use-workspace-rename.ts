@@ -31,7 +31,8 @@ export function cloudWorkspaceRenameAllowed(path: string): boolean {
 /** How a workspace is renamed, or undefined when this person cannot rename it,
  * by the rules of the workspace header's details card: a Local workspace
  * through the Local engine (never a repository's own folder), a cloud
- * workspace through the control plane for someone who can manage it. */
+ * workspace through the control plane for someone who can manage it. Another
+ * computer's can't be renamed from here yet. */
 export function useWorkspaceRename(workspace: Workspace): ((name: string) => Promise<void>) | undefined {
   const { ready: onHost } = useNativeRuntime();
   const { id, repoSlug, path } = workspace;
@@ -46,5 +47,5 @@ export function useWorkspaceRename(workspace: Workspace): ((name: string) => Pro
     if (target) await renameSharedCloudWorkspace(target, name);
   }, [path]);
   if (cloud) return cloudAllowed ? cloudRename : undefined;
-  return onHost && !isLocalMainWorkspace(workspace) ? localRename : undefined;
+  return onHost && workspace.placement !== "remote" && !isLocalMainWorkspace(workspace) ? localRename : undefined;
 }

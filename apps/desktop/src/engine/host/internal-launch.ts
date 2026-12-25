@@ -11,6 +11,7 @@ import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostSignIns } from "./agent-sign-in";
 import { EnrolledHost } from "./enrollment";
 import { HostRepositories } from "./repositories";
+import { endEarlierCommands } from "./session-marks";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
 import { manageSpaces, profileSpaces } from "./spaces-setting";
@@ -132,6 +133,8 @@ async function answerOffline(command: WorkspaceCommand): Promise<WorkspaceAnswer
     if (command.verb === "list") return { verb: "list", workspaces: admin.list() };
     if (command.verb === "retire") return { verb: "retire", retired: admin.retire(command.workspaceId, command.generation) };
     const options = { deleteBranch: command.deleteBranch, discardChanges: command.discardChanges };
+    // Agents' commands can outlive a host that was ended hard.
+    await endEarlierCommands(identity.profileId, profile.layout.runtimeDir);
     return { verb: "remove", removal: await withoutEngineLogs(() => admin.remove(command.workspaceId, command.generation, options)) };
   } finally { profile.release(); }
 }

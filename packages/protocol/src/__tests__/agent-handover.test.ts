@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverMessage, agentHandoverStartedBy,
+  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentHandoverMessage, agentHandoverStartedBy,
   decideAgentHandover, type AgentHandover, type AgentHandoverDestination, type RemoteAutomation,
 } from "../agent-handover";
 import { WorkspaceStartedBySchema } from "../workspace-delegation";
@@ -175,5 +175,14 @@ describe("the decision about a handover", () => {
 
   it("says why, and what to do where there is something to do", () => {
     for (const words of Object.values(AGENT_HANDOVER_REFUSALS)) expect(words).toMatch(/^[A-Z8][^\n]+\.$/);
+  });
+
+  it("says why work ended without being done, and nothing of the rest", () => {
+    expect(agentHandoverEnded("refused", "no-access")).toBe("The person may not run agents there.");
+    expect(agentHandoverEnded("failed", "no-access")).toBe("This work was ended before it was done, because the person has no access there any more.");
+    expect(agentHandoverEnded("failed", "unanswered")).toBe("This work was ended before it was done. The person didn't answer in time, so nothing was decided. Say what is open and end your turn.");
+    expect([agentHandoverEnded("failed", null), agentHandoverEnded("dropped", null), agentHandoverEnded("stopped", null)])
+      .toEqual(["This work was cut off there before it was done.", "This work was dropped before it began.", "This work was stopped before it was done."]);
+    for (const state of ["waiting", "asking", "queued", "running", "needs_answer", "done"] as const) expect(agentHandoverEnded(state, null)).toBeNull();
   });
 });

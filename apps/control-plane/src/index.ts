@@ -16,6 +16,7 @@ import { GITHUB_OAUTH_CLEANUP_EVENT_MS, startGithubOauthCleanup } from "./github
 import { startRemovedMcpPurge } from "./mcp/store.js";
 import { createApp } from "./app.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
+import { startUnlinkedCredentialCleanup } from "./agent-credentials/unlinked.js";
 import { cloudGithubCredentialRetirement } from "./cloud/github-connections.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
 import { directorySigner } from "./remote-hosts/directory-signer.js";
@@ -107,6 +108,7 @@ const runtimeReady = !config.databaseMaintenanceMode && migrationResult.status.s
 const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
 const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool, !!config.cloudV2?.agentHandovers && !!config.remoteMachines) : async () => {};
+const stopUnlinkedCredentials = runtimeReady && workerPool ? startUnlinkedCredentialCleanup(workerPool) : async () => {};
 // Cloud Computer builds hold an advisory lock for their whole run. Their own
 // two connections, one build and one cleanup, keep those locks out of the
 // worker pool's query slots.
@@ -201,7 +203,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     cloudV2?.stopHandoverSignals() ?? Promise.resolve(),
     cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
     remoteMachineSignals?.stop() ?? Promise.resolve(),
-    stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(),
+    stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
     stopLocalCommands(),
     stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),

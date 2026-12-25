@@ -7,7 +7,9 @@ import type { CursorHostFiles } from "../agents/adapters/cursor-sdk/host/host-cl
 import { publishTools } from "./publish-tool";
 import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from "./agent-sessions";
 import { HostCredentialTripwire } from "./credential-sources";
+import { hostProfileLayout } from "./profile";
 import { hostSandboxDenied } from "./sandbox-paths";
+import { sessionShellFiles } from "./session-marks";
 import { hostCursorFiles, installedCursorFiles, missingHostCursorFile } from "./host-cursor-files";
 
 import { hostSupervisorScript } from "./supervisor-path";
@@ -52,7 +54,7 @@ export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: Cu
     projectRoot: profileRoot,
     events: { ...events, onAgentStderr: () => {} },
     personAnswersPermissions: true,
-    hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot) },
+    hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) },
     // Only what the host itself answers. The gateway gives a host's sessions no other server.
     sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal),
       { offered: () => events.handing(), call: (id, name, raw, signal) => events.onHandingTool(id, name, raw, signal) }),

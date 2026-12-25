@@ -143,7 +143,7 @@ async function addOrganizationComputer(pool: pg.Pool, person: string, name: stri
     for (const other of [{ chatId: "other" }, { computerId: id() }, { chat: { workspaceId: "ws", chatId: "elsewhere" } }, { chat: { workspaceId: "other", chatId: "there" } }])
       expect(await ask("/chat", { ...there, ...other })).toMatchObject({ status: 404, code: "not_found" });
     await pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1", [machineId]);
-    expect((await ask<{ handovers: AgentHandoverReceipt[] }>("/chat", there)).body.handovers).toMatchObject([{ state: "done" }, { state: "dropped" }]);
+    expect((await ask<{ handovers: AgentHandoverReceipt[] }>("/chat", there)).body.handovers).toMatchObject([{ state: "done", refusal: null }, { state: "failed", refusal: { reason: "no-access" } }]);
   });
 
   it("tells a worker with each turn whether its person has a computer, and an older worker nothing", async () => {
@@ -211,28 +211,47 @@ async function addOrganizationComputer(pool: pg.Pool, person: string, name: stri
     expect((await pool.query("SELECT 1 FROM agent_handover_lookups")).rowCount).toBe(0);
   });
 
-  const endings: [string, () => Promise<unknown>][] = [
-    ["their role", () => pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id])],
-    ["their account", () => pool.query("UPDATE users SET auth_status='suspended' WHERE id=$1", [f.viewer.id])],
-    ["their membership", () => pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id])],
-    ["the organization's Cloud", () => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [f.organizationId])],
-    ["the computer", () => pool.query("UPDATE remote_machines SET released_at=clock_timestamp(),name=NULL WHERE id=$1", [machineId])],
-    ["their place on it", () => pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1", [machineId])],
-    ["the chat", () => pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id])],
-    ["the workspace", () => pool.query("UPDATE cloud_v2_workspaces SET archived_at=clock_timestamp() WHERE id=$1", [f.workspace.id])],
+  const LOST = [["refused", "no-access"], ["refused", "no-access"], ["failed", "no-access"]], GONE = Array(3).fill(["dropped", null]);
+  const endings: [string, () => Promise<unknown>, typeof LOST][] = [
+    ["their role", () => pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id]), LOST],
+    ["their account", () => pool.query("UPDATE users SET auth_status='suspended' WHERE id=$1", [f.viewer.id]), LOST],
+    ["their membership", () => pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]), LOST],
+    ["the organization's Cloud", () => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [f.organizationId]), GONE],
+    ["the computer", () => pool.query("UPDATE remote_machines SET released_at=clock_timestamp(),name=NULL WHERE id=$1", [machineId]), GONE],
+    ["their place on it", () => pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1", [machineId]), LOST],
+    ["the chat", () => pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id]), GONE],
+    ["the workspace", () => pool.query("UPDATE cloud_v2_workspaces SET archived_at=clock_timestamp() WHERE id=$1", [f.workspace.id]), GONE],
   ];
   const pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause AS p (paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
-  it.each(endings)("ends by itself with %s, and its text goes at once", async (_, end) => {
-    const waits = await made(), runs = await made();
+  it.each(endings)("ends by itself with %s, and its text goes at once", async (_, end, becomes) => {
+    const waits = await made(), queued = await made(), runs = await made(), all = [waits, queued, runs];
+    await begins(queued);
     await begins(runs);
-    const upkeep = handoverUpkeep(f.cp.workers.agentHandovers!);
+    await pool.query("UPDATE agent_handovers SET state='queued' WHERE id=$1", [queued]);
+    const upkeep = handoverUpkeep(f.cp.workers.agentHandovers!), states = () => Promise.all(all.map(async one => { const { state, reason } = await row(one); return [state, reason]; }));
     await sweep();
-    expect([(await row(waits)).state, (await row(runs)).state]).toEqual(["waiting", "running"]);
+    expect(await states()).toEqual([["waiting", null], ["queued", null], ["running", null]]);
     await end();
     upkeep.start();
-    try { await vi.waitFor(async () => expect([(await row(waits)).state, (await row(runs)).state]).toEqual(["dropped", "dropped"])); } finally { await upkeep.stop(); }
+    try { await vi.waitFor(async () => expect(await states()).toEqual(becomes)); } finally { await upkeep.stop(); }
     expect(await row(waits)).toMatchObject({ document: null, may_have_started: false });
-    expect(await row(runs)).toMatchObject({ may_have_started: true });
+    for (const one of [queued, runs]) expect(await row(one)).toMatchObject({ result: null, may_have_started: true, destination_chat_id: "there" });
+  });
+
+  it("stays ended when a right comes back, and says why", async () => {
+    const waits = await made(), runs = await made(), before = await made();
+    await begins(runs);
+    // The yes had gone out to the computer, which never said whether it began.
+    await pool.query("UPDATE agent_handovers SET state='asking',challenge=$2,delivered_at=clock_timestamp(),answer='{\"decision\":\"yes\"}' WHERE id=$1", [before, "A".repeat(43)]);
+    const role = (is: string | null) => pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [f.viewer.id, is]);
+    await role(null);
+    await sweep();
+    await role("developer");
+    await sweep();
+    const refusal = { reason: "no-access", message: "The person may not run agents there." };
+    expect(await read(waits)).toMatchObject({ state: "refused", refusal, mayHaveStarted: false, chat: null });
+    expect(await read(before)).toMatchObject({ state: "refused", refusal, mayHaveStarted: true, chat: null });
+    expect(await read(runs)).toMatchObject({ state: "failed", refusal, chat: { workspaceId: "ws", chatId: "there" }, result: null });
   });
 
   it("loses nothing to a pause of all connections, during which nothing new is made", async () => {

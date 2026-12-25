@@ -69,6 +69,20 @@ it("offers Restart once the download is verified, and installs only when the per
   await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledWith(false, true));
 });
 
+it("remembers a Restart that comes while a version is still downloading, and leaves a line for each in the log", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {}), chosen = () => log.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("[updater] restart chosen"));
+  const updater = await import("../updater");
+  updater.setupUpdater();
+  mocks.handlers.get("update-available")!({ version: "1.2.4" });
+  await updater.updaterInstall({}, {} as never);
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+  mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
+  await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledWith(false, true));
+  await updater.updaterInstall({}, {} as never);
+  expect(chosen()).toEqual(["[updater] restart chosen: 1.2.4 is still downloading", "[updater] restart chosen: 1.2.4 is ready"]);
+  log.mockRestore();
+});
+
 it("keeps the app running and says so when the installer fails after Restart was chosen", async () => {
   const { holdQuitFor, resetQuitBarrierForTests } = await import("../quit-barrier");
   resetQuitBarrierForTests();
