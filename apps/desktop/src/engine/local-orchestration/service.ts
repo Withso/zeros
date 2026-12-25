@@ -359,7 +359,7 @@ export class LocalOrchestrationService {
   }
 
   private async workspaceTool(ctx: CallContext, raw: unknown, signal?: AbortSignal) {
-    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, port.resultsCome() ? this.results : undefined) : undefined;
+    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, this.ports.linkScheme(), port.resultsCome() ? this.results : undefined) : undefined;
     const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: ctx.callerLevel !== "plan" && this.hasActiveTurn(ctx) },
       raw, async action => {
         const current = this.context({ ...scope, explicitSharesOnly: true });

@@ -32,6 +32,7 @@ import { useCachedRead } from "../../../state/use-cached-read";
 import { useWorkspaceStore } from "../../../state/store";
 import { subscribeProjectCatalogChanges } from "../../../state/use-projects";
 import { useAgentControlFeatureActive } from "../../settings/agent-control-rollout";
+import { useInternalFeatureActive } from "../../settings/internal-features";
 import { subscribeActiveTeam } from "../../team/active-team";
 import {
   getActiveOrganizationIdSnapshot,
@@ -115,8 +116,10 @@ export function LocalLinksProvider({
   // Cloud links open from the control plane as the signed-in account, so any
   // chat (Local, organization or cloud) may show them.
   const cloud = isFeatureEnabled("cloud-workspaces");
+  // Those of the person's other computers open there, also from any chat.
+  const computers = useInternalFeatureActive("remoteWorkspaces");
   useEffect(() => {
-    if (!(local || cloud) || !active) return;
+    if (!(local || cloud || computers) || !active) return;
     let current = true;
     void resolveLocalLinkScheme().then((value) => {
       if (current) setScheme(value);
@@ -124,7 +127,7 @@ export function LocalLinksProvider({
     return () => {
       current = false;
     };
-  }, [local, cloud, active]);
+  }, [local, cloud, computers, active]);
   useEffect(() => {
     if (!key || !active || !bridge) return;
     const off = bridge.on("DB_CHANGED", (message) => {
@@ -162,22 +165,23 @@ export function LocalLinksProvider({
       cwd,
       index,
     });
-  const cloudEnabled = !!scheme && cloud;
+  const cloudEnabled = !!scheme && cloud, computersEnabled = !!scheme && computers;
   const navigate = useCallback(
     (href: string) => {
-      if (active && (enabled || cloudEnabled)) openLocalLink(href);
+      if (active && (enabled || cloudEnabled || computersEnabled)) openLocalLink(href);
     },
-    [active, enabled, cloudEnabled],
+    [active, enabled, cloudEnabled, computersEnabled],
   );
   const value = useMemo(
     () => ({
       enabled,
       cloud: cloudEnabled,
+      computers: computersEnabled,
       scheme: scheme ?? ("zeros" as const),
       index: enabled ? index : null,
       navigate,
     }),
-    [enabled, cloudEnabled, scheme, index, navigate],
+    [enabled, cloudEnabled, computersEnabled, scheme, index, navigate],
   );
   return (
     <LocalLinksContext.Provider value={value}>

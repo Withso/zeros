@@ -171,6 +171,15 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await expect(box).toBeFocused();
     check(`A chat that has gone on often asks the person, with Stop here first in ${theme}`, (await told("calls")).slice(said).join() === "on:false,again:true");
 
+    const [, chat] = await drive("links"), pills = page.locator("[data-local-link-href*='/computer/']");
+    await expect(pills).toHaveText([/Faster start$/, /Benchmarks of the new build$/, /Unavailable$/]);
+    await pills.nth(1).hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Benchmarks of the new build on tower");
+    await shoot(`links-${theme}`);
+    await pills.nth(1).click();
+    await expect.poll(async () => (await told("opened")).at(-1)).toMatchObject({ kind: "remote", fromLink: true });
+    check(`A link to a computer is the ordinary pill and opens by itself in ${theme}`, chat.includes("?session="));
+
     await page.goto(`${base}?theme=${theme}`);
     await expect(state).toHaveText("running");
     await drive("over", true);
