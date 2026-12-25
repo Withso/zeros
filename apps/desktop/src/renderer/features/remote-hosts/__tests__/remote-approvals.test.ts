@@ -198,7 +198,7 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Run the benchmarks and send me the numbers.");
     expect(details()).toEqual(["Codex · gpt-6", "New workspace in website, from main", "Uses the sign-in on tower"]);
     await press("Approve once");
-    expect(handout).toHaveBeenCalledExactlyOnceWith(mine.askId, true);
+    expect(handout).toHaveBeenCalledExactlyOnceWith(mine.askId, true, false);
     await cards();
     expect([element.textContent, bridge.activity(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }))]).toEqual(["", null]);
   });
