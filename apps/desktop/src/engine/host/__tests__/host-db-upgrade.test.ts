@@ -166,6 +166,8 @@ describe("host.db upgrades from every schema version", () => {
     expect(was.whole.get(queue)).toContain(`${rule}BETWEEN 1 AND 100000)`);
     was.whole.set(queue, was.whole.get(queue)!.replace(`${rule}BETWEEN 1 AND 100000)`, `${rule}<= 100000)`)).set("trigger host_prompt_states_received", received);
     for (const name of [...now.keys()].filter(name => / host_(?:prompt_)?attachments/.test(name))) now.delete(name);
+    // A later step widens this list.
+    was.whole.set("table host_relay_generations", now.get("table host_relay_generations")!);
     expect(Object.fromEntries(now)).toEqual(Object.fromEntries(was.whole));
     const say = (prompt: string) => () => {
       db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(waits);
