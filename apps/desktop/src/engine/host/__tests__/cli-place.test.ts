@@ -11,18 +11,28 @@ const env = {
   ZEROS_PACKAGE_CHANNEL: "alpha", VITE_CONTROL_PLANE_URL: API, AUTH_AUDIENCE: API, AUTH_DESKTOP_CLIENT_ID: "client_desktop",
   AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
 };
+const PRODUCTION = "https://api.zeros.build", OWN = "https://relay.zeros.build";
+const SIGN_IN = "https://auth-api.zeros.build";
+const production = { ...env, ZEROS_PACKAGE_CHANNEL: "production", VITE_CONTROL_PLANE_URL: PRODUCTION, AUTH_AUDIENCE: PRODUCTION,
+  AUTH_ISSUER: SIGN_IN + "/user_management/client_web", AUTH_JWKS_URL: SIGN_IN + "/sso/jwks/client_web" };
 if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000 });
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
-/** The modules of a package for Alpha, or of a Dev one. */
-function packaged(channel: "alpha" | null) {
+/** The modules of a package for Alpha, for Production, or of a Dev one. */
+function packaged(channel: "alpha" | "production" | null) {
   vi.resetModules();
-  vi.stubGlobal("__ZEROS_CLI_PLACE__", channel && builtPlace(env, RELAY));
+  vi.stubGlobal("__ZEROS_CLI_PLACE__", channel && (channel === "alpha" ? builtPlace(env, RELAY) : builtPlace(production, OWN)));
 }
 
-it("builds a place in only for Alpha, with Alpha's own server and one sign-in application", () => {
+it("builds a place in only for Alpha and Production, each with its own server and one sign-in application", () => {
   expect(builtPlace({})).toBeNull();
   expect(builtPlace(env, RELAY)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY,
     packages: "https://github.com/Withso/zeros/releases/download/zeros-alpha/" });
+  expect(builtPlace(production, OWN)).toEqual({ place: "production", title: "Zeros", api: PRODUCTION, auth: { clientId: "client_desktop", issuer: production.AUTH_ISSUER, jwksUrl: production.AUTH_JWKS_URL, audience: PRODUCTION }, relay: OWN,
+    packages: "https://github.com/Withso/zeros/releases/download/zeros/" });
+  // Neither takes anything of the other.
+  for (const [mixed, relay] of [[{ ...production, VITE_CONTROL_PLANE_URL: API }, OWN], [{ ...production, AUTH_AUDIENCE: API }, OWN], [{ ...production, AUTH_ISSUER: env.AUTH_ISSUER, AUTH_JWKS_URL: env.AUTH_JWKS_URL }, OWN],
+    [{ ...env, AUTH_ISSUER: production.AUTH_ISSUER, AUTH_JWKS_URL: production.AUTH_JWKS_URL }, RELAY], [{ ...production, AUTH_ISSUER: production.AUTH_ISSUER.replace("auth-api.", "auth-api-") }, OWN], [production, RELAY], [env, OWN],
+    [production, OWN + "/"], [production, "https://relay.zeros.build.example.org"], [production, "http://relay.zeros.build"], [production, ""]] as const) expect(() => builtPlace(mixed, relay)).toThrow();
   for (const change of [{ ZEROS_PACKAGE_CHANNEL: "production" }, { ZEROS_PACKAGE_CHANNEL: "constructor" }, { VITE_CONTROL_PLANE_URL: "https://api.zeros.build" }, { AUTH_AUDIENCE: "https://dev-api.zeros.build" },
     { AUTH_DESKTOP_CLIENT_ID: "" }, { AUTH_ISSUER: "https://elsewhere.example/user_management/client_web" }, { AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_other" },
   ]) expect(() => builtPlace({ ...env, ...change }, RELAY)).toThrow();
@@ -155,3 +165,35 @@ it("starts a released host over its own Relay, and takes no other", async () => 
   expect(dev.relayEndpoint({ account: { origin: "http://127.0.0.1:8787" } }).environment).toBe("staging");
   expect(() => dev.relayEndpoint({ account: { origin: RELAY } })).toThrow();
 });
+
+it("keeps what a released Production program holds apart from Alpha's, and meets its Relay as Production", async () => {
+  packaged("production");
+  const place = await import("../../../cli-place"), { relayEndpoint } = await import("../../../../electron/remote-hosts/relay-target");
+  expect([place.SERVER_TITLE, place.ACCOUNT_RELAY, place.isPlace("production"), place.isPlace("alpha")]).toEqual(["Zeros", "production", true, false]);
+  expect(relayEndpoint({ account: { origin: OWN } })).toEqual({ environment: "production", origin: OWN });
+  expect(() => relayEndpoint({ account: { origin: RELAY } })).toThrow();
+});
+
+it.each([["production", ".local-zeros", ".zeros-cli"], ["alpha", ".local-zeros-alpha", ".zeros-cli-alpha"], [null, ".local-zeros-dev", ".zeros-cli-dev"]] as const)(
+  "keeps the names of its folders for good (%s)", async (channel, install, cli) => {
+    packaged(channel);
+    const place = await import("../../../cli-place");
+    expect([place.INSTALL_FOLDER, place.CLI_FOLDER]).toEqual([install, cli]);
+  });
+
+it.each([["production", "https://auth.zeros.build/device", "https://example.authkit.app/device"], ["alpha", "https://example.authkit.app/device", "https://auth.zeros.build/device"]] as const)(
+  "signs a program of %s in at its own address, and names no other page for the code", async (channel, page, other) => {
+    packaged(channel);
+    const { runCliAccount } = await import("../../../cli-account"), signIn = channel === "production" ? SIGN_IN : "https://api.workos.com";
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-place-"));
+    onTestFinished(() => rmSync(home, { force: true, recursive: true }));
+    const login = async (verification_uri: string) => {
+      const asked: string[] = [], lines: string[] = [];
+      await runCliAccount(["login", "--preview", channel], { home, out: (line: string) => lines.push(line), secret: async () => "synthetic phrase for tests", wait: async () => {},
+        send: async (url: string) => { asked.push(url); return url.endsWith("/authorize/device")
+          ? Response.json({ device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri, interval: 5, expires_in: 300 }) : new Response(null, { status: 400 }); } } as never).catch(() => {});
+      return { asked, named: lines.some(line => line.includes(verification_uri)) };
+    };
+    expect(await login(page)).toMatchObject({ asked: [signIn + "/user_management/authorize/device", signIn + "/user_management/authenticate"], named: true });
+    expect(await login(other)).toEqual({ asked: [signIn + "/user_management/authorize/device"], named: false });
+  });

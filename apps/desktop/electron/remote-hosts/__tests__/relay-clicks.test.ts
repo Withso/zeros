@@ -14,7 +14,7 @@ import { githubQuestionText } from "../../../shared/remote-github-confirmation";
 import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import { peer } from "./live-shared-peer";
-import { picturesOf, turnOnRemote } from "./live-shared-window";
+import { picturesOf } from "./live-shared-window";
 import { localRelay } from "./recovery-fixture";
 import { clickJourney } from "./relay-clicks-desktop";
 import { handover } from "./relay-journey-handover";
@@ -42,7 +42,6 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
   const main = peer({ home: appHome, lease: LEASE, login, account: preview.people.a.id, relay: relay.origin, ask: async (...question) => { questions.push(githubQuestionText(...question).message); return true; } });
   onTestFinished(() => main.close());
   const { page, operated } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
-  await turnOnRemote(page);
 
   let moving = true;
   onTestFinished(() => { moving = false; });

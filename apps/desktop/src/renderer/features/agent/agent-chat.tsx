@@ -5245,7 +5245,7 @@ function AgentChatBody({
                           availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
                           originUrl: composerOriginUrl,
-                          ...(rewindable && { lettersOnly: LETTERS_ONLY }),
+                          ...(rewindable && { without: LETTERS_ONLY }),
                         }
                       : undefined
                   }

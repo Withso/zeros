@@ -31,7 +31,7 @@ import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import type { IsolatedInvitation, Prepared, Seen } from "./isolated-host";
 import { peer } from "./live-shared-peer";
-import { picturesOf, turnOnRemote } from "./live-shared-window";
+import { picturesOf } from "./live-shared-window";
 import { machineClicks } from "./machine-clicks";
 import { localRelay } from "./recovery-fixture";
 import { handover } from "./relay-journey-handover";
@@ -140,7 +140,6 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("ke
     onTestFinished(() => main.close());
     const { page } = await appWindow({ main, lease: LEASE, as: who, preview: { url: local?.url ?? "", organization: id(organization), people: known }, ...(LIVE && { api: `https://dev-api.zeros.build/p/${LEASE}` }) });
     page.setDefaultTimeout(20_000);
-    await turnOnRemote(page);
     // So that the pictures below come in both.
     await page.getByRole("button", { name: "Settings", exact: true }).last().click();
     await page.getByText("Appearance", { exact: true }).first().click();

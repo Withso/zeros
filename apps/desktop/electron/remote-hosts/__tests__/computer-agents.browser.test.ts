@@ -125,10 +125,8 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
   const says = (text: string) => group().getByText(text, { exact: true }).waitFor({ timeout: 15_000 });
   const choose = async (agent: string, item: string) => { await button(`More actions for ${agent}`).click(); await page.getByRole("menuitem", { name: item, exact: true }).click(); };
 
-  await step("switch it on", async () => {
+  await step("open Machines", async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).last().click();
-    await page.getByText("Internal", { exact: true }).first().click();
-    await page.getByRole("switch", { name: "Remote workspaces" }).click();
     await page.getByText("Appearance", { exact: true }).first().click();
     await page.getByRole("radio", { name: "System" }).or(page.getByRole("button", { name: "System", exact: true })).first().click();
     await machines();

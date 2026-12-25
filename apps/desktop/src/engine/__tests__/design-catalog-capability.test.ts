@@ -29,6 +29,7 @@ describe("Design catalog capability advertisement", () => {
       };
       await connect.call(
         {
+          activePromptContexts: new Map(),
           cloudWorker: false,
           cloudCommands: null,
           root: "/local",

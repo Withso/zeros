@@ -64,7 +64,7 @@ export async function install(root, mark, commands) {
   const bootstrap = resolve("scripts/internal-release", windows ? "bootstrap.ps1" : "bootstrap.sh");
   execute(windows ? powershell : "/bin/sh", [...(windows ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] : []),
     bootstrap, release, join(release, "issuer.pub")], { cwd: folder, env, timeout: 120_000 });
-  const install = join(folder, ".local-zeros", "install");
+  const install = join(folder, ".local-zeros-dev", "install");
   const node = join(install, windows ? "node.exe" : "node"), script = join(install, "zeros.cjs");
   const cli = (...args) => execute(node, ["--no-global-search-paths", script, ...args], { cwd: folder, env, timeout: 150_000 });
   expect(cli("build-version")).toContain("Internal host version 1");

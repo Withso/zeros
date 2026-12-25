@@ -32,7 +32,7 @@ import { useCachedRead } from "../../../state/use-cached-read";
 import { useWorkspaceStore } from "../../../state/store";
 import { subscribeProjectCatalogChanges } from "../../../state/use-projects";
 import { useAgentControlFeatureActive } from "../../settings/agent-control-rollout";
-import { useInternalFeatureActive } from "../../settings/internal-features";
+import { useComputersActive } from "../../remote-hosts/computers-gate";
 import { subscribeActiveTeam } from "../../team/active-team";
 import {
   getActiveOrganizationIdSnapshot,
@@ -117,7 +117,7 @@ export function LocalLinksProvider({
   // chat (Local, organization or cloud) may show them.
   const cloud = isFeatureEnabled("cloud-workspaces");
   // Those of the person's other computers open there, also from any chat.
-  const computers = useInternalFeatureActive("remoteWorkspaces");
+  const computers = useComputersActive();
   useEffect(() => {
     if (!(local || cloud || computers) || !active) return;
     let current = true;

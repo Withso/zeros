@@ -17,7 +17,7 @@ import { runSetup } from "../../../src/engine/host/setup";
 import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import { peer } from "./live-shared-peer";
-import { picturesOf, turnOnRemote } from "./live-shared-window";
+import { picturesOf } from "./live-shared-window";
 import { machineClicks } from "./machine-clicks";
 import { localRelay } from "./recovery-fixture";
 
@@ -83,7 +83,6 @@ it.runIf(!!PICTURES && !!DATABASE && process.platform === "linux")("adds the per
     onTestFinished(() => main.close());
     const { page } = await appWindow({ main, preview, lease: LEASE });
     page.setDefaultTimeout(20_000);
-    await turnOnRemote(page);
     // So that the pictures come in both.
     await page.getByRole("button", { name: "Settings", exact: true }).last().click();
     await page.getByText("Appearance", { exact: true }).first().click();
