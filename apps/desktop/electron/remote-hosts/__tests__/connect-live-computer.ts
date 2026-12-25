@@ -57,7 +57,7 @@ async function main() {
   const home = mac ? base : work, release = join(work, "release"), temp = join(work, "t");
   mkdirSync(temp, { mode: 0o700 });
   /** What the command keeps in a home. */
-  const kept = [".zeros-cli-dev", ".local-zeros"].map(folder => join(home, folder)), written: string[] = [];
+  const kept = [".zeros-cli-dev", ".local-zeros-dev"].map(folder => join(home, folder)), written: string[] = [];
   const used = mac && kept.some(path => lstatSync(path, { throwIfNoEntry: false }));
   const inherited = windows ? ["PATH", "SystemRoot", "windir", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
     "PROCESSOR_ARCHITECTURE", "COMPUTERNAME", "USERNAME", "USERDOMAIN"] : ["PATH", "USER", "LOGNAME", "SHELL"];
@@ -68,7 +68,7 @@ async function main() {
     // The rehearsal answers for the preview and its sign-in on loopback.
     ...(process.env.ZEROS_JOURNEY_PRELOAD && { NODE_OPTIONS: `--import=${process.env.ZEROS_JOURNEY_PRELOAD}`, ZEROS_JOURNEY_PREVIEW: process.env.ZEROS_JOURNEY_PREVIEW! }),
   };
-  const install = join(home, ".local-zeros", "install"), node = join(install, windows ? "node.exe" : "node");
+  const install = join(home, ".local-zeros-dev", "install"), node = join(install, windows ? "node.exe" : "node");
   const run = (file: string, args: string[]) => {
     try { execFileSync(file, args, { cwd: work, env, timeout: 5 * minutes, windowsHide: true, stdio: "ignore" }); } catch { throw new Failed(`A command failed while: ${report.step}.`); }
   };

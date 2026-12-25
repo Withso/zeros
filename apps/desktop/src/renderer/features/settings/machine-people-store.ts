@@ -4,7 +4,7 @@ import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { CONTROL_PLANE_URL, controlPlane, ControlPlaneError, type TeamMember } from "../team/control-plane";
 import { getOrganizationStoreGeneration } from "../team/team-store";
-import { useInternalFeatureActive } from "./internal-features";
+import { useComputersActive } from "../remote-hosts/computers-gate";
 
 /** The organization store's generation moves with the account, so one account's answers never paint for another. */
 const keyed = (...parts: (string | null)[]) => JSON.stringify([CONTROL_PLANE_URL, getOrganizationStoreGeneration(), ...parts]);
@@ -22,7 +22,7 @@ const listMachines = () => controlPlane.listMachines().catch(refusedAs<RemoteMac
 
 /** Organization computers this account administers, by host. Empty while Zeros offers none or can't say. */
 export function useAdministeredMachines(surfaceActive: boolean): ReadonlyMap<string, RemoteMachine> {
-  const active = useInternalFeatureActive("remoteWorkspaces") && !!CONTROL_PLANE_URL;
+  const active = useComputersActive() && !!CONTROL_PLANE_URL;
   const { data } = useRecoveringRead(machines, active ? keyed() : null, listMachines,
     { enabled: surfaceActive, maxAgeMs: 30_000 });
   return useMemo(() => new Map((active && data || []).filter(row => row.administer && row.kind === "organization").map(row => [row.hostId, row])), [active, data]);
@@ -33,7 +33,7 @@ export const administersHost = (hostId: string): boolean => !!machines.peekSnaps
 
 /** The person's own computers, wherever they are added. */
 export function useOwnMachines(surfaceActive: boolean) {
-  const active = useInternalFeatureActive("remoteWorkspaces") && !!CONTROL_PLANE_URL;
+  const active = useComputersActive() && !!CONTROL_PLANE_URL;
   const { data, error, refresh } = useRecoveringRead(machines, active ? keyed() : null, listMachines,
     { enabled: surfaceActive, maxAgeMs: 30_000 });
   const own = useMemo(() => (active && data || []).filter(row => row.administer && row.kind === "personal"), [active, data]);

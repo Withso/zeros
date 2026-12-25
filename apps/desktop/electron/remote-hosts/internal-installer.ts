@@ -24,7 +24,7 @@ import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
 import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_EVERY_MS, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
 import { HostVersionSchema, type HostUpdateOutcome } from "@zeros/protocol/remote-host-update";
-import { builtPlace } from "../../src/cli-place";
+import { builtPlace, INSTALL_FOLDER } from "../../src/cli-place";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
   automaticUpdatesOff, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
@@ -711,7 +711,7 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
 }
 
 /** Its folder in the account's home. A released build never touches one made for Dev, nor the folder `.zeros-<channel>`, which is the app's. */
-const HOME = builtPlace ? `.local-zeros-${builtPlace.place}` : ".local-zeros";
+const HOME = INSTALL_FOLDER;
 
 /** The folders that `installUser` made, once nothing is left in them. A folder that somebody else chose stays. */
 function removeEmptied(root: string) {

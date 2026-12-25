@@ -10,7 +10,7 @@ const id = z.string().min(1), choice = z.string().nullable().optional();
 const DevicePromptsSchema = z.object({
   prompts: z.array(z.object({
     operationId: id, text: z.string(), modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
-    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(),
+    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(), replaces: id.optional(),
   }).strict()),
   failed: z.array(z.object({ operationId: id, text: z.string() }).strict()),
   problem: z.string().optional(), deviceId: id,
@@ -21,7 +21,11 @@ type DevicePrompts = z.infer<typeof DevicePromptsSchema>;
 export type RemotePromptAction =
   | { do: "list" }
   | ({ do: "save"; operationId: string; text: string } & Partial<SentChoice>)
-  | { do: "cancel" | "retry" | "dismiss"; operationId: string };
+  | { do: "cancel" | "retry" | "dismiss"; operationId: string }
+  /** Other words for one that waits there. They take its place, under a name of their own. */
+  | { do: "change"; operationId: string; text: string }
+  /** Gives one that waits there to the turn that runs. */
+  | { do: "steer"; operationId: string; turnId: string };
 
 /**
  * The permission mode and model a chat's next message runs with, and the model's effort and speed. Null: the host's own
@@ -53,11 +57,15 @@ export interface RemoteQueuedMessage {
   text: string;
   /** The text is longer than what is shown. */
   cut: boolean;
+  /** Only its computer knows all of it, and whether this person wrote it. */
+  ask?: true;
   /** Null: this device's own. */
   sender: RemoteSender | null;
   /** `starting` runs there, and its row in the chat is still on its way. `waiting` is there too. The others are only on this device. */
   state: "starting" | "waiting" | "unsent" | "uncertain";
   held?: "pairing-changed" | "workspace-changed";
+  /** The one whose place it took, changed on this device. */
+  replaces?: string;
 }
 
 export interface RemoteQueueView {
@@ -73,11 +81,17 @@ export interface RemoteQueueView {
   pausedHere: boolean;
   /** What waits there starts once other agents on that computer are done. */
   waitsForOthers?: true;
+  /** What that computer can do with a message that waits there. */
+  can?: readonly WaitingChange[];
   /** The turn that runs there. */
   turnId: string | null;
   /** As last known, with what was chosen here since. Undefined where there is nothing to choose. */
   choice?: RemoteChatChoice;
 }
+
+export type WaitingChange = "change" | "steer";
+/** What waits on a computer, and what it can do with it. */
+export type HostQueue = RemoteChatQueue & { can?: readonly WaitingChange[] };
 
 /** How long a message whose row never comes stays above the message box. */
 const STARTING_MS = 10_000;
@@ -86,7 +100,7 @@ interface Chat {
   hostId: string;
   listeners: Set<() => void>;
   device?: DevicePrompts;
-  host?: RemoteChatQueue;
+  host?: HostQueue;
   turnId: string | null;
   choice?: RemoteChatChoice;
   /** Chosen here, and not yet saved there. */
@@ -116,7 +130,11 @@ export class RemoteChatQueues {
     connected(hostId: string): boolean;
     prompts(chatKey: string, action: RemotePromptAction | RemoteDraftAction): Promise<unknown>;
     /** Null from a host that keeps no queue. */
-    waiting(chatKey: string): Promise<RemoteChatQueue | null>;
+    waiting(chatKey: string): Promise<HostQueue | null>;
+    /** All of one that waits there. Null: it no longer waits, or this person didn't write it. */
+    whole(chatKey: string, operationId: string): Promise<string | null>;
+    /** Whether nothing starts there from it on, while it is changed here. */
+    keepBack(chatKey: string, operationId: string, keep: boolean): Promise<boolean>;
     resume(chatKey: string): Promise<unknown>;
     /** The turn the window's stream shows as running. */
     turn(chatKey: string): string | null;
@@ -162,7 +180,7 @@ export class RemoteChatQueues {
   }
 
   async act(chatKey: string, action: RemotePromptAction): Promise<void> {
-    const removed = action.do === "cancel" || action.do === "dismiss" ? this.chats.get(chatKey)?.removed : undefined;
+    const removed = action.do === "cancel" || action.do === "dismiss" || action.do === "change" || action.do === "steer" ? this.chats.get(chatKey)?.removed : undefined;
     if (removed) removed.add((action as { operationId: string }).operationId);
     if (action.do === "save") askForNotifications();
     const saving = action.do === "save" ? this.chats.get(chatKey)?.saving.add(action.operationId) : undefined;
@@ -170,9 +188,30 @@ export class RemoteChatQueues {
       this.device(chatKey, await this.deps.prompts(chatKey, action));
     } catch (error) {
       if (removed) removed.delete((action as { operationId: string }).operationId);
+      const chat = this.chats.get(chatKey);
+      // It started, or somebody took it out: this list doesn't know that yet.
+      if (chat && error instanceof RemoteRefusedError && error.reason === "superseded") await this.read(chatKey, chat);
       throw error;
     } finally { saving?.delete((action as { operationId: string }).operationId); }
   }
+
+  /** The words of one that waits there, which stays there until they were changed or left. Null: an agent wrote them. */
+  async beginChange(chatKey: string, { operationId, text, ask }: Pick<RemoteQueuedMessage, "operationId" | "text" | "ask">): Promise<string | null> {
+    const own = await this.deps.keepBack(chatKey, operationId, true).catch((error: unknown) => {
+      if (error instanceof RemoteRefusedError && error.reason === "turn-not-owned") return null;
+      throw error;
+    });
+    if (own === null) return null;
+    const whole = !own ? null : ask ? await this.deps.whole(chatKey, operationId).catch((error: unknown) => { this.leaveChange(chatKey, operationId); throw error; }) : text;
+    if (whole !== null) return whole;
+    if (own) this.leaveChange(chatKey, operationId);
+    const chat = this.chats.get(chatKey);
+    if (chat) void this.read(chatKey, chat);
+    throw new RemoteRefusedError("superseded");
+  }
+
+  /** It goes on there as it was. Without an answer that computer lets go of it by itself. */
+  leaveChange(chatKey: string, operationId: string): void { void this.deps.keepBack(chatKey, operationId, false).catch(() => {}); }
 
   async resume(chatKey: string): Promise<boolean> {
     const result = RemoteResumeQueueResultSchema.safeParse(await this.deps.resume(chatKey));
@@ -301,20 +340,22 @@ export class RemoteChatQueues {
   }
 }
 
-function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: RemoteChatQueue | undefined, turnId: string | null,
+function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: HostQueue | undefined, turnId: string | null,
   starting: ReadonlyMap<string, RemoteQueuedMessage>): RemoteQueueView {
-  const mine = new Map(prompts.map(({ operationId, text, state, held }) =>
-    [operationId, { operationId, text, cut: false, sender: null, state, ...(held && { held }) } satisfies RemoteQueuedMessage]));
+  const mine = new Map(prompts.map(({ operationId, text, state, held, replaces }) =>
+    [operationId, { operationId, text, cut: false, sender: null, state, ...(held && { held }), ...(replaces && { replaces }) } satisfies RemoteQueuedMessage]));
+  const changed = new Map(prompts.flatMap(({ operationId, replaces }) => replaces ? [[replaces, operationId] as const] : []));
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
-    const own = mine.get(sender.operationId);
-    mine.delete(sender.operationId);
+    // Until its list is read again, it still names the one that was changed here.
+    const name = changed.get(sender.operationId) ?? sender.operationId, own = mine.get(name);
+    mine.delete(name);
     // This device's own, also where it no longer keeps it.
-    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender: sender.controllerId === deviceId ? null : sender, state: "waiting" };
+    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, ask: true, sender: sender.controllerId === deviceId ? null : sender, state: "waiting" };
   });
   const paused = host?.paused ?? null;
   return {
     messages: [...starting.values(), ...[...there, ...mine.values()].filter(message => !starting.has(message.operationId))], failed, ...(problem !== undefined && { problem }),
     paused, pausedHere: paused?.reason === "stopped" && paused.by.controllerId === deviceId, turnId,
-    ...(host?.waitsForOthers && !turnId && { waitsForOthers: true }),
+    ...(host?.waitsForOthers && !turnId && { waitsForOthers: true }), ...(host?.can?.length && { can: host.can }),
   };
 }
