@@ -473,6 +473,42 @@ export async function migrateProjects(pool: pg.Pool, options: { dryRun?: boolean
   });
 }
 
+/** Organizations whose Cloud Computer says something else than its projects, which nobody sees while ready copies are
+ * off. With the setting on, the projects count. Numbers only: this goes to the log. */
+async function differences(pool: pg.Pool): Promise<{ all: number; branch: number; setup: number; oneSide: number }> {
+  return withSystemTx(pool, async tx => (await tx.query<{ all: number; branch: number; setup: number; oneSide: number }>(`WITH computer AS (
+      SELECT c.org_id, coalesce(c.recipe->'repositories', b.recipe->'repositories', '[]') AS repositories
+      FROM cloud_v2_computers c JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.state='succeeded'
+      JOIN organizations o ON o.id=c.org_id AND o.deleted_at IS NULL
+    ), recipe AS (
+      SELECT org_id, lower(r->>'repository') AS repository, r->>'ref' AS branch, nullif(r->>'setup','') AS setup, nullif(r->>'setupScript','') AS script
+      FROM computer CROSS JOIN LATERAL jsonb_array_elements(repositories) r
+    ), project AS (
+      SELECT p.org_id, lower(r.repository) AS repository, r.default_branch AS branch, r.setup, r.setup_script AS script
+      FROM cloud_projects p JOIN cloud_project_repositories r ON r.project_id=p.id
+      WHERE p.level='organization' AND p.org_id IN (SELECT org_id FROM computer)
+        AND (SELECT count(*) FROM cloud_project_repositories every WHERE every.project_id=p.id)=1
+    ), pair AS (
+      SELECT coalesce(r.org_id, p.org_id) AS org_id, r.repository IS NULL OR p.repository IS NULL AS one_side,
+        r.branch IS DISTINCT FROM p.branch AS branch, r.setup IS DISTINCT FROM p.setup OR r.script IS DISTINCT FROM p.script AS setup
+      FROM recipe r FULL JOIN project p ON p.org_id=r.org_id AND p.repository=r.repository
+    )
+    SELECT count(DISTINCT org_id) FILTER (WHERE one_side OR branch OR setup)::int AS all,
+      count(DISTINCT org_id) FILTER (WHERE NOT one_side AND branch)::int AS branch,
+      count(DISTINCT org_id) FILTER (WHERE NOT one_side AND setup)::int AS setup,
+      count(DISTINCT org_id) FILTER (WHERE one_side)::int AS "oneSide" FROM pair`)).rows[0]!);
+}
+
+/** At each start, whether or not ready copies are on: data only and idempotent, so projects exist by the time the
+ * setting is turned on. Never rejects. */
+export async function prepareProjects(pool: pg.Pool, readyCopies: boolean, log: Pick<Console, "log" | "warn">): Promise<void> {
+  await migrateProjects(pool).catch(() => log.warn("[cloud-v2] projects migration will retry at the next start"));
+  if (readyCopies) return;
+  await differences(pool).then(
+    ({ all, branch, setup, oneSide }) => log.log(`[cloud-v2] Cloud Computers that differ from their projects: ${all}${all ? ` (branch ${branch}, setup ${setup}, only on one side ${oneSide})` : ""}`),
+    () => log.warn("[cloud-v2] Cloud Computers and their projects could not be compared"));
+}
+
 /** Removes only what migrateProjects added and nobody changed since. */
 export async function revertProjectsMigration(pool: pg.Pool): Promise<{ connections: number; projects: number }> {
   return withSystemTx(pool, async tx => {

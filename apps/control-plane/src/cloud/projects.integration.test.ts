@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
-import { CloudProjects, PERSONAL_PROJECT_LIMIT, PROJECT_REPOSITORY_LIMIT, migrateProjects, revertProjectsMigration } from "./projects.js";
+import { CloudProjects, PERSONAL_PROJECT_LIMIT, PROJECT_REPOSITORY_LIMIT, migrateProjects, prepareProjects, revertProjectsMigration } from "./projects.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const repo = (repository: string, id: string, extra: Record<string, string> = {}) => ({ repository, repositoryId: id, ...extra });
@@ -266,6 +266,53 @@ d("cloud projects and GitHub at two levels", () => {
     expect(await revertProjectsMigration(pool)).toEqual({ connections: 1, projects: 2 });
     expect((await projects.list(org, member)).map(row => row.name)).toEqual(["Web app"]);
     expect((await levels.connections(org, admin)).map(row => row.accountLogin)).toEqual(["withso"]);
+  });
+
+  it("says at a start in how many organizations the Cloud Computer and its projects differ, by number alone", async () => {
+    const computer = async (names: string[]) => {
+      const id = randomUUID(), build = randomUUID();
+      const repositories = names.map(name => ({ repository: `withso/${name}`, ref: "main", setup: "pnpm install" }));
+      await pool.query("INSERT INTO organizations (id, slug, name, created_by, is_personal, cloud_workspaces_allowed) VALUES ($1,$2,'Named',$3,false,true)", [id, `org-${id}`, owner]);
+      await pool.query(`INSERT INTO cloud_v2_computer_builds (id, org_id, version, recipe, state, snapshot_id, created_by, source_policy_version, source_targets)
+        VALUES ($1,$2,1,$3,'succeeded',$4,$5,3,$6)`, [build, id, JSON.stringify({ repositories }), `zeros-${id}-v1`, owner,
+        JSON.stringify(names.map((name, index) => ({ repository: `withso/${name}`, repositoryId: String(100 + index) })))]);
+      await pool.query("INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name) VALUES ($1,$2,$3)", [id, build, `zeros-${id}-v1`]);
+      const recipe = (entries: object[]) => pool.query("UPDATE cloud_v2_computers SET recipe=$2 WHERE org_id=$1", [id, JSON.stringify({ repositories: entries })]);
+      return { id, recipe, repositories };
+    };
+    const lines: string[] = [], log = { log: (line: string) => void lines.push(line), warn: (line: string) => void lines.push(line) };
+    const start = async (readyCopies = false, database = pool) => { lines.length = 0; await prepareProjects(database, readyCopies, log); return [...lines]; };
+
+    const [same, branch, both, emptied] = [await computer(["same"]), await computer(["one", "two"]), await computer(["one", "two"]), await computer(["gone"])];
+    expect(await start()).toEqual(["[cloud-v2] Cloud Computers that differ from their projects: 0"]);
+    expect((await pool.query("SELECT 1 FROM cloud_projects")).rowCount).toBe(6);
+
+    await same.recipe([{ repository: "Withso/Same", ref: "main", setup: "pnpm install", setupScript: "" }]);
+    await branch.recipe(branch.repositories.map(entry => ({ ...entry, ref: "next" })));
+    await both.recipe([{ ...both.repositories[0], setup: "make" }, { repository: "withso/three" }]);
+    await emptied.recipe([]);
+    expect(await start()).toEqual(["[cloud-v2] Cloud Computers that differ from their projects: 3 (branch 1, setup 1, only on one side 2)"]);
+    expect(await start(true)).toEqual([]);
+
+    // One for a single member, or of several repositories, never came from the Cloud Computer.
+    const add = async (level: string, ownerId: string | null, names: string[]) => {
+      const id = randomUUID();
+      await pool.query("INSERT INTO cloud_projects(id,org_id,name,level,owner_user_id,created_by) VALUES($1,$2,'Added',$3,$4,$5)", [id, same.id, level, ownerId, owner]);
+      for (const [position, name] of names.entries()) await pool.query(
+        "INSERT INTO cloud_project_repositories(project_id,position,repository,repository_id) VALUES($1,$2,$3,$4)", [id, position, `withso/${name}`, String(200 + position)]);
+    };
+    await add("personal", owner, ["mine"]);
+    await add("organization", null, ["left", "right"]);
+    await pool.query("UPDATE organizations SET deleted_at=now() WHERE id=$1", [branch.id]);
+    expect(await start()).toEqual(["[cloud-v2] Cloud Computers that differ from their projects: 2 (branch 0, setup 1, only on one side 2)"]);
+  });
+
+  it("starts all the same when the projects can't be read", async () => {
+    const lines: string[] = [], log = { log: vi.fn(), warn: (line: string) => void lines.push(line) };
+    const broken = { connect: async () => { throw new Error("withso/secret is unreachable"); } } as unknown as pg.Pool;
+    await prepareProjects(broken, false, log);
+    expect(lines).toEqual(["[cloud-v2] projects migration will retry at the next start", "[cloud-v2] Cloud Computers and their projects could not be compared"]);
+    expect(log.log).not.toHaveBeenCalled();
   });
 
   it("reverts every migrated project nobody edited, however many there are", async () => {
