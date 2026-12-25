@@ -12,7 +12,7 @@ import { RelayChildLink } from "../../apps/desktop/src/engine/transport/relay-ch
 import { RelayConnector, registerDevRoom } from "../../apps/desktop/electron/remote-hosts/relay-connector";
 import { generateDeviceKey } from "../../apps/desktop/src/engine/host/device-keys";
 import { linuxTerminalReadiness } from "../../apps/desktop/src/engine/host/linux-workspace-shell";
-import { managedOpenCode } from "../../apps/desktop/src/engine/host/agent-cli";
+import { managedOpenCode } from "../../apps/desktop/src/engine/host/__tests__/managed-opencode";
 import { createPrivateWindowsProfile, localWindowsPath } from "../../apps/desktop/src/engine/host/windows-profile";
 import { installOpenCode } from "../../apps/desktop/electron/remote-hosts/__tests__/installed-opencode";
 import { offlineOpenCode, scriptedOpenCodeModel } from "../../apps/desktop/electron/remote-hosts/__tests__/scripted-opencode-model";
