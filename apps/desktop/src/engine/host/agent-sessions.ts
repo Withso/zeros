@@ -262,6 +262,13 @@ const TOOL_STATUSES_MAX = 1024;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
+export const HOST_TURN_BUDGET_TEXT = "This turn ran for an hour, the longest one may take on this computer, so it was stopped.";
+/** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
+const ENDED_EARLY_TEXT: Partial<Record<StopReason, string>> = {
+  max_tokens: "The answer reached the model's length limit and was cut off.",
+  blocking_limit: "The account's usage limit ended this turn.",
+  prompt_too_long: "This chat no longer fits into the model's context.",
+};
 /** The most of an agent's own error a turn says. */
 const FAILURE_TEXT = 2_000;
 export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
@@ -848,7 +855,11 @@ export class HostAgentSessions {
     const { signal } = turn.abort;
     const allowed = () => this.allowed(turn);
     const monitor = setInterval(allowed, 1_000);
-    const budget = setTimeout(() => turn.abort.abort(), HOST_TURN_BUDGET_MS);
+    const budget = setTimeout(() => {
+      if (!allowed()) return;
+      turn.notice ??= HOST_TURN_BUDGET_TEXT;
+      turn.abort.abort();
+    }, HOST_TURN_BUDGET_MS);
     let complete = false;
     let failed = false;
     let reason = HOST_FAILED_TURN_TEXT;
@@ -882,6 +893,7 @@ export class HostAgentSessions {
       prompt.catch(() => undefined);
       const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
       complete = response?.stopReason === "end_turn" && allowed();
+      if (response && !["end_turn", "cancelled"].includes(response.stopReason) && allowed()) turn.notice ??= ENDED_EARLY_TEXT[response.stopReason] ?? HOST_FAILED_TURN_TEXT;
     } catch (error) {
       failed = !signal.aborted;
       if (failed) reason = await this.failureText(turn, error);

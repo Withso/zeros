@@ -1432,7 +1432,11 @@ export class HostAdapter {
         (this.queueClosed && event.stopReason === "cancelled" && !this.prompts?.stopped(turn.turnId))))
       event = { ...event, stopReason: "interrupted" };
     // Whoever handed this work over must not take that for a stop, or for an ordinary end.
-    if (event.kind === "done" && event.stopReason === "cancelled" && !turn.local) this.turnCutOff(turn);
+    if (event.kind === "done" && event.stopReason === "cancelled" && !turn.local) {
+      this.turnCutOff(turn);
+      // Its person lost the right to it, which nobody chose to stop. An agent that ends by itself after a "No" was stopped by a person.
+      if (this.nobodyStopped(turn) && !this.turnAuthorized(turn)) event = { ...event, stopReason: "interrupted" };
+    }
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
     if (event.kind === "done") this.forgetTurn(turn.turnId, !this.starting.has(turn.turnId));
@@ -1735,6 +1739,11 @@ export class HostAdapter {
     return this.turnAuthorized(turn);
   }
 
+  /** Only where Stop is kept with the chat's messages can a host tell. */
+  private nobodyStopped({ turnId }: Turn): boolean {
+    return this.prompts?.stopped(turnId) === false;
+  }
+
   private turnAuthorized(turn: Turn) {
     if (turn.local) return this.turnBindingCurrent(turn) && !!this.deps.port.macOwner?.live?.(turn.turnId);
     const origin = { hostId: this.deps.hostId, profileId: this.deps.profileId,
@@ -1835,7 +1844,10 @@ export class HostAdapter {
       this.deps.port.endPublish?.(pending.providerRequestId, { state: "no-answer" });
       return;
     }
-    if (turn) this.turnCutOff(turn, "unanswered");
+    if (turn) {
+      this.turnCutOff(turn, "unanswered");
+      turn.interrupted ||= this.nobodyStopped(turn);
+    }
     await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
     // Acceptance of cancellation only starts the provider's abort. A queued
     // successor must wait for its predecessor's actual completion.
