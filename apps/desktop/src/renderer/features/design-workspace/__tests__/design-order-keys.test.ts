@@ -71,11 +71,31 @@ describe("arrow keys in a row, a column and a grid", () => {
     expect(press(["b"], "ArrowDown", wrapped).order).toBe("acdbe");
   });
 
-  it("frees a grid layer from its fixed place and keeps its span", () => {
-    const at = { gridColumnStart: "1", gridColumnEnd: "3", gridRowStart: "auto", gridRowEnd: "auto" };
-    const grid = [parent({ display: "grid" }), layer("a", 0, 0, at), layer("b", 0, 50), layer("c", 0, 100)];
-    expect(press(["a"], "ArrowDown", grid)).toEqual({ order: "bac", styles: [{ "grid-column": "span 2" }] });
-    expect(press(["b"], "ArrowDown", grid).styles).toEqual([{}]);
+  it("never goes sideways when layers of one line differ in height", () => {
+    const sized = (id: string, x: number, y: number, height: number) => layer(id, x, y, {}, "row", [40, height]);
+    const one = [parent({ display: "flex", flexWrap: "wrap" }), sized("a", 0, 0, 40), sized("b", 50, 0, 200), sized("c", 100, 160, 40)];
+    expect(designOrderMoves(["a"], one, "ArrowDown")).toEqual([]);
+    expect(designOrderMoves(["c"], one, "ArrowUp")).toEqual([]);
+    const two = [...one, sized("d", 0, 210, 40), sized("e", 50, 210, 160), sized("f", 100, 210, 40)];
+    expect(press(["a"], "ArrowDown", two).order).toBe("bcdaef");
+    expect(press(["b"], "ArrowDown", two).order).toBe("acdebf");
+    expect(press(["f"], "ArrowUp", two).order).toBe("abfcde");
+    // b reaches over both rows of the grid.
+    const grid = [parent({ display: "grid" }), sized("a", 0, 0, 40), sized("b", 50, 0, 90), sized("c", 0, 50, 40)];
+    expect(press(["a"], "ArrowDown", grid).order).toBe("bca");
+    expect(designOrderMoves(["b"], grid, "ArrowDown")).toEqual([]);
+  });
+
+  it("moves a grid layer only where its order decides", () => {
+    const at = (start: string, end = "auto") => ({ gridColumnStart: start, gridColumnEnd: end, gridRowStart: "auto", gridRowEnd: "auto" });
+    // A full row keeps its width.
+    const hero = [parent({ display: "grid" }), layer("a", 0, 0, at("1", "-1"), "row", [90, 40]), layer("b", 0, 50, at("span 1")), layer("c", 50, 50)];
+    expect(press(["a"], "ArrowDown", hero)).toEqual({ order: "bac", styles: [{}] });
+    expect(designOrderMoves(["b"], hero, "ArrowLeft")).toEqual([]);
+    expect(press(["b"], "ArrowRight", hero).order).toBe("acb");
+    // Held in columns 3 and 1, the other way round in the file.
+    const held = [parent({ display: "grid" }), layer("a", 100, 0, at("3")), layer("b", 0, 0, at("1"))];
+    for (const id of ["a", "b"]) for (const key of ["ArrowLeft", "ArrowRight"] as const) expect(designOrderMoves([id], held, key)).toEqual([]);
   });
 
   it("steps over what is hidden or free", () => {
@@ -92,5 +112,9 @@ describe("arrow keys in a row, a column and a grid", () => {
     expect(designLayersAreOrdered([{ ...a, layout: { ...a.layout!, parentDisplay: "block" } }], tree("div"))).toBe(false);
     expect(designLayersAreOrdered([a, layer("c", 0, 0, {}, "other")], tree("div"))).toBe(false);
     expect(designLayersAreOrdered([], tree("div"))).toBe(false);
+    // A named area decides the place, not the order. In a row it says nothing.
+    const named = { ...a, styles: { ...a.styles, gridColumnStart: "hero", gridColumnEnd: "hero", gridRowStart: "hero", gridRowEnd: "hero" } };
+    expect(designLayersAreOrdered([named], tree("div"))).toBe(true);
+    expect(designLayersAreOrdered([{ ...named, layout: { ...a.layout!, parentDisplay: "grid" } }], tree("div"))).toBe(false);
   });
 });

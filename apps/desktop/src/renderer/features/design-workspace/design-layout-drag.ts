@@ -76,18 +76,6 @@ export function designLayoutDropSourceStyles(
   return styles;
 }
 
-/** A layer that takes the next free slot of a grid keeps how many it spans. */
-export function designGridSlotStyles(node: DesignRuntimeNodeDetails): Record<"grid-column" | "grid-row", string> {
-  const slots = (["Column", "Row"] as const).map((axis) => {
-    const start = node.styles[`grid${axis}Start`] ?? "";
-    const end = node.styles[`grid${axis}End`] ?? "";
-    const span = /span\s+([1-9]\d*)/.exec(`${start} ${end}`)?.[1];
-    const explicit = Number(end) - Number(start);
-    return span ? `span ${span}` : Number.isInteger(explicit) && explicit > 1 ? `span ${explicit}` : "auto";
-  });
-  return { "grid-column": slots[0]!, "grid-row": slots[1]! };
-}
-
 /** Build ancestry, stacking, and flow order once per gesture. Pointer samples
  * only perform hit testing and a linear nearest-slot search. */
 export function createDesignLayoutDropResolver(
@@ -409,7 +397,19 @@ export function createDesignLayoutDropResolver(
       // so DOM insertion is effective without rewriting unrelated siblings.
       styles.order = nearest.styles.order || "0";
     }
-    if (flow === "grid") Object.assign(styles, designGridSlotStyles(node));
+    if (flow === "grid") {
+      for (const axis of ["Column", "Row"]) {
+        const start = node.styles[`grid${axis}Start`] ?? "";
+        const end = node.styles[`grid${axis}End`] ?? "";
+        const span = /span\s+([1-9]\d*)/.exec(`${start} ${end}`)?.[1];
+        const explicit = Number(end) - Number(start);
+        styles[`grid-${axis.toLowerCase()}`] = span
+          ? `span ${span}`
+          : Number.isInteger(explicit) && explicit > 1
+            ? `span ${explicit}`
+            : "auto";
+      }
+    }
     return {
       nodeId: node.oid,
       parentId: parent.oid,

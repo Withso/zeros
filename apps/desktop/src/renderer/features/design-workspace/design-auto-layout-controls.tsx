@@ -75,7 +75,7 @@ import {
 } from "./design-auto-layout-values";
 import { designStylePropertyAffectsLayout, readDesignComputedStyle } from "./design-style-values";
 import { designLayerHasMargin } from "./design-style-advanced";
-import { designValuesMixed } from "./design-style-mixed";
+import { designStyleMixed, designValuesMixed } from "./design-style-mixed";
 import { useDesignLivePreviewStyles } from "./state/design-live-preview";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 
@@ -84,7 +84,8 @@ interface Props {
   /** Only W, H, their sizing menus and limits; the rows of the small card; or
    * the full panel's Layout and Size, or its Size alone. */
   only?: "size" | "card" | "card-size" | "panel" | "panel-size";
-  /** At the full panel's Layout heading: what arranges the children. */
+  /** At a heading of the full panel: what arranges the children, and Resize
+   * to fill for every layer. */
   arrange?: React.ReactNode;
   /** An axis a control drives shows that control instead of its raw field. */
   boundSize?: { x?: React.ReactNode; y?: React.ReactNode };
@@ -775,11 +776,16 @@ export function DesignAutoLayoutControls({
           <DesignPanelMark kind="remove" label={label} disabled={disabled} onClick={() => {
             setAddedLimits((limits) => limits.filter((entry) => !properties.includes(entry)));
             const written = set.filter((property) => !["", none].includes(value(property)));
-            if (written.length) onCommit(Object.fromEntries(written.map((property) => [property, null])));
+            // One that comes from a class goes only by saying there is none.
+            if (written.length) onCommit(Object.fromEntries(written.map((property) => {
+              const own = details.authoredStyles?.[property];
+              return [property, own && (own.declared === undefined || own.replaced) ? none : null];
+            })));
           }} />
         </DesignCardRow>
       );
     };
+    const mixed = (property: string | readonly string[]) => designStyleMixed(layoutParents ?? [details], selectionCount, property);
     const paddingRows = <DesignSideRows name="Padding" property="padding" value={value} disabled={disabled} field={field} />;
     const places = (axis: "x" | "y") => (axis === "x" ? ACROSS : DOWN).map(([name, Icon], index) => ({ value: `${index}`, label: `Align children ${name}`, icon: <Icon /> }));
     return (
@@ -810,27 +816,32 @@ export function DesignAutoLayoutControls({
                 {flow === "grid" ? null : (
                   <>
                     <DesignPanelSwitch label="Spread evenly" checked={alignment.auto} disabled={disabled} onChange={(on) => setSpacing(on ? "space-between" : "flex-start")} />
-                    <DesignPanelSwitch label="Wrap" checked={wrapped} disabled={disabled} onChange={(on) => onCommit({ "flex-wrap": on ? "wrap" : "nowrap" })} />
-                    <DesignPanelSwitch label="Reverse order" checked={reversed} disabled={disabled} onChange={(on) => onCommit({ "flex-direction": `${flow}${on ? "-reverse" : ""}` })} />
+                    <DesignPanelSwitch label="Wrap" checked={wrapped} mixed={mixed("flex-wrap")} disabled={disabled} onChange={(on) => onCommit({ "flex-wrap": on ? "wrap" : "nowrap" })} />
+                    <DesignPanelSwitch label="Reverse order" checked={reversed} mixed={mixed("flex-direction")} disabled={disabled} onChange={(on) => onCommit({ "flex-direction": `${flow}${on ? "-reverse" : ""}` })} />
                   </>
                 )}
               </>
             ) : null}
             {paddingRows}
-            <DesignPanelSwitch label="Clip content" checked={clipped} disabled={disabled} title={frameClipsNote} onChange={() => onAction({ type: "clip" })} />
+            <DesignPanelSwitch label="Clip content" checked={clipped} mixed={mixed(["overflow-x", "overflow-y"])} disabled={disabled} title={frameClipsNote} onChange={() => onAction({ type: "clip" })} />
             {autoLayout ? (
-              <DesignPanelRare of="Layout">
+              <DesignPanelRare of="Layout" used={value("align-items") === "baseline" || ["space-around", "space-evenly"].includes(value("justify-content"))}>
                 <DesignCardRow label="Line up">{alignItemsSelect}</DesignCardRow>
                 {flow === "grid" ? null : <DesignCardRow label="Spacing">{spacingSelect}</DesignCardRow>}
               </DesignPanelRare>
             ) : null}
           </DesignPanelGroup>
         ) : null}
-        <DesignPanelGroup title="Size" data-design-size-section="">
+        <DesignPanelGroup title="Size" actions={only === "panel" && !container ? arrange : undefined} data-design-size-section="">
           {boundSize?.x ?? resize("x", "Width")}
           {boundSize?.y ?? resize("y", "Height")}
-          {limit("Smallest", ["min-width", "min-height"], "0px")}
-          {limit("Largest", ["max-width", "max-height"], "none")}
+          {/* The size of a copy is all it has of its own. */}
+          {only === "panel" ? (
+            <>
+              {limit("Smallest", ["min-width", "min-height"], "0px")}
+              {limit("Largest", ["max-width", "max-height"], "none")}
+            </>
+          ) : null}
           {only === "panel" && !container ? paddingRows : null}
         </DesignPanelGroup>
       </>
