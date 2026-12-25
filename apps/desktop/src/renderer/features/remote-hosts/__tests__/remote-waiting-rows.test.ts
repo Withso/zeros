@@ -125,7 +125,7 @@ it.each(["waiting", "unsent"] as const)("keeps what somebody wrote when the mess
   // The turn ends, and the computer begins what waited there.
   queue({ messages: [] }); await draw(); await dock!.settle();
   expect(box()).toBe("Delete the old tests. No, only rename them\nMy draft");
-  expect([dock!.bridge.queues.drafts.get(DOCK_CHAT), toasts.info.mock.calls]).toEqual([box(), [["That message was already sent.", { description: "Your changes are still in the box." }]]]);
+  expect([dock!.bridge.queues.drafts.get(DOCK_CHAT)?.text, toasts.info.mock.calls]).toEqual([box(), [["That message was already sent.", { description: "Your changes are still in the box." }]]]);
 });
 
 it("gives only the draft back when nothing was changed yet, and says once that the answer came too late", async () => {
