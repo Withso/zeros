@@ -34,6 +34,11 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(2);
   check("Another person's message can only be copied", true);
 
+  // A browser may keep its clipboard from the page, as CI's does. This one only notes what is copied.
+  await page.evaluate(() => {
+    window.copiedHere = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.copiedHere.push(text); } } });
+  });
   // With the mouse, in the middle of each button, whatever lies there: the sender's name fades out over them, and took the click.
   const press = async (row, name) => {
     await row.hover();
@@ -43,6 +48,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   const copied = row => row.getByRole("button", { name: "Copied", exact: true }).waitFor({ timeout: 2_000 }).then(() => true, () => false);
   const [theirs, own] = [card.locator("[data-queued-id]").first(), card.locator("[data-queued-id]").nth(1)], pressed = [];
   for (const row of [theirs, own]) { await press(row, "Copy"); pressed.push(await copied(row)); }
+  pressed.push(await page.evaluate(() => window.copiedHere.join()) === "Add tests for the retry,Then update the changelog");
   await press(own, "Delete");
   // The computer reports its changed list.
   await drive("away");
