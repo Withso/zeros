@@ -578,3 +578,6 @@ export function hostAgentInventory(privateRoots: () => readonly string[] = () =>
   const policy = async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) });
   return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), log: line => console.error(line) });
 }
+
+/** Whether any agent has a sign-in on this computer. */
+export const agentSignedIn = async (home: string): Promise<boolean> => (await new HostAgentInventory({ home }).list()).agents.some(({ signIn }) => signIn === "signed-in" || signIn === "configured");

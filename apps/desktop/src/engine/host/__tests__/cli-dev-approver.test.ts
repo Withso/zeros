@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { devicePairingCommitmentMessage, type DeviceApprovalStatement } from "@zeros/protocol/device-commands";
 import type { LocalCommandPendingNotice } from "@zeros/protocol/local-commands";
 import type { DeviceBinding } from "../../../cli-account";
@@ -13,7 +13,10 @@ import { openMachineStore } from "../../../cli-machine-store";
 
 const preview = "zd-1234abcd/12345678abcd", lease = "zd-1234abcd-12345678abcd";
 const base = "https://dev-api.zeros.build/p/zd-1234abcd/12345678abcd";
-const store = { platform: "linux" as const, exists: () => false };
+const onWindows = process.platform === "win32", platform = onWindows ? "win32" as const : "linux" as const;
+// The real Windows vault checks its ACL in PowerShell. Only key sealing is simulated.
+if (onWindows) vi.setConfig({ testTimeout: 120_000 });
+const store = onWindows ? { platform, dpapi: (_method: "Protect" | "Unprotect", data: Buffer) => Buffer.from(data.map(byte => byte ^ 0x5a)) } : { platform, exists: () => false };
 const code = "zc-abcde-fghij-kmnpq-rstuv-wxyz23";
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 1));
 type Method = "GET" | "PUT" | "POST" | "DELETE";
@@ -121,7 +124,7 @@ function setup(options: { base?: string | undefined } = {}) {
     }
     return answers.shift() ?? "";
   };
-  const deps = (side: "computer" | "approver") => ({ home, machineStore: store, approverStore: store, platform: "linux" as const,
+  const deps = (side: "computer" | "approver") => ({ home, machineStore: store, approverStore: store, platform,
     computerName: () => side === "computer" ? "build-box" : "lead-laptop", pollMs: 1, wait: tick, prompt: prompt(), serve: { stopped: Promise.resolve(), terminal: null },
     out: (line: string) => {
       lines.push(line);
@@ -177,7 +180,7 @@ it("pairs a computer with the same comparison code as the app, and the computer 
   // Its key and record are private files beside the CLI login.
   const files = readdirSync(join(s.home, ".zeros-cli-dev")).filter(name => name.startsWith(`${lease}.approver`));
   expect(files.filter(name => !name.endsWith(".lock")).sort()).toEqual([`${lease}.approver-key`, `${lease}.approver.json`]);
-  for (const name of files.filter(name => !name.endsWith(".lock"))) expect(statSync(join(s.home, ".zeros-cli-dev", name)).mode & 0o777).toBe(0o600);
+  if (!onWindows) for (const name of files.filter(name => !name.endsWith(".lock"))) expect(statSync(join(s.home, ".zeros-cli-dev", name)).mode & 0o777).toBe(0o600);
 });
 
 it("cancels the pairing unless the codes match and the person types yes, and refuses without a terminal", async () => {

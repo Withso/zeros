@@ -1,6 +1,6 @@
 name: Alpha packages
 
-# `zeros` for other computers (install.sh), from the commit whose Alpha app was just published. On and off
+# `zeros` for other computers (install.sh, install.ps1), from the commit whose Alpha app was just published. On and off
 # in scripts/packages/alpha.json. Nobody who builds has the key, whoever signs installs nothing and can't publish,
 # and whoever publishes doesn't have the key.
 on:
@@ -70,6 +70,7 @@ jobs:
           - { system: linux-x64, runner: ubuntu-22.04 }
           - { system: linux-arm64, runner: ubuntu-22.04-arm }
           - { system: darwin-arm64, runner: macos-15 }
+          - { system: win32-x64, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -93,6 +94,7 @@ jobs:
           AUTH_AUDIENCE: ${{ needs.gate.outputs.audience }}
           VERSION: ${{ github.run_number }}
           SYSTEM: ${{ matrix.system }}
+        shell: bash
         run: node scripts/packages/build.mjs "$VERSION" "$RUNNER_TEMP/$SYSTEM"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/builds"
-          for system in linux-x64 linux-arm64 darwin-arm64; do mv "$RUNNER_TEMP/artifacts/package-$system" "$RUNNER_TEMP/builds/$system"; done
+          for system in linux-x64 linux-arm64 darwin-arm64 win32-x64; do mv "$RUNNER_TEMP/artifacts/package-$system" "$RUNNER_TEMP/builds/$system"; done
           printf '%s' "$KEY" | env -u KEY node scripts/packages/sign.mjs "$RUNNER_TEMP/builds" "$RUNNER_TEMP/signed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -144,6 +146,7 @@ jobs:
           - { system: linux-x64, runner: ubuntu-22.04 }
           - { system: linux-arm64, runner: ubuntu-22.04-arm }
           - { system: darwin-arm64, runner: macos-15 }
+          - { system: win32-x64, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -155,7 +158,12 @@ jobs:
           name: signed-packages
           path: ${{ runner.temp }}/signed
       - name: Install, start and remove it as a person would
+        if: runner.os != 'Windows'
         run: sh scripts/packages/try.sh "$RUNNER_TEMP/signed"
+      - name: Install, start and remove it as a person would
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\packages\try.ps1 "$env:RUNNER_TEMP\signed"
 
   publish:
     name: Publish

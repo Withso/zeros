@@ -100,10 +100,11 @@ describe("an OpenCode session on a host", () => {
     stops.push(() => sessions.stop());
 
     start(sessions, "hello");
-    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    // Windows asks PowerShell when this process began, before the first start.
+    await vi.waitFor(() => expect(starts).toHaveLength(1), { timeout: 20_000 });
     expect(starts[0]).toMatchObject({ OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
       ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1" });
-  });
+  }, 45_000);
 });
 
 // Windows makes no symbolic links without a right of its own.

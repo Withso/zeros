@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -7,7 +7,10 @@ import type { ServiceInstallDeps } from "../service-install";
 import { holdFirstUpdate, readUpdateFile, UPDATE_EVERY_MS, writeUpdateFile } from "../update-files";
 import { installUpdater, removeUnusedUpdater, startUpdater, updaterLabel, updaterManages, updaterSpec } from "../updater-service";
 
-const root = "/opt/zeros", spec = updaterSpec(root, "/opt/node/bin/node", "/srv/p/logs", 95), label = updaterLabel(root);
+const onWindows = process.platform === "win32", root = onWindows ? "C:\\zeros" : "/opt/zeros", launcher = join(root, "zeros.cjs"), label = updaterLabel(root);
+const spec = updaterSpec(root, "/opt/node/bin/node", "/srv/p/logs", 95);
+/** The same as a Mac or Linux has it, whichever system runs this test. */
+const unix = { ...spec, args: spec.args.map(arg => arg === launcher ? "/opt/zeros/zeros.cjs" : arg), workingDirectory: "/opt/zeros" };
 
 /** A service manager that records what it is asked. */
 function manager(platform: NodeJS.Platform) {
@@ -21,8 +24,8 @@ function manager(platform: NodeJS.Platform) {
 }
 
 it("runs at sign-in and once a night, and is never kept running", () => {
-  expect(spec).toMatchObject({ label, args: ["--no-global-search-paths", "/opt/zeros/zeros.cjs", "update", "--automatic"], nightly: { hour: 3, minute: 35 } });
-  const plist = launchdPlist(spec), unit = systemdUnit(spec), timer = systemdTimer(spec);
+  expect(spec).toMatchObject({ label, args: ["--no-global-search-paths", launcher, "update", "--automatic"], nightly: { hour: 3, minute: 35 } });
+  const plist = launchdPlist(unix), unit = systemdUnit(unix), timer = systemdTimer(unix);
   expect(plist).toContain("<key>RunAtLoad</key><true/>");
   expect(plist).toMatch(/<key>Hour<\/key><integer>3<\/integer>\s*<key>Minute<\/key><integer>35<\/integer>/);
   expect(plist).not.toContain("KeepAlive");
@@ -48,7 +51,7 @@ it.each([
   ["win32", null, `schtasks.exe /Run /TN ${label}`],
 ] as const)("is set up on %s without starting it, and a press never ends one that runs", (platform, setup, press) => {
   const { calls, deps } = manager(platform);
-  installUpdater(platform === "win32" ? { ...spec, program: "C:\\node.exe", workingDirectory: "C:\\z", logDirectory: "C:\\p" } : spec, deps);
+  installUpdater(platform === "win32" ? { ...spec, program: "C:\\node.exe", workingDirectory: "C:\\z", logDirectory: "C:\\p" } : unix, deps);
   if (setup) expect(calls).toContain(setup);
   expect(calls.filter(call => /restart|\/Run|kickstart|start --no-block/.test(call))).toEqual([]);
   calls.length = 0;
@@ -56,7 +59,8 @@ it.each([
   expect(calls).toEqual([press]);
 });
 
-it.each(["linux", "darwin", "win32"] as const)("isn't due while somebody sets the computer up on %s, and is by the first night", platform => {
+// The folder is a real one, so Windows checks its own.
+it.each(onWindows ? ["win32"] as const : ["linux", "darwin", "win32"] as const)("isn't due while somebody sets the computer up on %s, and is by the first night", platform => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "zu-"))), MIN = 60_000;
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   chmodSync(dir, 0o700);
@@ -73,20 +77,20 @@ it.each(["linux", "darwin", "win32"] as const)("isn't due while somebody sets th
   for (const at of [Date.now() - 7 * 24 * 60 * MIN, Date.now() + 24 * 60 * MIN]) { writeUpdateFile(dir, "update-ended", { at }); holdFirstUpdate(dir); expect(Math.abs(due() - 10 * MIN)).toBeLessThan(MIN); }
 });
 
-it("goes with the last host service of its installation", () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "zu-"))), units = join(dir, ".config/systemd/user");
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(units, { recursive: true });
-  const host = (name: string, launcher: string) => writeFileSync(join(units, `build.zeros.host.${name}.service`),
-    `ExecStart="/n" "--no-global-search-paths" "${launcher}" "host" "service" "run" "--profile" "/p"\n`);
-  const { calls, deps } = manager("linux"), inventory = { platform: "linux" as const, home: dir };
-  host("a", "/opt/zeros/zeros.cjs");
-  host("b", "/elsewhere/zeros.cjs");
+it.each(["linux", "win32"] as const)("goes with the last host service of its installation on %s", platform => {
+  const hosts = new Map([["a", launcher], ["b", platform === "win32" ? "C:\\elsewhere\\zeros.cjs" : "/elsewhere/zeros.cjs"]]);
+  const args = (launcher: string) => ["--no-global-search-paths", launcher, "host", "service", "run", "--profile", "/p"].map(arg => JSON.stringify(arg)).join(" ");
+  const { calls, deps } = manager(platform), inventory = {
+    platform, home: "/home/u", readDir: () => [...hosts.keys()].map(name => `build.zeros.host.${name}.service`),
+    readFile: (file: string) => `ExecStart="/n" ${args(hosts.get(/host\.(.)\.service$/.exec(file)![1]!)!)}\n`,
+    // As Task Scheduler lists them. Its own quotes keep a backslash as it is.
+    run: () => ({ status: 0, stdout: [...hosts].map(([name, launcher]) => `build.zeros.host.${name}\tC:\\node.exe\t${args(launcher).replaceAll("\\\\", "\\")}`).join("\r\n") }),
+  };
   removeUnusedUpdater(root, deps, inventory);
   expect(calls).toEqual([]);
-  rmSync(join(units, "build.zeros.host.a.service"));
+  hosts.delete("a");
   removeUnusedUpdater(root, deps, inventory);
-  expect(calls).toContain(`systemctl --user disable --now ${label}.timer`);
+  expect(calls.some(call => platform === "win32" ? /^schtasks\.exe \/Delete /.test(call) && call.includes(label) : call === `systemctl --user disable --now ${label}.timer`)).toBe(true);
 });
 
 it("asks the system once a minute whether it runs as a service with an updater", () => {

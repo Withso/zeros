@@ -1,8 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -27,7 +26,7 @@ async function world() {
 }
 
 describe("names other people's work left in the shared repository", () => {
-  itDirectHost("are absent for someone who can't see that work, not refused and not counted", async () => {
+  it("are absent for someone who can't see that work, not refused and not counted", async () => {
     const w = await world();
     const hers = await w.names("priya", w.hers);
     expect(JSON.stringify(hers)).not.toContain("secret");
@@ -42,7 +41,7 @@ describe("names other people's work left in the shared repository", () => {
     expect(his.tags).toEqual({ names: ["secret-tag"], truncated: false });
   }, 60_000);
 
-  itDirectHost("come with the work once it is shared, and go with it", async () => {
+  it("come with the work once it is shared, and go with it", async () => {
     const w = await world();
     await w.share("arun", w.his, "shared", ["priya"]);
     expect((await w.names("priya", w.hers)).branches).toEqual({ names: ["main", "secret-merger", w.own(w.his), w.own(w.hers)].sort(), truncated: false });
@@ -50,7 +49,7 @@ describe("names other people's work left in the shared repository", () => {
     expect(JSON.stringify(await w.names("priya", w.hers))).not.toContain("secret");
   }, 60_000);
 
-  itDirectHost("never change what a full list says", async () => {
+  it("never change what a full list says", async () => {
     const w = await world();
     git(w.repo, "pack-refs", "--all");
     const lines = Array.from({ length: 260 }, (_, n) => `create refs/heads/secret-${String(n).padStart(4, "0")} ${w.head}\n`).join("");
@@ -60,7 +59,7 @@ describe("names other people's work left in the shared repository", () => {
     expect((await w.names("priya", w.hers)).branches).toEqual({ names: ["main", w.own(w.hers)].sort(), truncated: false });
   }, 90_000);
 
-  itDirectHost("shows only the published target and cannot open a newer private tip of that name", async () => {
+  it("shows only the published target and cannot open a newer private tip of that name", async () => {
     const w = await world(), name = "secret-merger";
     const cwd = w.at;
     git(cwd, "update-ref", "refs/remotes/origin/" + name, w.head);
@@ -75,7 +74,7 @@ describe("names other people's work left in the shared repository", () => {
     expect(await create(name)).toEqual(await create("missing"));
   }, 60_000);
 
-  itDirectHost("cannot open a private branch tip remembered from a withdrawn share", async () => {
+  it("cannot open a private branch tip remembered from a withdrawn share", async () => {
     const w = await world();
     const create = (branch: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget: w.head });
     await w.share("arun", w.his, "shared", ["priya"]);
@@ -91,7 +90,7 @@ describe("names other people's work left in the shared repository", () => {
     expect(await create("secret-merger")).toMatchObject({ ok: true });
   }, 60_000);
 
-  itDirectHost("can't be opened by guessing, and answer as a branch that does not exist", async () => {
+  it("can't be opened by guessing, and answer as a branch that does not exist", async () => {
     const w = await world();
     const open = (name: string) => w.operate("priya", "git.checkoutBranch", w.hers, { name, expectedHead: w.head, expectedTarget: w.head });
     const missing = await open("never-made");
@@ -110,7 +109,7 @@ describe("a new workspace's base on a computer several people share", () => {
     fs.readdirSync(w.checkout((await w.must<{ workspaceId: string }>(Promise.resolve(reply))).workspaceId)).filter(name => name !== ".git").sort();
   const commit = (at: string, file: string) => { fs.writeFileSync(path.join(at, file), `${file}\n`); git(at, "add", file); git(at, "commit", "-q", "-m", file); };
 
-  itDirectHost("is never someone else's private work, however it is named", async () => {
+  it("is never someone else's private work, however it is named", async () => {
     const w = await world();
     commit(w.at, "private.md");
     const own = w.own(w.his), head = git(w.at, "rev-parse", "HEAD");
@@ -127,7 +126,7 @@ describe("a new workspace's base on a computer several people share", () => {
     expect(await files(w, await create(w, own))).toEqual(["README.md", "private.md"]);
   }, 90_000);
 
-  itDirectHost("is only what was pushed of a branch whose newer commits are private", async () => {
+  it("is only what was pushed of a branch whose newer commits are private", async () => {
     const w = await world(), own = w.own(w.his);
     commit(w.at, "pushed.md");
     git(w.at, "push", "-q", "origin", own);
@@ -138,7 +137,7 @@ describe("a new workspace's base on a computer several people share", () => {
     expect(await w.operate("priya", "git.checkoutBranch", w.hers, { name: own, expectedHead: w.head, expectedTarget: tip })).toMatchObject({ ok: false });
   }, 90_000);
 
-  itDirectHost("is the branch that was named, not a hidden tag of the same name", async () => {
+  it("is the branch that was named, not a hidden tag of the same name", async () => {
     const w = await world();
     commit(w.at, "private.md");
     git(w.at, "tag", "topic");
@@ -149,7 +148,7 @@ describe("a new workspace's base on a computer several people share", () => {
     expect(await files(w, await create(w))).toEqual(["README.md"]);
   }, 90_000);
 
-  itDirectHost("is no hidden branch when it is opened as it is, even by someone who knows its commit", async () => {
+  it("is no hidden branch when it is opened as it is, even by someone who knows its commit", async () => {
     const w = await world();
     const open = (branch: string, expectedTarget: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget });
     git(w.at, "switch", "-q", "secret-by-agent");

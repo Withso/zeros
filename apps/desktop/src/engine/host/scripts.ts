@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -170,7 +171,9 @@ export class HostScripts {
     if (!valid()) throw new ScriptFailure("access-changed");
     const own = await repositoryScriptEnv({ ZEROS_WORKSPACE_ID: native, ZEROS_WORKTREE_PATH: cwd });
     const { shell, args } = buildRepositoryScriptLaunch(command, false, true);
-    if (!existsSync(shell)) throw new ScriptFailure("script-dependency-missing");
+    // Windows ends a script with everything it started only through this small program (windows-terminal.cs).
+    const [program, ...before] = process.platform === "win32" ? [join(__dirname, "terminal.exe"), "--script", shell] : [shell];
+    if (![program, shell].every(file => existsSync(file))) throw new ScriptFailure("script-dependency-missing");
     const boundary = await this.boundary.prepare({ executionId: randomUUID(), actor: "repo-code-task", cwd, workspaceRoot: cwd })
       .catch(() => { throw new ScriptFailure("script-dependency-missing"); });
     const key = JSON.stringify([native, meta(scope, actionId)]);
@@ -188,7 +191,7 @@ export class HostScripts {
       this.running.set(key, run);
       try {
         this.save(run, "running");
-        const child = await boundary.spawn({ command: shell, args, cwd, env: this.github?.script(own) ?? own });
+        const child = await boundary.spawn({ command: program, args: [...before, ...args], cwd, env: this.github?.script(own) ?? own });
         started = true;
         child.stdin?.end();
         const drained = [child.stdout, child.stderr].map(pipe => {

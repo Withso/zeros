@@ -3,10 +3,9 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { requests } from "./host-requests";
 import { EVERYTHING, git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -16,7 +15,7 @@ const PROGRAMS = ["core.fsmonitor", "core.sshCommand", "diff.external", "filter.
 const HOOKS = ["post-index-change", "pre-commit", "post-checkout", "post-commit", "reference-transaction", "fsmonitor-watchman"];
 
 /** The border between a closed space and the host: whoever has a terminal can leave any file in their checkout, and the host's own Git reads it. */
-itDirectHost("starts nothing that somebody left in their checkout, whatever the app asks of Git there", async () => {
+it("starts nothing that somebody left in their checkout, whatever the app asks of Git there", async () => {
   const w = await peopleOnOneHost(["owner", "priya"], clean => cleanups.push(clean));
   w.plane.publish({ members: [w.member("owner"), w.member("priya", { trusted: false,
     projects: [{ projectId: w.projectId, revision: 1, otherWorkspaces: true, workspaceLimit: null, capabilities: EVERYTHING.filter(name => name !== "run-agent") }] })] });

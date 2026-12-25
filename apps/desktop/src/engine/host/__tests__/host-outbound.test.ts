@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -18,10 +17,11 @@ function told(received: string[], words: string[]) {
   const all = [...received, ...received.map(payloadOf)].join("\n");
   const named = all.replace(/(\\?"(nonce|signature|keyId)\\?":\\?")([\w-]+)(?=\\?")/g, (whole, start: string, name: string, value: string) => value.length === RANDOM[name] ? start : whole);
   // Seven characters or more never turn up by chance, so they are looked for everywhere.
-  return words.filter(word => (word.length < 7 ? named : all).includes(word));
+  // A Windows path has its backslashes doubled in JSON, and once more where that is signed as a text.
+  return words.filter(word => [word, word.replaceAll("\\", "\\\\"), word.replaceAll("\\", "\\\\\\\\")].some(form => (word.length < 7 ? named : all).includes(form)));
 }
 
-itDirectHost("tells Zeros nothing about a repository, workspace, chat, branch or file", async () => {
+it("tells Zeros nothing about a repository, workspace, chat, branch or file", async () => {
   const w = await peopleOnOneHost(["arun"], clean => cleanups.push(clean));
   const id = await w.workspace("arun"), at = w.checkout(id), chatId = randomUUID(), head = git(at, "rev-parse", "HEAD");
   await w.must(w.operate("arun", "chats.upsert", id, { chat: { chatId, title: "planted-chat" } }));

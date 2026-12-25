@@ -16,10 +16,11 @@ import { askDirectoryAt } from "../directory-requests";
 import { ensureHostIdentity } from "../host-db";
 import { composeHostServices, hostServeSteps, serveHost, type HostHandoverOptions } from "../serve";
 import { loopbackDirectory } from "./directory-fixtures";
+import { onWindows, profileRoot } from "./profile-fixtures";
 
 export const EVERYTHING: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"];
 type Member = RemoteDirectory["members"][number];
-const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const env = { PATH: onWindows ? process.env.PATH : "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 export const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=Owner", "-c", "user.email=owner@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" }).trim();
 
@@ -47,8 +48,8 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     /** Where Zeros serves such work from the origin the computer was enrolled with. None: it answers 404 there. */
     handoversAt?: string;
   } = {}) {
-  const parent = fs.realpathSync(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = path.join(parent, "host");
-  after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const parent = fs.realpathSync.native(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = profileRoot(path.join(parent, "host"));
+  after(() => fs.rmSync(parent, { recursive: true, force: true, ...(onWindows && { maxRetries: 40, retryDelay: 100 }) }));
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(repo, "README.md"), "shared\n");
