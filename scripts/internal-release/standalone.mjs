@@ -72,6 +72,10 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash) {
   ].join("\r\n");
 }
 
+/** What a person calls. It starts only this Node and this program. */
+export const startFile = (platform, nodeHash, managerHash, releaseHash) =>
+  platform === "win32" ? windowsLauncher(nodeHash, managerHash, releaseHash) : unixLauncher(platform, nodeHash, managerHash, releaseHash);
+
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {
   const windows = process.platform === "win32";
   const license = readFileSync(join(dirname(process.execPath), windows ? "." : "..", "LICENSE"));
@@ -80,8 +84,7 @@ export function standaloneFiles(folder, releaseHash, managerHash, digest) {
     throw Error("Build with the standalone Node 24 distribution and its full LICENSE.");
   const runtime = readFileSync(process.execPath);
   const runtimeHash = digest(runtime);
-  const launcher = release => windows ? windowsLauncher(runtimeHash, managerHash, release)
-    : unixLauncher(process.platform, runtimeHash, managerHash, release);
+  const launcher = release => startFile(process.platform, runtimeHash, managerHash, release);
   const files = [
     [windows ? "node.exe" : "node", runtime],
     ["NODE-LICENSE", license],

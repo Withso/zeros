@@ -1,5 +1,6 @@
 // `zeros setup`: everything one's own computer needs to work with the Zeros app, one question at a time. It only runs
 // what the other commands do, and finds out each time what is there, so running it again goes on where it stopped.
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, userInfo } from "node:os";
@@ -47,7 +48,10 @@ const LOST = "The key of this computer's connection is gone, so nothing can open
 /** The service has just started: its host answers a few seconds later. */
 const SERVING_MS = 60_000;
 /** macOS names whoever signed the program that it starts, and shows that right when the service is registered. */
-const BACKGROUND = 'macOS may say that software from "Node.js Foundation" can run in the background. That is Zeros. Leave it on, or this Mac can\'t be reached after a restart.';
+const background = (name: string | null) => `macOS may say that ${name ? `software from "${name}"` : "a program"} can run in the background. That is Zeros. Leave it on, or this Mac can't be reached after a restart.`;
+/** An installation keeps the program that it began with, so an earlier one has another name in it. */
+export const signerIn = (said: string): string | null => /^Authority=(?:Developer ID Application: )?(.+?)(?: \([A-Z0-9]{10}\))?$/m.exec(said)?.[1] ?? null;
+const signer = (): string | null => signerIn(spawnSync("/usr/bin/codesign", ["-dv", "--verbose=2", process.execPath], { encoding: "utf8", timeout: 10_000 }).stderr ?? "");
 const SIGNED_IN = "This computer is connected while you are signed in to Windows. Locking the screen is fine.";
 const ALONE = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
 /** The same line brings a newer version, through the update that knows about running services. */
@@ -66,7 +70,7 @@ export function appRuns(place: BuiltPlace["place"]): boolean {
   try { return inspectProfileOwner(appDataDir(appChannel(place))) !== null; } catch { return false; }
 }
 
-const steps = { app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
+const steps = { signer, app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
   init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, signedIn: agentSignedIn, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
   terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
@@ -363,7 +367,7 @@ class Setup {
     if (there(join(this.root, SERVICE_CONFIG_FILE))) await this.must(io => this.does.service(["start", ...this.profile()], { io, store }));
     else {
       await this.must(io => this.does.service(["enable", ...this.profile(), "--relay", relay, "--terminal"], { io, store }));
-      if (platform === "darwin") say(BACKGROUND);
+      if (platform === "darwin") say(background(this.does.signer()));
     }
     for (const from = performance.now(); performance.now() - from < SERVING_MS; await sleep(500)) if (await this.hosts()) return true;
     await this.does.service(["status", ...this.profile()], { io: { out: say, err: say }, store });
