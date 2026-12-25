@@ -15,6 +15,7 @@ import { usePaneComposerCollapsed } from "../../shell/conversation/pane-portal-s
 import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemoteChoice } from "../../state/remote-new-chats";
 import { useActiveChatId, type ChatThread } from "../../state/store";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
+import { useMyUserId } from "../../platform/team-sharing-state";
 import { askPillAgentName } from "../agent/ask-pill-label";
 import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
 import { textToDoc, useComposerEditor } from "../agent/composer-editor";
@@ -57,9 +58,9 @@ const row = (operationId: string, text: string, state?: RemoteQueuedMessage["sta
   ...(state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
 });
 
-/** Someone else's message is theirs to change. */
-function actionsFor({ sender, state, held }: RemoteQueuedMessage): readonly QueuedRowAction[] {
-  if (sender || state === "starting") return [];
+/** Someone else's message is theirs to change. One that this person sent from another device can be taken back here too. */
+function actionsFor({ sender, state, held }: RemoteQueuedMessage, me: string | null): readonly QueuedRowAction[] {
+  if ((sender && !(me && sender.accountId === me)) || state === "starting") return [];
   if (state === "unsent") return held ? ["delete"] : ["edit", "delete"];
   return state === "uncertain" ? ["delete", "send"] : ["delete"];
 }
@@ -107,16 +108,16 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const rowsState = useQueueRows(), { selectedRef, editingRef, keysRef, editingId, setSelectedId, copiedId, setCopiedId } = rowsState;
   const dockRef = useRef<HTMLDivElement>(null), cardRef = useRef<HTMLDivElement>(null), askLabelRef = useRef<HTMLSpanElement>(null), askPillRef = useRef<HTMLButtonElement>(null);
 
-  const { messages, failed, turnId } = view;
+  const { messages, failed, turnId } = view, me = useMyUserId();
   const rows = useMemo(() => messages.map(message => row(message.operationId, message.text, message.state)), [messages]);
-  const changeable = useMemo(() => rows.filter((_, at) => mayRun && actionsFor(messages[at]!).includes("edit")), [mayRun, messages, rows]);
+  const changeable = useMemo(() => rows.filter((_, at) => mayRun && actionsFor(messages[at]!, me).includes("edit")), [mayRun, me, messages, rows]);
   const returned = useMemo(() => failed.map(message => row(message.operationId, message.text)), [failed]);
   const named = useCallback((id: string) => messages.find(message => message.operationId === id), [messages]);
   const actionsOf = useCallback((id: string) => {
     const message = named(id);
     // Without the box there is nowhere to change one, and nobody to send it to.
-    return message ? actionsFor(message).filter(action => mayRun || action === "delete") : [];
-  }, [mayRun, named]);
+    return message ? actionsFor(message, me).filter(action => mayRun || action === "delete") : [];
+  }, [mayRun, me, named]);
   const senderOf = useCallback((id: string) => {
     const message = named(id);
     return message ? senderLabel(message) : "";
@@ -214,7 +215,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     },
     remove: id => {
       const message = named(id);
-      if (!queues || !message || !actionsFor(message).includes("delete")) return false;
+      if (!queues || !message || !actionsFor(message, me).includes("delete")) return false;
       void attempt(() => queues.act(chatId, { do: message.state === "uncertain" ? "dismiss" : "cancel", operationId: id }));
       return true;
     },

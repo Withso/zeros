@@ -9,6 +9,7 @@ vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHost
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useRemoteAsk: () => ({ prompt: null }) }));
 vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
+vi.mock("../../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "acct_me" }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label } as object) : children }));
 import { newRemoteChat } from "../../../state/remote-new-chats";
@@ -66,4 +67,23 @@ it.each<[string | null, string]>([
   answered = true;
   await draw();
   expect([send.getAttribute("data-reason"), send.getAttribute("aria-disabled")]).toEqual([reason, "true"]);
+});
+
+it("lets a person take back what they sent from another device, and nothing of somebody else", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const target = { hostId: HOST, workspaceId: WORKSPACE }, chatId = remoteScopedId(target, CHAT), act_ = vi.fn(async () => {});
+  const from = (accountId: string, name: string, operationId: string) => ({ operationId, text: `From ${name}`, cut: false, state: "waiting", sender: { accountId, controllerId: name, operationId, name } });
+  const waiting = { messages: [from("acct_me", "my other Mac", "op-1"), from("acct_her", "Priya", "op-2")], failed: [], paused: null, pausedHere: false, turnId: null };
+  h.bridge = {
+    host: () => ({ name: "studio", grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
+    queues: { drafts: new Map<string, string>(), subscribe: () => () => {}, view: () => waiting, act: act_ }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
+  };
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
+  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { id: chatId, folder: remoteWorkspaceKey(target), agentId: "claude", title: "Menu" } as never })));
+  const remove = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(button => /delete|remove/i.test(button.getAttribute("aria-label") ?? ""));
+  expect(remove).toHaveLength(1);
+  await act(async () => remove[0]!.click());
+  expect(act_).toHaveBeenCalledExactlyOnceWith(chatId, { do: "cancel", operationId: "op-1" });
 });

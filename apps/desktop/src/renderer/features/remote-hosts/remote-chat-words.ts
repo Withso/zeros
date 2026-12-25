@@ -27,6 +27,8 @@ export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | 
 export const firstWaits = (host: string, machine?: { reconnects?: true; paused?: true; local?: true }) =>
   machine?.paused ? PAUSED_BY_ZEROS : machine?.reconnects || machine?.local ? `You can send when ${host} is back` : `Connect ${host} first`;
 
+export const NOT_CONNECTED = "Connect to that computer first.";
+
 export const refusalText = (reason: string | undefined) =>
   reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
     ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]
@@ -36,6 +38,7 @@ const REFUSALS: Record<string, string> = {
   "capability-not-granted": "This device may not run agents there.",
   "storage-locked": "Unlock this Mac’s keychain, then try again.",
   full: "Too many messages are saved on this device. Remove one, then try again.",
+  "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",
   "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
@@ -67,6 +70,5 @@ export const FILES_OFFLINE = "Offline. Connect to see its files.";
 export const CHANGES_OFFLINE = "Offline. Connect to see its changes.";
 export const FILE_OFFLINE = "Offline. Connect to see this file.";
 export const PANEL_OFFLINE = "Offline. Connect to that computer first.";
-export const NOT_CONNECTED = "Connect to that computer first.";
 export const TOO_LONG = "That message is too long to send to another computer.";
 export const DEFAULT_MODEL = "Default model";
