@@ -122,6 +122,14 @@ it("moves a layer into another frame with its ids, its styles and its pictures",
   expect(change.touched()).toEqual([{ ...at("box"), kind: "removed", name: "div" }]);
 });
 
+it("says that a layer is gone from its frame when it went away in the other one", () => {
+  const other = "landing/about.html";
+  const change = new DesignFrameDraft(new Map([[FILE, HOME], [other, page('<main data-oid="far"></main>')]]));
+  change.edit(at("lead"), { move: { to: at("far", other), at: "end" } });
+  change.edit(at("far", other), { html: "<p data-oid=\"new\">New</p>" });
+  expect(change.touched()).toContainEqual({ file: FILE, layer: "lead", kind: "removed", name: "Fast." });
+});
+
 it("removes a layer with its line, and forgets one that it added itself", () => {
   const change = draft();
   change.edit(at("lead"), { remove: true });
@@ -150,6 +158,19 @@ it("finds a layer without an id, or with one that is there twice, by the address
   expect(change.touched()[3]).toMatchObject({ was: at(twin!), name: "two" });
 });
 
+it("leaves a layer alone whose id is also inside one that is replaced, removed or moved", () => {
+  const source = page('<main data-oid="root"><div data-oid="box"><p data-oid="same">In</p></div><p data-oid="same">Out</p></main>');
+  const edits: DesignFrameEdit[] = [{ html: "<b>New</b>" }, { remove: true }, { move: { to: at("root"), at: "end" } }];
+  for (const edit of edits) {
+    const change = draft(source);
+    change.edit(at("box"), edit);
+    const layers = designFrameLayers(change.source(FILE)).filter(({ element }) => element.tagName === "p");
+    expect(layers.map(({ element }) => (element.childNodes[0] as { value: string }).value)).toEqual("move" in edit ? ["Out", "In"] : ["Out"]);
+    expect(new Set(layers.map(({ renderId }) => renderId)).size).toBe(layers.length);
+    expect(change.touched().map(({ layer }) => layer)).not.toContain(layers.find(({ element }) => (element.childNodes[0] as { value: string }).value === "Out")!.key);
+  }
+});
+
 it("changes a frame's own page: its styles, what is in it, or all of it", () => {
   const change = draft();
   change.edit(at(), { styles: { background: "black" }, insert: { html: '<footer data-oid="foot">F</footer>', at: "end" } });
@@ -176,6 +197,17 @@ it("refuses HTML that is broken, unsafe or would move other layers, and then cha
   expect(refused(change, "::zeros-part:hero:label", { text: "x" })).toEqual({ code: "not_allowed", message: DESIGN_TOOL_ERRORS.not_allowed });
   expect(change.source(FILE)).toBe(HOME);
   expect(change.touched()).toEqual([]);
+});
+
+it("names the tags that a browser would leave out or make up, and every problem at once", () => {
+  const change = draft();
+  const says = (html: string, edit: DesignFrameEdit = { insert: { html, at: "end" } }) => refused(change, "hero", edit)?.message;
+  expect(says("<p>x</p><tr><td>1</td></tr>")).toBe("<tr> does not fit there: a browser would leave it out.");
+  expect(says("words</p>")).toBe("</p> closes nothing here.");
+  expect(says("<script>1</script><p onclick=x>x</p><p onclick=y>y</p>")).toBe("Active design element is not allowed: <script>. Event handler attributes are not allowed: onclick.");
+  expect(says("", { attributes: { "data-zd-instance": "x" } })).toBe("Zeros sets data-zd-instance itself.");
+  expect(change.source(FILE)).toBe(HOME);
+  expect(edited(HOME, "hero", { html: "<table><tr><td>1</td></tr></table><p>One<p>Two" })).toContain(">Two");
 });
 
 it("keeps edits of tags and words that come between others, also when one is refused", () => {

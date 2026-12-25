@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -298,6 +298,17 @@ it("says why a new frame does not fit, and skips what needs it", async () => {
   expect(read("landing/part.html")).toContain("<body>\n    <p");
 });
 
+it("shortens a title that it makes of a long file name, and writes through no link", async () => {
+  const long = `${"long-".repeat(30)}name`;
+  await create([{ target: `Design/landing/${long}.html`, html: "<p>x</p>" }]);
+  expect(String(saved(`landing/${long}.html`)!.title).length).toBeLessThanOrEqual(120);
+  await mkdir(path.join(root, "outside"));
+  symlinkSync(path.join(root, "outside"), path.join(root, "Design/linked"));
+  expect(await refused(create([{ target: "Design/linked/new.html", html: "<p>x</p>" }]))).toMatchObject({ code: "invalid" });
+  expect(existsSync(path.join(root, "outside/new.html"))).toBe(false);
+  expect(canvas().pages).toHaveLength(1);
+});
+
 it("names, places and moves whole frames, as one step that gives everything its place back", async () => {
   writeFileSync(path.join(root, "Design/landing/about.html"), ABOUT.replace("<main", '<img src="pic.png" data-oid="pic"><main'));
   const titled = HOME.replace("<head>", "<head><title>Home</title>");
@@ -566,4 +577,30 @@ it("gives the same answer to the same change, and writes nothing twice", async (
   await types("lead", "Mine");
   await change(edits);
   expect(home().split(">New</p>")).toHaveLength(3);
+});
+
+it("keeps the person's Redo in a frame that a step only moved on the canvas", async () => {
+  const canvasFile = read("meta/canvas.json");
+  await look("Design/");
+  await send({ create: [{ target: "Design/second/new.html", html: "<p>New</p>" }], edits: [{ target: "Design/landing/home.html", box: { x: 900 } }] });
+  await types("title", "Mine");
+  const last = [home(), order()];
+  await person("design.history.undo");
+  await person("design.history.undo");
+  expect(home()).toBe(HOME);
+  expect(read("meta/canvas.json")).toBe(canvasFile);
+  await person("design.history.redo");
+  await person("design.history.redo");
+  expect([home(), order()]).toEqual(last);
+});
+
+it("does not write over words it never saw in a layer that it moved to another frame", async () => {
+  await look("Design/landing/home.html");
+  await look("Design/landing/about.html");
+  await types("lead", "Mine");
+  const { touched } = await change([{ target: "Design/landing/home.html#lead", move: { to: "Design/landing/about.html#root", at: "end" } }]);
+  expect(touched).toEqual([{ target: "Design/landing/about.html#lead", was: "Design/landing/home.html#lead", name: "Mine", kind: "moved" }]);
+  expect(await refusal([{ target: "Design/landing/about.html#lead", text: "Faster." }])).toMatchObject({ code: "changed", conflicts: [{ target: "Design/landing/about.html#lead", property: "text", current: "Mine" }] });
+  // It was told of the words now.
+  expect((await change([{ target: "Design/landing/about.html#lead", text: "Faster." }])).skipped).toEqual([]);
 });

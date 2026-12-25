@@ -21,6 +21,13 @@ export interface DesignConflict {
   current: string | null;
 }
 
+/** What a conversation has not seen in a layer that goes to another frame. */
+export interface DesignLayerNews {
+  /** The layer and all below it, as they were there. */
+  layers: readonly string[];
+  found: readonly (DesignConflict & { known: string | null })[];
+}
+
 /** What one conversation knows of a frame. It says which parts of an edit
  * would write over something that someone else changed since. */
 export class DesignFrameSight {
@@ -31,6 +38,10 @@ export class DesignFrameSight {
   private values = new Map<string, Map<string, string | null>>();
   /** Layers it put, moved or took away itself, or was told of. */
   private placed = new Set<string>();
+  /** Layers that came from another frame, where someone else had added them. */
+  private strange = new Set<string>();
+  /** Whether it knows all of `seen`. */
+  private complete = true;
   private current?: DesignFrameVersion;
 
   constructor(source: string) {
@@ -50,7 +61,7 @@ export class DesignFrameSight {
 
   /** What `edit` would write over in `source`, the frame as it is now. */
   conflicts(source: string, layer: string | undefined, edit: DesignFrameEdit): DesignConflict[] {
-    if (source === this.seen.source) return [];
+    if (this.knowsAll(source)) return [];
     const now = this.now(source);
     const own = now.valuesOf(layer);
     // The edit itself says that its layer is gone. One that someone else added
@@ -85,7 +96,7 @@ export class DesignFrameSight {
   /** A look listed `layers`, with the styles of `styled`. Anything else that
    * someone changed is still news: other styles, and words that were cut. */
   looked(source: string, layers: Iterable<string>, styled?: string): void {
-    if (source === this.seen.source) return;
+    if (this.knowsAll(source)) return;
     const now = this.now(source);
     for (const layer of layers) {
       const own = now.valuesOf(layer);
@@ -101,7 +112,7 @@ export class DesignFrameSight {
    * the layers it put somewhere else. */
   landed(before: string, after: string, moved: Iterable<string> = []): void {
     this.current = undefined;
-    if (before === this.seen.source) {
+    if (this.knowsAll(before)) {
       this.seen = new DesignFrameVersion(after);
       this.newer.clear();
       this.values.clear();
@@ -123,10 +134,35 @@ export class DesignFrameSight {
     }
   }
 
+  /** What someone else changed in a layer, for the frame that it goes to. */
+  newsOf(source: string, layer: string): DesignLayerNews | undefined {
+    if (this.knowsAll(source)) return undefined;
+    const now = this.now(source);
+    const found = this.inside(now, layer, true).map(conflict => ({ ...conflict, known: this.known(conflict.layer, conflict.property) }));
+    return found.length ? { layers: [layer, ...now.below(layer)], found } : undefined;
+  }
+
+  /** This layer landed here with changes that the conversation did not see
+   * where it came from. They are still news. */
+  took(source: string, layer: string, { layers, found }: DesignLayerNews): void {
+    const now = this.now(source), here = [layer, ...now.below(layer)];
+    // It can have other ids here than there.
+    const keys = new Map(here.length === layers.length ? layers.map((key, index) => [key, here[index]!]) : here.map(key => [key, key]));
+    this.complete = false;
+    for (const { layer, property, current, known } of found) {
+      const key = keys.get(layer!);
+      if (key === undefined) continue;
+      if (property === "layer") {
+        this.placed.delete(key);
+        this.strange.add(key);
+      } else if ((now.valuesOf(key)!.get(property) ?? null) === current) this.write(key, property, known);
+    }
+  }
+
   /** Every difference in a layer, with its own tag when that goes too. */
   private inside(now: DesignFrameVersion, layer: string | undefined, withTag: boolean): DesignConflict[] {
     const found: DesignConflict[] = [];
-    const before = (this.newer.get(layer ?? "") ?? this.seen).below(layer).filter(key => !this.placed.has(key));
+    const before = (this.newer.get(layer ?? "") ?? this.seen).below(layer).filter(key => !this.placed.has(key) && !this.strange.has(key));
     const after = now.below(layer);
     const there = new Set(after), known = new Set(before);
     for (const key of before) if (!there.has(key)) found.push({ layer: key, property: "layer", current: null });
@@ -140,6 +176,10 @@ export class DesignFrameSight {
         if (this.known(key, property) !== (own.get(property) ?? null)) found.push({ layer: key, property, current: own.get(property) ?? null });
     }
     return found;
+  }
+
+  private knowsAll(source: string): boolean {
+    return this.complete && source === this.seen.source;
   }
 
   private now(source: string): DesignFrameVersion {

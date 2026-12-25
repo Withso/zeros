@@ -107,6 +107,11 @@ export async function saveDesignAgentChange({ folder, came, canvas, frames: chan
 
 /** The conversation knows what it wrote itself. */
 export function rememberDesignAgentChange({ folder, canvas, frames, touched }: DesignAgentDraft, memory: DesignAgentMemory): void {
+  const news = touched.flatMap(({ file, layer, was }) => {
+    const source = was && was.file !== file && frames.find(({ file }) => file === was.file)?.before;
+    const found = source && was.layer !== undefined && layer !== undefined && memory.frame(folder, was.file)?.newsOf(source, was.layer);
+    return found ? [{ file, layer, found }] : [];
+  });
   for (const { file, before, after } of frames) if (before === null || after === null) memory.forget(folder, file);
   memory.moved(folder, frames.filter(({ file, to, before, after }) => file !== to && before !== null && after !== null));
   for (const { to, before, after } of frames) {
@@ -116,6 +121,7 @@ export function rememberDesignAgentChange({ folder, canvas, frames, touched }: D
       memory.saw(folder, to, after);
       memory.listed(folder, to, designAgentFrameRow(canvas, to), true);
     }
+    for (const { layer, found } of news.filter(({ file }) => file === to)) memory.frame(folder, to)?.took(after, layer, found);
   }
 }
 

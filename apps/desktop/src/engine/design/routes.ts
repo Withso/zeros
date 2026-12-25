@@ -740,8 +740,10 @@ export async function handleDesignWorkspaceRoute(
           const after = direction === "undo" ? entry.change.before : entry.change.after;
           const changedFiles = entry.change.sources.map(change => change.file.slice(before.directory.length + 1));
           try {
-            const presentFiles = entry.change.sources.filter(change => (direction === "undo" ? change.after : change.before) !== null)
-              .map(change => change.file.slice(before.directory.length + 1)).filter(file => before.canvas.frames[file]);
+            // A step can also move or rename a frame whose own file stays as it is. Its history goes along too.
+            const kept = (direction === "undo" ? entry.beforeHistory : entry.afterHistory).map(({ documentId }) => documentId.slice("frame:".length));
+            const presentFiles = [...new Set([...entry.change.sources.filter(change => (direction === "undo" ? change.after : change.before) !== null)
+              .map(change => change.file.slice(before.directory.length + 1)), ...kept])].filter(file => before.canvas.frames[file]);
             currentHistory = await captureCatalogDesignHistory(presentFiles, file => api.captureLocalHistory(designDocumentIdForFrame(file)));
             await restoreDesignCatalogChange(workspace.path, entry.change, direction);
           } catch (error) {

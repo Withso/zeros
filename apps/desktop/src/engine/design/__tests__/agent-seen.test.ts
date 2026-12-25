@@ -111,3 +111,24 @@ it("takes a look for what it showed", () => {
   expect(sight.conflicts(source, "two", { text: "x" })).toEqual([{ layer: "two", property: "text", current: "2" }]);
   expect(sight.conflicts(source, "three", { text: "x" })).toHaveLength(1);
 });
+
+it("still has news of a layer that went to another frame", () => {
+  const theirs = edited(HOME, ["two", { text: "Theirs", styles: { color: "blue" } }], ["list", { insert: { html: '<li data-oid="four">4</li>', at: "end" } }], ["one", { remove: true }]);
+  const sight = new DesignFrameSight(HOME);
+  sight.landed(theirs, edited(theirs, ["three", { text: "Mine" }]));
+  const from = edited(theirs, ["three", { text: "Mine" }]);
+  const news = sight.newsOf(from, "list")!;
+  expect(sight.newsOf(from, "title")).toBeUndefined();
+  // There `two` is taken, so it has another id here.
+  const list = '<ul data-oid="list"><li data-oid="twelve" style="color: blue">Theirs</li><li data-oid="three">Mine</li><li data-oid="four">4</li></ul>';
+  const before = '<body><main data-oid="far"><p data-oid="two">x</p></main></body>', after = before.replace("</main>", `${list}</main>`);
+  const there = new DesignFrameSight(before);
+  there.landed(before, after);
+  there.took(after, "list", news);
+  expect(there.conflicts(after, "twelve", { text: "x", styles: { color: "red" } })).toEqual([{ layer: "twelve", property: "color", current: "blue" }, { layer: "twelve", property: "text", current: "Theirs" }]);
+  expect(there.conflicts(after, "three", { text: "x" })).toEqual([]);
+  const found = there.conflicts(after, "far", { html: "x" });
+  expect(found.map(({ layer, property }) => [layer, property])).toEqual([["four", "layer"], ["twelve", "color"], ["twelve", "text"]]);
+  there.told(after, found);
+  expect(there.conflicts(after, "far", { html: "x" })).toEqual([]);
+});

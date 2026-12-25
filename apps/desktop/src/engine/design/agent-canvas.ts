@@ -19,6 +19,7 @@ import { DEFAULT_FRAME_HEIGHT, DEFAULT_FRAME_WIDTH, normalizeGeometry, stripLega
 import { designComponentPlacementCount, rewriteFrameTitleSource } from "./frame-lifecycle";
 import { assertDesignPageHasRoom } from "./frame-limits";
 import { duplicateFrameGeometry, readFrameMeta } from "./frame-metadata";
+import { assertSafeDesignStoragePath } from "./metadata";
 import { designPageFrameFiles } from "./pages";
 import { readDesignStyleSourceCatalog } from "./style-sources";
 
@@ -51,7 +52,7 @@ const invalid = (message: string) => new DesignAgentToolError("invalid", undefin
 /** The words of a file or folder name, for people. */
 const titleOf = (name: string) => {
   const words = name.replace(/\.html$/i, "").replace(/[-_.\s]+/g, " ").trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return cleanTitle(words.charAt(0).toUpperCase() + words.slice(1));
 };
 
 /** Whether a stylesheet says what a page stands on. */
@@ -85,6 +86,8 @@ function newPlace({ folder: { checkout: { root }, directory, address }, canvas, 
   const problem = designPageFolderProblem(folder);
   if (problem) throw invalid(problem);
   if ((existsSync(path.join(root, directory, file)) && !draft.left(file)) || Object.keys(canvas.frames).some(other => same(other, file))) throw new DesignAgentToolError("exists");
+  // Nothing goes through a folder that is a link to somewhere else.
+  assertSafeDesignStoragePath(root, `${directory}/${file}`);
   const page = canvas.pages!.find(page => same(page.folder!, folder));
   if (!page) {
     if (canvas.pages!.length >= DESIGN_MAX_PAGES) throw invalid(`A Design folder holds at most ${DESIGN_MAX_PAGES} pages.`);

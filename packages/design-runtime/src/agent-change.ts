@@ -5,7 +5,7 @@ import { designDocumentBody, withExplicitDesignBody } from "@zeros/design-web/do
 import { assertSafeDesignHtmlDocument, assertSafeDesignHtmlFragment, healDesignHtmlIdentities, healDesignHtmlIdentitiesForEdit, mutateDesignNodeDeleteSource } from "@zeros/design-web/html";
 import { createDesignWebDocumentState } from "@zeros/design-web/revision";
 import { DESIGN_DOCUMENT_BODY_ID, designNodeIdSchema, type DesignOperation } from "@zeros/design-core";
-import { parse, parseFragment, type DefaultTreeAdapterTypes } from "parse5";
+import { parse, parseFragment, Parser, type DefaultTreeAdapterTypes, type Token } from "parse5";
 import { designFrameLayers, designLayerName, type DesignFrameLayer } from "./agent-look";
 import { DesignAgentToolError, type DesignToolInput } from "./agent-tools";
 import { assertDesignRelocationSource, carryDesignStyles } from "./layer-relocation";
@@ -204,7 +204,7 @@ export class DesignFrameDraft {
       if (kind === "removed") return [{ ...(before ?? { file, layer: id }), kind, name: name! }];
       const now = this.page(file).ids.get(id);
       // Something around it was replaced or removed later in the same change.
-      if (!now) return [];
+      if (!now) return from && from.file !== file ? [{ ...from, kind: "removed", name: name! }] : [];
       const moved = before && (before.file !== at || before.layer !== now.key);
       return [{ file: at, layer: now.key, kind, ...(moved ? { was: before } : {}), name: designLayerName(now.element) }];
     });
@@ -216,7 +216,10 @@ export class DesignFrameDraft {
     if (whole && (text !== undefined || attributes || name !== undefined || move || remove))
       throw new Error("Text and attributes belong to a layer. Name one inside this frame.");
     const id = whole ? DESIGN_DOCUMENT_BODY_ID : this.layerId(target);
-    for (const [attribute, value] of Object.entries(attributes ?? {})) this.operate(file, id, { type: "node.set-attribute", nodeId: id, attribute, value });
+    for (const [attribute, value] of Object.entries(attributes ?? {})) {
+      if (/^data-zd-(?:instance|part|root|shown-state)$/i.test(attribute)) throw new Error(`Zeros sets ${attribute} itself.`);
+      this.operate(file, id, { type: "node.set-attribute", nodeId: id, attribute, value });
+    }
     if (name !== undefined) this.operate(file, id, { type: "node.set-attribute", nodeId: id, attribute: "data-name", value: name });
     if (styles && !this.operate(file, id, { type: "node.set-styles", nodeId: id, styles, scope: "auto", responsiveContext: "base", stateContext: "default" }) && Object.values(styles).every(value => value === null))
       throw new Error("This is not set on the layer itself, so nothing was removed. If a class sets it, give another value here or edit the class.");
@@ -246,15 +249,20 @@ export class DesignFrameDraft {
     if (designPartOfNodeId(key!) || designSlotOfNodeId(key!)) throw new DesignAgentToolError("not_allowed");
     const known = this.idsBefore(file).get(key!);
     const id = known ?? key!;
-    const { ids, layers } = this.page(file);
-    if (!ids.has(id)) {
+    if (!this.page(file).ids.has(id)) {
       if (!known && this.skipped.get(file)?.has(id)) throw new DesignAgentToolError("needs_skipped");
       throw new DesignAgentToolError("not_found", undefined, known ? TAKEN : undefined);
     }
-    // Two layers with one id: the others take their own before this one is meant.
-    const twins = layers.filter(layer => layer.renderId !== id && attribute(layer.element, "data-oid")?.trim() === id);
-    if (twins.length) this.write(file, healDesignHtmlIdentities(this.source(file), { native: true, only: new Set(twins.map(layer => layer.renderId)) }).source);
+    this.keepIdsOf(file, [id]);
     return id;
+  }
+
+  /** Two layers with one id: the others take their own before one of these is
+   * changed. The id would mean the next one when these leave. */
+  private keepIdsOf(file: string, layers: Iterable<string>): void {
+    const own = new Set(layers);
+    const twins = this.page(file).layers.filter(({ element, renderId }) => !own.has(renderId) && own.has(attribute(element, "data-oid")?.trim() ?? ""));
+    if (twins.length) this.write(file, healDesignHtmlIdentities(this.source(file), { native: true, only: new Set(twins.map(layer => layer.renderId)) }).source);
   }
 
   /** The same edit the canvas makes for a person. It keeps the tree as it is. */
@@ -285,6 +293,7 @@ export class DesignFrameDraft {
 
   /** Puts markup in or beside a layer, and answers with its outermost layers. */
   private place(file: string, id: string, at: Side | "inside", html: string, isNew = true): DesignFrameLayer[] {
+    if (at === "inside") this.keepIdsOf(file, idsOf(this.below(file, id)));
     const before = this.source(file);
     const { layers, ids } = this.page(file);
     if (isNew) assertSafeMarkup(html, file, ids.get(id)?.element, at);
@@ -301,6 +310,7 @@ export class DesignFrameDraft {
       if (!closed) throw new Error(`<${tagName}> is not closed.`);
     }
     if (top.some(layer => parentId(after, layer) !== holder)) throw new Error(ELSEWHERE);
+    if (isNew) assertEveryTagStays(markup, documentOf(layers, before), documentOf(after, source), start);
     // Words after a stray end tag land outside, where no layer shows it.
     const around = (holder === DESIGN_DOCUMENT_BODY_ID ? designDocumentBody(parse(source, { sourceCodeLocationInfo: true })) : after.find(layer => layer.renderId === holder)!.element).sourceCodeLocation!;
     if (around.endTag && around.endTag.startOffset < end) throw new Error(UNBALANCED);
@@ -311,6 +321,7 @@ export class DesignFrameDraft {
   }
 
   private remove(file: string, id: string): void {
+    this.keepIdsOf(file, [id, ...idsOf(this.below(file, id))]);
     const before = this.source(file);
     const { layers, ids } = this.page(file);
     const gone = this.below(file, id).add(ids.get(id)!);
@@ -322,6 +333,7 @@ export class DesignFrameDraft {
 
   private move(file: string, id: string, to: DesignPlace, at: Side): void {
     const target = to.layer === undefined ? DESIGN_DOCUMENT_BODY_ID : this.layerId(to);
+    this.keepIdsOf(file, [id, ...idsOf(this.below(file, id))]);
     const before = this.source(file);
     const { layers, ids } = this.page(file);
     const inside = this.below(file, id);
@@ -361,7 +373,7 @@ export class DesignFrameDraft {
     this.remove(from, id);
     const known = this.touches.get(`${from}\0${id}`);
     this.touches.delete(`${from}\0${id}`);
-    this.touch(to, moved.renderId, known?.kind === "created" ? "created" : "moved", undefined, known?.from ?? this.keyBefore(from, id));
+    this.touch(to, moved.renderId, known?.kind === "created" ? "created" : "moved", designLayerName(moved.element), known?.from ?? this.keyBefore(from, id));
   }
 
   private below(file: string, id: string): Set<DesignFrameLayer> {
@@ -432,6 +444,7 @@ const ELSEWHERE = "It does not fit there: a browser would put it somewhere else.
 const UNBALANCED = "This HTML would change what is around it. Close every tag it opens, and only those.";
 
 const attribute = (element: Element, name: string) => element.attrs.find(item => item.name === name)?.value;
+const idsOf = (layers: Iterable<DesignFrameLayer>) => Array.from(layers, ({ renderId }) => renderId);
 const parentId = (layers: readonly DesignFrameLayer[], layer: DesignFrameLayer) => (layer.parent === null ? DESIGN_DOCUMENT_BODY_ID : layers[layer.parent]!.renderId);
 
 function refusal(error: unknown): string {
@@ -566,6 +579,39 @@ function placeMarkup(source: string, anchor: string, at: Side | "inside", markup
 /** Which layers there are, in order, and what each one stands in. */
 const outline = (layers: readonly DesignFrameLayer[], without?: ReadonlySet<DesignFrameLayer>) =>
   layers.filter(layer => !without?.has(layer)).map(layer => `${layer.renderId}\0${parentId(layers, layer)}`);
+
+/** A browser skips a tag that has no place where it stands, such as a table's
+ * row beside a paragraph, and makes an empty paragraph of a lone `</p>`. */
+function assertEveryTagStays(markup: string, before: DefaultTreeAdapterTypes.Document, after: DefaultTreeAdapterTypes.Document, start: number): void {
+  const drawn = elementsIn(after);
+  const there = new Set(drawn.map(({ sourceCodeLocation }) => sourceCodeLocation?.startTag?.startOffset));
+  const skipped = startTagsIn(markup).find(({ location }) => !there.has(start + location!.startOffset));
+  if (skipped) throw new Error(`<${skipped.tagName}> does not fit there: a browser would leave it out.`);
+  for (const tag of ["p", "br"]) {
+    const lone = (elements: readonly Element[]) => elements.filter(({ tagName, sourceCodeLocation }) => tagName === tag && !sourceCodeLocation).length;
+    if (lone(drawn) > lone(elementsIn(before))) throw new Error(`</${tag}> closes nothing here.`);
+  }
+}
+
+/** Every start tag as written, also those that make no element. */
+function startTagsIn(markup: string): readonly Token.TagToken[] {
+  const tags: Token.TagToken[] = [];
+  class Reader extends Parser<DefaultTreeAdapterTypes.DefaultTreeAdapterMap> {
+    override onStartTag(token: Token.TagToken): void {
+      tags.push(token);
+      super.onStartTag(token);
+    }
+  }
+  Reader.getFragmentParser(null, { sourceCodeLocationInfo: true }).tokenizer.write(markup, true);
+  return tags;
+}
+
+/** The page that these layers were read from. */
+function documentOf(layers: readonly DesignFrameLayer[], source: string): DefaultTreeAdapterTypes.Document {
+  let node: DefaultTreeAdapterTypes.ParentNode | null | undefined = layers[0]?.element;
+  while (node && "parentNode" in node) node = node.parentNode;
+  return node?.nodeName === "#document" ? node as DefaultTreeAdapterTypes.Document : parse(source, { sourceCodeLocationInfo: true });
+}
 
 /** Unbalanced markup moves layers that nobody named. */
 function assertSameOutline(before: readonly string[], after: readonly string[]): void {
