@@ -15,10 +15,11 @@ import { designComponentRegistry } from "./component-registry";
 import { designDocumentIdForFrame, getWorkspaceDesignApi } from "./design-api";
 import { designDirectoryNameFor, withDesignDirectoryNameLease, withoutDesignDirectoryNameLease } from "./directory-registry";
 import type { DesignFrameChange } from "./document-model";
-import { readCanvas, readCanvasContext, writeCanvas } from "./document-storage";
+import { readCanvas, writeCanvas } from "./document-storage";
 import { initializeDesignDocumentUnlocked } from "./document-transactions";
 import { withDesignDocumentWrite } from "./document-write-lock";
-import { designFrameRestorePointUnlocked } from "./frame-lifecycle";
+import { designFrameRestorePoint } from "./frame-lifecycle";
+import { readDirectoryDesignLayout } from "./metadata";
 import { MAX_DESIGN_TEXT_BYTES } from "./render-budget";
 import { captureCatalogDesignHistory, MAX_DESIGN_HISTORY_BYTES, transferDesignHistoryBytes, type WorkspaceDesignHistoryEntry } from "./workspace-history";
 import { withDesignWriteAuthority } from "./write-authority";
@@ -77,15 +78,28 @@ export async function changeDesign(input: Change, place: DesignAgentPlace, conve
     if (!same) skipped.push({ item, code: "invalid", message: "One change stays in one Design folder. Send this on its own." });
     return same;
   });
+  const { root } = folder.checkout;
+  if (readDirectoryDesignLayout(root, folder.directory)?.canvasVersion !== 2) {
+    await alone(() => initializeDesignDocumentUnlocked(root));
+    throw new DesignAgentToolError("look_first", folder.address, "This Design folder had an older format. Its frames are in page folders now.",
+      { look: await lookAtDesign({ target: folder.address, depth: 3 }, place, signal) });
+  }
   await lookFirst(inFolder, place, memory, signal);
-  signal?.throwIfAborted();
-  conversation.assertCurrent();
   try {
-    return await withDesignDirectoryNameLease(folder.checkout.root, folder.directory, () =>
-      withDesignWriteAuthority(() => { signal?.throwIfAborted(); conversation.assertCurrent(); }, () =>
-        withDesignDocumentWrite(folder.checkout.root, () => write(folder, inFolder, skipped, conversation, memory), { anyDirectory: true })));
+    return await alone(() => write(folder, inFolder, skipped, conversation, memory));
   } finally {
     memory.trim();
+  }
+
+  /** Nothing else writes to this checkout meanwhile. */
+  function alone<Result>(run: () => Promise<Result>): Promise<Result> {
+    const assertCurrent = () => { signal?.throwIfAborted(); conversation.assertCurrent(); };
+    assertCurrent();
+    return withDesignDirectoryNameLease(root, folder!.directory, () => withDesignWriteAuthority(assertCurrent, async () =>
+      withDesignDocumentWrite(root, async () => {
+        await assertDesignCheckoutReadable(root).catch(() => { throw new DesignAgentToolError("git_conflict", folder!.address); });
+        return run();
+      }, { anyDirectory: true })));
   }
 
   function target(address: string): DesignAgentTarget {
@@ -112,7 +126,6 @@ async function lookFirst(items: readonly Item[], place: DesignAgentPlace, memory
 
 async function write(folder: DesignAgentFolder, items: readonly Item[], skipped: Skipped[], conversation: DesignAgentConversation, memory: DesignAgentMemory) {
   const { checkout: { root }, address } = folder;
-  await assertDesignCheckoutReadable(root).catch(() => { throw new DesignAgentToolError("git_conflict", address); });
   await initializeDesignDocumentUnlocked(root);
   const canvas = await readCanvas(root);
   const before = new Map<string, string>();
@@ -177,13 +190,7 @@ async function save({ checkout: { root }, directory }: DesignAgentFolder, canvas
   draft: DesignFrameDraft, conversation: DesignAgentConversation): Promise<void> {
   // The person's Undo is for the folder that is open. An agent may work in another one.
   const open = withoutDesignDirectoryNameLease(() => designDirectoryNameFor(root)) === directory;
-  const context = await readCanvasContext(root);
-  const changes: DesignFrameChange[] = [];
-  if (open) for (const file of files) {
-    const { restorePoint } = await designFrameRestorePointUnlocked(root, file, { context, source: before.get(file)! });
-    const { restorePoint: after } = await designFrameRestorePointUnlocked(root, file, { context, source: draft.source(file) });
-    changes.push({ before: restorePoint, after });
-  }
+  const changes: DesignFrameChange[] = open ? files.map(file => ({ before: designFrameRestorePoint(canvas, file, before.get(file)!), after: designFrameRestorePoint(canvas, file, draft.source(file)) })) : [];
   const api = open ? getWorkspaceDesignApi(root) : undefined;
   const steps = await captureCatalogDesignHistory(api ? files : [], file => api!.captureLocalHistory(designDocumentIdForFrame(file)));
   await writeCanvas(root, canvas, files.map(file => ({ file: `${directory}/${file}`, before: before.get(file)!, after: draft.source(file) })), { rollbackOnFailure: true });

@@ -712,16 +712,20 @@ export async function duplicateDesignFrame(
   });
 }
 
-export async function designFrameRestorePointUnlocked(
+async function designFrameRestorePointUnlocked(
   workspacePath: string,
   frame: string,
-  known: { context?: DesignCanvasReadContext; source?: string } = {},
+  known: { context?: DesignCanvasReadContext } = {},
 ): Promise<{ target: string; restorePoint: DesignFrameRestorePoint }> {
   const file = assertFrameFile(frame);
   const context = known.context ?? await readCanvasContext(workspacePath);
   const { target } = await designFrameTarget(workspacePath, file, context);
-  const source = known.source ?? await readBoundedDesignFrameSource(workspacePath, file);
-  const canvas = context.canvas;
+  const source = await readBoundedDesignFrameSource(workspacePath, file);
+  return { target, restorePoint: designFrameRestorePoint(context.canvas, file, source) };
+}
+
+/** A frame as `canvas` and its source have it. */
+export function designFrameRestorePoint(canvas: CanvasDocument, file: string, source: string): DesignFrameRestorePoint {
   const meta = readFrameMeta(
     parse(source, { sourceCodeLocationInfo: true }),
     file,
@@ -734,16 +738,12 @@ export async function designFrameRestorePointUnlocked(
     h: meta.height,
     z: Object.keys(canvas.frames).length,
   };
-  const page = designFramePage(canvas, file);
   return {
-    target,
-    restorePoint: {
-      file,
-      pageId: page.id,
-      source,
-      geometry: { ...geometry },
-      metadata: { ...canvas.frame_info[file], title: meta.title, kind: meta.kind },
-    },
+    file,
+    pageId: designFramePage(canvas, file).id,
+    source,
+    geometry: { ...geometry },
+    metadata: { ...canvas.frame_info[file], title: meta.title, kind: meta.kind },
   };
 }
 

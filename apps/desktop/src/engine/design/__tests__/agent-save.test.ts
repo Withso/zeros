@@ -181,3 +181,18 @@ it("changes a Design folder that is not open, without a step in the person's Und
   await person("design.history.undo");
   expect(home()).toBe(HOME);
 });
+
+it("brings an older Design folder up to date first, and shows where its frames are now", async () => {
+  await mkdir(path.join(root, "Old"));
+  await writeFile(path.join(root, "Old/design.toml"), 'format = "zeros-design"\nversion = 2\nid = "design_old"\ncanvas = "canvas.json"\n');
+  await writeFile(path.join(root, "Old/canvas.json"), JSON.stringify({ version: 1, frames: { home: { ...frame("home.html"), title: "Old home" } } }));
+  await writeFile(path.join(root, "Old/home.html"), HOME);
+  await look("Old/home.html");
+  const first = await refusal([{ target: "Old/home.html#title", text: "New" }]);
+  expect(first).toMatchObject({ code: "look_first", message: expect.stringContaining("older format") });
+  const now = `Old/${/\S+home\.html/.exec(first.look!)![0]}`;
+  expect(now).toMatch(/^Old\/[^/]+\/home\.html$/);
+  await look(now);
+  expect((await change([{ target: `${now}#title`, text: "New" }])).touched).toHaveLength(1);
+  expect(await readFile(path.join(root, now), "utf8")).toContain(">New</h1>");
+});
