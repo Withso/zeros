@@ -1,11 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { exchangeBranch, gitEnding, TransferStopped } from "../publish-branch";
+import { exchangeBranch, fetchBranch, gitEnding, TransferStopped } from "../publish-branch";
 import { gitServer } from "./git-http-fixture";
+
+/** What reached the disk and what got its name, in order. */
+const disk = vi.hoisted(() => ({ order: [] as string[] }));
+vi.mock("node:fs/promises", async original => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return { ...real,
+    open: async (...args: Parameters<typeof real.open>) => {
+      const file = await real.open(...args), sync = file.sync.bind(file);
+      return Object.assign(file, { sync: async () => { await sync(); disk.order.push("flushed " + basename(String(args[0]))); } });
+    },
+    rename: async (from: string, to: string) => { disk.order.push(`named ${basename(from)} ${extname(to)}`); await real.rename(from, to); },
+  };
+});
 
 async function pushable() {
   const at = realpathSync(mkdtempSync(join(tmpdir(), "publish-branch-")));
@@ -63,6 +76,93 @@ it.skipIf(process.platform === "win32")("says which step stopped and why, and th
   expect(branches()).toBe("");
   await server.close();
   await expect(push()).rejects.toMatchObject({ reason: "github-unreachable", step: "connect", detail: "refused", nothingSent: false });
+}, 30_000);
+
+/** A repository whose origin/main is one commit behind what is on GitHub, after a history that weighs something. */
+async function behind() {
+  const f = await pushable(), { at, git, published, server } = f, repo = join(at, "clone"), work = join(at, "work"), noise = randomBytes(200_000);
+  git("clone", "-q", published, work);
+  git("-C", work, "switch", "-q", "-c", "main");
+  const commit = (name: string, bytes: Buffer | string) => {
+    writeFileSync(join(work, name), bytes);
+    git("-C", work, "add", name);
+    git("-C", work, "commit", "-q", "-m", name);
+    git("-C", work, "push", "-q", "origin", "main", "--tags");
+    return git("-C", work, "rev-parse", "HEAD");
+  };
+  commit("noise.bin", noise);
+  const known = commit("known.txt", "known");
+  git("-C", published, "symbolic-ref", "HEAD", "refs/heads/main");
+  git("clone", "-q", "--no-local", published, repo);
+  git("-C", work, "tag", "v1");
+  const latest = commit("new.txt", "new");
+  const target = { kind: "loopback" as const, port: Number(new URL(server.url).port) }, branch = { name: "main", tracking: "refs/remotes/origin/main" };
+  const refs = (root = repo) => git("-C", root, "for-each-ref", "--format=%(refname) %(if)%(symref)%(then)%(symref)%(else)%(objectname)%(end)"), size = (root = repo) =>
+    readdirSync(join(root, ".git", "objects", "pack")).reduce((sum, name) => sum + statSync(join(root, ".git", "objects", "pack", name)).size, 0);
+  const all = (root = repo) => (readdirSync(join(root, ".git"), { recursive: true }) as string[]).sort();
+  const fetch = (until = Date.now() + 30_000, authorized = () => true, root = repo) => fetchBranch(target, root, branch, authorized, until);
+  server.requests.length = 0;
+  return { ...f, repo, work, commit, known, latest, refs, size, all, fetch, noise: noise.length };
+}
+
+it.skipIf(process.platform === "win32")("fetches the one branch, moves only what is known of it, and doesn't load the history again", async () => {
+  const f = await behind(), before = f.refs(), size = f.size(), files = ["HEAD", "index", "config"].map(name => readFileSync(join(f.repo, ".git", name)));
+  expect(before).toContain("refs/remotes/origin/main " + f.known);
+  expect(size).toBeGreaterThan(f.noise);
+  disk.order.length = 0;
+  await expect(f.fetch()).resolves.toMatchObject({ state: "fetched", sha: f.latest });
+  // Each is on the disk before it has its name, and the index comes last.
+  const parts = disk.order.filter(each => each.startsWith("flushed ")).map(each => each.slice("flushed ".length));
+  expect(disk.order).toEqual([".pack", ".rev", ".idx"].flatMap((kind, at) => [`flushed ${parts[at]}`, `named ${parts[at]} ${kind}`]));
+  expect(f.refs()).toBe(before.replace("refs/remotes/origin/main " + f.known, "refs/remotes/origin/main " + f.latest));
+  expect(f.size() - size).toBeLessThan(f.noise / 10);
+  expect(["HEAD", "index", "config"].map(name => readFileSync(join(f.repo, ".git", name)))).toEqual(files);
+  expect(f.git("-C", f.repo, "status", "--porcelain")).toBe("");
+  // Up to date, it only asks.
+  f.server.requests.length = 0;
+  await expect(f.fetch()).resolves.toMatchObject({ state: "fetched", sha: f.latest });
+  expect(f.server.requests).toEqual(["GET /published.git/info/refs", "POST /published.git/git-upload-pack"]);
+}, 30_000);
+
+it.skipIf(process.platform === "win32")("still fetches into a clone that hasn't its whole history", async () => {
+  const f = await behind(), text = Array.from({ length: 2_000 }, () => randomUUID()).join("\n");
+  // GitHub would leave out what every whole clone at that commit has: the first commit, and the file that only a line changes in.
+  const first = f.commit("long.txt", text), known = f.commit("next.txt", "next");
+  f.git("-C", f.work, "switch", "-q", "-c", "side", first);
+  writeFileSync(join(f.work, "long.txt"), text + "\nchanged");
+  f.git("-C", f.work, "commit", "-q", "-a", "-m", "side");
+  f.git("-C", f.work, "switch", "-q", "main");
+  f.git("-C", f.work, "merge", "-q", "--no-edit", "side");
+  f.git("-C", f.work, "push", "-q", "origin", "main");
+  const latest = f.git("-C", f.work, "rev-parse", "HEAD");
+  for (const [name, ...how] of [["shallow", "--depth=1"], ["partial", "--filter=blob:none", "--no-checkout"]] as const) {
+    const root = join(f.at, name);
+    f.git("-C", f.published, "config", "uploadpack.allowFilter", "true");
+    f.git("-C", f.published, "update-ref", "refs/heads/main", known);
+    f.git("clone", "-q", ...how, "file://" + f.published, root);
+    f.git("-C", f.published, "update-ref", "refs/heads/main", latest);
+    await expect(f.fetch(undefined, undefined, root), name).resolves.toMatchObject({ state: "fetched", sha: latest });
+    expect(f.refs(root), name).toContain("refs/remotes/origin/main " + latest);
+    expect(f.git("-C", root, "show", latest + ":long.txt"), name).toBe(text + "\nchanged");
+  }
+}, 30_000);
+
+it.skipIf(process.platform === "win32")("ends with its helpers when its time is over, and leaves the repository as it was", async () => {
+  const f = await behind(), before = [f.refs(), f.all()], waiting = f.server.hold();
+  await expect(f.fetch(Date.now() + 1_500)).rejects.toMatchObject({ reason: "github-unreachable", step: "connect", detail: "timeout" });
+  await waiting.held;
+  waiting.release();
+  // GitHub begins to send, and then nothing more comes. The list of its branches is far shorter than this.
+  f.commit("large.bin", randomBytes(1_000_000));
+  f.server.stall(200_000);
+  await expect(f.fetch(Date.now() + 2_500)).rejects.toMatchObject({ reason: "github-unreachable", step: "fetch", detail: "timeout" });
+  await expect(f.fetch(Date.now())).rejects.toMatchObject({ reason: "github-unreachable", detail: "timeout" });
+  expect([f.refs(), f.all()]).toEqual(before);
+  expect(readdirSync(join(f.at, "data", "private"))).toEqual([]);
+  expect(execFileSync("ps", ["-eo", "args"], { encoding: "utf8" })).not.toContain(f.server.url);
+  // Nothing is in the way of the next one.
+  f.server.stall(Infinity);
+  await expect(f.fetch()).resolves.toMatchObject({ state: "fetched" });
 }, 30_000);
 
 it("tells Git's endings apart in closed words, and a certificate is never the connection's fault", () => {
