@@ -27,7 +27,7 @@ const windows = process.platform === "win32";
 const run = enabled && !windows;
 
 /** One `exec_command` call; `before` runs on the host just before the model sends it. */
-type Step = { cmd: string; workdir?: string; tty?: boolean; yield_time_ms?: number; sandbox_permissions?: "require_escalated"; justification?: string; before?: () => void };
+type Step = { cmd: string; workdir?: string; tty?: boolean; yield_time_ms?: number; sandbox_permissions?: "require_escalated"; justification?: string; before?: () => void; /** From a script of the agent, as newer models call their tools. */ script?: true };
 type Answer = "accept" | "decline";
 
 let root: string, home: string, profile: string, repo: string, checkout: string, clone: string, codex: string;
@@ -76,13 +76,14 @@ beforeAll(async () => {
     const text = Buffer.concat(chunks).toString();
     bodies.push(text);
     for (const item of JSON.parse(text).input ?? [])
-      if (item.type === "function_call_output") outputs.set(item.call_id, String(item.output?.content ?? item.output ?? ""));
+      if (item.type === "function_call_output" || item.type === "custom_tool_call_output") outputs.set(item.call_id, String(item.output?.content ?? item.output ?? ""));
     const next = script.shift();
     next?.before?.();
-    const step = next && { ...next, before: undefined };
+    const step = next && { ...next, before: undefined, script: undefined };
     const response = { id: `r${bodies.length}` };
-    const item = step
-      ? { type: "function_call", name: "exec_command", call_id: `c${bodies.length}`, arguments: JSON.stringify(step) }
+    const item = step && next.script
+      ? { type: "custom_tool_call", name: "exec", call_id: `c${bodies.length}`, input: `const r = await tools.exec_command(${JSON.stringify(step)}); text(r.output);` }
+      : step ? { type: "function_call", name: "exec_command", call_id: `c${bodies.length}`, arguments: JSON.stringify(step) }
       : { type: "message", role: "assistant", id: `m${bodies.length}`, content: [{ type: "output_text", text: "done" }] };
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (const event of [{ type: "response.created", response }, { type: "response.output_item.done", item }, { type: "response.completed", response }])
@@ -112,14 +113,14 @@ afterAll(() => {
 });
 
 /** A host's Codex adapter, kept for several turns, sessions and resumes; `answer` decides each prompt. */
-function codexHost(answer: Answer | ((request: RequestPermissionRequest) => Answer), opts: { mode?: string; home?: string } = {}) {
+function codexHost(answer: Answer | ((request: RequestPermissionRequest) => Answer), opts: { mode?: string; home?: string; model?: string } = {}) {
   const asked: RequestPermissionRequest[] = [];
-  const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
+  const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: opts.model ?? "gpt-5.5",
     ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp"), ZEROS_DATA_DIR: path.join(profile, "data") };
   mkdirSync(env.TMPDIR, { recursive: true });
   const adapter: CodexAppServerAdapter = new CodexAppServerAdapter({
     projectRoot: profile, mcpServers: [], sessionDirRoot: path.join(root, "sessions"),
-    personAnswersPermissions: true,
+    personAnswersPermissions: true, onHost: true,
     hostSandboxDenied: () => hostSandboxDenied(profile, env, home),
     emit: {
       onSessionUpdate: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
@@ -173,6 +174,28 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(outputs[0]).toContain("WROTE");
     expect(outputs[0]).toContain("LOOPBACK-REACHED");
     expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
+  }, 60_000);
+
+  it("tells the person that a command leaves the sandbox, also when the agent gives no reason, in a resumed chat and from a script", async () => {
+    const work = { cmd: "pwd" }, silent = { ...work, sandbox_permissions: "require_escalated" as const }, told = (request: RequestPermissionRequest) => [request.host?.contained, request.contextItems ?? []];
+    const out = [false, ["Runs outside the agent's sandbox."]], within = [true, []], perhaps = [false, ["May run outside the agent's sandbox."]];
+    const host = codexHost("accept"), newer = codexHost("accept", { model: "gpt-6.1-sol" });
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      await host.run(session.sessionId, [work, silent, outside(work)]);
+      expect(host.asked.map(told)).toEqual([within, out, out]);
+      expect(permissionText(host.asked[1]!, { checkout, home }, 2000)).toContain("Runs outside the agent's sandbox.");
+      await host.adapter.dispose();
+      const again = codexHost("accept");
+      try {
+        const loaded = await again.adapter.loadSession({ providerBinding: session.providerBinding, cwd: checkout, env: again.env, cliBinary: codex });
+        await again.run(loaded.executionId!, [silent, work]);
+        expect(again.asked.map(told)).toEqual([out, within]);
+      } finally { await again.adapter.dispose(); }
+      const scripts = await newer.adapter.newSession({ cwd: checkout, env: newer.env, cliBinary: codex });
+      await newer.run(scripts.session.sessionId, [{ ...work, script: true }, { ...silent, script: true }, { ...work, script: true }]);
+      expect(newer.asked.map(told)).toEqual([within, perhaps, within]);
+    } finally { await host.adapter.dispose(); await newer.adapter.dispose(); }
   }, 60_000);
 
   it.each(["ask", "auto-edit", "read-only"])("starts every command in the checkout in %s, inside the sandbox, outside it and in the background", async mode => {

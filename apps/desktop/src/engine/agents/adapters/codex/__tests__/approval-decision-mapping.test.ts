@@ -14,6 +14,7 @@ import { describe, it, expect } from "vitest";
 
 import {
   autoEditCanAutoApprove,
+  codexCommandFacts,
   codexHostFacts,
   mapApprovalToCanonical,
   mapResponseToCodexDecision,
@@ -93,6 +94,18 @@ describe("what a remote host is told of an approval", () => {
     for (const more of [{ reason: "need it" }, { kind: "writeStdin" }, { kind: "humanCommand" }, { networkApprovalContext: { host: "a" } }, { additionalPermissions: { network: { enabled: true } } }])
       expect(facts(more).contained, JSON.stringify(more)).toBe(false);
     expect([facts({}, PERMS).contained, facts({ grantRoot: "/" }, FILE).contained, facts({}, FILE).contained]).toEqual([false, false, true]);
+  });
+
+  it("says beside a command when it leaves the sandbox, may leave it, or Codex didn't say, and then never counts it as contained", () => {
+    const told = (leaves: Parameters<typeof codexCommandFacts>[1], params: object = {}, items?: string[]) => {
+      const { host, contextItems } = codexCommandFacts({ method: EXEC, params: { kind: "command", command: "x", ...params } } as never, leaves, items);
+      return [host!.contained, contextItems];
+    };
+    const out = "Runs outside the agent's sandbox.", perhaps = "May run outside the agent's sandbox.", unsaid = "Codex didn't say whether this stays in its sandbox.";
+    expect([told("no"), told("yes"), told("perhaps"), told("unknown")]).toEqual([[true, undefined], [false, [out]], [false, [perhaps]], [false, [unsaid]]]);
+    // A refused command that Codex tries again without its sandbox: its record holds the first, plain call.
+    expect(["no", "unknown", "yes"].map(leaves => told(leaves as "no", { reason: "Try again?" }))).toEqual([[false, [perhaps]], [false, [perhaps]], [false, [out]]]);
+    expect([told("no", { networkApprovalContext: { host: "a" } }, ["Network · a"]), told("yes", {}, ["Write · ../b"])]).toEqual([[false, ["Network · a"]], [false, ["Write · ../b", out]]]);
   });
 
   it("says that a command only shows files only where Codex reads all of it so", () => {
