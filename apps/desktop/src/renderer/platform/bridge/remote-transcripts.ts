@@ -235,11 +235,23 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   const turnId = opened ?? entry.turnId;
   const row = { id, turnId, createdAt: at };
   if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
+  if (entry.kind === "done") return opened ? endTurn(messages, opened, entry) : messages;
   if (entry.kind !== "text" && entry.kind !== "update") return messages;
   const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
   return applyUpdate(messages, { turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
     if (message === messages[index]) return message;
     return index < messages.length ? { ...message, updatedAt: at } : { ...message, ...row };
+  });
+}
+
+/** What the end says stands on the message that opened the turn, as Cloud keeps it. A step that Stop or a failure cut off has no other end. */
+function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt }: Extract<RemoteTranscriptEntry, { kind: "done" }>): AgentMessage[] {
+  const status = stopReason === "end_turn" ? "completed" : stopReason === "cancelled" ? "cancelled" : "failed";
+  return messages.map(message => {
+    if (message.kind === "text" && message.id === opened) return { ...message, turnSummary: {
+      agentId: null, ord: 0, summary: null, startedAt: message.createdAt, endedAt: recordedAt, stopReason: status === "failed" ? null : stopReason, status, files: [] } };
+    return status !== "completed" && message.kind === "tool" && message.turnId === opened && (message.status === "pending" || message.status === "in_progress")
+      ? { ...message, status: "failed" } : message;
   });
 }
 

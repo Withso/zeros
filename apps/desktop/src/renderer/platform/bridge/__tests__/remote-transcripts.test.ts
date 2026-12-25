@@ -298,6 +298,23 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
+it("says how a turn ended and how long it took, and ends what Stop cut off", async () => {
+  const host = setup(), summary = (rows: object[]) => (rows[0] as { turnSummary?: object }).turnSummary;
+  host.record(1, prompt("go")); host.say(1, tool("a", "pending")); host.say(1, tool("b", "pending")); host.say(1, tool("b", "completed"));
+  expect(summary(await host.show())).toBeUndefined();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.map(row => row.status)).toEqual([undefined, "failed", "completed"]);
+    expect(summary(rows)).toMatchObject({ status: "cancelled", stopReason: "cancelled", startedAt: rows[0]!.createdAt, endedAt: expect.any(Number) });
+  }
+  // A step in the background goes on after an ordinary end.
+  host.record(2, prompt("again")); host.say(2, tool("c", "pending")); host.say(2, done);
+  host.record(3, prompt("and again")); host.say(3, tool("d", "pending")); host.say(3, { kind: "done", stopReason: "interrupted" });
+  const rows = await host.afresh();
+  expect(rows.slice(3).map(row => [row.status, summary([row])])).toEqual([[undefined, expect.objectContaining({ status: "completed", stopReason: "end_turn" })], ["pending", undefined],
+    [undefined, expect.objectContaining({ status: "failed", stopReason: null })], ["failed", undefined]]);
+});
+
 it("reads the history when a turn ended without saying so", async () => {
   const host = setup();
   host.message(1, "first", "running");

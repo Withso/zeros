@@ -10,7 +10,7 @@ import type { HostAgentEvent } from "../adapter";
 import type { KeptRule } from "../kept-approvals";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_TURN_BUDGET_MS,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_TURN_BUDGET_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, HOST_SETTINGS_RESET_TEXT, type HostChatChoices, type HostPromptChoice, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
@@ -774,7 +774,23 @@ describe("host agent sessions", () => {
     const h = harness();
     const { turnId } = h.start();
     await vi.advanceTimersByTimeAsync(HOST_TURN_BUDGET_MS);
-    expect(h.events.at(-1)).toEqual({ kind: "done", turnId, stopReason: "cancelled" });
+    expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_TURN_BUDGET_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+  });
+
+  it.each([["max_tokens", /length limit/], ["blocking_limit", /usage limit/], ["prompt_too_long", /no longer fits/], ["refusal", HOST_FAILED_TURN_TEXT]] as const)(
+    "says why an agent ended a turn early, which nobody stopped (%s)", async (reason, said) => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+      h.gateway.text(sessionId, "Half an ans");
+      h.gateway.finish(sessionId, reason);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+      expect(h.texts(turnId)).toEqual(["Half an ans", expect.stringMatching(said)]);
+    });
+
+  it("adds nothing to a turn that its agent cancelled", async () => {
+    const h = harness(), { turnId } = h.start();
+    h.gateway.finish(await h.session(), "cancelled");
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.texts(turnId)).toEqual([]);
   });
 
   it("stops the provider when its events can't be delivered", async () => {

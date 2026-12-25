@@ -568,7 +568,7 @@ describeDirectHost("changing the permission while a device works", () => {
     const app = await bringing(w, "app");
     const [lost, kept] = [await w.start(app), await w.start("own")];
     w.controllers.withdrawPreparation(w.controllerId);
-    await expect.poll(lost.ended).toEqual({ body: "cancelled" });
+    await expect.poll(lost.ended).toEqual({ body: "interrupted" });
     expect(kept.ended()).toBeUndefined();
     await expect.poll(() => grants(w.client).at(-1)).toEqual({ type: "grant", grant: { grantEpoch: 1, repositories: { own: WORKING } }, prepares: false });
     expect(await w.client.call("read", { request: { principal: w.principal, operation: "workspace.get", destination: lost.destination, params: {} } })).toMatchObject({ ok: false, reason: "repository-not-granted" });
@@ -587,7 +587,7 @@ describeDirectHost("changing the permission while a device works", () => {
     const other = w.controllers.issue({ repositories: { own: WORKING } });
     const session = await connectController(w.running.services.transport.socketPath!, w.running.profile.identity, other);
     w.controllers.revoke(w.controllerId);
-    await expect.poll(turn.ended).toEqual({ body: "cancelled" });
+    await expect.poll(turn.ended).toEqual({ body: "interrupted" });
     expect(w.running.services.adapter.idleForUpdate()).toBe(true);
     expect(await session.client.call("read", { request: { principal: session.principal, operation: "workspace.get", destination: turn.destination, params: {} } })).toMatchObject({ ok: true });
   });
