@@ -4,12 +4,22 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { SidebarWorkspaceRow, type SidebarWorkspaceRowProps } from "../sidebar-workspace-row";
 import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines";
 
 const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
 const openInNewTab = vi.hoisted(() => vi.fn());
+const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), toast: vi.fn() }));
+vi.mock("../../features/remote-hosts/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null }));
+vi.mock("../../platform/bridge/remote-host-bridge", async original => ({
+  ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ renameWorkspace: names.rename, activity: () => null }),
+}));
+vi.mock("../../shared/ui/primitives/elements", async original => {
+  const real = await original<typeof import("../../shared/ui/primitives/elements")>();
+  return { ...real, toast: Object.assign(() => {}, real.toast, { error: names.toast }) };
+});
 vi.mock("../../platform/git", async original => ({ ...await original<typeof import("../../platform/git")>(), ...git }));
 vi.mock("../../platform/runtime", async original => ({ ...await original<typeof import("../../platform/runtime")>(), useNativeRuntime: () => ({ ready: true }) }));
 vi.mock("../shell-tabs-store", async original => ({ ...await original<typeof import("../shell-tabs-store")>(), openWorkspaceInNewShellTab: openInNewTab }));
@@ -31,6 +41,7 @@ const NONE: string[] = [];
 
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  names.may = null;
   vi.useFakeTimers();
   // jsdom has neither.
   Element.prototype.getAnimations ??= () => [];
@@ -122,6 +133,35 @@ it("offers Share… to the one who may, once its computer can answer", async () 
   act(() => share.click());
   await wait(10);
   expect(document.querySelector("[data-share]")?.getAttribute("data-share")).toBe(`${key} boston studio`);
+});
+
+it("takes a new name for a computer's workspace in the row, from whoever may, and says why it isn't there", async () => {
+  names.may = "not-connected";
+  show({ machine: { ...machine, connected: false } });
+  const [greyed, ...more] = await menu();
+  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Rename…", "true", []]);
+  act(() => greyed!.click());
+  await wait(10);
+  expect(row().querySelector("input")).toBeNull();
+
+  names.may = "yes";
+  show();
+  await wait(0);
+  const type = async (title: string) => {
+    if (!document.querySelector("[role=menuitem]")) await menu();
+    act(() => document.querySelector<HTMLElement>("[role=menuitem]")!.click());
+    await wait(10);
+    const field = row().querySelector<HTMLInputElement>('input[aria-label="Workspace name"]')!;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, title); field.dispatchEvent(new Event("input", { bubbles: true })); });
+    act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await wait(0);
+  };
+  await type("Login");
+  expect(names.rename).toHaveBeenCalledExactlyOnceWith(key, "Login");
+  expect(row().querySelector("input")).toBeNull();
+  names.rename.mockRejectedValueOnce(new RemoteRefusedError("capability-not-granted"));
+  await type("Sign-in");
+  expect(names.toast).toHaveBeenCalledExactlyOnceWith("Couldn't rename workspace", { description: "You may not change names there now." });
 });
 
 it("says nothing of when, for a computer that doesn't say", () => {
