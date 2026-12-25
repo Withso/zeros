@@ -319,7 +319,7 @@ export interface RemoteHostsServiceDeps {
   /** For work that chats on this Mac handed on: a turn ended in a chat there, and the line to that computer is up. */
   handedOn?: { ended(hostId: string, workspaceId: string, chatId: string): void; back(hostId: string): void };
   /** What the person's computers ask about work of an agent in Cloud. */
-  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed">;
+  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed" | "computerBack">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -1840,6 +1840,7 @@ export class RemoteHostsService {
     void this.deps.handouts?.connected(hostId).catch(() => {});
     void this.deps.github?.connected(hostId);
     this.deps.handedOn?.back(hostId);
+    this.deps.cloudQuestions?.computerBack();
     return { ok: true };
   }
 
