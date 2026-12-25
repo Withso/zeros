@@ -13,7 +13,6 @@ import type {
 import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
 import type { DesignCanvasFrameWire } from "../../platform/git";
 import { canMoveDesignLayersIn } from "./design-frame-insertion";
-import { designGridSlotStyles } from "./design-layout-drag";
 import { designLayoutMode } from "./design-layout-values";
 import { designBackgroundWork } from "./state/design-background-work";
 import { applyDesignEditCached, prepareDesignMovementFrame } from "./state/design-workspace-cache";
@@ -25,12 +24,18 @@ export interface DesignOrderMove extends DesignRuntimeNodeMove { styles: Record<
 const inFlow = (node: DesignRuntimeNodeDetails) => !["absolute", "fixed"].includes(node.styles.position ?? "");
 const rankOf = (node: DesignRuntimeNodeDetails) => node.styles.order || "0";
 
+/** A number or a name in the file holds the layer on that line of its grid,
+ * whatever its order. */
+const isPinned = (node: DesignRuntimeNodeDetails, axis: "Column" | "Row") =>
+  [node.styles[`grid${axis}Start`], node.styles[`grid${axis}End`]].some((edge) => !/^(auto|span\b.*)?$/.test(edge?.trim() ?? ""));
+
 /** The layers stand in the order of one row, column or grid, whose layers can
  * change places. */
 export function designLayersAreOrdered(nodes: readonly DesignRuntimeNodeDetails[], tree: readonly DesignRuntimeTreeNode[]): boolean {
   const parentId = nodes[0]?.layout?.parentId;
-  if (!parentId || !nodes.every((node) => !node.shadow && inFlow(node) && node.layout?.parentId === parentId &&
-    designLayoutMode(node.layout.parentDisplay ?? "") !== "none")) return false;
+  const flow = designLayoutMode(nodes[0]?.layout?.parentDisplay ?? "");
+  if (!parentId || flow === "none" || !nodes.every((node) => !node.shadow && inFlow(node) && node.layout?.parentId === parentId &&
+    !(flow === "grid" && isPinned(node, "Column") && isPinned(node, "Row")))) return false;
   const pending = [...tree];
   for (let parent = pending.pop(); parent; parent = pending.pop()) {
     if (parent.oid === parentId) return canMoveDesignLayersIn(parent);
@@ -50,15 +55,17 @@ export function designOrderMoves(
   const parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
   const parent = targets.find(({ oid }) => oid === parentId);
   if (!parent) return [];
+  const forward = key === "ArrowRight" || key === "ArrowDown", vertical = key === "ArrowUp" || key === "ArrowDown";
   const { styles } = parent, flow = designLayoutMode(styles.display ?? "");
   if (flow === "none") return [];
   const siblings = targets.filter((target) => target.layout?.parentId === parentId);
   const line = siblings.filter((target) => target.visible && inFlow(target)).sort((a, b) => Number(rankOf(a)) - Number(rankOf(b)));
   const chosen = new Set(nodeIds);
+  // Order moves no layer across the lines it is held on, nor past one held there.
+  const held = (node: DesignRuntimeNodeDetails) => flow === "grid" && isPinned(node, vertical ? "Row" : "Column");
   const direction = flow === "flex" ? styles.flexDirection ?? "" : "";
   // A grid fills its rows, unless each layer stands below the one before.
   const column = flow === "flex" ? direction.startsWith("column") : !line.some((node, index) => index > 0 && sideBySide(line[index - 1]!, node));
-  const forward = key === "ArrowRight" || key === "ArrowDown", vertical = key === "ArrowUp" || key === "ArrowDown";
   /** Whom each layer passed. It takes the place beside that one. */
   const passed = new Map<DesignRuntimeNodeDetails, DesignRuntimeNodeDetails>();
   let later: boolean;
@@ -68,14 +75,14 @@ export function designOrderMoves(
     // From the side they move to, so that a whole group keeps together.
     for (let index = later ? line.length - 2 : 1; index >= 0 && index < line.length; index -= step) {
       const node = line[index]!, other = line[index + step]!;
-      if (!chosen.has(node.oid) || chosen.has(other.oid)) continue;
+      if (!chosen.has(node.oid) || chosen.has(other.oid) || held(node) || held(other)) continue;
       [line[index], line[index + step]] = [other, node];
       passed.set(node, other);
     }
   } else {
     if (chosen.size > 1 || (flow === "flex" && ["", "nowrap"].includes(styles.flexWrap ?? ""))) return [];
     const from = line.findIndex(({ oid }) => chosen.has(oid)), node = line[from];
-    const to = node ? nearestAcross(node, line, vertical, forward) : -1;
+    const to = node && !held(node) ? line.indexOf(nearestAcross(node, line, vertical, forward, flow === "flex", held)!) : -1;
     if (!node || to < 0) return [];
     later = to > from;
     passed.set(node, line[to]!);
@@ -89,47 +96,39 @@ export function designOrderMoves(
     const beside = line[line.indexOf(node) - (later ? 1 : -1)]!;
     order.splice(order.indexOf(node.oid), 1);
     const at = order.indexOf(passed.has(beside) ? beside.oid : other.oid) + (later ? 1 : 0);
-    moves.push({ nodeId: node.oid, parentId: parent.oid, beforeId: order[at] ?? null, styles: {
-      ...(rankOf(other) !== rankOf(node) ? { order: rankOf(other) } : {}),
-      ...(flow === "grid" ? placedStyles(node) : {}),
-    } });
+    moves.push({ nodeId: node.oid, parentId: parent.oid, beforeId: order[at] ?? null,
+      styles: rankOf(other) !== rankOf(node) ? { order: rankOf(other) } : {} });
     order.splice(at, 0, node.oid);
   }
   return moves;
 }
 
-/** A layer set on a line of the grid by number leaves it: only then does the
- * order say where it stands. */
-function placedStyles(node: DesignRuntimeNodeDetails): Record<string, string> {
-  return Object.fromEntries(Object.entries(designGridSlotStyles(node)).filter(([property]) => {
-    const axis = property === "grid-column" ? "gridColumn" : "gridRow";
-    return [node.styles[`${axis}Start`], node.styles[`${axis}End`]].some((edge) => /^-?\d+$/.test(edge?.trim() ?? ""));
-  }));
+function sideBySide(one: DesignRuntimeNodeDetails, other: DesignRuntimeNodeDetails, vertical = true): boolean {
+  const [a, b] = [span(one, vertical), span(other, vertical)];
+  return a.start < b.end - 0.5 && b.start < a.end - 0.5;
 }
 
-function sideBySide(one: DesignRuntimeNodeDetails, other: DesignRuntimeNodeDetails): boolean {
-  return one.rect.y < other.rect.y + other.rect.height && other.rect.y < one.rect.y + one.rect.height;
-}
+const span = ({ rect }: DesignRuntimeNodeDetails, vertical: boolean) =>
+  vertical ? { start: rect.y, end: rect.y + rect.height } : { start: rect.x, end: rect.x + rect.width };
 
-/** The place in the next line that way, of the layer most in line with this one. */
-function nearestAcross(node: DesignRuntimeNodeDetails, line: readonly DesignRuntimeNodeDetails[], vertical: boolean, forward: boolean): number {
-  const at = ({ rect }: DesignRuntimeNodeDetails) => {
-    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
-    return vertical ? { along: x, across: y } : { along: y, across: x };
-  };
-  const from = at(node), half = (vertical ? node.rect.height : node.rect.width) / 2;
-  let best = -1, bestAcross = Infinity, bestAlong = Infinity;
-  line.forEach((other, index) => {
-    const place = at(other), across = (place.across - from.across) * (forward ? 1 : -1), along = Math.abs(place.along - from.along);
-    if (other === node || across < half) return;
-    // Layers of one line differ in height, so their middles do a little too.
-    if (across < bestAcross - half || (across < bestAcross + half && along < bestAlong)) {
-      best = index;
-      bestAcross = across;
-      bestAlong = along;
-    }
-  });
-  return best;
+/** The layer most in line with this one, in the next row or column that way. */
+function nearestAcross(
+  node: DesignRuntimeNodeDetails, line: readonly DesignRuntimeNodeDetails[], vertical: boolean, forward: boolean,
+  /** Lines that wrap never overlap. In a grid a layer can reach over two. */
+  wrapped: boolean, held: (node: DesignRuntimeNodeDetails) => boolean,
+): DesignRuntimeNodeDetails | undefined {
+  // Layers of one line differ in height, so those beside a tall one count too.
+  const own = new Set([node]);
+  for (const one of own) {
+    for (const other of line) if (sideBySide(one, other, vertical)) own.add(other);
+    if (!wrapped) break;
+  }
+  const edge = (other: DesignRuntimeNodeDetails) => forward ? span(other, vertical).start : -span(other, vertical).end;
+  const beyond = line.filter((other) => !own.has(other) && !held(other) && edge(other) > edge(node)).sort((a, b) => edge(a) - edge(b));
+  const middle = (other: DesignRuntimeNodeDetails) => { const { start, end } = span(other, !vertical); return (start + end) / 2; };
+  const away = (other: DesignRuntimeNodeDetails) => Math.abs(middle(other) - middle(node));
+  return beyond.filter((other) => sideBySide(beyond[0]!, other, vertical))
+    .reduce<DesignRuntimeNodeDetails | undefined>((best, other) => best && away(best) <= away(other) ? best : other, undefined);
 }
 
 export interface DesignOrderKeys {
@@ -168,8 +167,9 @@ export function startDesignOrderKeys(input: {
   const assertCurrent = () => {
     if (!isCurrent()) throw new Error("The layer or its page changed meanwhile. Press the key again.");
   };
+  const prepared = prepareDesignMovementFrame(workspaceId, frame).then((current) => { frame = current; });
   const ready = (async () => {
-    frame = await prepareDesignMovementFrame(workspaceId, frame);
+    await prepared;
     runtime = designFrameRuntime(workspaceId, frame.file);
     if (!runtime?.supports("previewLayout") || !runtime.supports("getLayoutTargets")) throw new Error("Wait for the selected scene to finish loading.");
     assertCurrent();
@@ -210,21 +210,29 @@ export function startDesignOrderKeys(input: {
     if (error) input.failed(error);
   };
   const save = async () => {
-    await run();
+    await prepared;
     assertCurrent();
-    const ids = order(), parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
-    if (!parentId || (ids.join() === first && !styles.size)) return stop();
-    // The last one first, so that each finds the layer after it in place.
-    const operations = ids.filter((id) => nodeIds.includes(id)).reverse().flatMap((nodeId): DesignOperation[] => [
-      { operationId: crypto.randomUUID(), type: "node.move", nodeId, parentId, beforeId: ids[ids.indexOf(nodeId) + 1] ?? null },
-      ...(styles.has(nodeId) ? [{ operationId: crypto.randomUUID(), type: "node.set-styles" as const, nodeId, styles: styles.get(nodeId)!,
-        scope: "auto" as const, responsiveContext: "base" as const, stateContext: "default" as const }] : []),
-    ]);
     const { x, y, width: w, height: h, z } = frame;
-    await applyDesignEditCached(workspaceId, frame, {
-      schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`, actor: { kind: "human", id: "desktop" },
-      intent: "Change the order", createdAt: Date.now(), operations,
-    }, { movementGuard: { sourceVersion: frame.sourceVersion, geometry: { x, y, w, h, z } }, isCurrent });
+    // Undo or another edit right after the key waits in line behind this one,
+    // so the place in line is taken before the last step is drawn.
+    const { result } = await applyDesignEditCached(workspaceId, frame, async () => {
+      await run();
+      assertCurrent();
+      const ids = order(), parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
+      if (!parentId || (ids.join() === first && !styles.size)) return null;
+      // The last one first, so that each finds the layer after it in place.
+      const operations = ids.filter((id) => nodeIds.includes(id)).reverse().flatMap((nodeId): DesignOperation[] => [
+        { operationId: crypto.randomUUID(), type: "node.move", nodeId, parentId, beforeId: ids[ids.indexOf(nodeId) + 1] ?? null },
+        ...(styles.has(nodeId) ? [{ operationId: crypto.randomUUID(), type: "node.set-styles" as const, nodeId, styles: styles.get(nodeId)!,
+          scope: "auto" as const, responsiveContext: "base" as const, stateContext: "default" as const }] : []),
+      ]);
+      return {
+        schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`, actor: { kind: "human", id: "desktop" },
+        intent: "Change the order", createdAt: Date.now(), operations,
+      };
+    }, { movementGuard: { sourceVersion: frame.sourceVersion, geometry: { x, y, w, h, z } }, isCurrent })
+      .catch((error: unknown) => { assertCurrent(); throw error; });
+    if (!result) return stop();
     stopped = true;
     resume();
   };
