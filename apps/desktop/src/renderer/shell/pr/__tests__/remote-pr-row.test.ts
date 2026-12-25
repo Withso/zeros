@@ -5,7 +5,7 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const HOST = "33333333-3333-4333-8333-333333333333";
 let KEY = "";
-const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), push: vi.fn(async () => {}), pull: vi.fn(async () => {}), error: vi.fn(), refresh: 0, chat: null as string | null, look: vi.fn(), act: vi.fn(), target: vi.fn(async () => ({ baseBranch: "", conflicts: [] })), open: vi.fn(async () => {}), ask: null as unknown as (op: string) => Promise<never> }));
+const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), push: vi.fn(async () => {}), pull: vi.fn(async () => {}), error: vi.fn(), refresh: 0, chat: null as string | null, look: vi.fn(), act: vi.fn(), archive: vi.fn(async () => {}), target: vi.fn(async () => ({ baseBranch: "", conflicts: [] })), open: vi.fn(async () => {}), ask: null as unknown as (op: string) => Promise<never> }));
 vi.mock("../../../features/team/control-plane", async original => ({ ...await original<object>(), controlPlane: { remotePullRequest: h.look, remotePullRequestAct: h.act } }));
 vi.mock("../../../shared/lib/element-activity", async original => ({ ...await original<object>(), documentIsForeground: () => c.front, observeForeground: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
@@ -17,6 +17,7 @@ vi.mock("../../../platform/git", async original => ({ ...await original<object>(
   // As the shared panels get them: from what the computer answers.
   gitStatus: () => h.ask("git.status"), gitChangeCounts: () => h.ask("git.changeCounts"), gitHasChanges: async () => (await h.ask("git.hasChanges") as { hasChanges: boolean }).hasChanges }));
 vi.mock("../../../features/settings/internal-features", async original => ({ ...await original<object>(), useInternalFeatureActive: () => true }));
+vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => h.archive }));
 vi.mock("../../use-git-refresh-key", async original => ({ ...await original<object>(), useGitRefreshKey: () => h.refresh, triggerGitRefresh: () => {} }));
 vi.mock("../../../state/workspace-store", async original => ({ ...await original<object>(), useActiveChatId: () => h.chat }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: { error: h.error, warning: vi.fn(), success: vi.fn() } }));
@@ -38,11 +39,11 @@ const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
 let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; uncommitted: number; all: number; tracking: { ahead: number; behind: number } | null; agentsPush: boolean; operation?: { kind: string }; choice: object;
-  revision: number; fails: boolean; works: boolean; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string; published: string; front: boolean };
+  revision: number; fails: boolean; works: boolean; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string; published: string; front: boolean; archives: string | null };
 const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const mock of [h.push, h.pull, h.error, h.target, h.open]) mock.mockClear();
+  for (const mock of [h.archive, h.push, h.pull, h.error, h.target, h.open]) mock.mockClear();
   h.look.mockReset().mockResolvedValue({ pullRequest: null });
   // GitHub's part isn't there unless a test says so.
   h.act.mockReset().mockRejectedValue(new Error("away"));
@@ -51,7 +52,7 @@ beforeEach(() => {
   KEY = `remote://${HOST}/${workspaceId}`;
   h.chat = `remote:${HOST}:${workspaceId}:55555555-5555-4555-8555-555555555555`;
   c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", uncommitted: 0, all: 1, tracking: { ahead: 0, behind: 0 }, agentsPush: true, revision: 3, fails: false, works: false, acts: [], operated: [], refuses: false, failing: "",
-    agents: [CLAUDE], base: "main", published: "fix-login", front: true, choice: { modeId: "plan", modelId: null } };
+    agents: [CLAUDE], base: "main", published: "fix-login", front: true, archives: null, choice: { modeId: "plan", modelId: null } };
   const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
     "git.hasChanges": () => ({ changed: c.uncommitted > 0 }), "git.status": () => ({ operation: c.operation ?? null, indexFingerprint: "i", files: [], untracked: [], truncated: false }),
     "git.changeCounts": () => ({ all: c.all, uncommitted: c.uncommitted, staged: 0, unstaged: 0 }),
@@ -69,7 +70,7 @@ beforeEach(() => {
     agentLists: { answered: () => true, refresh: async () => {}, view: () => lists.get(c.agents) ?? lists.set(c.agents, { agents: c.agents, checkedAt: 1 }).get(c.agents) },
     operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
     queues: { view: () => ({ choice: c.choice }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
-    panelHost: () => host,
+    panelHost: () => host, rows: { subscribe: () => () => {} }, mayChange: (to: string, operation: string) => to === KEY && operation === "workspace.archive" ? c.archives : null,
   } as never;
 });
 const row = () => ({ id: KEY, path: KEY, repoRoot: KEY, repoSlug: KEY, placement: "remote", branch: "fix-login", baseBranch: "", prNumber: null, prState: null, prUrl: null }) as never;
@@ -175,6 +176,25 @@ it("shows a draft, a closed and a merged one, without a button while GitHub is a
   expect(await turn()).toEqual(["Merged", ""]);
   await act(async () => shown.chip!.click());
   expect(h.open).toHaveBeenCalledExactlyOnceWith("https://github.com/acme/web/pull/12");
+});
+
+it("archives a merged or closed one's workspace there, once that computer can and this person may", async () => {
+  open();
+  const shown = await show();
+  expect((await shown.after({ archives: "yes" }), shown.text)).toBe("");
+  for (const state of ["closed", "merged"]) {
+    open(state);
+    await shown.after({ archives: null, works: true });
+    await shown.after({ works: false });
+    expect(shown.text).toBe("");
+    await shown.after({ archives: "not-connected" });
+    expect(shown.text).toBe("");
+    await shown.after({ archives: "yes" });
+    expect([shown.text, shown.off]).toEqual(["Archive", null]);
+    h.archive.mockClear();
+    await shown.press();
+    expect(h.archive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: KEY, path: KEY, placement: "remote" }));
+  }
 });
 
 const HEAD = "a".repeat(40), BASE = "b".repeat(40), URL12 = "https://github.com/acme/web/pull/12";

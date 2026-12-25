@@ -11,6 +11,7 @@ import type { Workspace } from "../../platform/git";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { LatestGenerationFlight } from "../../shared/lib/latest-generation-flight";
 import { isRemoteWorkspaceRow } from "../../state/remote-destination";
+import { useRemoteChange } from "../../state/use-remote-change";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import type { PrIslandAction } from "./pr-status";
 import { remotePullRequestAccount, useRemotePullRequest } from "./remote-pull-request";
@@ -49,6 +50,8 @@ export interface RemoteCheckout {
   /** This person may publish from this workspace, so also merge its pull request as far as GitHub lets them. */
   publishes: boolean;
   renames: boolean;
+  /** That computer can archive it now, for this person. */
+  archives: boolean;
   /** Why this device can't do it now. */
   refusals: Partial<Record<"create" | "commit" | "push" | "pull", string>>;
 }
@@ -87,6 +90,7 @@ export function useRemoteCheckout(workspace: Workspace | null, active: boolean):
   const row = enabled && workspace && isRemoteWorkspaceRow(workspace) && workspace.id === workspace.path ? workspace : null, id = row?.id ?? "";
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const access = useSyncExternalStore(onRemoteRouterChange, () => id && bridge ? bridge.accessKey(id) : "", () => "");
+  const archives = useRemoteChange(id, "workspace.archive") === "yes";
   const connected = useSyncExternalStore(onRemoteRouterChange, () => !!id && !!bridge?.connected(id), () => false);
   const key = id && `${account}/${id}`, live = active && connected;
   const busy = !!useRemoteActivity(id), claimed = useWorkspaceGitActionClaim(id), refresh = useGitRefreshKey(row?.path, id, live);
@@ -113,17 +117,17 @@ export function useRemoteCheckout(workspace: Workspace | null, active: boolean):
       originUrl: known?.github ? `https://github.com/${known.github}` : null, head: known?.head ?? "", connected,
       // While that computer is away, nobody can ask it, and what is known has to do.
       settled: !!known && (settled || !known.github || !connected),
-      account, agentsPush: !!known?.agentsPush, publishes: !!known?.publish, renames: !away && !!known?.rename,
+      account, agentsPush: !!known?.agentsPush, publishes: !!known?.publish, renames: !away && !!known?.rename, archives,
       refusals: {
         create: publish ?? (known?.base ? commit : "Update Zeros on that computer to create a pull request."), commit, push: publish,
         pull: publish ?? (!known?.pull ? panelFailure("capability-not-granted").message : known.merge ? undefined : REMOTE_UNSUPPORTED_MESSAGE),
       },
     };
-  }, [row, known, access, account, connected, pull, url, settled]);
+  }, [row, known, access, account, archives, connected, pull, url, settled]);
 }
 
 /** Those of the row's actions that work for a workspace there. `read`: GitHub said which commits a change is about. `conflicts`: in its files, not only on GitHub. */
-export function remoteActions(actions: readonly PrIslandAction[], { agentsPush, publishes, refusals }: Pick<RemoteCheckout, "agentsPush" | "publishes" | "refusals">, { read, conflicts }: { read: boolean; conflicts: boolean }): PrIslandAction[] {
+export function remoteActions(actions: readonly PrIslandAction[], { agentsPush, publishes, archives, refusals }: Pick<RemoteCheckout, "agentsPush" | "publishes" | "archives" | "refusals">, { read, conflicts }: { read: boolean; conflicts: boolean }): PrIslandAction[] {
   return actions.flatMap((action): PrIslandAction[] => {
     switch (action.kind) {
       case "commit-and-push": return [{ ...action, ...(!agentsPush && { label: "Commit" }), disabledReason: refusals.commit }];
@@ -131,6 +135,7 @@ export function remoteActions(actions: readonly PrIslandAction[], { agentsPush, 
       case "resolve": case "update-from-base": return [{ ...action, disabledReason: refusals.commit ?? (agentsPush || conflicts ? undefined : NO_GITHUB) }];
       case "push": case "pull": return [{ ...action, disabledReason: refusals[action.kind] }];
       case "ready-for-review": case "merge": case "merge-when-ready": case "cancel-auto-merge": return publishes && read ? [action] : [];
+      case "archive": return archives ? [action] : [];
       case "show-checks": return [action];
       default: return [];
     }

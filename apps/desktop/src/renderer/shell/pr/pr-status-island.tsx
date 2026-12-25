@@ -1103,6 +1103,7 @@ export function PrStatusIsland({
         // The tab row's separator frames the tinted flush row above; its own
         // one-pixel hairline frames it against the Changes surface below.
         "flex h-10 shrink-0 items-center gap-2.5 border-b pr-1.5 pl-3",
+        "@container/pr-row",
         CARD_TONE[tone],
       )}
       aria-busy={!island || undefined}
@@ -1162,7 +1163,8 @@ export function PrStatusIsland({
                 ) : (
                   Icon && <Icon className="size-3.5" />
                 )}
-                <span>{action.label}</span>
+                {/* Beside Continue, a narrow panel has room for its icon only. */}
+                <span className={cn(action.kind === "archive" && island!.actions.length > 1 && "@max-[352px]/pr-row:sr-only")}>{action.label}</span>
               </button>
             </span>
           </Tooltip>
