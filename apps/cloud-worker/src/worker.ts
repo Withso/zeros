@@ -1232,7 +1232,7 @@ export class CloudWorker {
       // bridge rows must round-trip through the renderer's existing mapper.
       // Agents, terminals and chats start at the workspace root: the project folder for several repositories.
       const rootScope = scope.atRoot();
-      for (const chat of store.list().chats) if (chat.folder !== rootScope.folder(chat.folder)) await store.upsert({ ...chat, folder: rootScope.root });
+      for (const chat of store.list().chats) if (chat.folder !== rootScope.root) await store.upsert({ ...chat, folder: rootScope.root });
       if (this.disposed || this.stopping) return false;
       const run: ReturnType<typeof commandRunner> = this.options.workspaceServices?.run ?? ((program, args, options) =>
         commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));
