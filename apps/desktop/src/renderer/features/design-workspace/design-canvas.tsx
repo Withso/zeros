@@ -1223,7 +1223,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     /** The copies it is about are selected once they are saved. */
     follows?: object;
   } | null>(null);
-  /** Those keys, while the arrow before them is being saved. */
+  /** Those keys, while the arrow or the drag before them is being saved. */
   const keysAfterArrowRef = useRef<KeyboardEvent[]>([]);
   const followedCopyRef = useRef<{ selectionEvent: number | undefined } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
@@ -2823,11 +2823,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (followedCopyRef.current === followed) followedCopyRef.current = null;
       const queued = queuedNudgeRef.current, view = designWorkspaceView(workspaceId);
       if (queued?.follows !== followed) return;
-      queuedNudgeRef.current = selected && view.selectedFrame ? { ...queued, follows: undefined, frame: view.selectedFrame, selectionEvent: view.selectionEvent,
+      // Nothing was made: the arrow is about what is still selected.
+      queuedNudgeRef.current = (selected || view.selectionEvent === followed.selectionEvent) && view.selectedFrame ? { ...queued, follows: undefined, frame: view.selectedFrame, selectionEvent: view.selectionEvent,
         frames: view.selectedTargets.every((target) => !target.nodeId) } : null;
       setNudgeCommitVersion((version) => version + 1);
     });
   }, [workspaceId]);
+
+  const pressWaitingKeys = useCallback((keys: KeyboardEvent[]) => {
+    // An arrow pressed after them is about what they make.
+    const later = queuedNudgeRef.current;
+    queuedNudgeRef.current = null;
+    for (const key of keys.splice(0)) viewportRef.current?.dispatchEvent(key);
+    if (later && !queuedNudgeRef.current) queuedNudgeRef.current = { ...later, follows: followedCopyRef.current ?? undefined };
+  }, []);
 
   const duplicateSelectedNode = useCallback(
     async (duplicateMode: "copy" | "duplicate" = "duplicate"): Promise<boolean> => {
@@ -3527,9 +3536,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
     if (queued.then?.length) {
       const keys = keysAfterArrowRef.current = queued.then;
-      void Promise.resolve(nudgeCommitRef.current).then(() => keys.splice(0).forEach((key) => viewportRef.current?.dispatchEvent(key)));
+      void Promise.resolve(nudgeCommitRef.current).then(() => pressWaitingKeys(keys));
     }
-  }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
+  }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
 
   // A drag of several layers, let go while a save before it still ran.
   const dropWaitingMoveRef = useRef<(() => void) | null>(null);
@@ -3543,15 +3552,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   useEffect(() => {
     if (!active || !workspaceId) return;
     return answerWaitingDesignHistory(workspaceId, (direction) => {
+      if (keysAfterArrowRef.current.length) {
+        if (direction === "undo") keysAfterArrowRef.current.pop();
+        return true;
+      }
       if (dropWaitingMoveRef.current) {
         if (direction === "undo") {
           dropWaitingMoveRef.current();
           dropWaitingMoveRef.current = null;
         }
-        return true;
-      }
-      if (keysAfterArrowRef.current.length) {
-        if (direction === "undo") keysAfterArrowRef.current.pop();
         return true;
       }
       const queued = queuedNudgeRef.current;
@@ -5371,8 +5380,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       setNudgeCommitVersion((version) => version + 1);
     });
     nudgeCommitRef.current = placed;
-    waitedMoveRef.current = workspaceId && hasPendingDesignEdits(workspaceId) ? placed : null;
-  }, [workspaceId]);
+    waitedMoveRef.current = placed;
+  }, []);
 
   const startNodeGroupMove = useCallback(
     (
@@ -7229,11 +7238,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       const arrow = queuedNudgeRef.current?.selectionEvent === shortcutView.selectionEvent ? queuedNudgeRef.current : null;
-      if ((arrow || keysAfterArrowRef.current.length) && !editableTarget && designSurfaceFocused && designLayersShortcut(event) && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
+      if ((arrow || keysAfterArrowRef.current.length || waitedMoveRef.current) && !editableTarget && designSurfaceFocused && designLayersShortcut(event) && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
         event.preventDefault();
         const again = new KeyboardEvent("keydown", event);
-        if (!arrow) keysAfterArrowRef.current.push(again);
-        else {
+        if (!arrow) {
+          const keys = keysAfterArrowRef.current;
+          if (keys.push(again) === 1) void waitedMoveRef.current?.then(() => pressWaitingKeys(keys));
+        } else {
           arrow.released = true;
           (arrow.then ??= []).push(again);
         }
@@ -7797,6 +7808,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     zoomActionsRef,
     zoomAt,
     toggleAsk,
+    pressWaitingKeys,
   ]);
 
   // Navigation/collapse during a drag must release window listeners and restore

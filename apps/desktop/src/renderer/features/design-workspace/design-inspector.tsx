@@ -2243,6 +2243,8 @@ export const DesignInspector = React.memo(function DesignInspector({
         const context = styleEditContextRef.current;
         // The canvas waits for the layers that a running undo brings back.
         if (!view.selectedTargets.length && designHistoryRunning(workspaceId)) return;
+        // This panel may still be drawn for a layer that was just deleted.
+        if (!view.selectedNodeId && !view.frameSelected && context.selectedNodeId) return;
         if (view.selectedNodeId && (view.selectedNodeIds.length > 1 || context.selectedNodeId !== view.selectedNodeId ||
           !designShiftAConvertsInPlace([context.elementDetails]))) return;
         event.preventDefault();

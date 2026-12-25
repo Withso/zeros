@@ -185,14 +185,15 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await page.keyboard.press("Meta+z");
   await page.keyboard.press("Backspace");
   await clickOther();
-  await expect.poll(layers).toBe(start - 2);
-  check("Undo, Delete and a quick click delete the layers of the Undo, not the clicked one", (await selected()).join() === "home-copy" && await toasts() === 0);
+  await expect.poll(async () => `${await layers()} ${await selected()}`).toBe(`${start - 2} home-copy`);
+  check("Undo, Delete and a quick click delete the layers of the Undo, not the clicked one", await toasts() === 0);
   await open("&newDesignTab&panelClosed", 300);
   await page.keyboard.press("Shift+A");
   await clickOther();
-  await expect.poll(() => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid)).toMatch(/^flow-/);
   const wrapped = () => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid);
-  check("Shift+A goes on when another layer is clicked before it is saved", (await selected()).join() === "home-copy" && await toasts() === 0);
+  await expect.poll(wrapped).toMatch(/^flow-/);
+  await expect.poll(async () => (await selected()).join()).toBe("home-copy");
+  check("Shift+A goes on when another layer is clicked before it is saved", await toasts() === 0);
 
   await open("&newDesignTab&panelClosed", 300);
   await page.keyboard.press("Shift+A");
