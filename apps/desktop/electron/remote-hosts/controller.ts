@@ -84,6 +84,7 @@ import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-h
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
+import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -564,6 +565,7 @@ const READ_RESULTS = {
   "workspace.get": WorkspaceRowSchema,
   "workspace.access": RemoteWorkspaceAccessSchema,
   "chats.queue": RemoteChatQueueSchema,
+  "chats.agent": RemoteChatAgentSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
