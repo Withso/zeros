@@ -1615,24 +1615,27 @@ export async function handleDesignWorkspaceRoute(
         reqStr(params, "workspaceId"),
         remote,
       );
-      const frame = await duplicateDesignFrame(
-        workspace.path,
-        reqStr(params, "frame"),
-        { pageId: designPageIdSchema.optional().parse(params.pageId),
-          ...(params.componentCopy !== undefined || params.geometry !== undefined
-            ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, ...(params.geometry !== undefined ? { geometry: params.geometry } : {}) })
-            : {}),
-          ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
-          ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), cutFrameId: designPageIdSchema.optional().parse(params.cutFrameId), cutTitle: optStr(params, "cutTitle"), cutKind: designPreparedFrameSchema.shape.kind.optional().parse(params.cutKind), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
-      );
-      host.recordDesignHistory(
-        workspace.path,
-        frameDesignHistoryEntry(
-          null,
-          await captureDesignFrameRestorePoint(workspace.path, frame.file),
+      const frame = await withDesignDocumentWrite(workspace.path, async () => {
+        const copy = await duplicateDesignFrame(
+          workspace.path,
           reqStr(params, "frame"),
-        ),
-      );
+          { pageId: designPageIdSchema.optional().parse(params.pageId),
+            ...(params.componentCopy !== undefined || params.geometry !== undefined
+              ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, ...(params.geometry !== undefined ? { geometry: params.geometry } : {}) })
+              : {}),
+            ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
+            ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), cutFrameId: designPageIdSchema.optional().parse(params.cutFrameId), cutTitle: optStr(params, "cutTitle"), cutKind: designPreparedFrameSchema.shape.kind.optional().parse(params.cutKind), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
+        );
+        host.recordDesignHistory(
+          workspace.path,
+          frameDesignHistoryEntry(
+            null,
+            await captureDesignFrameRestorePoint(workspace.path, copy.file),
+            reqStr(params, "frame"),
+          ),
+        );
+        return copy;
+      });
       return {
         frame,
         snapshot: await mutationSnapshot(workspace, [frame.file, reqStr(params, "frame")]),

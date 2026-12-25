@@ -160,6 +160,22 @@ describe("changing a workspace's Design folders", () => {
     }
   });
 
+  it("gives a copied frame its Undo step when a rename or a new page comes at the same moment", async () => {
+    const { frame } = await call<Reply & { frame: Frame }>("design.frame.create", { title: "Hero" });
+    const [page] = (await snapshot()).pages;
+    const count = async () => (await snapshot()).frames.length;
+    for (const wait of [0, 2, 4, 6, 8]) for (const other of ["rename", "page"]) {
+      const directory = (await listing()).active;
+      const copy = call("design.frame.duplicate", { frame: frame.file });
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      if (other === "rename") await change({ kind: "rename", directory, name: `Moved ${wait}` });
+      else await call("design.page.rename", { pageId: page!.id, title: `Page ${wait}` });
+      // Its answer may be refused, because the folder is gone by then. The copy is there, and so is its step.
+      await copy.catch(() => {});
+      while (await count() > 1) await call("design.history.undo");
+    }
+  });
+
   it("keeps the selected layer and the warnings measured in a frame", async () => {
     const { frames } = (await call("design.frame.create", { title: "Hero" })).snapshot;
     const { file: frame, sourceVersion } = frames[0]!;

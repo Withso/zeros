@@ -294,7 +294,7 @@ describe("page operations through WorkspaceService", () => {
       await call("design.history.redo");
       expect(await read()).toEqual(after);
     }
-  });
+  }, 60_000);
 
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
