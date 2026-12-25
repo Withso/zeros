@@ -75,9 +75,11 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await expect.poll(async () => (await view()).panel).toBe(true);
   await go("full style");
   await expect.poll(async () => (await view()).panel).toBe(false);
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 1, panX: -4000, panY: -3000 }));
   await go("rename");
   const name = page.locator('[data-design-frame="pricing.html"] input');
   await expect(name).toBeFocused();
+  await expect(name).toBeInViewport();
   await name.fill("Plans");
   await name.press("Enter");
   await expect(canvas).toBeFocused();
@@ -122,6 +124,12 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await page.keyboard.press("Enter");
   await expect.poll(() => view(PAGES)).toMatchObject({ page: first, frame: "page-1/home.html" });
   check("a frame of another page opens that page", true);
+  await go("page 2");
+  await expect.poll(async () => (await view(PAGES)).page).not.toBe(first);
+  await go("explore");
+  await expect.poll(() => view(PAGES)).toMatchObject({ page: first, frame: "page-1/home.html" });
+  await expect.poll(async () => (await view(PAGES)).node).not.toBe(null);
+  check("so does a layer of another page, and it is selected", true);
   await go("page 2");
   await expect.poll(async () => (await view(PAGES)).page).not.toBe(first);
   check("another page is one ⌘K away", true);

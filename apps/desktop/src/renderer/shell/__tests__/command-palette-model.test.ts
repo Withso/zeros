@@ -647,6 +647,17 @@ describe("Design in ⌘K", () => {
     expect(selectPaletteEntries(app, "design", "")).toEqual([]);
   });
 
+  it("keeps on All what Enter does without the tab, with its names below", () => {
+    const names = designActionEntries([found("settings", "Frames", "Settings"), found("chat", "Layers", "New chat"), found("plans", "Frames", "Plans")]);
+    for (const words of ["settings", "new chat", "chat"]) {
+      const alone = selectPaletteEntries(app, "all", words);
+      const both = selectPaletteEntries([...names, ...app], "all", words);
+      expect(both[0]).toBe(alone[0]);
+      expect(both.slice(1, alone.length + 1).some((entry) => entry.category === "design")).toBe(true);
+    }
+    expect(selectPaletteEntries([...names, ...app], "all", "plans")[0]?.label).toBe("Plans");
+  });
+
   it("gives each group its own room, and runs what the tab gave it", () => {
     const layers = designActionEntries(Array.from({ length: 200 }, (_, index) => found(`l${index}`, "Layers", `Card ${index}`)));
     const rows = selectPaletteEntries([...layers, ...designActionEntries([found("f", "Frames", "All the cards")])], "design", "card");

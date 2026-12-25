@@ -8968,6 +8968,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const reload = useLatestCallback(refresh);
   const startFrameRename = useLatestCallback((frame: DesignCanvasFrameWire) => {
     renameSettledRef.current = false;
+    if (newDesignTab) {
+      // The field stands where the name is, which may be out of view.
+      const zoom = liveDesignZoom();
+      zoomActionsRef.current?.revealFrames?.({ files: [], rects: [
+        { x: frame.x, y: frame.y - 24 / zoom, width: Math.min(frame.width, 240 / zoom), height: 24 / zoom }] });
+    }
     setRenameDraft(frame.title);
     setRenamingFrame(frame.file);
   });

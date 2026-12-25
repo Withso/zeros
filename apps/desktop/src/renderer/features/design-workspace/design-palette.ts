@@ -162,6 +162,9 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main }: DesignP
   // Its place is known once it is selected: a long frame in view may hide it.
   const showLayer = async (file: string, nodeId: string) => {
     viewport.current?.focus({ preventScroll: true });
+    // Only the open page's layers can be selected.
+    const pageId = pageOf.get(file)?.id;
+    if (pageId && pageId !== designWorkspaceView(workspaceId).activePageId) reveal({ files: [file], pageId });
     const details = await selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, nodeId }] });
     const rect = details?.[0]?.rect;
     const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((candidate) => candidate.file === file);
