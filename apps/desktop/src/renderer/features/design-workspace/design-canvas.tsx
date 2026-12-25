@@ -1609,17 +1609,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const activeChatId = useActiveChatId();
   const instanceTarget = newDesignTab && paintedSelectedTargets.length === 1 ? paintedSelectedTargets[0] : undefined;
-  const instanceFrame = instanceTarget && preparedFrames.find((frame) => frame.file === instanceTarget.frame);
-  const selectedMain = designMainComponentOf(instanceFrame, instanceTarget?.nodeId ??
-    (instanceFrame?.componentIdentity?.kind === "instance" ? instanceFrame.componentIdentity.nodeId : null));
+  // The generation on show: a frame that is read again keeps its instances.
+  const instanceFrame = instanceTarget && designPresentedFrame(frameViews.find((frame) => frame.file === instanceTarget.frame));
+  const instanceId = instanceTarget?.nodeId ??
+    (instanceFrame?.componentIdentity?.kind === "instance" ? instanceFrame.componentIdentity.nodeId : null);
+  const selectedMain = designMainComponentOf(instanceFrame, instanceId);
+  const selectedMainName = selectedMain && instanceFrame && instanceId
+    ? designComponentInstanceIdentity(instanceFrame, designComponentPartHost(instanceId), (file) => frameViews.find((frame) => frame.file === file)?.title)
+    : null;
   const selectedMainRef = useRef(selectedMain);
   selectedMainRef.current = selectedMain;
   const openSelectedMain = useCallback(() => {
     const main = selectedMainRef.current;
     if (!workspaceId || !folder || !main) return;
+    // The sign goes with the selection, and the keys would go with it.
+    focusCanvas();
     void openDesignMainComponent({ workspaceId, folder, main, pageId: designWorkspaceView(workspaceId).activePageId ?? undefined,
       reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
-  }, [folder, workspaceId, zoomActionsRef]);
+  }, [focusCanvas, folder, workspaceId, zoomActionsRef]);
 
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
     useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
@@ -9937,7 +9944,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
             moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
-            mainAction={selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null} onOpenMain={openSelectedMain} />
+            mainAction={selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}
         {askRequested ? (
           // The chat's composer renders in here; the canvas treats it as chrome.

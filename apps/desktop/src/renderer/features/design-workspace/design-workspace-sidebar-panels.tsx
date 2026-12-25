@@ -1548,7 +1548,7 @@ function OwnedDesignWorkspaceSidebarPanels({
                     key={row.key}
                     row={row}
                     displayName={designLayerDisplayName(frame, layer.node, mainTitle)}
-                    nested={newDesignTab && isDesignNestedInstance(frame, layer.node.oid, frameOf)}
+                    nested={newDesignTab && isDesignNestedInstance(designPresentedFrame(frame), layer.node.oid, frameOf)}
                     rowIndex={rowIndex}
                     blockRadius={blockRadius}
                     selected={selectedLayer}
