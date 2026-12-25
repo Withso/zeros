@@ -7,6 +7,7 @@ import {
   atomicWriteDesignStorageFile as atomicWrite,
   syncDesignStorageDirectory as syncDirectory,
 } from "./metadata-storage";
+import { knownDesignDirectories, rememberKnownDesignDirectories } from "./known-directories";
 import { GENERATED_DESIGN_RULES, upgradedDesignRules } from "./design-rules";
 import {
   createDesignPagesLayout,
@@ -326,14 +327,15 @@ export function readDesignRegistrations(
       registered.set(id, [...folders, { directory, file }]);
   }
   const copies = new Map<string, string>();
+  const everyFolder = [...registered.values()].flat().map(({ directory }) => directory);
   for (const [id, folders] of registered) {
     const existing = registry.directories[id];
-    if (existing && folders.some(({ directory }) => directory !== existing.path))
+    if (existing && !folders.some(({ directory }) => directory === existing.path))
       throw new Error(
         "Multiple Design folders have the same ID. Resolve the duplicate before editing.",
       );
-    const first =
-      folders.length > 1 ? firstRegistered(workspace, folders) : folders[0]!.directory;
+    const first = existing?.path ??
+      (folders.length > 1 ? firstRegistered(workspace, id, folders, everyFolder) : folders[0]!.directory);
     registry.directories[id] = { path: first };
     for (const { directory } of folders)
       if (directory !== first) copies.set(directory, id);
@@ -346,21 +348,56 @@ export function readDesignRegistrations(
   };
 }
 
+/** Those of `directories` that can have an ID of their own: Design folders
+ * can't lie in one another, so a copy inside one never comes first. */
+export function outerDesignDirectories(directories: readonly string[], everyFolder: readonly string[]): readonly string[] {
+  const outer = directories.filter((directory) =>
+    !everyFolder.some((other) => portableDesignName(directory).startsWith(`${portableDesignName(other)}/`)));
+  return outer.length ? outer : directories;
+}
+
 const SAME_CHECKOUT_MS = 10_000;
 
-/** The one that was there first. A rename keeps the registration's change time,
- * while a copy, or a folder Git brings back, is new. Git writes a whole
- * checkout at once and in its own order, so there the name decides. */
+/** The one this workspace knew by the ID, else the one that was there first. A
+ * rename keeps the registration's change time, while a copy, or a folder Git
+ * brings back, is new. Git writes a whole checkout at once and in its own
+ * order, so there the name decides. */
 function firstRegistered(
   workspace: string,
-  folders: readonly { directory: string; file: string }[],
+  id: string,
+  registered: readonly { directory: string; file: string }[],
+  everyFolder: readonly string[],
 ): string {
+  const outer = outerDesignDirectories(registered.map(({ directory }) => directory), everyFolder);
+  const folders = registered.filter(({ directory }) => outer.includes(directory));
+  const known = knownDesignDirectories(workspace)[id];
+  if (folders.some(({ directory }) => directory === known)) return known!;
   const changed = folders.map(({ file }) => designStorageFileChangedAt(workspace, file));
   const oldest = Math.min(...changed);
   return folders
     .filter((_, index) => changed[index]! <= oldest + SAME_CHECKOUT_MS)
     .map(({ directory }) => directory)
     .sort((left, right) => left.localeCompare(right))[0]!;
+}
+
+/** Discoveries whose folders are remembered already: a read of one frame asks again. */
+const rememberedDiscoveries = new WeakSet<ReadonlySet<string>>();
+
+/** Keeps every folder this workspace shows the one with its ID, whatever is
+ * copied, edited or checked out later. For a workspace a person opens, not for
+ * the other checkouts Design reads. */
+export function rememberDesignDirectories(workspace: string): void {
+  try {
+    const key = designDiscoveryKey(workspace);
+    const found = manifestCandidates.get(key);
+    if (found && rememberedDiscoveries.has(found)) return;
+    const { registry } = readDesignRegistrations(workspace);
+    rememberKnownDesignDirectories(workspace,
+      Object.fromEntries(Object.entries(registry?.directories ?? {}).map(([id, { path: directory }]) => [id, directory])));
+    rememberedDiscoveries.add(manifestCandidates.get(key)!);
+  } catch {
+    // The read that opened this workspace says what is wrong with its folders.
+  }
 }
 
 export function readDesignDirectoryRegistry(

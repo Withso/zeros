@@ -130,6 +130,7 @@ import {
   designDocumentMetadataPath,
   isDesignMetadataRepoPath,
   registeredDesignDirectories,
+  rememberDesignDirectories,
   DESIGN_METADATA_PROTECTED_PATHS,
 } from "../design/metadata";
 import {
@@ -2365,6 +2366,7 @@ export class WorkspaceService {
         remediation: "Restore or initialize the active Design document.",
       });
     }
+    rememberDesignDirectories(workspace.path);
     return withDesignDirectoryNameLease(workspace.path, designDirectory, () =>
       read({
         workspace,

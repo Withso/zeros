@@ -45,6 +45,7 @@ import {
   readDirectoryDesignLayout,
   recoverWorkspaceDesignMetadata,
 } from "./metadata";
+import { rememberKnownDesignDirectories } from "./known-directories";
 import { atomicWriteDesignStorageFile, syncDesignStorageDirectory } from "./metadata-storage";
 import { renamedDesignStyles } from "./page-history";
 import { designPagesMigrationGeneration } from "./pages-migration";
@@ -271,6 +272,8 @@ async function rename(workspace: Workspace, from: string, requested: string, hos
   runTogether((did) => {
     writeSource(root, ".gitignore", rules.before, rules.after, did);
     moveOnDisk(root, from, to, did);
+    rememberKnownDesignDirectories(root, { [id]: to });
+    did(() => rememberKnownDesignDirectories(root, { [id]: from }));
     for (const { file, before, after } of canvases) writeSource(root, file, before, after, did);
     if (designDirectoryEntry(root, to)?.id !== id) throw new Error("The renamed Design folder lost its ID.");
   });

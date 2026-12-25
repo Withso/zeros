@@ -151,13 +151,13 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(restored).toMatchObject({ listing: { directories: ["Brand", "Renamed"], hidden: [], active: "Renamed" } });
     expect(await call("design.listDirectories")).toEqual(restored.listing);
 
-    execFileSync("cp", ["-R", join(root, "Renamed"), join(root, "Two")]);
-    expect(await call("design.listDirectories")).toMatchObject({ directories: ["Brand", "Renamed"], hidden: ["Two"], active: "Renamed" });
+    execFileSync("cp", ["-R", join(root, "Renamed"), join(root, "A copy")]);
+    expect(await call("design.listDirectories")).toMatchObject({ directories: ["Brand", "Renamed"], hidden: ["A copy"], active: "Renamed" });
     expect((await call("design.frame.create", { title: "Later" })).snapshot).toMatchObject({ directory: "Renamed", directoryId });
-    await expect(call("design.directory.activate", { directory: "Two" })).rejects.toThrow(/same ID as "Renamed"/);
-    expect((await change({ kind: "restore", directory: "Two" })).listing).toMatchObject({ directories: ["Brand", "Renamed", "Two"], hidden: [], active: "Renamed" });
-    await call("design.directory.activate", { directory: "Two" });
-    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Two", frames: [{ title: "Hero" }] });
+    await expect(call("design.directory.activate", { directory: "A copy" })).rejects.toThrow(/same ID as "Renamed"/);
+    expect((await change({ kind: "restore", directory: "A copy" })).listing).toMatchObject({ directories: ["A copy", "Brand", "Renamed"], hidden: [], active: "Renamed" });
+    await call("design.directory.activate", { directory: "A copy" });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "A copy", frames: [{ title: "Hero" }] });
   });
 
   describe("pictures of saved frames", () => {

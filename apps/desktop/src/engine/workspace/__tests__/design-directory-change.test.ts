@@ -308,13 +308,41 @@ describe("changing a workspace's Design folders", () => {
     expect(new Set(Object.values(reply.listing.directoryIds)).size).toBe(3);
   });
 
-  it("takes the first name of two folders that Git wrote at once", async () => {
-    await change({ kind: "rename", directory: first, name: "Design" });
-    execFileSync("cp", ["-R", file("Design"), file("Design copy")]);
+  it("keeps the folder the workspace has open, also when its registration is written again or Git writes both at once", async () => {
+    await call("design.frame.create", { title: "Hero" });
+    await change({ kind: "rename", directory: first, name: "Shop" });
+    const { directoryId } = await snapshot();
+    execFileSync("cp", ["-R", file("Shop"), file("A copy")]);
+    older("A copy");
+    const kept = { directories: ["Shop"], hidden: ["A copy"], directoryIds: { Shop: directoryId }, active: "Shop" };
+    expect(await listing()).toMatchObject(kept);
+    await call("design.frame.create", { title: "Later" });
+    vi.restoreAllMocks();
     commit();
-    git("rm", "-rq", "Design", "Design copy");
+    git("rm", "-rq", "Shop", "A copy");
     git("reset", "-q", "--hard", "HEAD");
-    expect(await listing()).toMatchObject({ directories: ["Design"], hidden: ["Design copy"], active: "Design" });
+    await restart();
+    expect(await listing()).toMatchObject(kept);
+    expect((await snapshot()).frames.map(({ title }) => title)).toEqual(["Hero", "Later"]);
+
+    older("A copy");
+    expect(await change({ kind: "rename", directory: "Shop", name: "Store" })).toMatchObject({ directory: "Store", listing: { directories: ["Store"], directoryIds: { Store: directoryId } } });
+    git("checkout", "--", "Shop");
+    await restart();
+    expect(await listing()).toMatchObject({ directories: ["Store"], hidden: ["A copy", "Shop"], active: "Store" });
+  });
+
+  it("takes the first name in a workspace that never had either folder open, but none inside another folder", async () => {
+    await change({ kind: "rename", directory: first, name: "Shop" });
+    await change({ kind: "create", directory: "Brand" });
+    for (const copy of ["Shop copy", "Brand/Inner"]) execFileSync("cp", ["-R", file("Shop"), file(copy)]);
+    commit();
+    ({ path: checkout, workspaceId } = await createWorkspace({ repoRoot: repo, repoSlug: "design-folders-other", baseBranch: git("branch", "--show-current") }));
+    expect(await listing()).toMatchObject({ directories: ["Brand", "Shop"], hidden: ["Brand/Inner", "Shop copy"] });
+    await open("Shop");
+    expect((await call("design.frame.create", { title: "Later" })).snapshot.directory).toBe("Shop");
+    const territory = await previewCodeAgentTerritory({ cwd: checkout, workspaceRoot: checkout, repoRoot: repo });
+    expect(territory!.protectedDesignDirectories).toEqual(["Brand", "Brand/Inner", "Shop", "Shop copy"].map((folder) => file(folder)));
   });
 
   it("archives a workspace with both a folder and an ignored copy of it", async () => {
@@ -367,6 +395,19 @@ describe("changing a workspace's Design folders", () => {
     const { frames: [frame] } = await snapshot();
     expect(frame).toMatchObject({ title: "Home", x: 8, y: 16 });
     expect(readFileSync(file("Renamed", frame!.file), "utf8")).toContain("<h1");
+  });
+
+  it("brings the open folder of the older layout along at its next edit, not a copy of it", async () => {
+    await mkdir(file("Old"));
+    await writeFile(file("Old/home.html"), "<!doctype html><title>Home</title><h1>Hello</h1>");
+    commitDesignMetadata(checkout, "Old", JSON.stringify({ version: 3, frames: { "home.html": { x: 8, y: 16, w: 640, h: 400, z: 1 } } }));
+    await open("Old");
+    await snapshot();
+    execFileSync("cp", ["-R", file("Old"), file("A copy")]);
+    older("A copy");
+    expect((await call("design.frame.create", { title: "Later" })).snapshot).toMatchObject({ directory: "Old" });
+    expect(await listing()).toMatchObject({ hidden: ["A copy"], active: "Old" });
+    expect(existsSync(file("Old/meta/design.toml"))).toBe(true);
   });
 
   it("changes only this workspace, never the repository's own folder, and nothing for a remote client", async () => {

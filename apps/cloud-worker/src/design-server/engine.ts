@@ -16,7 +16,7 @@ import { withWorkspaceGitMutation } from "@zeros/design-engine/host/git-mutation
 import { opSettingsPreviewWrite, opSettingsResolveWithOverride, opSettingsWrite } from "@zeros/design-engine/host/settings-ops";
 import { optStr, reqStr } from "@zeros/design-engine/host/workspace-params";
 import { initializeWorkspaceDesign } from "@zeros/design-engine/initialize";
-import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath } from "@zeros/design-engine/metadata";
+import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath, rememberDesignDirectories } from "@zeros/design-engine/metadata";
 import { designRendererNegotiatedAll, designReplyCarriesFrames, designReplyForOlderRenderer, takeDesignNegotiation } from "@zeros/design-engine/options-shows-compat";
 import { designPagesMigrationGeneration } from "@zeros/design-engine/pages-migration";
 import { DesignPreviewJobs } from "@zeros/design-engine/preview-jobs";
@@ -243,6 +243,7 @@ export class DesignEngine {
     if (!fs.existsSync(nodePath.join(workspace.path, ...designDirectory.split("/"))))
       throw new GitError({ code: "VALIDATION_FAILED", message: "This workspace does not have a readable Design document.",
         remediation: "Restore or initialize the active Design document." });
+    rememberDesignDirectories(workspace.path);
     return withDesignDirectoryNameLease(workspace.path, designDirectory, () =>
       read({ workspace, root: workspace.path, writeBack: false, designDirectory }));
   }

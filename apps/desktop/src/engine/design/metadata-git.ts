@@ -10,6 +10,7 @@ import {
   DESIGN_DIRECTORY_REGISTRY_FILES,
   designDirectoryRegistrySchema,
   designMetadataGitPaths,
+  outerDesignDirectories,
   readDesignStorageFile,
   parseDesignDirectoryRegistry,
   readDesignDirectoryRegistry,
@@ -84,7 +85,10 @@ export async function designRegistrationsAtGitRef(
     registered.set(directory, manifest.id);
   }
   const directories: DesignDirectoryRegistry["directories"] = {};
-  for (const [path, id] of registered) directories[id] ??= { path };
+  for (const id of new Set(registered.values())) {
+    const folders = [...registered].flatMap(([directory, owner]) => owner === id ? [directory] : []);
+    directories[id] = { path: outerDesignDirectories(folders, [...registered.keys()])[0]! };
+  }
   designDirectoryRegistrySchema.parse({ version: 1, directories });
   return [...registered].map(([path, id]) => ({ id, path }));
 }
