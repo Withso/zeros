@@ -182,6 +182,28 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
 
     await page.goto(`${base}?theme=${theme}`);
     await expect(state).toHaveText("running");
+    await drive("handed", null);
+    await drive("links");
+    // The row "Handed work to tower" comes first.
+    const row = page.locator("[data-local-link-pill=chat]").first();
+    const same = page.locator("[data-local-link-href*='/computer/'][data-local-link-pill=chat]"), workspace = page.locator("[data-local-link-href*='/computer/'][data-local-link-pill=workspace]").first();
+    await expect(page.getByText("Handed work to tower", { exact: true })).toBeVisible();
+    await expect(row).toHaveText(/Benchmarks of the new build$/);
+    const height = await row.evaluate(node => node.getBoundingClientRect().height);
+    await drive("handed", "permission");
+    for (const pill of [row, same]) await expect(pill).toHaveText(/Benchmarks of the new buildNeeds approval$/);
+    await expect(workspace).toHaveText(/Faster start$/);
+    expect(await color(row.getByText("Needs approval"), "color")).toBe(await token("--orange-text"));
+    expect(await row.evaluate(node => node.getBoundingClientRect().height)).toBe(height);
+    await shoot(`waits-${theme}`);
+    await drive("handed", "question");
+    await expect(same).toHaveText(/Needs input$/);
+    await drive("handed", null);
+    for (const pill of [row, same]) await expect(pill).toHaveText(/Benchmarks of the new build$/);
+    check(`The link says what its chat on a computer waits for, and stops when it doesn't in ${theme}`, true);
+
+    await page.goto(`${base}?theme=${theme}`);
+    await expect(state).toHaveText("running");
     await drive("over", true);
     await expect(rows).toHaveText([/^Chat finishedCodexBenchmarks of the new buildon tower · completed$/, /^Chat finishedLinton another computer · failed$/, /^Chat finishedClaudeCompare the numbers .*in Cloud · completed$/]);
     await expect(page.locator("[data-user-bubble]")).toHaveCount(1);

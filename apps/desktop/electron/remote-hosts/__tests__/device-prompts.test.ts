@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { TransferPacer } from "../checkout-transfer";
 import type { DeviceDraftAction, DevicePromptAction, DevicePromptsView } from "../device-prompts";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
@@ -17,18 +19,38 @@ afterEach(async () => {
 });
 const id = (n: number) => uuid(400 + n);
 
+const NOTES = Buffer.from("what the agent should read"), digest = createHash("sha256").update(NOTES).digest("hex");
+const notes = (n: number) => ({ attachmentId: id(50 + n), name: "notes.md", mimeType: "text/markdown", size: NOTES.length });
+/** A checkout's files, by their ids. */
+function checkoutFiles() {
+  const there = new Map<string, Buffer>();
+  return {
+    there,
+    async receive(_at: unknown, _device: string, { attachmentId, size }: { attachmentId: string; size: number }, offset: number, bytes: Buffer) {
+      const whole = Buffer.concat([(there.get(attachmentId) ?? Buffer.alloc(0)).subarray(0, offset), bytes]);
+      there.set(attachmentId, whole);
+      return whole.length < size ? { attachmentId, state: "receiving" as const, received: whole.length } : { attachmentId, state: "attached" as const };
+    },
+    full: () => null,
+    discard: (attachmentId: string) => { there.delete(attachmentId); },
+    read: async (_at: unknown, { attachmentId }: { attachmentId: string }, offset: number, maxBytes: number) => there.get(attachmentId)?.subarray(offset, offset + maxBytes) ?? null,
+    remove: async (_at: unknown, { attachmentId }: { attachmentId: string }) => there.delete(attachmentId),
+  };
+}
+
 async function world() {
   const dir = tempDir();
   roots.push(dir);
-  const h = await startHarness(dir, { device: {}, sharedTurns: true });
+  const files = checkoutFiles();
+  const h = await startHarness(dir, { device: {}, sharedTurns: true, files });
   harnesses.push(h);
   const sent: Frame[] = [];
-  /** Loses the reply to the next prompt, and everything the host says after it got it. */
-  const lose = { on: false, id: null as string | null };
+  /** Loses the reply to the next prompt, or to another operation, and everything the host says after it got it. */
+  const lose = { on: false, operation: "AGENT_PROMPT", id: null as string | null };
   const script: CarrierScript = {
     outbound: frame => {
       sent.push(frame);
-      if (lose.on && frame.type === "operate" && (frame.request as Frame).operation === "AGENT_PROMPT") { lose.on = false; lose.id = String(frame.id); }
+      if (lose.on && frame.type === "operate" && (frame.request as Frame).operation === lose.operation) { lose.on = false; lose.id = String(frame.id); }
     },
     inbound: () => lose.id !== null ? "hold" : "pass",
   };
@@ -79,7 +101,9 @@ async function world() {
   const prompts = () => (h.db.prepare("SELECT body FROM host_transcript WHERE kind = 'user' ORDER BY seq").pluck().all() as string[]);
   const sends = () => sent.filter(frame => frame.type === "operate" && (frame.request as Frame).operation === "AGENT_PROMPT").map(frame => (frame.request as Frame).operationId);
   const waiting = async () => ((await service.read(OWNER, HOST, "chats.queue", at, { chatId })).result as { waiting: { text: string }[] }).waiting.map(item => item.text);
-  return { h, c, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, chatId };
+  const attach = (n: number, offset: number, length = NOTES.length) => service.operate(OWNER, HOST, "chats.attach", at,
+    { ...notes(n), digest, offset, encoding: "base64", base64: NOTES.subarray(offset, offset + length).toString("base64") });
+  return { h, c, files, attach, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, workspaceId, chatId };
 }
 
 it("keeps what is written and not sent, also before its computer answers, and for its own account alone", async () => {
@@ -97,9 +121,75 @@ it("keeps what is written and not sent, also before its computer answers, and fo
   w.account.key = { account: "acct_b", session: "s2" };
   expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toMatchObject({ ok: false });
   w.account.key = ACCOUNT;
+  // Files that are there already, first with the words and then alone.
+  for (const kept of [{ text: "half a sentence", files: [notes(1), notes(2)] }, { text: "", files: [notes(2)] }]) {
+    expect(await again.devicePrompts(OWNER, chat, { do: "keep-draft", ...kept })).toMatchObject({ ok: true });
+    expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toEqual({ ok: true, result: kept });
+  }
   expect(await again.devicePrompts(OWNER, chat, { do: "keep-draft", text: "" })).toMatchObject({ ok: true });
   expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toEqual({ ok: true, result: { text: null } });
   expect(w.sends()).toEqual([]);
+});
+
+describe("files that come with a message", () => {
+  it("are there before it, and it names them when it is sent, also without a word and after the app was opened again", async () => {
+    const w = await world();
+    expect(await w.attach(1, 0, 5)).toMatchObject({ ok: true, result: { state: "receiving", received: 5 } });
+    expect(await w.attach(1, 5)).toMatchObject({ ok: true, result: { state: "attached" } });
+    expect(await w.attach(2, 0)).toMatchObject({ ok: true, result: { state: "attached" } });
+    const asked = { attachmentId: id(51), offset: 5, maxBytes: 9 }, part = NOTES.subarray(5, 14).toString("base64");
+    expect(await w.service.read(OWNER, HOST, "chats.attachment", w.at, asked)).toMatchObject({ ok: true, result: { size: NOTES.length, offset: 5, base64: part } });
+    await w.offline();
+    expect(await w.ask({ do: "save", operationId: id(1), text: "Read this", files: [notes(1)] })).toMatchObject({ ok: true });
+    expect(await w.ask({ do: "save", operationId: id(2), text: "", files: [notes(2)] })).toMatchObject({ ok: true });
+    const again = await w.relaunch(), chat = { hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId };
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    await expect.poll(() => w.h.db.prepare("SELECT operation_id, attachment_id FROM host_prompt_attachments ORDER BY operation_id").raw().all())
+      .toEqual([[id(1), id(51)], [id(2), id(52)]]);
+    expect(w.prompts()).toEqual(["Read this"]);
+    // The second one waits there, and this device still says what it is.
+    await expect.poll(async () => ((await again.devicePrompts(OWNER, chat, { do: "list" })).result as DevicePromptsView).prompts).toEqual([{ operationId: id(2), text: "", files: [notes(2)], state: "waiting" }]);
+  });
+
+  it("come back with a message that its computer refused, because one isn't there any more", async () => {
+    const w = await world();
+    await w.attach(1, 0);
+    expect(await w.ask({ do: "save", operationId: id(1), text: "Read these", files: [notes(1), notes(2)] })).toMatchObject({ ok: true });
+    await expect.poll(async () => (await w.view()).failed).toEqual(["Read these"]);
+    const { failed, problem } = (await w.ask({ do: "list" })).result as DevicePromptsView;
+    expect([failed, problem]).toEqual([[{ operationId: id(1), text: "Read these", files: [notes(1), notes(2)] }], "attachment-missing"]);
+    expect(w.prompts()).toEqual([]);
+  });
+
+  it("wait for their turn on a relayed line, both ways", async () => {
+    const w = await world(), { host } = w.service["sessions"].get(HOST)!, { carrier } = host;
+    // The pairing itself isn't relayed, so the line has its own name again once the piece may go.
+    const take = vi.spyOn(TransferPacer.prototype, "take").mockImplementation(async () => { Object.assign(host, { carrier }); });
+    onTestFinished(() => take.mockRestore());
+    const read = () => w.service.read(OWNER, HOST, "chats.attachment", w.at, { attachmentId: id(51), offset: 0, maxBytes: 100 });
+    for (const go of [() => w.attach(1, 0), read]) {
+      expect(await go()).toMatchObject({ ok: true });
+      expect(take).not.toHaveBeenCalled();
+      Object.assign(host, { carrier: "relay" });
+      expect(await go()).toMatchObject({ ok: true });
+      expect(take).toHaveBeenCalledTimes(1);
+      take.mockClear();
+    }
+  });
+
+  it("leave nothing to look after when a piece got no answer", async () => {
+    const w = await world();
+    Object.assign(w.lose, { on: true, operation: "chats.attach" });
+    const sent = w.attach(1, 0, 5);
+    await expect.poll(() => w.files.there.size).toBe(1);
+    await w.offline();
+    expect(await sent).toMatchObject({ ok: false, reason: "uncertain" });
+    expect(w.c.controller.uncertainSends(HOST)).toEqual([]);
+    // The same piece again, on the next connection.
+    w.lose.id = null;
+    await w.connect();
+    expect(await w.attach(1, 0, 5)).toMatchObject({ ok: true, result: { state: "receiving", received: 5 } });
+  });
 });
 
 describe("prompts this device keeps for a chat on another computer", () => {
@@ -212,6 +302,67 @@ describe("prompts this device keeps for a chat on another computer", () => {
     await expect.poll(w.view).toEqual({ here: [], failed: ["prompt 3"] });
     expect(await w.ask({ do: "dismiss", operationId: id(3) })).toMatchObject({ ok: true });
     expect(await w.view()).toEqual({ here: [], failed: [] });
+  });
+
+  it("take other words while they wait there, in the same place, and nothing of it comes back as not sent", async () => {
+    const w = await world();
+    for (const n of [1, 2, 3]) await w.save(n);
+    await w.view();
+    expect(await w.ask({ do: "change", operationId: id(2), text: "prompt 2, changed" })).toMatchObject({ ok: true, result: { prompts: [{ text: "prompt 2, changed", state: "waiting", replaces: id(2) }, { text: "prompt 3" }], failed: [] } });
+    expect([await w.waiting(), await w.view()]).toEqual([["prompt 2, changed", "prompt 3"], { here: ["prompt 2, changed: waiting", "prompt 3: waiting"], failed: [] }]);
+    // Again, by its new name. The old one is gone.
+    const { prompts: [changed] } = (await w.ask({ do: "list" })).result as DevicePromptsView;
+    expect(await w.ask({ do: "change", operationId: id(2), text: "too late" })).toEqual({ ok: false, reason: "superseded" });
+    expect(await w.ask({ do: "change", operationId: changed!.operationId, text: "prompt 2, once more" })).toMatchObject({ ok: true });
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2, once more"]);
+    expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
+    // Dropped there after it was changed: the new words come back, and not the old ones.
+    expect(await w.ask({ do: "change", operationId: id(3), text: "prompt 3, changed" })).toMatchObject({ ok: true });
+    const { prompts: [last] } = (await w.ask({ do: "list" })).result as DevicePromptsView;
+    expect(await w.service.operate(OWNER, HOST, "AGENT_UNQUEUE", w.at, { chatId: w.chatId, operationId: last!.operationId })).toMatchObject({ result: { removed: true } });
+    await expect.poll(w.view).toEqual({ here: [], failed: ["prompt 3, changed"] });
+  });
+
+  it("take other words also where they were sent from another device, and none without a connection", async () => {
+    const w = await world();
+    await w.save(1); await w.view();
+    const sent = await w.service.operate(OWNER, HOST, "AGENT_PROMPT", w.at, { chatId: w.chatId, prompt: "from elsewhere" }) as { operationId: string };
+    await w.save(2); await w.view();
+    expect(await w.ask({ do: "change", operationId: sent.operationId, text: "from here now" })).toMatchObject({ ok: true });
+    // Kept here from now on, so its words come back if that computer drops it.
+    expect([await w.waiting(), await w.view()]).toEqual([["from here now", "prompt 2"], { here: ["prompt 2: waiting", "from here now: waiting"], failed: [] }]);
+    await w.offline();
+    expect(await w.ask({ do: "change", operationId: id(2), text: "later" })).toEqual({ ok: false, reason: "not-connected" });
+    expect((await w.view()).here).toContain("prompt 2: waiting");
+  });
+
+  it("start before this device has heard that they were changed", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.save(n);
+    await w.view();
+    const changed = w.service["prompts"]["deps"].change.bind(w.service["prompts"]["deps"]);
+    // The turn before it ends in the moment the change is saved there.
+    vi.spyOn(w.service["prompts"]["deps"], "change").mockImplementation(async (...args) => { const reply = await changed(...args); w.finish(); await expect.poll(w.prompts).toHaveLength(2); return reply; });
+    expect(await w.ask({ do: "change", operationId: id(2), text: "prompt 2, changed" })).toMatchObject({ ok: true });
+    await expect.poll(w.view).toEqual({ here: [], failed: [] });
+    expect(w.prompts()).toEqual(["prompt 1", "prompt 2, changed"]);
+  });
+
+  it("join the turn that runs there, or keep their place when it can't take them", async () => {
+    const w = await world(), steer = vi.fn(async () => "queued" as "queued" | "steered");
+    Object.assign(w.h.port, { steerTurn: steer });
+    for (const n of [1, 2, 3]) await w.save(n);
+    await w.view();
+    const turnId = w.running()[0]!;
+    expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toEqual({ ok: false, reason: "turn-ended" });
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting", "prompt 3: waiting"], failed: [] });
+    steer.mockResolvedValue("steered");
+    expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toMatchObject({ ok: true });
+    expect([await w.view(), w.prompts()]).toEqual([{ here: ["prompt 2: waiting"], failed: [] }, ["prompt 1", "prompt 3"]]);
+    expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toEqual({ ok: false, reason: "superseded" });
+    w.finish();
+    await expect.poll(w.view).toEqual({ here: [], failed: [] });
   });
 
   it("wait behind a stopped turn until someone resumes", async () => {

@@ -72,6 +72,7 @@ import {
   holdLocalFollow,
   localHandedElsewhere,
   localHeldTargets,
+  letGoLocalSince,
   type LocalFollowRow,
   localNameElsewhere,
   claimLocalRequest,
@@ -2031,6 +2032,16 @@ export class LocalOrchestrationService {
       /* never break Stop */
     }
     this.changed(chatId);
+  }
+
+  /** The person took back everything in this chat from that moment on. Its agent knows nothing any more of what it handed on then. */
+  onTakenBack(chatId: string, since: number): void {
+    try {
+      letGoLocalSince(chatId, since);
+      this.overWithoutTurn(chatId);
+    } catch {
+      /* never break the reset */
+    }
   }
 
   /** Something about a chat changed (turn started/ended, card opened/closed). */

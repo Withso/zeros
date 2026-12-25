@@ -147,7 +147,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     ]);
     expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
     // The line is long. What somebody needs to know about it stands below it, where they look while they wait.
-    expect(first.said.slice(-4)).toEqual([expect.stringMatching(/Settings › Machines › Add machine, and paste this line there:$/), "{line}",
+    expect(first.said.slice(-4)).toEqual([expect.stringMatching(/Settings › Machines and press Add beside .+\. Or press Add machine and paste this line:$/), "{line}",
       "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.", "Done."]);
     expect(world.approved()).toEqual([{ id: "web", project: "acme/web" }]);
     expect(world.machines).toHaveLength(1);
@@ -198,19 +198,19 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...world.deps(["", "y"]), invite: refused, out: line => said.push(line) })).toBe(1);
   });
 
-  it("knows whether the app runs by the folder that the app itself holds", () => {
+  it.each([["alpha", "alpha"], ["production", "stable"]] as const)("knows whether the app of %s runs by the folder that the app itself holds", (place, channel) => {
     const home = mkdtempSync(join(tmpdir(), "zeros-app-"));
     onTestFinished(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
     for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, home);
     for (const name of ["APPDATA", "XDG_DATA_HOME", "ZEROS_DATA_DIR", "ZEROS_DEV", "ZEROS_INSTANCE", "ZEROS_RUNTIME_MODE"]) vi.stubEnv(name, undefined);
-    vi.stubEnv("ZEROS_CHANNEL", "alpha");
-    const held = zerosDataDir();
-    expect(held.startsWith(home)).toBe(true); expect(appRuns("alpha")).toBe(false);
+    vi.stubEnv("ZEROS_CHANNEL", channel);
+    const held = zerosDataDir(), other = place === "alpha" ? "production" : "alpha";
+    expect(held.startsWith(home)).toBe(true); expect(appRuns(place)).toBe(false);
     const app = claimProfile(held, "sidecar");
     // Setup is a program of its own, and keeps its host's data elsewhere.
     vi.stubEnv("ZEROS_CHANNEL", undefined); vi.stubEnv("ZEROS_DATA_DIR", join(home, "host"));
-    try { expect(appRuns("alpha")).toBe(true); } finally { app.release(); }
-    expect(appRuns("alpha")).toBe(false);
+    try { expect([appRuns(place), appRuns(other)]).toEqual([true, false]); } finally { app.release(); }
+    expect(appRuns(place)).toBe(false);
   });
 
   it("goes on where it stopped, whatever step that was, and never makes a second computer", async () => {

@@ -239,6 +239,63 @@ describe("page operations through WorkspaceService", () => {
     await expect(readFile(path.join(root, initial.directory, source.file))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("undoes and redoes the edits from before and after a frame got a new title", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const { frame } = await call("design.frame.create", { title: "Home" }) as { frame: { file: string } };
+    const file = path.join(root, initial.directory, frame.file);
+    await writeFile(file, '<!doctype html><html><head><title>Home</title></head><body><main data-oid="root"><p data-oid="text">Hello</p></main></body></html>');
+    const style = async (color: string) => {
+      const { summary } = await call("design.foundation.open", { frame: frame.file }) as { summary: { documentId: string; revision: string } };
+      await call("design.transaction.apply", { frame: frame.file, transaction: { schemaVersion: 1, transactionId: `style-${color}`, documentId: summary.documentId, baseRevision: summary.revision,
+        actor: { kind: "human", id: "person" }, intent: "Style", createdAt: Date.now(), operations: [{ operationId: `color-${color}`, type: "node.set-styles", nodeId: "text", styles: { color }, scope: "auto", responsiveContext: "base", stateContext: "default" }] } });
+    };
+    const steps = [await readFile(file, "utf8")];
+    for (const edit of [() => style("red"), () => call("design.frame.rename", { frame: frame.file, title: "Start" }), () => style("blue")]) {
+      await edit();
+      steps.push(await readFile(file, "utf8"));
+    }
+    expect(new Set(steps).size).toBe(4);
+    for (const round of [1, 2]) {
+      for (const before of steps.slice(0, -1).reverse()) {
+        await call("design.history.undo");
+        expect(await readFile(file, "utf8"), `undo, round ${round}`).toBe(before);
+      }
+      for (const after of steps.slice(1)) {
+        await call("design.history.redo");
+        expect(await readFile(file, "utf8"), `redo, round ${round}`).toBe(after);
+      }
+    }
+  });
+
+  it("keeps the edits of all frames undoable when a large frame gets several new titles", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const files: string[] = [];
+    for (const title of ["Large", "Small"]) files.push((await call("design.frame.create", { title }) as { frame: { file: string } }).frame.file);
+    const [large, small] = files as [string, string];
+    const read = async () => Promise.all(files.map(file => readFile(path.join(root, initial.directory, file), "utf8")));
+    for (const file of files) await writeFile(path.join(root, initial.directory, file),
+      `<!doctype html><html><head><title>Frame</title></head><body><main data-oid="root"><p data-oid="text">Hello</p>${file === large ? `<!--${"x".repeat(1_000_000)}-->` : ""}</main></body></html>`);
+    const style = async (frame: string, color: string) => {
+      const { summary } = await call("design.foundation.open", { frame }) as { summary: { documentId: string; revision: string } };
+      await call("design.transaction.apply", { frame, transaction: { schemaVersion: 1, transactionId: `style-${color}`, documentId: summary.documentId, baseRevision: summary.revision,
+        actor: { kind: "human", id: "person" }, intent: "Style", createdAt: Date.now(), operations: [{ operationId: `color-${color}`, type: "node.set-styles", nodeId: "text", styles: { color }, scope: "auto", responsiveContext: "base", stateContext: "default" }] } });
+    };
+    const steps = [await read()];
+    for (const edit of [() => style(small, "red"), () => style(large, "blue"),
+      ...["One", "Two", "Three"].map(title => () => call("design.frame.rename", { frame: large, title })), () => style(large, "green")]) {
+      await edit();
+      steps.push(await read());
+    }
+    for (const before of steps.slice(0, -1).reverse()) {
+      await call("design.history.undo");
+      expect(await read()).toEqual(before);
+    }
+    for (const after of steps.slice(1)) {
+      await call("design.history.redo");
+      expect(await read()).toEqual(after);
+    }
+  }, 60_000);
+
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
     await call("design.frame.create", { title: "First", pageId: initial.pages[0]!.id });
@@ -402,9 +459,25 @@ describe("page operations through WorkspaceService", () => {
         call("design.page.rename", { pageId, title: "Three" }),
       ]);
       const shown = (reply: Scoped) => reply.snapshot.pages.find(({ id }) => id === pageId)!;
-      expect(shown(replies[1])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item] });
-      expect(shown(replies[3])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item, replies[3].item] });
-      expect(shown(replies[4])).toMatchObject({ title: "Three", items: [replies[1].item, replies[3].item] });
+      expect(shown(replies[1]).items).toContainEqual(replies[1].item);
+      expect(shown(replies[3]).items).toContainEqual(replies[3].item);
+      expect(shown(replies[4]).title).toBe("Three");
+      // Calls sent together may reach the lane in any order. Each reply is read
+      // right behind its own write, so the three show one, two and three writes.
+      const writes = [replies[1], replies[3], replies[4]]
+        .map(reply => (shown(reply).items?.length ?? 0) + (shown(reply).title === "Three" ? 1 : 0));
+      expect(writes.sort()).toEqual([1, 2, 3]);
+    });
+
+    it("completes Undo and Redo while the replies of other changes wait for the same lane", async () => {
+      const { frame } = await call("design.frame.create", { title: "First" });
+      const rename = (title: string) => call("design.frame.rename", { frame: frame.file, title });
+      for (const title of ["One", "Two", "Three"]) await rename(title);
+      for (let round = 0; round < 5; round++) {
+        const replies = await Promise.all([rename(`Four ${round}`), rename(`Five ${round}`), call("design.history.undo"),
+          call("design.history.undo"), call("design.history.redo"), call("design.history.undo")]);
+        for (const reply of replies) expect(prepared(reply)).toEqual([frame.file]);
+      }
     });
   });
 

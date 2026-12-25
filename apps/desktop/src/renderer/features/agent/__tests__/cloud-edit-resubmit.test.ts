@@ -19,15 +19,16 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function harness(cwd = folder, selection: unknown = null, cloudSelection?: () => Promise<unknown[]>) {
+function harness(cwd = folder, selection: unknown = null, cloudSelection?: () => Promise<unknown[]>, elsewhere = false) {
   const chatId = isCloudWorkspace(cwd) ? cloudId : "local-chat";
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
   const send = vi.fn(async () => {}), truncate = vi.fn(async () => {}), toast = { error: vi.fn(), warning: vi.fn() };
   const encodeAttachments = vi.fn(async () => ({ blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }));
+  const resend = vi.fn(async () => {});
   let current = true;
   const dispose = vi.fn();
-  const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: false, useSessionsStore, isCloudWorkspace,
+  const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: elsewhere, rewindable: elsewhere ? new Set(["old"]) : null, resendRemoteMessage: resend, useSessionsStore, isCloudWorkspace,
     session: { cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
@@ -36,7 +37,7 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
     designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
     prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
   const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[]) => Promise<unknown>;
-  return { edit: () => edit("old", "edited", []), send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
+  return { edit: (text = "edited", attachments: unknown[] = []) => edit("old", text, attachments), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
     retire: () => { current = false; }, rows: () => useSessionsStore.getState().sessions[chatId]?.messages, messages };
 }
 beforeEach(() => useSessionsStore.getState().clearAll());
@@ -85,4 +86,16 @@ it("binds a Cloud resubmission to the selected VM context before truncation", as
   expect(h.prepare).not.toHaveBeenCalled();
   expect(h.encodeAttachments).toHaveBeenCalledWith([attachment], expect.objectContaining({ cwd: folder }));
   expect(h.send).toHaveBeenCalledOnce();
+});
+
+it("sends an edit in a chat on another computer to that computer alone, and keeps the chat until it took it", async () => {
+  const h = harness("/another/computer", null, undefined, true);
+  for (const [text, attachments] of [["  ", []], ["edited", [{ id: "file" }]]] as const) expect(await h.edit(text, [...attachments])).toBe(false);
+  expect(h.resend).not.toHaveBeenCalled();
+  h.resend.mockRejectedValueOnce(new Error("gone"));
+  await expect(h.edit()).rejects.toThrow("gone");
+  expect(h.rows()).toEqual(h.messages);
+  await h.edit(" edited ");
+  expect(h.resend).toHaveBeenLastCalledWith("local-chat", "old", "edited");
+  expect([h.rows(), h.truncate.mock.calls.length, h.send.mock.calls.length]).toEqual([[], 0, 0]);
 });

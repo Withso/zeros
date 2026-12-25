@@ -1,20 +1,20 @@
 import type { RemoteHostsAuthorizer, RemoteHostsIdentity } from "./service";
 
 /**
- * Who may turn remote workspaces on, from the account's database-backed
- * `/v1/me` staff role: the same roles the renderer's internal features use.
+ * Who may turn remote workspaces on: whom Zeros' server says in `/v1/me`,
+ * where the window reads the same. No role or list of people is in the app.
  * Held in Electron main's memory only, bound to the account, its session and
  * the control-plane API it was read from. It is read once per account
  * session (one lookup shared by every caller that needs it) and forgotten on
  * sign-out, an account or session change, revocation and an authorization
- * change, never asked per remote operation. Nothing about workspaces, hosts
- * or their content goes to the control plane for it.
+ * change, never asked per remote operation. Only a window that turns them on
+ * after a no asks again. Nothing about workspaces, hosts or their content
+ * goes to the control plane for it.
  */
-export const REMOTE_HOSTS_STAFF_ROLES: ReadonlySet<string> = new Set(["developer", "platform_owner"]);
 
 export interface RemoteHostsEntitlementDeps {
   /** One authenticated `/v1/me` for main's active session, with the account it answered for. */
-  lookup: () => Promise<{ accountId: string; staffRole: string | null }>;
+  lookup: () => Promise<{ accountId: string; remoteMachines: boolean }>;
   /** The control-plane API main's session belongs to. */
   api: () => string;
 }
@@ -37,15 +37,15 @@ export class RemoteHostsEntitlements implements RemoteHostsAuthorizer {
     return !!known && known.key === this.key(identity) && known.entitled;
   }
 
-  /** Whether a read decided this account session's role; a failed or missing read leaves it undecided. */
+  /** Whether a read decided this account session; a failed or missing read leaves it undecided. */
   decided(identity: RemoteHostsIdentity): boolean {
     return this.known?.key === this.key(identity);
   }
 
-  /** Reads the role for this account session unless it is known or being read; a failed read stays unknown. */
-  ensure(identity: RemoteHostsIdentity): Promise<void> {
+  /** Reads it for this account session unless it is known or being read; a failed read changes nothing. `again`: after a no as well. */
+  ensure(identity: RemoteHostsIdentity, again = false): Promise<void> {
     const key = this.key(identity);
-    if (this.known?.key === key) return Promise.resolve();
+    if (this.known?.key === key && (this.known.entitled || !again)) return Promise.resolve();
     if (this.inflight?.key === key) return this.inflight.done;
     const epoch = this.epoch;
     const done = this.deps.lookup().then(
@@ -53,7 +53,7 @@ export class RemoteHostsEntitlements implements RemoteHostsAuthorizer {
         if (epoch !== this.epoch) return;
         // Answered for another account (main's session moved meanwhile): nothing is learned.
         if (result.accountId !== identity.account) return;
-        this.known = { key, entitled: result.staffRole !== null && REMOTE_HOSTS_STAFF_ROLES.has(result.staffRole) };
+        this.known = { key, entitled: result.remoteMachines };
       },
       () => {},
     ).finally(() => {
@@ -71,7 +71,7 @@ export class RemoteHostsEntitlements implements RemoteHostsAuthorizer {
 
   /**
    * Forgets what is known or being read for this one account session only:
-   * retiring a parked account must not discard the active account's role,
+   * retiring a parked account must not discard what is known of the active one,
    * nor a read of it that is still out.
    */
   invalidateFor(identity: RemoteHostsIdentity): void {

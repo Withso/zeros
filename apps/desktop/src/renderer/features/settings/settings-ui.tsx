@@ -154,10 +154,12 @@ export function SettingsRow({
   children,
   className,
   align = "center",
+  rowRef,
 }: {
   label?: React.ReactNode;
   hint?: React.ReactNode;
   htmlFor?: string;
+  rowRef?: React.Ref<HTMLDivElement>;
   leading?: React.ReactNode;
   children?: React.ReactNode;
   className?: string;
@@ -179,6 +181,7 @@ export function SettingsRow({
   );
   return (
     <div
+      ref={rowRef}
       className={cn(
         "flex min-h-13 justify-between gap-4 py-2.5",
         align === "center" ? "items-center" : "items-start",

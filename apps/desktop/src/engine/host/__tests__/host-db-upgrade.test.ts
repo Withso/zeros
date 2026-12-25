@@ -131,13 +131,60 @@ describe("host.db upgrades from every schema version", () => {
     expect(db.prepare("SELECT folder FROM host_preparation_folder").all()).toEqual([]);
   });
 
+  it("keeps every waiting message, and lets one with a file have no words", () => {
+    const target = file(), files = hostMigrations().find(migration => migration.name === "files that came with a message")!;
+    hostDbAt(target, files.version - 1);
+    const before = openSqlite(target);
+    // As SQLite keeps it, without comments and spaces.
+    const plain = (sql: string | null) => (sql ?? "").replace(/--.*$/gm, "").replaceAll('"', "").replace(/\s+/g, " ").replace(/ ?([(),]) ?/g, "$1").trim();
+    const whole = (db: Database.Database) => new Map(schema(db).map(row => [`${row.type} ${row.name}`, plain(row.sql)]));
+    const rows = (db: Database.Database) => db.prepare("SELECT * FROM host_prompt_queue ORDER BY chat_id, position").all();
+    const received = whole(before).get("trigger host_prompt_states_received")!;
+    before.exec("PRAGMA foreign_keys = OFF; DROP TRIGGER host_prompt_states_received");
+    const columns = before.prepare("PRAGMA table_xinfo(host_prompt_queue)").all() as { name: string; type: string }[];
+    const workspace = randomUUID(), chat = randomUUID();
+    const insert = (position: number, more: Record<string, unknown> = {}) => {
+      const id = randomUUID(), turn = (more.turn_id as string | undefined) ?? null;
+      before.prepare("INSERT INTO host_prompt_states (operation_id, sender_controller, state, turn_id) VALUES (?, ?, ?, ?)").run(id, randomUUID(), turn ? "running" : "queued", turn);
+      // Whatever an earlier version gave the table, each column has a value of its own here.
+      const row = { ...Object.fromEntries(columns.map(({ name, type }) => [name, type === "INTEGER" ? 1 : `its ${name} ${position}`])),
+        workspace_id: workspace, chat_id: chat, grant_epoch: 3, speed: position % 2 ? "fast" : null, operation_id: id, position, turn_id: null, ...more };
+      before.prepare(`INSERT INTO host_prompt_queue (${Object.keys(row).join()}) VALUES (${Object.keys(row).map(name => `@${name}`).join()})`).run(row);
+      return id;
+    };
+    insert(5); insert(-4); insert(2, { turn_id: randomUUID() }); insert(1, { chat_id: randomUUID() });
+    const waits = insert(3), was = { rows: rows(before), whole: whole(before) };
+    before.exec(received);
+    before.close();
+
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    expect(rows(db)).toEqual(was.rows);
+    expect(was.rows).toHaveLength(5);
+    // In the whole file only the shortest length is another, beside what came with the files.
+    const now = whole(db), queue = "table host_prompt_queue", rule = "CHECK(length(CAST(prompt AS BLOB))";
+    expect(was.whole.get(queue)).toContain(`${rule}BETWEEN 1 AND 100000)`);
+    was.whole.set(queue, was.whole.get(queue)!.replace(`${rule}BETWEEN 1 AND 100000)`, `${rule}<= 100000)`)).set("trigger host_prompt_states_received", received);
+    for (const name of [...now.keys()].filter(name => / host_(?:prompt_)?attachments/.test(name))) now.delete(name);
+    // A later step widens this list.
+    was.whole.set("table host_relay_generations", now.get("table host_relay_generations")!);
+    expect(Object.fromEntries(now)).toEqual(Object.fromEntries(was.whole));
+    const say = (prompt: string) => () => {
+      db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(waits);
+      db.prepare(`INSERT INTO host_prompt_queue (operation_id, workspace_id, binding_generation, repository_id, native_workspace_id, chat_id, position, grant_epoch, prompt)
+        VALUES (?, ?, 1, 'web', 'native', ?, 9, 1, ?)`).run(waits, workspace, chat, prompt);
+    };
+    expect(say("")).not.toThrow();
+    expect(say("x".repeat(100_001))).toThrow("CHECK");
+  });
+
   it("is refused, unchanged, by a host whose newest schema is older", () => {
     const target = file();
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(37);
-    for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 37 });
+    expect(latestHostSchemaVersion()).toBe(40);
+    for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 40 });
   });
 
   it("keeps an enrolled schema 23 host as it was, with connections not paused", () => {
@@ -493,6 +540,20 @@ describe("host Relay key generations", () => {
     // The table has its own copy of the list.
     for (const environment of HOST_RELAY_ENVIRONMENTS) if (environment !== room.environment) expect(reserveRelayGeneration(next, { ...room, environment }, 101)).toBe(1);
     expect(reserveRelayGeneration(next, { ...room, roomId: randomToken(16) }, 101)).toBe(1);
+  });
+
+  it("goes on counting where it was, for each environment, after the list of them grew", () => {
+    const target = file(), before = latestHostSchemaVersion() - 1;
+    hostDbAt(target, before);
+    const old = openSqlite(target);
+    for (const [environment, generation] of [["dev", 1], ["staging", 5], ["alpha", 9]] as const)
+      old.prepare("INSERT INTO host_relay_generations VALUES (?, ?, ?, 100)").run(environment, room.roomId, generation);
+    expect(() => old.prepare("INSERT INTO host_relay_generations VALUES ('production', ?, 1, 100)").run(room.roomId)).toThrow("CHECK");
+    old.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    expect(HOST_RELAY_ENVIRONMENTS.map(environment => reserveRelayGeneration(db, { ...room, environment }, 101))).toEqual([2, 6, 10, 1]);
+    expect(() => db.prepare("INSERT INTO host_relay_generations VALUES ('elsewhere', ?, 1, 100)").run(room.roomId)).toThrow("CHECK");
   });
 
   it("never wraps or publishes from a transaction that could still roll back", () => {

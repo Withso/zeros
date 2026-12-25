@@ -160,6 +160,17 @@ itDirectHost("has everybody who shows the chat read its mode again once its plan
   expect(announced.mock.calls[0]![0]).toMatchObject({ workspaceId: mine, chatId: chat });
 }, 30_000);
 
+itDirectHost("runs what was written beside Approve in the mode that the chat goes back to, and what refused a plan in Plan", async () => {
+  const { decide, mine, chat, must, operate } = await planning(), sent = vi.spyOn(HostPromptQueue.prototype, "send");
+  onTestFinished(() => sent.mockRestore());
+  const write = async (more: object) => { await must(operate("ada", "AGENT_PROMPT", mine, { chatId: chat, prompt: "Then run the tests", ...more })); return sent.mock.calls.at(-1)![0].choice?.modeId; };
+  await decide("deny");
+  expect(await write({ modeId: "plan" })).toBe("plan");
+  await decide("allow");
+  // The window names no mode there: it may still show Plan.
+  expect(await write({})).toBe("accept-edits");
+}, 30_000);
+
 itDirectHost("lets the next message of an open window build what was approved, instead of planning it again", async () => {
   const { decide, announced, mine, chat, read, must } = await planning(), none = async () => ({ prompts: [], failed: [], deviceId: "ada" });
   // The window's own state, which hears only what this computer announces.

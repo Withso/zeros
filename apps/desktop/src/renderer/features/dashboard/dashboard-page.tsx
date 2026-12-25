@@ -17,6 +17,7 @@ import { useRemoteMachines } from "../remote-hosts/remote-workspaces-sync";
 import { useMachineWorkspaceList } from "../remote-hosts/machine-workspaces";
 import { openRemoteWorkspace } from "../remote-hosts/open-remote-workspace";
 import { useRemoteActivity } from "../remote-hosts/remote-activity";
+import { NOT_CONNECTED, useRemoteChange } from "../../state/use-remote-change";
 import { useRemoteWorkspaceUnread } from "../agent/chat-unread";
 import { machineRows } from "../../shell/sidebar-machine-workspace";
 import { NO_SIGNAL } from "../../shell/sidebar-view-model";
@@ -24,7 +25,7 @@ import { DashboardAgentStatusMark, dashboardAgentStatus, useDashboardAgentStatus
 import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { useOptionalAddProject } from "../../shell/add-project-provider";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
   Archive as ArchiveIcon,
@@ -385,12 +386,18 @@ export function DashboardPage() {
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
   // As the sidebar lists them. No row asks its computer for anything.
   const ownerOrganizationId = getActiveOrganizationIdSnapshot();
-  const elsewhere = useMemo(
-    () =>
-      machineRows(remote, machines, me, ownerOrganizationId, projects).map((row) =>
+  const rowsElsewhere = useCallback(
+    (list: typeof remote) =>
+      machineRows(list, machines, me, ownerOrganizationId, projects).map((row) =>
         dashboardMachineRow(row, toRow, projects, projectGroupOf),
       ),
-    [remote, machines, me, ownerOrganizationId, projects, toRow, projectGroupOf],
+    [machines, me, ownerOrganizationId, projects, toRow, projectGroupOf],
+  );
+  const elsewhere = useMemo(() => rowsElsewhere(remote), [remote, rowsElsewhere]);
+  // With the ones whose archive is still running.
+  const archivedElsewhere = useMemo(
+    () => (remote?.archived?.length ? rowsElsewhere({ ...remote, rows: remote.archived }) : []),
+    [remote, rowsElsewhere],
   );
   const agentStatusOf = useDashboardAgentStatus(workspaces, chats, active);
   const addProject = useOptionalAddProject();
@@ -418,11 +425,11 @@ export function DashboardPage() {
   // and publishes history atomically.
   const archivedRows = useMemo(
     () =>
-      historyWorkspaces
-        .map((workspace) => ({
-          ...toRow(workspace),
+      [...historyWorkspaces.map(toRow), ...archivedElsewhere]
+        .map((row) => ({
+          ...row,
           hidden: workspaceIsHidden(
-            workspace,
+            row.workspace,
             visibility,
             autoHide,
             activePage === "dashboard" ? Math.max(now, Date.now()) : now,
@@ -431,6 +438,7 @@ export function DashboardPage() {
         .filter((row) => showHidden || !row.hidden),
     [
       historyWorkspaces,
+      archivedElsewhere,
       toRow,
       visibility,
       autoHide,
@@ -473,6 +481,8 @@ export function DashboardPage() {
   }, [visibleRows]);
   const showRepoChip = preferences.display.repositoryIcon;
   const count = visibleRows.length + pendingRows.length;
+  const ownerNameOf = (row: BoardRow) =>
+    !row.machine ? ownerName(row.workspace) : !row.ownerId || row.ownerId === me ? "You" : memberName(roster, row.ownerId);
   const renderRow = (
     row: BoardRow,
     rowIndex?: number,
@@ -486,7 +496,7 @@ export function DashboardPage() {
         active={active}
         view={preferences.view}
         display={preferences.display}
-        ownerName={ownerName(row.workspace)}
+        ownerName={ownerNameOf(row)}
         rowIndex={rowIndex}
         measurement={measurement}
       />
@@ -498,7 +508,7 @@ export function DashboardPage() {
         active={active}
         view={preferences.view}
         display={preferences.display}
-        ownerName={!row.machine ? ownerName(row.workspace) : !row.ownerId || row.ownerId === me ? "You" : memberName(roster, row.ownerId)}
+        ownerName={ownerNameOf(row)}
         agentStatus={agentStatusOf(row.workspace)}
         rowIndex={rowIndex}
         measurement={measurement}
@@ -618,7 +628,7 @@ export function DashboardPage() {
                 showRepoChip={showRepoChip}
                 active={active}
                 display={preferences.display}
-                ownerName={ownerName}
+                ownerName={ownerNameOf}
               />
             )}
             {preferences.archive !== "archived" &&
@@ -705,7 +715,7 @@ export function ArchivedColumn({
   showRepoChip: boolean;
   active: boolean;
   display: DashboardDisplay;
-  ownerName: (workspace: Workspace) => string;
+  ownerName: (row: BoardRow) => string;
 }) {
   return (
     <div className="flex h-full min-h-0 w-72 shrink-0 flex-col">
@@ -725,7 +735,7 @@ export function ArchivedColumn({
             active={active}
             view="board"
             display={display}
-            ownerName={ownerName(row.workspace)}
+            ownerName={ownerName(row)}
           />
         ))}
       </div>
@@ -754,6 +764,7 @@ function ArchivedCard({
 }) {
   const warmHistory = useWarmWorkspaceHistory();
   const w = row.workspace;
+  const { machine } = row;
   // Cloud retention: why it was archived, what unarchiving restores, and when what goes.
   const archiveLine = useCloudArchiveLine(w.path);
   const [restoring, setRestoring] = useState(false);
@@ -797,6 +808,10 @@ function ArchivedCard({
   };
   const unarchive = () => {
     if (restoring || deletingSnapshot) return;
+    if (machine && !machine.connected) {
+      toast.info(NOT_CONNECTED);
+      return;
+    }
     setRestoring(true);
     // Serialized per-id across surfaces; surfaces restore's path/branch
     // adaptations + conflicts. onSettled clears the spinner in every path.
@@ -805,8 +820,13 @@ function ArchivedCard({
       onSettled: () => setRestoring(false),
       // Navigate only after the engine confirms the restored worktree and the
       // cache has atomically moved it back to Live.
-      onRestored: (result) => openWorkspace(result.workspace),
+      onRestored: (result) => (machine ? openElsewhere(w.path) : openWorkspace(result.workspace)),
     });
+  };
+  // Nothing of one on another computer can be read, so a click brings it back.
+  const open = () => (machine ? unarchive() : openWorkspace(w));
+  const warm = () => {
+    if (active && !machine) warmHistory(w);
   };
   const actions = (
     <>
@@ -892,8 +912,8 @@ function ArchivedCard({
           display={display}
           ownerName={ownerName}
           active={active}
-          onOpen={() => openWorkspace(w)}
-          onWarm={() => warmHistory(w)}
+          onOpen={open}
+          onWarm={warm}
           actions={actions}
           busy={restoring || deletingSnapshot}
         />
@@ -901,22 +921,18 @@ function ArchivedCard({
         <div
           role="button"
           tabIndex={0}
-          aria-label={`Open ${row.title} history`}
+          aria-label={machine ? `${row.title}, archived, ${machine.name}` : `Open ${row.title} history`}
           data-dashboard-workspace={w.id}
-          onPointerEnter={() => {
-            if (active) warmHistory(w);
-          }}
-          onFocus={() => {
-            if (active) warmHistory(w);
-          }}
+          onPointerEnter={warm}
+          onFocus={warm}
           onClick={() => {
-            if (active) openWorkspace(w);
+            if (active) open();
           }}
           onKeyDown={(event) => {
             if (event.target !== event.currentTarget || !active) return;
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              openWorkspace(w);
+              open();
             }
           }}
           // Archived cards are outlined only: no fill until hover.
@@ -930,6 +946,7 @@ function ArchivedCard({
               />
             )}
             <span className={CARD_BRANCH_CLS}>{row.branch}</span>
+            {machine && <DashboardPlacement workspace={w} machine={machine} active={active} />}
             <StatusIcon status={w.status} className="size-3.5" />
           </div>
           <div className={CARD_TITLE_CLS}>{row.title}</div>
@@ -1112,6 +1129,7 @@ function DashboardCard({
   const localFolder = isLocalMainWorkspace(w);
   const cloud = isCloudWorkspace(w.path);
   const { machine } = row;
+  const archiveThere = useRemoteChange(w.path, "workspace.archive");
   const remoteTurn = useRemoteActivity(w.path), remoteUnread = useRemoteWorkspaceUnread(w.path);
   // A computer's chats usually aren't loaded here: its stream says what they do.
   const agentStatus = machine
@@ -1250,7 +1268,7 @@ function DashboardCard({
         busy={mutating}
         actions={
           <>
-            {!localFolder && !machine && (
+            {!localFolder && (!machine || archiveThere === "yes") && (
               <Tooltip label="Archive">
                 <IconButton
                   size="compact"
@@ -1353,7 +1371,7 @@ function DashboardCard({
   return active ? (
     <WorkspaceContextMenu
       workspace={w}
-      onArchive={machine ? undefined : archive}
+      onArchive={archive}
       archiveDisabled={mutating}
     >
       {content}

@@ -39,6 +39,8 @@ export function machineClicks(page: Page) {
       await dialog.getByText("It asks for the code before this Mac gets access.").waitFor({ timeout: 30_000 });
       return (await dialog.locator(".font-mono").innerText()).replace(/\s/g, "");
     },
+    /** Adds one's own computer from its row. */
+    addOwn: (machine: string) => button(`Add ${machine}`).click(),
     added: (timeout: number) => page.getByRole("dialog").waitFor({ state: "hidden", timeout }),
     async reads(machine: string, state: "Online" | "Offline" | "No access", timeout: number) { await line(machine).getByText(state, { exact: true }).waitFor({ timeout }); },
     async choose(machine: string, action: "Connect" | "Disconnect" | "Forget") {
@@ -71,7 +73,7 @@ export function machineClicks(page: Page) {
     },
     async approve() {
       const card = seen(page.locator("[data-permission-card]"));
-      await card.getByRole("button", { name: /Approve once/ }).click({ timeout: 40_000 });
+      await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click({ timeout: 40_000 });
       await card.waitFor({ state: "hidden" });
     },
     async send(text: string) {

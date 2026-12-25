@@ -178,6 +178,14 @@ describe("a model's effort and speed", () => {
       "agents.list": z.strictObject({ refresh: z.boolean().optional(), models: z.boolean().optional(), speeds: yes }), "chats.queue": z.strictObject({ chatId: chat, includeChoice: yes, includeEffort: yes }),
       AGENT_SET_MODEL: z.strictObject({ chatId: chat, modelId: id, effort: id.optional(), speed: z.enum(["off", "fast", "ultrafast"]).optional() }) },
   };
+  it.each([[2, undefined], [3, true]])("asks which programs a computer still brings only where it can say so: revision %i", async (revision, coming) => {
+    const read = vi.fn(async (_host: string, operation: string, _to?: unknown, params?: Record<string, unknown>) => ({ ok: true, result: operation === "agents.list" ? { checkedAt: 1, agents: [row([])] } : hostRead(operation, 1, params) }));
+    const { instance } = bridge({ hosts: [hostView({ grant: { repositories: { web: ["read", "run-agent"] } } })], commands: commands({
+      operations: async () => ({ ok: true, result: { operations: [{ operation: "agents.list", revision, state: "available" }] } }), read }) });
+    instance.agentLists.subscribe(HOST_A, () => {});
+    await vi.waitFor(() => expect(instance.agentLists.view(HOST_A)).toBeDefined());
+    expect(read.mock.calls.find(([, operation]) => operation === "agents.list")![3]).toEqual({ models: true, speeds: true, ...(coming && { coming }) });
+  });
   it.each(["before", "now"] as const)("goes only to a computer that takes them: %s", async age => {
     const { revisions, ...takes } = ages[age], refused = vi.fn();
     const ask = (operation: string, params: unknown) => {
@@ -347,7 +355,7 @@ describe("a chat kept on this device", () => {
     report({ connected: true });
     expect(instance.connected(chatKey)).toBe(true);
     await expect(instance.request(read)).resolves.toMatchObject({ op: "messages.window" });
-    expect(instance.queues.drafts.get(chatKey)).toBe("half a sentence");
+    expect(instance.queues.drafts.get(chatKey)).toEqual({ text: "half a sentence" });
   });
 
   it("opens without a connection, and not once access moved while it was being read", async () => {

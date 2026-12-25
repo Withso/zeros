@@ -83,6 +83,8 @@ const DesignAgentMark = React.forwardRef<HTMLButtonElement, MarkProps>(function 
 const IN_NAME_LINE = "ml-1.5 h-4 min-w-3 shrink-[9999] flex-wrap content-start justify-start gap-y-0 overflow-hidden";
 /** How wide a frame is on the screen for "Waiting for you" to fit there. */
 const WAITING_WORDS_MIN_PIXELS = 160;
+/** From that width on these words stay, and a long name is cut instead. */
+const WAITING_WORDS_STAY = { width: "6.25rem", minWidth: `clamp(0.75rem, calc((100% - ${WAITING_WORDS_MIN_PIXELS - 1}px) * 999), 6.25rem)` };
 
 /** Behind the name of a frame, or of one that is just being written. */
 export function DesignAgentFrameMark({ workspaceId, folder, directory, file, selected }: {
@@ -118,7 +120,7 @@ export function DesignAgentFrameMark({ workspaceId, folder, directory, file, sel
     return (
       <Tooltip label={waiting ? "Waiting for you. Answer in the chat" : title} side="top">
         <DesignAgentMark state={waiting ? "waiting" : "working"} label={waiting ? "The agent waits for you" : `${title} works here`}
-          className={IN_NAME_LINE} onClick={() => openAgentChat(chatId)}>
+          className={IN_NAME_LINE} style={waiting ? WAITING_WORDS_STAY : undefined} onClick={() => openAgentChat(chatId)}>
           {writing.startsWith("+") ? <span className="block max-w-32 truncate">{title}</span> : null}
         </DesignAgentMark>
       </Tooltip>

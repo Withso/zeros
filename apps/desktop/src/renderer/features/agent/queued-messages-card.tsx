@@ -109,6 +109,8 @@ export interface QueuedMessagesCardProps {
   statusStartedAt?: number;
   active?: boolean;
   onReconnect?: () => void;
+  /** Where the reason can be changed. */
+  onSettings?: () => void;
   /** In place of the pause reason's own words. */
   pausedLabel?: string;
   onResume?: () => void;
@@ -147,6 +149,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   statusStartedAt,
   active = true,
   onReconnect,
+  onSettings,
   pausedLabel,
   onResume,
   senderOf,
@@ -192,6 +195,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           )}
         </button>
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
+          {onSettings && <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>}
           {onResume && <Button variant="ghost" size="compact" onClick={onResume}>Resume</Button>}
         </div>
         {statusMessage && <div role="status" className="text-fg3 px-3.5 pb-2 text-xs">

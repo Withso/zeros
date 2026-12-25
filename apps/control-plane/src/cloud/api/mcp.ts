@@ -38,7 +38,7 @@ export function createCloudApiMcpRoutes({ credentials, service }: CloudApiDepend
     }
     tool("whoami", "Show the user, organization and credential kind.", empty, true, () => service.me(credential));
     tool("list_models", "List supported agents, models and effort levels.", empty, true, () => service.models());
-    tool("list_repositories", "List Cloud Computer repositories you can create workspaces in.", ApiPageSchema.strict(), true,
+    tool("list_repositories", "List the repositories you can create workspaces in.", ApiPageSchema.strict(), true,
       input => service.repositories(credential, input));
     tool("list_workspaces", "List your cloud workspaces without waking them.", ApiWorkspaceListSchema, true,
       input => service.workspaces(credential, input));

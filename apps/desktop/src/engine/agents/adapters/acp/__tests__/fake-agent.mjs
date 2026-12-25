@@ -384,7 +384,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         const description = new Map([
           [-32002, "Requested resource not found"], [-32000, "Authentication required"], [-32602, "Invalid params"],
         ]).get(code);
-        error(id, code, description);
+        // As OpenCode says it of a session that it never stored.
+        error(id, code, process.env.FIXTURE_LOAD_GONE ? `${description}: session not found: ${params.sessionId}` : description);
         break;
       }
       sessionId = params.sessionId ?? randomUUID();

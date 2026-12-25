@@ -3,7 +3,7 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AgentSessionConfigOption, PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
+import type { AgentSessionConfigOption, ContentBlock, PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
@@ -40,6 +40,8 @@ class FakeGateway implements HostSessionGateway {
   calls: string[] = [];
   permissionAnswers: Array<[string, unknown]> = [];
   questionAnswers: Array<[string, unknown, string | undefined]> = [];
+  /** What each turn gave its agent. */
+  readonly given = new Map<string, string[]>();
   private prompts = new Map<string, { resolve: (reason: StopReason) => void; reject: (error: Error) => void }>();
   /** Whether a cancel makes the provider stop. */
   stopsOnCancel = true;
@@ -84,8 +86,9 @@ class FakeGateway implements HostSessionGateway {
   async currentAgentInitialize() {
     return this.advertised ? { protocolVersion: 1, _meta: { models: this.advertised } } as never : null;
   }
-  prompt(_agentId: string, sessionId: string, _prompt: unknown, turnId?: string) {
+  prompt(_agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string) {
     this.calls.push(`prompt:${sessionId}:${turnId}`);
+    this.given.set(turnId!, prompt.map(block => block.type === "text" ? block.text : block.type));
     return new Promise<{ stopReason: StopReason }>((resolve, reject) =>
       this.prompts.set(sessionId, { resolve: stopReason => resolve({ stopReason }), reject }));
   }
@@ -1091,6 +1094,54 @@ describe("host sessions resumed from a chat's binding", () => {
     const again = await turn(h);
     expect(again.sessionId).toBe(resumed.sessionId);
     expect(h.texts(again.turnId)).toEqual([]);
+  });
+
+  describe("the chat so far", () => {
+    const said = (...texts: string[]) => () => ({ older: false, messages: texts.map((text, at) => ({ id: `${at}`, kind: "text" as const, role: at % 2 ? "agent" as const : "user" as const, text, createdAt: at })) });
+    const run = async (h: ReturnType<typeof harness>, patch: Parameters<typeof h.start>[0]) => {
+      const { turnId } = h.start(patch);
+      await vi.waitFor(() => expect(h.gateway.given.has(turnId)).toBe(true));
+      h.gateway.finish(h.gateway.sessions.at(-1)!.sessionId);
+      await h.done(turnId);
+      return h.gateway.given.get(turnId)!;
+    };
+
+    it("goes to a new session before the message, and to none that knows it", async () => {
+      const bindings = bindingStore(), h = harness({ bindings }), asked = vi.fn(said("Look at the login", "It is broken"));
+      expect(await run(h, { prompt: "Hello" })).toEqual(["Hello"]);
+      expect(await run(h, { prompt: "Fix it", said: asked })).toEqual(["Fix it"]);
+      expect(asked).not.toHaveBeenCalled();
+      bindings.set("chat-2", "claude", binding("gone"));
+      h.gateway.failLoad = new Error("no conversation");
+      const given = await run(h, { chatId: "chat-2", prompt: "Fix it", said: asked });
+      expect(given).toEqual([expect.stringContaining("<user>Look at the login</user>\n<assistant>It is broken</assistant>"), "Fix it"]);
+      expect(await run(h, { chatId: "chat-3", prompt: "Fix it", said: () => { throw new Error("no record"); } })).toEqual(["Fix it"]);
+      expect(h.log.at(-1)).toBe("Host chat not given to its new session: Error");
+    });
+
+    it("is given without a login of this computer that somebody wrote there", async () => {
+      const tripwire = new CredentialTripwire();
+      tripwire.add("made up", "planted-login-value-123456");
+      const h = harness({ tripwire: Object.assign(tripwire, { refresh() {} }) as never });
+      const [before] = await run(h, { prompt: "Now", said: said("Use planted-login-value-123456", "I did", "Thanks") });
+      expect(before).toContain("<user>Thanks</user>"); expect(before).not.toContain("planted-login");
+    });
+
+    it("replaces the session of a chat that goes on from an earlier point, unless the agent works", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      h.gateway.newBinding = sessionId => binding(`native-${sessionId}`);
+      const forget = () => h.sessions.forget("chat-1", "claude", "/checkout");
+      const { turnId } = h.start(), first = await h.session();
+      h.gateway.update(first, { sessionUpdate: "usage_update", used: 90, size: 100 } as SessionUpdate);
+      expect([forget(), bindings.rows.size]).toEqual([false, 1]);
+      h.gateway.finish(first); await h.done(turnId);
+      await vi.waitFor(() => expect(forget()).toBe(true));
+      expect([bindings.rows.size, h.gateway.calls.at(-1), h.sessions.agentState("chat-1", "claude", "device", "ws-1").context]).toEqual([0, `end:${first}`, null]);
+      expect(await run(h, { prompt: "Again", said: said("Look at the login") })).toEqual([expect.stringContaining("Look at the login"), "Again"]);
+      expect(h.gateway.calls.some(call => call.startsWith("load:"))).toBe(false);
+      bindings.clear = () => { throw new Error("disk full"); };
+      expect(forget).toThrow("disk full");
+    });
   });
 
   it("starts new for a binding of another provider or checkout", async () => {
@@ -2343,22 +2394,22 @@ describe("host session modes and models", () => {
   it("says what the chat's agent can do and how full its context is, also once its session is over, and who may compact now", async () => {
     const h = harness({ tripwire: { refresh() {}, stream: () => ({ push: (text: string) => ({ text, match: null }), release: () => "" }) as never, scan: text => text.includes("hidden-key") ? "a key" : null, matched() {}, zero() {} } });
     Object.assign(h.gateway, { compactContext: async () => {} });
-    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false, compaction: null });
     const { turnId } = h.start({ controllerId: "a" }), sessionId = await h.session();
     h.gateway.update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }, { name: "leak", description: "hidden-key" }] });
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
     const said = { commands: [{ name: "review", description: "Review" }], context: { used: 50, size: 200, autoCompactAt: null } };
     // Not while a turn runs.
-    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false, compaction: null });
     h.gateway.finish(sessionId);
     await h.done(turnId);
-    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false }));
+    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false, compaction: null }));
     expect(h.sessions.agentState("chat-1", "claude", "b", "ws-1").compact).toBeNull();
     // A usage report can come after the turn.
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 60 });
     expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1").context).toMatchObject({ used: 60, size: 200 });
     // Another chat knows the agent's commands before its first turn, and nothing of this one's context.
-    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false }, null]);
+    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false, compaction: null }, null]);
     await h.sessions.stop();
     expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toMatchObject({ context: { used: 60 }, compact: null });
   });
@@ -2575,6 +2626,20 @@ describe("commands on an observed provider session", () => {
     await h.sessions.stop();
   });
 
+  it("opens a session only until the agent has it, and not once its turn works", async () => {
+    const h = harness(), newSession = h.gateway.newSession.bind(h.gateway);
+    let opens!: () => void;
+    h.gateway.newSession = async (...args) => { await new Promise<void>(resolve => { opens = resolve; }); return newSession(...args); };
+    h.start();
+    await vi.waitFor(() => expect(opens).toBeTypeOf("function"));
+    expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
+    opens();
+    await h.session();
+    await vi.waitFor(() => expect(h.sessions.opens("claude")).toBe(false));
+    expect(h.sessions.runs("claude")).toBe(true);
+    await h.sessions.stop();
+  });
+
   it("only starts compact for the last turn's sender, once, without launching or racing a turn", async () => {
     const h = harness();
     const { turnId } = h.start({ controllerId: "mine" });
@@ -2590,14 +2655,88 @@ describe("commands on an observed provider session", () => {
     await h.done(turnId);
     await expect(compact("other")).resolves.toBeNull();
     await expect(compact("mine", randomUUID())).resolves.toBeNull();
+    expect(h.sessions.opens("claude")).toBe(false);
     const first = compact();
     expect(h.start().started).toBe(false);
     await expect(compact()).resolves.toBeNull();
+    // Another version of its program must not come now, which would end it.
+    expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
     release();
     await expect(first).resolves.toEqual({ ...params, started: true });
+    // The agent has only taken it. It is over once the agent says so.
+    expect(h.sessions.opens("claude")).toBe(true);
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "c1", kind: "compaction", title: "Context compacted", status: "completed" } as never);
+    expect(h.sessions.opens("claude")).toBe(false);
     await expect(compact()).resolves.toBeNull();
     expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);
     await h.sessions.stop();
+  });
+
+  describe("a compaction, which its agent takes at once and ends later", () => {
+    const row = (toolCallId: string, status: string, title = "Compacting context") => ({ sessionUpdate: "tool_call", toolCallId, kind: "compaction", title, status, rawInput: { trigger: "manual" } }) as never;
+    async function compacting() {
+      const h = harness();
+      Object.assign(h.gateway, { compactContext: async () => {} });
+      const { turnId } = h.start({ controllerId: "mine" }), sessionId = await h.session();
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const press = () => h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true);
+      await expect(press()).resolves.toEqual({ chatId: "chat-1", turnId, started: true });
+      return { ...h, sessionId, turnId, press, state: () => h.sessions.agentState("chat-1", "claude", "mine", "ws-1"), told: () => h.events.filter(event => event.kind === "compaction").length };
+    }
+
+    it("goes on until the agent says that it is over, and nothing begins or updates before", async () => {
+      const h = await compacting();
+      const running = { compact: null, compacting: true, compaction: "running" };
+      expect([h.state(), h.sessions.activeForUpdate, h.start().started, h.told()]).toEqual([expect.objectContaining(running), true, false, 1]);
+      // Another step without a turn, before and after the agent began.
+      const other = () => { h.gateway.update(h.sessionId, { sessionUpdate: "tool_call", toolCallId: "other", kind: "execute", title: "npm test", status: "completed" } as never); };
+      other();
+      h.gateway.update(h.sessionId, row("c1", "in_progress"));
+      other();
+      expect([h.state(), h.told()]).toEqual([expect.objectContaining(running), 1]);
+      h.gateway.update(h.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", title: "Context compacted" } as never);
+      expect([h.state(), h.sessions.activeForUpdate, h.told()]).toEqual([expect.objectContaining({ compact: null, compacting: false, compaction: "done" }), false, 2]);
+      // How full it is now comes after that.
+      h.gateway.update(h.sessionId, { sessionUpdate: "usage_update", used: 5, size: 200 });
+      expect([h.state().context, h.told()]).toEqual([expect.objectContaining({ used: 5 }), 3]);
+      await expect(h.press()).resolves.toBeNull();
+      const next = h.start({ controllerId: "mine" });
+      expect([next.started, h.state().compaction]).toEqual([true, null]);
+      await h.sessions.stop();
+    });
+
+    it("counts a report that has both ends in one, and one that came before the agent answered", async () => {
+      const h = await compacting();
+      h.gateway.update(h.sessionId, row("c1", "completed", "Context compacted"));
+      expect([h.state().compaction, h.told()]).toEqual(["done", 2]);
+      await h.sessions.stop();
+      const early = harness(), { turnId } = early.start({ controllerId: "mine" }), sessionId = await early.session();
+      Object.assign(early.gateway, { compactContext: async () => { early.gateway.update(sessionId, row("c1", "in_progress")); early.gateway.update(sessionId, row("c1", "completed")); } });
+      early.gateway.finish(sessionId); await early.done(turnId);
+      await early.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true);
+      expect(early.sessions.agentState("chat-1", "claude", "mine", "ws-1").compaction).toBe("done");
+      await early.sessions.stop();
+    });
+
+    it("ends as failed when the agent says so, when it never says anything, and when its process ends", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      const said = await compacting();
+      said.gateway.update(said.sessionId, row("c1", "in_progress"));
+      said.gateway.update(said.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", title: "Compaction failed" } as never);
+      expect([said.state().compaction, said.told()]).toEqual(["failed", 2]);
+      const silent = await compacting();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(silent.state().compaction).toBe("running");
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect([silent.state().compaction, silent.told(), silent.sessions.activeForUpdate]).toEqual(["failed", 2, false]);
+      const gone = await compacting();
+      gone.gateway.events.onAgentExit("claude", 1, null, gone.sessionId);
+      expect([gone.told(), gone.sessions.activeForUpdate]).toEqual([2, false]);
+      vi.useRealTimers();
+      for (const h of [said, silent, gone]) await h.sessions.stop();
+    });
   });
 
   it("keeps tasks with their turn through reuse, drops late output and never adopts a replacement", async () => {

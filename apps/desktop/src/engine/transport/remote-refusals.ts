@@ -32,6 +32,8 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
 /** The forms of a request that only some apps know. */
 export interface RequestForms {
   publishRequests?: boolean; questions?: boolean;
+  /** It leaves out what somebody took back, once it hears of it. */
+  chatRewinds?: boolean;
   /** Whether this app knows the choices of a request, and its person may take more than once here. */
   permissionOptions?: (workspaceId: string) => boolean;
 }
@@ -65,6 +67,7 @@ export function requestsForSession(result: HostResult, forms: RequestForms): Hos
 export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false, forms: RequestForms = {}): RemoteHostEvent | null {
   if (event.kind === "permission" || event.kind === "question") return requestForSession(event, forms);
   if (!authority && (event.kind === "message" || event.kind === "queue")) return null;
+  if (event.kind === "rewound" && !forms.chatRewinds) return null;
   if (!agentSessions) {
     if (event.kind === "update") {
       const text = remoteUpdateText(event.update);
@@ -115,7 +118,7 @@ const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
 export function operationForSession(request: unknown, agentSessions: boolean, repositoryPreparation = false, authority = false): HostResult | null {
   const operation = operationOf(request);
-  if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "workspace.share", "workspace.access"].includes(String(operation)))
+  if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "chats.attach", "chats.detach", "chats.attachments", "chats.attachment", "workspace.share", "workspace.access"].includes(String(operation)))
     return { ok: false, reason: "not-available" };
   const permission = typeof operation === "string" ? remoteHostOperationPermission(operation) : undefined;
   const spoken = (agentSessions || (!AGENT_SESSION_OPERATIONS.has(operation) && permission !== "manage-agents")) &&

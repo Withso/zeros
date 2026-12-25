@@ -1,5 +1,6 @@
 import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
@@ -15,12 +16,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHOWN_LIMIT = 20;
 const SHOWN_TURNS_LIMIT = 256;
 const BADGE_LIMIT = 9_999;
+const SETTINGS_WAIT_MS = 1_000;
 const agentMessages = {
   approval: "Needs your approval",
   answer: "Has a question",
   finished: "Agent finished",
   failed: "Agent finished",
 } satisfies Record<AgentNotificationKind, string>;
+
+/** macOS answers only when the person does, which may be never. */
+const askMac = () => macNotificationPermission(true).catch(() => {});
 
 export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; remote: RemoteNoticeSink; dispose(): void } {
   // Keep each shown notification referenced, or its click handler can be collected.
@@ -53,10 +58,10 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (turn && shownTurns.has(turn)) return false;
     const attempt = Symbol();
     pending.set(key, attempt);
-    const permission = await macNotificationPermission(true).catch(() => "unknown");
+    const permission = await macNotificationPermission().catch(() => "unknown");
     if (pending.get(key) !== attempt) return false;
     pending.delete(key);
-    if (permission === "denied" || center.isInFocusedView(target) || !Notification.isSupported()) return false;
+    if (permission === "denied" || permission === "not-determined" || center.isInFocusedView(target) || !Notification.isSupported()) return false;
     const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
     const notification = new Notification({ id: key, groupId: key, title, body });
     notification.on("click", () => { if (shown.get(key) === notification) open(target); });
@@ -75,9 +80,11 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     }
     return true;
   };
+  const windowFocused = () => !!BrowserWindow.getFocusedWindow() && BrowserWindow.getFocusedWindow() === getMainWindow();
+  let asked = false;
   const center = new NotifyUserCenter({
     now: () => Date.now(),
-    focused: () => !!BrowserWindow.getFocusedWindow() && BrowserWindow.getFocusedWindow() === getMainWindow(),
+    focused: windowFocused,
     show: (target, workspaceName, body, turnKey) => { void show(target, workspaceName, body, turnKey).catch(() => {}); },
     attention: arrival => emitEvent(NOTIFY_USER_ATTENTION_EVENT, { workspaceId: arrival.workspaceId, chatId: arrival.chatId } satisfies NotifyUserChat),
   });
@@ -136,7 +143,15 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   });
   setCommand("notify_user_open_settings", (_args, event) => {
     requireMainFrame(event);
-    return shell.openExternal("x-apple.systempreferences:com.apple.Notifications-Settings.extension");
+    // System Settings lists Zeros only once it has asked.
+    return Promise.race([askMac(), delay(SETTINGS_WAIT_MS)]).then(() => shell.openExternal("x-apple.systempreferences:com.apple.Notifications-Settings.extension"));
+  });
+  /** Somebody sent a message, and so looks at Zeros: macOS' question goes away by itself, often unseen. */
+  setCommand("notify_user_ask", (_args, event) => {
+    requireMainFrame(event);
+    if (asked || !agentNotificationsEnabled() || !windowFocused()) return;
+    asked = true;
+    void askMac();
   });
   setCommand("notify_user_agent", (args, event) => {
     requireMainFrame(event);

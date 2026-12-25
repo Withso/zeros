@@ -1,0 +1,176 @@
+import type Database from "better-sqlite3";
+import { attachmentReferenceBlock, contextAttachmentPath } from "@zeros/protocol/attachment-policy";
+import {
+  ATTACHMENT_LIMITS, AttachmentRefused, attachmentFileName, type AttachmentPiece, type AttachmentProgress, type AttachmentRead, type MessageAttachments,
+} from "../../../shared/remote-attachment-contract";
+import type { HostWorkspaceBindings } from "./bindings";
+import type { AttachedFile, AttachmentPlace, HostCheckoutAttachments } from "./checkout-attachments";
+import { withImmediate } from "./host-db";
+import { sameSender, type HostSender } from "./prompt-queue";
+
+type Owner = Pick<HostSender, "accountId" | "controllerId">;
+type Row = {
+  attachment_id: string; workspace_id: string; binding_generation: number; sender_account: string | null; sender_controller: string;
+  name: string; mime_type: string; file: string; size: number; digest: string; placed: 0 | 1; unsent_since: number | null;
+};
+const fileOf = (row: Row): AttachedFile => ({ attachmentId: row.attachment_id, file: row.file, size: row.size, digest: row.digest });
+const HOUR = 60 * 60_000;
+/** As long as the pieces of an upload wait. */
+const HALF_SENT_MS = 24 * HOUR;
+/** A file that got no piece for so long gives its place to another one. Whoever comes back sends it from the start. */
+const IDLE_MS = 10 * 60_000;
+/** A message that was taken back names nothing any more. One given to a turn that runs has no state of its own. */
+const NAMED = `EXISTS (SELECT 1 FROM host_prompt_attachments m LEFT JOIN host_prompt_states s ON s.operation_id = m.operation_id
+  WHERE m.attachment_id = host_attachments.attachment_id AND s.state IS NOT 'dropped')`;
+
+/** Who attached which file to which message. The files themselves lie in the workspace. */
+export class HostAttachments {
+  private pruned = 0;
+
+  constructor(private readonly db: Database.Database, private readonly files: HostCheckoutAttachments,
+    private readonly bindings: Pick<HostWorkspaceBindings, "get">, private readonly now: () => number = Date.now) {}
+
+  async attach(at: AttachmentPlace, sender: Owner, piece: AttachmentPiece, authorize: () => boolean): Promise<AttachmentProgress | null> {
+    const { attachmentId, name, mimeType, size, digest, offset } = piece;
+    // Before anything is looked up: from there to its row nothing else runs, so the same piece twice is one file, and 1 GB stays 1 GB.
+    if (!offset && !this.row(attachmentId)) await this.makeRoom(sender.controllerId, size);
+    const known = this.row(attachmentId);
+    if (known) {
+      if (!this.theirs(known, at, sender) || known.name !== name || known.mime_type !== mimeType || known.size !== size || known.digest !== digest) return null;
+      // Its last answer got lost.
+      if (known.placed) return { attachmentId, state: "attached" };
+      this.db.prepare("UPDATE host_attachments SET unsent_since = ? WHERE attachment_id = ?").run(this.now(), attachmentId);
+    } else {
+      if (offset) return { attachmentId, state: "restart" };
+      const { held } = this.db.prepare<unknown[], { held: number }>("SELECT COALESCE(SUM(size), 0) AS held FROM host_attachments WHERE workspace_id = ?").get(at.workspaceId)!;
+      if (held + size > ATTACHMENT_LIMITS.workspaceBytes) throw new AttachmentRefused("attachments-full");
+      this.db.prepare(`INSERT INTO host_attachments (attachment_id, workspace_id, binding_generation, sender_account, sender_controller, name, mime_type, file, size, digest, unsent_since)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(attachmentId, at.workspaceId, at.bindingGeneration, sender.accountId, sender.controllerId, name, mimeType, attachmentFileName(name), size, digest, this.now());
+    }
+    const row = this.row(attachmentId)!;
+    // Also a full disk, or a file taken away while it was written: nothing of it is left there.
+    const progress = await this.files.receive(at, sender.controllerId, fileOf(row), offset, Buffer.from(piece.base64, "base64"), authorize).catch(() => null);
+    if (!progress && !known) this.forget(attachmentId);
+    if (progress?.state !== "attached") return progress;
+    if (this.db.prepare("UPDATE host_attachments SET placed = 1 WHERE attachment_id = ?").run(attachmentId).changes) return progress;
+    // Taken away while its last piece was on its way.
+    await this.files.remove(at, fileOf(row));
+    return null;
+  }
+
+  async detach(at: AttachmentPlace, sender: Owner, attachmentId: string): Promise<boolean> {
+    const row = this.row(attachmentId);
+    return !!row && this.theirs(row, at, sender) && this.take(at, row);
+  }
+
+  /** Whether a message of theirs can name all of these. `former`: the one whose place it takes, which can be somebody else's. */
+  ready(at: AttachmentPlace, sender: Owner, ids: readonly string[], former?: string | null): boolean {
+    const had = former ? this.ids(former) : [];
+    return ids.every(id => { const row = this.row(id); return !!row?.placed && (had.includes(id) || this.theirs(row, at, sender)); });
+  }
+
+  /** Recorded together with the message, or not at all. */
+  send(operationId: string, ids: readonly string[]): void {
+    const write = () => {
+      for (const [position, id] of ids.entries()) {
+        this.db.prepare("INSERT INTO host_prompt_attachments (operation_id, position, attachment_id) VALUES (?, ?, ?)").run(operationId, position, id);
+        this.db.prepare("UPDATE host_attachments SET unsent_since = NULL WHERE attachment_id = ?").run(id);
+      }
+    };
+    if (this.db.inTransaction) write();
+    else withImmediate(this.db, write);
+  }
+
+  /** What a message's agent reads: its own words, then where each file lies in the folder the agent works in. */
+  told(prompt: string, message: { ids: readonly string[] } | { operationId: string }): string {
+    const rows = "ids" in message ? message.ids.flatMap(id => this.row(id) ?? []) : this.sentWith(message.operationId);
+    return [...(prompt ? [prompt] : []), ...rows.map(row => attachmentReferenceBlock({ name: row.name, mimeType: row.mime_type, path: contextAttachmentPath(row.attachment_id, row.file) }))].join("\n\n");
+  }
+
+  ids(operationId: string): string[] { return this.sentWith(operationId).map(row => row.attachment_id); }
+
+  of(at: AttachmentPlace, operationIds: readonly string[]): MessageAttachments {
+    return { messages: operationIds.flatMap(operationId => {
+      const files = this.sentWith(operationId).filter(row => this.here(row, at))
+        .map(row => ({ attachmentId: row.attachment_id, name: row.name, mimeType: row.mime_type, size: row.size }));
+      return files.length ? [{ operationId, files }] : [];
+    }) };
+  }
+
+  async read(at: AttachmentPlace, { attachmentId, offset, maxBytes }: AttachmentRead) {
+    const row = this.row(attachmentId);
+    if (!row?.placed || !this.here(row, at) || offset > row.size) return null;
+    const bytes = await this.files.read(at, fileOf(row), offset, maxBytes);
+    return bytes && { attachmentId, digest: row.digest, size: row.size, offset, encoding: "base64" as const, base64: bytes.toString("base64") };
+  }
+
+  /** Once an hour: takes away what nobody sent. A file whose message was taken back has its days from then on. */
+  async prune(): Promise<void> {
+    const now = this.now();
+    if (now - this.pruned < HOUR && now >= this.pruned) return;
+    this.pruned = now;
+    withImmediate(this.db, () => {
+      // The folder of a workspace that was removed for good goes with its files.
+      const gone = "workspace_id IN (SELECT workspace_id FROM remote_workspace_retirements)";
+      this.db.prepare(`DELETE FROM host_prompt_attachments WHERE attachment_id IN (SELECT attachment_id FROM host_attachments WHERE ${gone})`).run();
+      this.db.prepare(`DELETE FROM host_attachments WHERE ${gone}`).run();
+      this.db.prepare(`UPDATE host_attachments SET unsent_since = ? WHERE unsent_since IS NULL AND NOT ${NAMED}`).run(now);
+    });
+    const old = this.db.prepare<unknown[], Row>("SELECT * FROM host_attachments WHERE unsent_since <= CASE placed WHEN 1 THEN ? ELSE ? END")
+      .all(now - ATTACHMENT_LIMITS.unsentMs, now - HALF_SENT_MS);
+    for (const row of old) await this.letGo(row);
+  }
+
+  /** An app that quits in the middle of a file leaves its pieces here, and only so many fit. */
+  private async makeRoom(controllerId: string, size: number): Promise<void> {
+    const idle = this.db.prepare<unknown[], Row>(`SELECT * FROM host_attachments WHERE placed = 0 AND unsent_since <= ?
+      ORDER BY sender_controller = ? DESC, unsent_since`).all(this.now() - IDLE_MS, controllerId);
+    for (const row of idle) {
+      const full = this.files.full(controllerId, size);
+      if (!full) return;
+      if (full === "all" || row.sender_controller === controllerId) await this.letGo(row);
+    }
+  }
+
+  private async letGo(row: Row): Promise<void> {
+    const binding = this.bindings.get(row.workspace_id);
+    // An archived workspace keeps what it has until it is back.
+    if (!binding) return;
+    const { workspaceId, generation, repositoryId, nativeWorkspaceId } = binding;
+    if (generation !== row.binding_generation) this.forget(row.attachment_id);
+    else await this.take({ workspaceId, bindingGeneration: generation, repositoryId, nativeWorkspaceId }, row).catch(() => undefined);
+  }
+
+  /** From the first step on no message can name it. What can't be deleted now is tried again by `prune`. */
+  private async take(at: AttachmentPlace, row: Row): Promise<boolean> {
+    if (!this.db.prepare(`UPDATE host_attachments SET placed = 0 WHERE attachment_id = ? AND NOT ${NAMED}`).run(row.attachment_id).changes) return false;
+    this.files.discard(row.attachment_id);
+    if (await this.files.remove(at, fileOf(row))) this.forget(row.attachment_id);
+    return true;
+  }
+
+  private forget(attachmentId: string) {
+    withImmediate(this.db, () => {
+      this.db.prepare("DELETE FROM host_prompt_attachments WHERE attachment_id = ?").run(attachmentId);
+      this.db.prepare("DELETE FROM host_attachments WHERE attachment_id = ?").run(attachmentId);
+    });
+  }
+
+  private row(attachmentId: string) {
+    return this.db.prepare<[string], Row>("SELECT * FROM host_attachments WHERE attachment_id = ?").get(attachmentId);
+  }
+
+  private sentWith(operationId: string) {
+    return this.db.prepare<[string], Row>(`SELECT a.* FROM host_prompt_attachments m JOIN host_attachments a USING (attachment_id)
+      WHERE m.operation_id = ? ORDER BY m.position`).all(operationId);
+  }
+
+  private here(row: Row, at: AttachmentPlace) {
+    return row.workspace_id === at.workspaceId && row.binding_generation === at.bindingGeneration;
+  }
+
+  private theirs(row: Row, at: AttachmentPlace, sender: Owner) {
+    return this.here(row, at) && sameSender({ accountId: row.sender_account, controllerId: row.sender_controller }, sender);
+  }
+}

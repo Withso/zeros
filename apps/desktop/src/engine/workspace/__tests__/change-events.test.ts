@@ -196,6 +196,12 @@ describe("dbChangedIncludesOriginator", () => {
     expect(LONG_LIFECYCLE_OPS.has("design.initialize")).toBe(false);
   });
 
+  it("announces a changed Design folder to every client, and a refused change to none", () => {
+    expect(dbChangedKinds("design.directory.change", { directory: "Brand" })).toEqual(["workspaces", "settings"]);
+    expect(dbChangedIncludesOriginator("design.directory.change")).toBe(true);
+    expect(dbChangedKinds("design.directory.change", { refused: "taken" })).toBeNull();
+  });
+
   it.each(["settings.write", "settings.writeRaw", "settings.migrateLegacy"])(
     "echoes %s back to the client that wrote it",
     (op) => {

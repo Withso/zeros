@@ -31,7 +31,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
 
   await card.locator("[data-queued-id]").first().hover();
   await expect(card.locator("[data-queued-id]").first().getByRole("button")).toHaveCount(1);
-  await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(2);
+  await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(3);
   check("Another person's message can only be copied", true);
 
   // A browser may keep its clipboard from the page, as CI's does. This one only notes what is copied.
@@ -78,6 +78,24 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await drive("behind", false);
   await expect(reason).toHaveCount(0);
   check("What waits for other agents on that computer says so", true);
+  const program = card.getByText("Starts when Claude is ready on studio-linux.");
+  await drive("program", {});
+  await expect(program).toBeVisible();
+  await expect(button("Open Settings")).toHaveCount(0);
+  await shot("program");
+  // Nobody tells the app how it goes on there: it asks for as long as it shows this.
+  await drive("program", { failed: "no-space" }, false);
+  await expect(program).toContainText("There isn’t enough space there now.", { timeout: 10_000 });
+  await drive("program", null, false);
+  await expect(program).toHaveCount(0, { timeout: 10_000 });
+  check("What waits for its agent's program says so, and how that goes on", true);
+  await drive("signed", "signed-out");
+  await expect(card).toContainText("Starts when Claude is signed in on studio-linux.");
+  await expect(button("Open Settings")).toBeVisible();
+  await shot("sign-in");
+  await drive("signed", "signed-in");
+  await expect(button("Open Settings")).toHaveCount(0);
+  check("What waits for a sign-in leads to it", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");
@@ -128,6 +146,22 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   check("A message sent while it is edited is not sent again", !(await calls()).slice(-1)[0].startsWith("save: half"));
 
   await drive("connect", true);
+  const goesOn = page.locator("[data-permission-card]");
+  await drive("goOn", true);
+  await expect(goesOn).toContainText("Agents passed work on 50 times without you. Continue?");
+  await expect(goesOn.getByRole("button")).toHaveText([/^Continue/, /^Stop here/]);
+  await expect(goesOn.getByRole("button", { name: /^Stop here/ })).toBeFocused();
+  await shot("go-on");
+  await goesOn.getByRole("button", { name: /^Continue/ }).click();
+  await expect(goesOn).toHaveCount(0);
+  await drive("goOn", false);
+  await drive("goOn", true);
+  await expect(goesOn).toHaveCount(1);
+  // They wrote there instead, or answered on another device.
+  await drive("goOn", false);
+  await expect(goesOn).toHaveCount(0);
+  await expect(box).toHaveText("half a thought");
+  check("Agents that went on often alone ask before they go on, and the draft stays", (await calls()).at(-1) === "goOn: true");
   await drive("drop");
   const back = page.locator("[data-turn-failure-card]");
   await expect(back).toContainText("Not sent");
@@ -259,9 +293,11 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("Plan ready for review")).toBeVisible();
   await expect(box).toBeVisible();
   await shot("plan-ready");
-  await button("Approve").click();
+  await expect(box).toHaveText("Not yet");
+  await button("Approve with note").click();
   await expect(page.getByText("Plan ready for review")).toHaveCount(0);
-  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
+  await expect(box).toHaveText("");
+  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).slice(-2).join() === 'answer: {"decision":"allow"},save: Not yet', (await calls()).slice(-2).join());
 
   for (const theme of ["", "&light"]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);
@@ -348,5 +384,21 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await drive("empty");
   await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "What do you want to work on?");
   check("The message box invites a first message, then a follow-up", true);
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await drive("run");
+  const changing = card.locator("[data-queued-id]").nth(1);
+  await press(changing, "Edit");
+  await expect(box).toHaveText("Then update the changelog");
+  await box.fill("Then update the changelog and the docs");
+  await shot("changing");
+  await box.press("Enter");
+  await expect(changing).toContainText("and the docs");
+  await expect(box).toHaveText("");
+  await press(changing, "Send now");
+  // The computer reports its changed list.
+  await drive("behind", false);
+  await expect(card.locator("[data-queued-id]")).toHaveCount(1);
+  check("A waiting message takes other words where it waits, and joins the turn that runs", (await calls()).join() === "hold,change: Then update the changelog and the docs,steer", (await calls()).join());
+
   check("The dock runs without page errors", errors.length === 0, errors.join("; "));
 }

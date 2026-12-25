@@ -26,7 +26,8 @@ function fixture() {
     const intent = { deviceKey: signer.publicKey, payload, signature: signer.sign(remoteGithubSigned("intent", payload)) };
     return access.transfer(scope, operationId, { operation: "git.fetch", params: { project, intent } }, () => state.allowed, run);
   };
-  return { state, send, ask, run, fetched, secret, lines, access, scope, operationId, project };
+  const sign = (payload: string) => ({ deviceKey: device.publicKey, payload, signature: device.sign(remoteGithubSigned("intent", payload)) });
+  return { state, send, sign, ask, run, fetched, secret, lines, access, scope, operationId, project };
 }
 
 it("binds the device to this host, profile, operation, use and approved GitHub origin before asking", async () => {
@@ -141,6 +142,50 @@ it("lets the next workspaces of a repository begin at once for an hour after a f
   expect(await fetch()).toEqual({ result: true });
 });
 
+it("fetches for a new workspace with one person's word, within the same time", async () => {
+  const f = fixture(), payload = (change: Partial<RemoteGithubIntent> = {}) => JSON.stringify({ format: 1, operationId: f.operationId, hostId: f.scope.hostId, profileId: f.scope.profileId, project: f.project, use: "fetch", at: Date.now(), ...change });
+  const fetch = (change?: Partial<RemoteGithubIntent>, until = Date.now() + 30_000) => f.access.fetchForBase("web", { scope: f.scope, operationId: f.operationId, project: f.project, intent: f.sign(payload(change)) }, () => f.state.allowed, until, f.fetched);
+  expect(await fetch()).toEqual({ result: true });
+  expect(JSON.parse(f.ask.mock.calls[0]![0].payload)).toEqual({ format: 1, hostId: f.scope.hostId, profileId: f.scope.profileId, intent: expect.anything() });
+  expect(f.run.mock.calls[0]![0].token.every(byte => byte === 0)).toBe(true);
+  for (const change of [{ use: "push" as const }, { operationId: randomUUID() }, { project: "other/repo" }]) expect(await fetch(change)).toEqual({ refusal: "fetch-refused" });
+  expect(f.ask).toHaveBeenCalledOnce();
+  // Zeros answers after the time is over: nobody uses that access, and nobody keeps it.
+  let answer!: (bytes: Buffer<ArrayBuffer>) => void;
+  const late = Buffer.from(JSON.stringify({ state: "token", token: f.secret, expiresInMs: 60_000 }));
+  f.ask.mockImplementationOnce(() => new Promise<Buffer<ArrayBuffer>>(resolve => { answer = resolve; }));
+  f.lines.length = 0;
+  expect(await fetch({}, Date.now() + 50)).toEqual({ refusal: "github-unavailable" });
+  answer(late);
+  await vi.waitFor(() => expect(late.every(byte => byte === 0)).toBe(true));
+  expect([f.run.mock.calls.length, f.lines]).toEqual([1, ["GitHub fetch for a new workspace stopped at access: github-unavailable (timeout) after 0 s"]]);
+});
+
+it("doesn't rest for a branch that somebody picked", async () => {
+  const f = fixture(), standing = { projects: () => [f.project], access: async () => ({ state: "token" as const, token: f.secret, expiresAt: Date.now() + 60_000 }) };
+  const fetch = (picked?: boolean) => f.access.fetchForBase("web", standing, () => true, Date.now() + 30_000, f.fetched, picked);
+  f.run.mockRejectedValueOnce(new TransferStopped("github-unreachable", "fetch", "timeout"));
+  await fetch(true);
+  // A large branch says nothing about the one that others begin from.
+  expect(await fetch()).toEqual({ result: true });
+  f.run.mockRejectedValueOnce(new TransferStopped("github-unreachable", "fetch", "timeout"));
+  await fetch();
+  expect([await fetch(), await fetch(true)]).toEqual([{ refusal: "github-unavailable" }, { result: true }]);
+});
+
+it("names the branch of GitHub's that a push goes on with, and stops at its refusal", async () => {
+  const f = fixture(), payload = JSON.stringify({ format: 1, operationId: f.operationId, hostId: f.scope.hostId, profileId: f.scope.profileId, project: f.project, use: "push", at: Date.now() });
+  const push = (branch?: string | null) => f.access.transfer(f.scope, f.operationId, { operation: "git.push", params: { project: f.project, expectedHead: "a".repeat(40), expectedRemote: null, intent: f.sign(payload) } }, () => true, f.run, branch);
+  expect([await push("next"), await push(null), await push()]).toEqual(Array(3).fill({ result: true }));
+  expect(f.ask.mock.calls.map(([signed]) => JSON.parse(signed.payload).branch)).toEqual(["next", undefined, undefined]);
+  f.ask.mockResolvedValueOnce(Buffer.from(JSON.stringify({ state: "refused", reason: "default-branch" })));
+  expect(await push("main")).toEqual({ refusal: "default-branch" });
+  const standing = { access: vi.fn(async () => ({ state: "refused" as const, reason: "default-branch" as const })), projects: () => [f.project] };
+  expect(await f.access.pushStanding("web", standing, () => true, f.run, "main")).toEqual({ refusal: "default-branch" });
+  expect(standing.access.mock.calls).toEqual([[f.project, undefined, "main"]]);
+  expect([f.run.mock.calls.length, f.lines]).toEqual([3, Array(2).fill("GitHub push stopped at access: default-branch after 0 s")]);
+});
+
 it("says of a fetch with the computer's own sign-in that it was one, and rests after it too", async () => {
   const f = fixture(), run = vi.fn(async (access: { token: Buffer } | "own", current: () => boolean) => [access, current()]);
   const fetch = () => f.access.fetchForBase("web", "own", () => f.state.allowed, Date.now() + 30_000, run);
@@ -187,7 +232,7 @@ it("pushes with the repository's own access only while that counts, wipes it, an
   standing.access.mockClear();
   f.run.mockRejectedValueOnce(new TransferStopped("github-denied", "push"));
   expect(await push()).toEqual({ refusal: "github-denied" });
-  expect(standing.access.mock.calls).toEqual([[f.project], [f.project, createHash("sha256").update(f.secret).digest("hex")]]);
+  expect(standing.access.mock.calls).toEqual([[f.project, undefined, undefined], [f.project, createHash("sha256").update(f.secret).digest("hex")]]);
   f.state.project = null;
   expect(await push()).toEqual({ refusal: "github-not-set" });
   // Zeros' server gives this access, not the one for a single push.

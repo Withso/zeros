@@ -28,6 +28,7 @@ export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | 
 export const firstWaits = (host: string, machine?: { reconnects?: true; paused?: true; local?: true }) =>
   machine?.paused ? PAUSED_BY_ZEROS : machine?.reconnects || machine?.local ? `You can send when ${host} is back` : `Connect ${host} first`;
 
+export const AGENT_WROTE = "An agent wrote this, so it can only be removed.";
 export const NOT_CONNECTED = "Connect to that computer first.";
 
 export const refusalText = (reason: string | undefined) =>
@@ -41,6 +42,7 @@ const REFUSALS: Record<string, string> = {
   full: "Too many messages are saved on this device. Remove one, then try again.",
   "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",
+  "turn-ended": "The agent can’t take it now. It stays in line.",
   "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",
@@ -66,7 +68,9 @@ const ARCHIVE_REFUSALS: Record<string, string> = {
   "unknown-workspace": "That workspace isn’t there any more.",
 };
 /** `host-changed`: it answered, but this device was let go of meanwhile. */
-const unanswered = (reason: string) => reason === "uncertain" || reason === "host-changed";
+const unanswered = (reason: string) => reason === "uncertain" || reason === "outcome-unknown" || reason === "host-changed";
+/** The workspace is archived there, or may be, though the archive didn't come back as done. */
+export const mayBeArchived = (reason: string) => unanswered(reason) || reason === "archive-unfinished";
 export const archiveRefusal = (reason: string) => unanswered(reason) ? "No answer came back. The workspace may have been archived." : ARCHIVE_REFUSALS[reason] ?? refusalText(reason);
 export const restoreRefusal = (reason: string) => unanswered(reason) ? "No answer came back. The workspace may be back already." : ARCHIVE_REFUSALS[reason] ?? refusalText(reason);
 

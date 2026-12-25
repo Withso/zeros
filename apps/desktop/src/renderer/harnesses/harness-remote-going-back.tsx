@@ -1,0 +1,160 @@
+// A chat on another computer: the real chat page and bridge over a computer that keeps the chat's record in memory.
+import "../../../../../styles/zeros-tokens.css";
+import "../../../../../styles/semantic-tokens.css";
+import "../../../../../styles/globals.css";
+import "./isolated-editor-drafts";
+import { createRoot } from "react-dom/client";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { AgentChat } from "../features/agent/agent-chat";
+import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
+import { useChatSession } from "../features/agent/sessions-hooks";
+import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
+import { loadAgents } from "../features/agent/agents-cache";
+import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
+import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
+import { acceptOrganizationSnapshot } from "../features/team/team-store";
+import { setActiveBridge } from "../platform/bridge/active-bridge";
+import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
+import { onRemoteRouterChange } from "../platform/bridge/remote-router";
+import { bridgeMessageWindowSnapshot } from "../platform/bridge/workspace-bridge";
+import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
+import { TooltipProvider } from "../shared/ui/primitives";
+import { Toaster } from "../shared/ui/primitives/elements/toast";
+import { useWorkspaceStore } from "../state/workspace-store";
+
+const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
+const [HOST, WORKSPACE, CHAT, DEVICE, ME, PRIYA] = [1, 2, 3, 4, 100, 101].map(id) as [string, string, string, string, string, string];
+const target = { hostId: HOST, workspaceId: WORKSPACE }, chatId = remoteScopedId(target, CHAT), folder = remoteWorkspaceKey(target);
+const query = new URLSearchParams(location.search), owner = query.has("owner") ? ME : PRIYA;
+
+type Entry = { seq: number; turnId: string; recordedAt: number; kind: string; text?: string };
+type Taken = { from: number; to: number; rewindId: string; by?: { accountId: string; controllerId: string; name: string } };
+const began = Date.now() - 600_000, entries: Entry[] = [], calls: string[] = [];
+let taken: Taken[] = [], turns = 0, seq = 0, sequence = 1, asked = 0, late = false;
+const person = (accountId: string) => ({ accountId, controllerId: accountId === ME ? DEVICE : id(9), operationId: id(500 + asked++), name: accountId === ME ? "Arun" : "Priya" });
+const record = (turn: number, body: Record<string, unknown>) => entries.push({ seq: entries.length + 1, turnId: id(1_000 + turn), recordedAt: began + entries.length * 9_000, ...body } as Entry);
+const turn = (words: string, answer: string, who = ME) => {
+  turns += 1;
+  record(turns, { kind: "user", text: words, sender: person(who) }); record(turns, { kind: "text", text: answer }); record(turns, { kind: "done", stopReason: "end_turn" });
+};
+turn("Add a retry to the upload.", "The upload tries three times now, with a longer wait each time.");
+if (query.has("hers")) turn("Please also log each try.", "Each try writes one line to the log.", PRIYA);
+turn("Cover it with a test.", "The test fails the first two tries and expects the third to pass.");
+turn("Rename the helper to withRetry.", "It's called withRetry everywhere now.");
+if (query.has("plan")) {
+  turns += 1;
+  record(turns, { kind: "user", text: "Plan how to stop after a minute.", sender: person(ME) });
+  const step = (toolCallId: string, title: string, kind: string, status: string, text: string) => record(turns, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId, title, kind, status, content: [{ type: "text", text }] } });
+  step("a", "Read", "read", "completed", "upload.ts"); step("b", "Read", "read", "completed", "upload.test.ts");
+  step("plan", "ExitPlanMode", "switch_mode", "in_progress", "# Stop after a minute\n\n1. Measure from the first try.\n2. Give up once 60 seconds have passed.");
+}
+
+const ok = (result?: unknown) => ({ ok: true, result });
+const deliver = (event: Record<string, unknown>) => bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 },
+  event: { workspaceId: WORKSPACE, chatId: CHAT, ...event } } as never);
+const back = (from: number, who = ME) => {
+  const to = entries.length, rewindId = id(700 + asked++), others = entries.some(entry => entry.seq >= from && entry.kind === "user" && (entry as unknown as { sender: { accountId: string } }).sender.accountId !== who);
+  taken = [...taken.filter(range => range.to < from), { from, to, rewindId, ...(others && { by: { accountId: who, controllerId: DEVICE, name: who === ME ? "Arun" : "Priya" } }) }];
+  deliver({ kind: "rewound", from, to, undone: false });
+  return { state: "rewound", rewindId, from, to };
+};
+let compaction: "running" | "done" | null = null;
+const operate = async (_host: string, operation: string, _to: unknown, params: { at?: { from: number }; rewinds?: { from: number }; rewindId?: string; prompt?: string }) => {
+  calls.push(`${operation} ${JSON.stringify({ ...params, chatId: undefined })}`);
+  if (operation === "chats.rewind") return ok(back(params.at!.from));
+  if (operation === "chats.undoRewind") {
+    const last = taken.at(-1);
+    if (late || last?.rewindId !== params.rewindId) return ok({ state: "gone" });
+    taken = taken.slice(0, -1);
+    deliver({ kind: "rewound", from: last!.from, to: last!.to, undone: true });
+    return ok({ state: "undone" });
+  }
+  // As a real agent does: it only begins, and says later that it is done.
+  if (operation === "AGENT_COMPACT") { compaction = "running"; return ok({ chatId: CHAT, turnId: id(1_000 + turns), started: true }); }
+  if (operation !== "AGENT_PROMPT") return { ok: false, reason: "not-available" };
+  back(params.rewinds!.from);
+  turns += 1;
+  const sender = person(ME), turnId = id(1_000 + turns);
+  record(turns, { kind: "user", text: params.prompt, sender });
+  deliver({ kind: "message", operationId: sender.operationId, turnId, sender, text: params.prompt, state: "running" });
+  record(turns, { kind: "text", text: "The first two tries fail in the test, and the third one passes." }); deliver({ kind: "text", turnId, text: "The first two tries fail in the test, and the third one passes." });
+  record(turns, { kind: "done", stopReason: "end_turn" }); deliver({ kind: "done", turnId, stopReason: "end_turn" });
+  return ok({ state: "started", turnId });
+};
+const read = async (_host: string, operation: string, _to: unknown, { before = Infinity, limit = 200 }: { before?: number; limit?: number }) => {
+  if (operation === "workspace.access") {
+    const whose = { accountId: owner, name: owner === ME ? "Arun" : "Priya" };
+    return ok({ workspaceId: WORKSPACE, accessRevision: "r1", github: null, may: { capabilities: ["read", "run-agent"], share: owner === ME, agents: true, terminal: "none", untrackedFiles: false },
+      sharing: { projectId: id(11), creator: whose, owner: whose, ownerRevision: 1, visibility: "project", sharedWith: [], revision: 1 } });
+  }
+  if (operation === "chats.agent") return ok({
+    commands: [{ name: "init", description: "Write a CLAUDE.md for this repository" }, { name: "deploy", description: "Ship a branch to a place", hint: "[place]" }, { name: "house-style", description: "How we write", kind: "skill" }, { name: "mcp", description: "Manage servers" }],
+    context: { used: compaction === "done" ? 21_000 : 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
+    compact: compaction ? null : { turnId: id(1_000 + turns) }, compacting: compaction === "running", compaction });
+  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
+  if (operation !== "messages.window") return { ok: false, reason: "not-available" };
+  const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
+  return ok({ chatId: CHAT, entries: structuredClone(page), hasOlder: left.length > page.length, ...(taken.length && { rewound: { ranges: taken.map(({ rewindId: _, ...range }) => range) } }) });
+};
+const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
+  connected: true, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
+const refused = async () => ({ ok: false, reason: "not-available" });
+const commands = {
+  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
+  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string }) => {
+    if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, modeId: action.modeId })}`);
+    return ok({ prompts: [], failed: [], deviceId: DEVICE });
+  },
+  open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
+    hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } }),
+  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "chats.agent", "AGENT_COMPACT", "workspace.access"].map(operation =>
+    ({ operation, revision: operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : operation === "chats.agent" ? 2 : 1, state: "available" })) }),
+} as unknown as RemoteHostCommands;
+
+window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
+acceptOrganizationSnapshot({ user: { id: ME, email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
+startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ok({ active: [], pending: [] }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
+const bridge = activeRemoteHostBridge()!;
+bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });
+bridge.apply({ kind: "sync", hostId: HOST, stream: id(20), seq: 0, mode: "resynced", requests: [],
+  snapshot: { order: { bootId: id(21), sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
+if (query.has("plan")) {
+  const turnId = id(1_000 + turns);
+  deliver({ kind: "text", turnId, text: "" });
+  deliver({ kind: "permission", turnId, requestId: id(30), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "ExitPlanMode: # Stop after a minute" });
+}
+const client = new WorkspaceRuntimeClient({ open: async () => { throw new Error("cloud"); }, workspaces: () => [] });
+setActiveBridge(client);
+
+const store = useSessionsStore.getState;
+useWorkspaceStore.setState({ chats: [{ id: chatId, folder, agentId: "claude", agentName: "Claude", title: "Retry the upload", model: null, effort: "medium", permissionMode: "auto", createdAt: began, updatedAt: began }],
+  activeChatId: chatId, activePage: "workspace" });
+store().setSession(chatId, { ...BLANK, agentId: "claude", agentName: "Claude", cwd: folder, status: "ready", sessionId: chatId, transcriptState: "resident" });
+const show = async () => {
+  const page = await bridgeMessageWindowSnapshot(client, chatId, 200);
+  store().patchSession(chatId, { messages: page.messages.map(({ payload }) => JSON.parse(payload) as AgentMessage) });
+};
+onRemoteRouterChange(frame => { if (frame?.type === "DB_CHANGED" && (frame.kinds as string[]).includes("messages")) void show(); });
+await show();
+
+const agents = [{ id: "claude", name: "Claude", installed: true, authenticated: true, version: "1", description: "" }];
+const actions = {
+  listAgents: async () => agents, getSession: key => store().sessions[key], getSendGeneration: () => 0,
+  getCloseActivity: key => closeActivityForSession(store().sessions[key], { localSendInFlight: false, queuedCount: 0 }),
+  hydrateChat: show, ensureSession: async () => {}, holdQueue: () => {}, releaseQueue: () => {},
+} satisfies Partial<SessionsActions>;
+await loadAgents(actions.listAgents);
+Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
+
+function Chat() {
+  const chat = useWorkspaceStore(state => state.chats.find(row => row.id === chatId))!;
+  return <AgentChat chatId={chatId} session={useChatSession(chatId)} onBack={() => {}} surfaceActive headerActions={<></>} readOnly
+    composerReplacement={<RemoteChatDock chat={chat} surfaceActive />} />;
+}
+document.documentElement.dataset.theme = query.has("light") ? "light" : "dark";
+createRoot(document.getElementById("root")!).render(<ActionsCtx.Provider value={actions as unknown as SessionsActions}><TooltipProvider>
+  <Toaster /><main className="bg-bg1 text-fg1 flex h-screen flex-col"><Chat /></main>
+</TooltipProvider></ActionsCtx.Provider>);

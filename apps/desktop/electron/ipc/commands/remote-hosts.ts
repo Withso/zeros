@@ -17,6 +17,7 @@ import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
+import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
@@ -48,7 +49,7 @@ import {
  * and whether it is the app window's top frame) and the service admits only
  * the owner it entitled. Arguments are checked strictly, against the same
  * operation and read schemas the host admits, before anything else happens.
- * Entitlement comes from the account's `/v1/me` staff role, read once per
+ * Whether the account may use computers comes from its `/v1/me`, read once per
  * account session in main. Only a build that controller-build.ts turned on supplies a controller.
  */
 export const REMOTE_HOSTS_EVENT = "remote-hosts";
@@ -83,8 +84,8 @@ function signedInIdentity(): RemoteHostsIdentity | null {
   return user ? { account: user.accountId, session: user.sessionId } : null;
 }
 
-/** The `/v1/me` staff role for main's active session, read once per account session. */
-async function lookupAccount(): Promise<{ accountId: string; staffRole: string | null }> {
+/** What `/v1/me` says for main's active session, read once per account session. */
+async function lookupAccount(): Promise<{ accountId: string; remoteMachines: boolean }> {
   const token = await getValidAccessTokenForMain();
   if (!token) throw new Error("signed out");
   return resolveWorkOSDesktopAccount(token, controlPlaneFetch);
@@ -119,7 +120,7 @@ const handoverPipe = attachHandovers(message => { void handovers.receive(message
 const handouts = new HandoutCarrier({
   control: handovers, person, hosts: { list: () => service.handoverHosts().list(), read: (...input) => service.handoverHosts().read(...input) },
   offers: host => service.handoverHosts().asks(host), dates: host => service.handoverHosts().dates(host), owners: () => service.handoverHosts().owners(),
-  cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
+  cards: { show: card => service.handoutCards.show(card), goOn: question => service.handoutCards.goOn(question), over: askId => service.handoutCards.over(askId) },
   log: line => console.warn(`[remote-hosts] ${line}`),
 });
 
@@ -153,6 +154,7 @@ export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = s
 const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
 
 service = new RemoteHostsService({
+  ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
     unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
@@ -377,7 +379,8 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const current = identity();
   const navigation = navigations.get(caller.contents) ?? 0;
   // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
-  if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current);
+  // The window asks because Zeros told it yes, so a no from before is asked again.
+  if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current, true);
   const after = callerOf(event);
   if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
     return { enabled: false, reason: "not-authorized" };
@@ -470,24 +473,25 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   return await allowed() ? view() : null;
 };
 
-let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines } | undefined;
+let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines; adding: OwnComputerAdding } | undefined;
 function machinesOf(owner: RemoteHostsIdentity) {
   if (!ownMachines || !sameIdentityOf(ownMachines.owner, owner)) {
     const send = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
-    ownMachines = { owner, machines: new OwnMachines({
+    const request: typeof send = async (...given) => {
+      const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
+      held();
+      const reply = await send(...given);
+      held();
+      return reply;
+    };
+    ownMachines = { owner, adding: new OwnComputerAdding({ account: owner.account, request }), machines: new OwnMachines({
       account: owner.account, folder: app.getPath("userData"),
       relay: typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined,
-      request: async (...request) => {
-        const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
-        held();
-        const reply = await send(...request);
-        held();
-        return reply;
-      },
+      request,
     }) };
     ownMachines.machines.resume();
   }
-  return ownMachines.machines;
+  return ownMachines;
 }
 
 /** Ends one of the person's own computers for all their devices. */
@@ -496,7 +500,7 @@ export const remoteHostsRemoveMachine: CommandHandler = async (args, event) => {
   await service.checked();
   const { enabled } = service.hosts(caller);
   if (!caller.appWindow || !enabled || !owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return false;
-  return machinesOf(owner).remove(machineId);
+  return machinesOf(owner).machines.remove(machineId);
 };
 
 /** Null where nothing is known: the person isn't admitted, or Zeros can't be reached. */

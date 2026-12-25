@@ -191,7 +191,7 @@ export function designFontStackWithPrimary(
   return [next, ...tail].map(formatFamily).join(", ");
 }
 
-function FontFamilyField({
+export function FontFamilyField({
   value,
   placeholder,
   disabled,

@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { HANDOUT_LIMITS, type HandoutAnswer, type HandoutAsk, type HandoutDraft, type HandoutEnd, type HandoutFrame, type HandoutPlaces, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 
-/** One connection of a person's app that can carry work. */
-export interface HandoutApp { accountId: string; follows?: boolean; ends?: boolean; send(frame: HandoutFrame): void }
+/** One connection of a person's app that can carry work. `goOn`: it also asks whether agents may go on, in the workspaces where its device may run them. */
+export interface HandoutApp { accountId: string; follows?: boolean; ends?: boolean; goOn?(workspaceId: string): boolean; send(frame: HandoutFrame): void }
+/** One chat here that waits for its person's word, after its agents have gone on `times` without it. */
+export interface WaitingChat { chatId: string; workspaceId: string; accountId: string; times: number }
+type SaysGoOn = (chat: WaitingChat, yes: boolean) => boolean;
 /** What an agent hears of work that it sent. `outdated`: an older Zeros on the person's device can't say. */
 export type HandoutNews<T> = { state: "told"; told: T | null } | Says<"no-app" | "not-there" | "outdated" | "unknown">;
 type Says<S extends string> = S extends string ? { state: S } : never;
@@ -23,6 +26,8 @@ type Card = { accountId: string; draft: HandoutDraft; until: number; press(app: 
 export class HostHandouts {
   private readonly apps = new Map<HandoutApp, Known>();
   private readonly cards = new Map<string, Card>();
+  private readonly goOns = new Map<string, WaitingChat>();
+  private goOnSaid: SaysGoOn = () => false;
   /** Questions to one app: `null` when its line broke. */
   private readonly asked = new Map<string, { app: Known; end(answer: HandoutAnswer | null): void }>();
 
@@ -34,8 +39,9 @@ export class HostHandouts {
   /** Asked again on the same line, it only says what waits: what this app carries goes on. */
   open(app: HandoutApp): HandoutAsk[] {
     if (!this.apps.has(app)) this.apps.set(app, { ...app, reaches: new Set() });
-    return [...this.cards].filter(([, card]) => card.accountId === app.accountId && card.until > this.now())
-      .map(([askId, { draft, until }]) => ({ askId, kind: "card", draft, leftMs: Math.min(HANDOUT_LIMITS.cardMs, until - this.now()) }));
+    return [...[...this.cards].filter(([, card]) => card.accountId === app.accountId && card.until > this.now())
+      .map(([askId, { draft, until }]): HandoutAsk => ({ askId, kind: "card", draft, leftMs: Math.min(HANDOUT_LIMITS.cardMs, until - this.now()) })),
+      ...[...this.goOns].flatMap(([askId, chat]) => asksHere(app, chat) ? [goOnAsk(askId, chat)] : [])];
   }
 
   gone(app: HandoutApp): void {
@@ -55,8 +61,27 @@ export class HostHandouts {
   asks(chatId: string): boolean { return [...this.cards.values()].some(({ draft }) => draft.from.chatId === chatId); }
 
   press(app: HandoutApp, askId: string, yes: boolean): boolean {
-    const known = this.apps.get(app), card = this.cards.get(askId);
+    const known = this.apps.get(app), card = this.cards.get(askId), goOn = this.goOns.get(askId);
+    if (known && goOn) return asksHere(app, goOn) && this.goOnSaid(goOn, yes) && yes;
     return !!known && !!card && card.accountId === app.accountId && card.press(known, yes);
+  }
+
+  /** All chats here that wait for their person's word now. The person's apps ask it in each of them, until it isn't among these any more. */
+  goOn(chats: readonly WaitingChat[], said: SaysGoOn): void {
+    const same = (one: WaitingChat) => (other: WaitingChat) => one.chatId === other.chatId && one.accountId === other.accountId;
+    this.goOnSaid = said;
+    for (const [askId, chat] of this.goOns) if (!chats.some(same(chat))) {
+      this.goOns.delete(askId);
+      this.settled(chat.accountId, askId);
+    }
+    for (const chat of chats) {
+      const asked = [...this.goOns.values()].filter(({ accountId }) => accountId === chat.accountId);
+      // The next one comes once one of these is settled.
+      if (asked.some(same(chat)) || asked.length >= HANDOUT_LIMITS.goOns) continue;
+      const askId = randomUUID();
+      this.goOns.set(askId, chat);
+      for (const app of this.of(chat.accountId)) if (asksHere(app, chat)) app.send({ type: "handout", ask: goOnAsk(askId, chat) });
+    }
   }
 
   /** Every place that one of the person's open apps reaches. Null: no app is open. `silent`: none is known, and an app that is open
@@ -176,7 +201,7 @@ export class HostHandouts {
     return new Promise(resolve => {
       const over = (outcome: HandoutOutcome | Promise<HandoutOutcome>) => {
         this.cards.delete(askId); clearTimeout(timer); signal?.removeEventListener("abort", stop);
-        for (const app of this.of(accountId)) app.send({ type: "handout", over: askId });
+        this.settled(accountId, askId);
         resolve(outcome);
       };
       const stop = () => over({ state: "ended" });
@@ -196,6 +221,7 @@ export class HostHandouts {
     });
   }
 
+  private settled(accountId: string, askId: string): void { for (const app of this.of(accountId)) app.send({ type: "handout", over: askId }); }
   private of(accountId: string): Known[] { return [...this.apps.values()].filter(app => app.accountId === accountId); }
   /** The one that connected last is the one that the person uses. */
   private reaching(accountId: string, computer: string, tried: ReadonlySet<HandoutApp>): Known | undefined {
@@ -221,3 +247,6 @@ export class HostHandouts {
     });
   }
 }
+/** Only the person for whom these agents work, on a device that may run them there. */
+const asksHere = (app: HandoutApp, { accountId, workspaceId }: WaitingChat) => app.accountId === accountId && app.goOn?.(workspaceId) === true;
+const goOnAsk = (askId: string, { workspaceId, chatId, times }: WaitingChat): HandoutAsk => ({ askId, kind: "goOn", workspaceId, chatId, times });
