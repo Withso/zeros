@@ -49,7 +49,7 @@ async function world({ computers = ["tower"], registrations }: { computers?: str
   };
   const request: MachineRequest = async (method, at, body) => {
     expect(method).toBe("POST");
-    if (at === PATHS.questions) { server.asked.push(AgentHandoverQuestionsRequestSchema.parse(body).deviceKeys); return server.list(); }
+    if (at === `${PATHS.questions}?results=1`) { server.asked.push(AgentHandoverQuestionsRequestSchema.parse(body).deviceKeys); return server.list(); }
     const input = AgentHandoverAnswerRequestSchema.parse(body);
     expect(at).toBe(PATHS.answer); server.sent.push(input);
     return server.take(input);
@@ -94,6 +94,13 @@ describe("what a person's computers ask them through Zeros", () => {
     expect(agentHandoverAnswerSigned(answer, asked.handover)).toBe(true);
     expect(agentHandoverAnswerSigned(answer, { ...asked.handover, text: "Delete everything" })).toBe(false);
     expect(w.cards()).toEqual([]);
+  });
+
+  it("says on the card that the chat in Cloud goes on by itself, where Zeros says so", async () => {
+    const w = await world({ computers: ["tower"] }), of = () => document(w.there.tower!.hostId);
+    w.server.questions = [question(of(), { comesBack: true }), question(of())];
+    await w.hears();
+    expect(w.cards().map(({ goesOn }) => goesOn)).toEqual(["cloud", undefined]);
   });
 
   it("asks nothing before Zeros says that something waits, and then also without a paired computer", async () => {

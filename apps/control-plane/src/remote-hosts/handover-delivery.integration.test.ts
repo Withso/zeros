@@ -173,8 +173,8 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
       const response = await quick.request(path, { method: "POST", headers: { "content-type": "application/json", "x-user": this.person }, body: JSON.stringify(body) });
       return { status: response.status, body: response.status === 204 ? null : await response.json() };
     }
-    async sees(deviceKeys = [this.deviceKey]): Promise<AgentHandoverQuestionsReply> {
-      const { status, body } = await this.sends(protocol.AGENT_HANDOVER_SERVER_PATHS.questions, { deviceKeys });
+    async sees(deviceKeys = [this.deviceKey], query = ""): Promise<AgentHandoverQuestionsReply> {
+      const { status, body } = await this.sends(protocol.AGENT_HANDOVER_SERVER_PATHS.questions + query, { deviceKeys });
       expect(status).toBe(200);
       return protocol.AgentHandoverQuestionsReplySchema.parse(body);
     }
@@ -294,6 +294,10 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     expect(elsewhere).toEqual([]);
     expect(question).toEqual({ handover: (arrived as { handover: AgentHandover }).handover, challenge: studio.known.get(handoverId)!.challenge, leftMs: expect.any(Number), refused: null });
     expect(question!.leftMs).toBeGreaterThan(29 * MINUTE);
+    // An app from before reads exactly those four, so only one that asks is told more.
+    expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number), comesBack: true }]);
+    await pool.query("UPDATE agent_handovers SET returns=NULL WHERE id=$1", [handoverId]);
+    expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
     expect(await phone.says("yes", question)).toEqual(TAKEN);
     expect((await phone.sees()).questions).toEqual([]);
     expect(await studio.works()).toEqual(["answer"]);

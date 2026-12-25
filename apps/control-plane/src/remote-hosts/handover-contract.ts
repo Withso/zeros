@@ -144,7 +144,9 @@ export const AgentHandoverQuestionSchema = z.strictObject({
   handover: AgentHandoverSchema, challenge: AgentHandoverChallengeSchema,
   leftMs: z.int().positive().max(L.answerWithinMs),
   refused: z.enum(AGENT_HANDOVER_ANSWER_REFUSALS).nullable(),
+  comesBack: z.literal(true).optional(),
 });
+export const AGENT_HANDOVER_RESULTS_QUERY = "results=1";
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
