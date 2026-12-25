@@ -29,6 +29,7 @@ it("puts the real size of every layer on its line, also for placed components an
 <div data-oid="group" style="display:contents"><i data-oid="inside" style="display:block;height:10px"></i></div>
 <div data-oid="off" style="display:none"><div data-oid="deep" style="display:contents"><i data-oid="deeper">Off</i></div></div>
 <p data-oid="unseen" style="visibility:hidden">Unseen</p>
+<details data-oid="more"><summary data-oid="head" style="height:20px">More</summary><p data-oid="folded">Folded</p></details>
 </main>`);
   const registry = new Map([["button", "ui/button.html"]]);
   const html = await expandDesignComponentsHtml("/work", healDesignOids(source).html, { "ui/button.html": button }, "home.html", { registry });
@@ -37,7 +38,7 @@ it("puts the real size of every layer on its line, also for placed components an
   const rows = designFrameLookRows(layers, { depth: 3, boxes: designMeasuredBoxes(await measure(html)), components: registry })!;
   expect(formatDesignLook("home.html", rows).replace(/#o-\w+/, "#derived").split("\n")).toEqual([
     "home.html",
-    ' #root main 0,0 400x144 name="Page" L1',
+    ' #root main 0,0 400x164 name="Page" L1',
     "  #send zd-button 0,0 90x30 component=ui/button.html L2",
     '  #derived p 0,30 400x40 "One" L3',
     '  #row p 0,70 400x20 "Two" L3',
@@ -47,6 +48,9 @@ it("puts the real size of every layer on its line, also for placed components an
     "  #off div hidden L5",
     "   #deep div hidden +1 L5",
     '  #unseen p "Unseen" hidden L6',
+    '  #more details 0,144 400x20 L7',
+    '   #head summary 0,144 400x20 "More" L7',
+    '   #folded p "Folded" hidden L7',
   ]);
 });
 

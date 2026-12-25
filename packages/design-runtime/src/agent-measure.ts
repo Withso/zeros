@@ -90,7 +90,8 @@ export function designMeasureScript(styles?: string): string {
   };
   const isDrawn = element => {
     for (; element && getComputedStyle(element).display === "contents"; element = element.parentElement);
-    return !element || element.getClientRects().length > 0;
+    // What stands in a closed <details> keeps a size, so the size alone is not enough.
+    return !element || (element.checkVisibility() && element.getClientRects().length > 0);
   };
   const round = value => Math.round(value * 100) / 100;
   const elements = document.querySelectorAll("[data-oid]:not([data-zd-part])");

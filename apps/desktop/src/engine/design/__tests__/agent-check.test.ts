@@ -117,6 +117,13 @@ it("checks a page or everything, and names the same problem once", async () => {
   expect(lines(await check(place, { target: "web/Design/ui/" }))).toEqual(["web/Design/ui/button.html#faint contrast L3"]);
 });
 
+it("checks a frame whose file ends in capital letters", async () => {
+  await useBrowser();
+  const canvas = { ...CANVAS, pages: [{ id: "p1", title: "Landing", folder: "landing", frames: ["home"] }], frames: { home: frame("landing/Old.HTML") } };
+  const place = await alone({ "meta/canvas.json": JSON.stringify(canvas), "landing/Old.HTML": GOOD });
+  expect(await check(place, { target: "Design/landing/Old.HTML" })).toEqual({ errors: 0, warnings: 0, findings: [], more: 0 });
+});
+
 it("says that nothing is wrong, and what is gone", async () => {
   await useBrowser();
   const canvas = { ...CANVAS, pages: [{ id: "p1", title: "Landing", folder: "landing", frames: ["home", "about"] }], frames: { home: CANVAS.frames.home, about: CANVAS.frames.about } };

@@ -81,7 +81,7 @@ it("says why there is no picture", async () => {
   for (const target of ["Design/landing/gone.html", `${HOME}#gone`, "src/home.html"]) expect((await refusal({ target }))!.slice(0, 2)).toEqual(["not_found", target]);
   expect(await refusal({ target: `${HOME}#off` })).toEqual(["invalid", `${HOME}#off`, "That layer is hidden."]);
   expect((await refusal({ target: `${HOME}#empty` }))![2]).toMatch(/^That layer has no size of its own\./);
-  expect((await refusal({ target: `${HOME}#low` }))![2]).toBe("That layer is at 0,1500, outside the frame's 1000x800. A larger width or height shows it.");
+  expect((await refusal({ target: `${HOME}#low` }))![2]).toBe("That layer is at 0,1500, outside the frame's 1000x800. A larger width or height shows it, unless it is in a box that scrolls.");
   expect((await picture({ target: `${HOME}#low`, height: 1600 })).answer).toMatchObject({ width: 40, height: 40 });
   expect((await refusal({ target: HOME, theme: "dusk" }))!).toEqual(["invalid", HOME, 'Unknown theme "dusk". Choose one of: day, night.']);
 

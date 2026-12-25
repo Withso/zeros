@@ -42,5 +42,6 @@ function nothingToSee({ layers, width, height }: DesignAgentDrawing, id: string)
   if (!layer) return "That layer is hidden.";
   const [, x, y, across, down] = layer;
   if (!across || !down) return "That layer has no size of its own. Take a picture of the layer around it.";
-  return `That layer is at ${Math.round(x!)},${Math.round(y!)}, outside the frame's ${width}x${height}. A larger width or height shows it.`;
+  const at = `That layer is at ${Math.round(x!)},${Math.round(y!)}, outside the frame's ${width}x${height}.`;
+  return x! + across > 0 && y! + down > 0 ? `${at} A larger width or height shows it, unless it is in a box that scrolls.` : at;
 }
