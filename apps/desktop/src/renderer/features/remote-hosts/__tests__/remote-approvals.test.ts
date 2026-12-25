@@ -221,15 +221,17 @@ describe("work that an agent in this chat wants to hand to another computer", ()
 
   it("names the model that will be paid for: as Zeros calls it, as that computer does, or as its default", async () => {
     const to = (model: string | null, provider = "claude") => ({ to: { ...card().draft.to, provider, model } as never });
-    for (const [model, said] of [["claude-haiku-5-5", "Claude · Haiku 5.5"], [null, "Claude · Default model"], ["brand-new-1", "Claude · brand-new-1"]] as const) {
+    for (const [model, said] of [["claude-haiku-5-5", "Claude · Haiku 5.5"], [null, "Claude · Default model"], ["brand-new-1", "Claude · brand-new-1"], ["haiku", "Claude · haiku"], ["claude-haiku", "Claude · claude-haiku"]] as const) {
       await cards(card(to(model)));
       expect(details()[0]).toBe(said);
     }
     await cards(card({ to: { ...card().draft.to, provider: "claude", model: "claude-opus-5-5", effort: "max" } as never }));
     expect(details()[0]).toBe("Claude · Opus 5.5 · Max");
-    vi.spyOn(bridge.agentLists, "view").mockReturnValue({ agents: [{ provider: "claude", models: [{ id: "brand-new-1", name: "Brand New 1" }] }], checkedAt: 1 } as never);
+    vi.spyOn(bridge.agentLists, "view").mockReturnValue({ agents: [{ provider: "claude", models: [{ id: "brand-new-1", name: "Brand New 1" }, { id: "claude-haiku-5-5", name: "Haiku of tower" }] }], checkedAt: 1 } as never);
     await cards(card(to("brand-new-1")));
     expect(details()[0]).toBe("Claude · Brand New 1");
+    await cards(card(to("claude-haiku-5-5"))); expect(details()[0]).toBe("Claude · Haiku of tower");
+    await cards(card(to("haiku"))); expect(details()[0]).toBe("Claude · haiku");
   });
 
   it("names a chat that is there as this app knows it, never as the asking computer says", async () => {

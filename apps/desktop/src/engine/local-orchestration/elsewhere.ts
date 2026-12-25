@@ -60,8 +60,8 @@ export class LocalElsewhere {
       from: { workspaceId: from.workspaceId, chatId: from.chatId, title: from.title.slice(0, 200) || null, depth, mode: from.mode }, handOns: count + 1, personAt: Math.floor(personAt), to, text };
     let sent = await this.port.send(draft, false, signal);
     if (sent.state === "ask") {
-      const { computer, repository, owner, always } = sent;
-      const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, chat: chat === UNNAMED ? null : chat, draft }, signal);
+      const { computer, repository, owner, always, model } = sent;
+      const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, model, chat: chat === UNNAMED ? null : chat, draft }, signal);
       // "Always" can let it begin in Cloud while the answer to that first question is lost. Whoever says no then ends it too.
       if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.neverBegins(draft.handoverId);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.

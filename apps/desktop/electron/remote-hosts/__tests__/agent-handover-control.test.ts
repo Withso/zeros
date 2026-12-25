@@ -68,6 +68,37 @@ describe("a stop on another computer", () => {
   });
 });
 
+describe("the model that an agent names", () => {
+  const models = (hosts: HandoverHosts, list: unknown) => vi.mocked(hosts.read).mockImplementation(async (_host, operation) => operation === "agents.list" && list ? { ok: true, result: { checkedAt: 1, agents: [
+    { provider: "codex", models: [{ id: "haiku", name: "Not Claude's" }] }, { provider: "claude", ...(list as object) }] } } as never : { ok: false, reason: "not-available" });
+  const has = { models: [{ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }, { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" }] };
+  const named = (model: string | null, more: object = {}) => { const { to } = draft(); return { action: "send", agreed: false, draft: draft({ to: { ...to, model } as never }), ...more }; };
+
+  it("has to be one of that computer's own before the person is asked, by its exact ID", async () => {
+    const { ask, hosts } = setup(); models(hosts, has);
+    for (const model of ["haiku", "claude-haiku", "Claude-Haiku-5-5", "claude-haiku-5-5[1m]"]) expect((await ask(named(model)))?.data).toEqual({ state: "failed",
+      message: `Claude on Server has no model "${model}". It has: claude-haiku-5-5, claude-haiku-4-5. Without a model it takes its default.` });
+    expect(hosts.operate).not.toHaveBeenCalled();
+    expect(vi.mocked(hosts.read).mock.calls.filter(([, operation]) => operation === "agents.list")).toEqual(Array(4).fill([HOST, "agents.list", undefined, { models: true }]));
+    expect((await ask(named("claude-haiku-5-5")))?.data).toMatchObject({ state: "ask", computer: "Server", model: "Claude Haiku 5.5" });
+  });
+
+  it("holds for work that this app carries for another computer too", async () => {
+    const { control, hosts } = setup(); models(hosts, has);
+    const handover = (model: string) => handoverFrom(named(model).draft, { accountId: ACCOUNT, name: null }, AWAY)!;
+    expect(await control.deliver(handover("haiku"), false, { own: true })).toMatchObject({ state: "failed", message: expect.stringContaining('has no model "haiku"') });
+    expect(await control.deliver(handover("claude-haiku-4-5"), false, { own: true })).toMatchObject({ state: "ask", model: "Claude Haiku 4.5" });
+  });
+
+  it("is left to a computer that has no list or doesn't answer, and nobody is asked about none or after the yes", async () => {
+    const { ask, hosts } = setup();
+    for (const list of [null, {}, { models: [] }]) { models(hosts, list); expect((await ask(named("haiku")))?.data).toEqual({ state: "ask", computer: "Server", repository: "website" }); }
+    models(hosts, has); vi.mocked(hosts.read).mockClear();
+    expect((await ask(named(null)))?.data).not.toHaveProperty("model"); await ask(named("haiku", { agreed: true }));
+    expect(vi.mocked(hosts.read).mock.calls.filter(([, operation]) => operation === "agents.list")).toEqual([]);
+  });
+});
+
 describe("the way from the engine to another computer", () => {
   it("adds the person and this computer itself, and passes the contract's document on", async () => {
     const { ask, hosts } = setup(), sent = draft();

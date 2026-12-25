@@ -8,16 +8,16 @@ import { useWorkspaceStore } from "@/renderer/state/store";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { handoverQuestion } from "../../../../shared/agent-handover";
 import type { HandoutCard } from "../../../../shared/agent-handout";
-import { displayNameForModelValue } from "../agent/model-catalog";
+import { catalogNameForModel } from "../agent/model-catalog";
 import { PermissionCard } from "../agent/permission-card";
 
 const ALLOW = "allow", ALWAYS = "always", DENY = "deny";
 
-/** Zeros' own name for a model, else what the computer that runs it calls it. */
+/** What the computer that runs it calls a model, else Zeros' own name for exactly this ID. A short word stays as it came: which
+ * model it would be there, nobody here knows. */
 function modelName({ to }: HandoutCard["draft"], provider: string, id: string): string | undefined {
-  const named = displayNameForModelValue(provider, id);
-  if (named !== id || to.kind !== "new-chat" || to.at.at !== "computer") return named;
-  return activeRemoteHostBridge()?.agentLists?.view(to.at.computerId)?.agents.find(row => row.provider === provider)?.models?.find(model => model.id === id)?.name;
+  const there = to.kind === "new-chat" && to.at.at === "computer" ? activeRemoteHostBridge()?.agentLists?.view(to.at.computerId)?.agents.find(row => row.provider === provider)?.models : undefined;
+  return there?.find(model => model.id === id)?.name ?? catalogNameForModel(provider, id);
 }
 
 /** The words that a chat on this Mac has for the same question. */
