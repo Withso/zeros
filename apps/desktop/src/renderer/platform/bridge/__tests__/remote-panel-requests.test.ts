@@ -705,6 +705,17 @@ describe("changes through a paired workspace", () => {
     expect(panelFailure("git-identity-missing").message).toBe("Git has no name and email on that computer. Set them there, then try again.");
   });
 
+  it("names the computer that has no space left, for a change and for a read", async () => {
+    const said = "There is no space left on studio. Make some room there, then try again.", full = { ok: false, reason: "failed", operationId: "op-1", error: { code: "no-space", message: "There is no space left on this computer." } };
+    expect([panelFailure("no-space", "studio").message, panelFailure("no-space").message]).toEqual([said, said.replace("studio", "that computer")]);
+    const { commands, bridge } = setup(read, undefined, revisions);
+    commands.operate = vi.fn(async (_host, op) => op === "git.fetch" ? ok({ project, branch, sha: null, state: "missing" }) : full);
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toThrow(said);
+    commands.read = vi.fn(async () => full);
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toThrow(said);
+    await expect(bridge.agents(HOST, { refresh: true })).rejects.toMatchObject({ reason: "no-space" });
+  });
+
   it("fetches the current destination once after each reconnect before pushing", async () => {
     const { commands, bridge } = setup(read, undefined, revisions);
     const calls: string[] = [];

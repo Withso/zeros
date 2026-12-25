@@ -1406,6 +1406,112 @@ describe("host adapter status", () => {
     expect(await throwing.adapter.operate(me, again.input, again.params)).toMatchObject({ ok: false, reason: "failed" });
   });
 
+  describe("a disk that is full", () => {
+    const FULL_DISK = { ok: false, reason: "failed", error: { code: "no-space", message: expect.any(String) } };
+    /** A real SQLITE_FULL for what `on` names. The returned function makes room again. */
+    const fill = ({ db }: ReturnType<typeof setup>, on: string) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS ballast (bytes BLOB); CREATE TRIGGER need_space ${on} BEGIN INSERT INTO ballast VALUES(zeroblob(100000)); END;`);
+      db.pragma("max_page_count = " + db.pragma("page_count", { simple: true }));
+      return () => { db.pragma("max_page_count = 100000"); db.exec("DROP TRIGGER need_space"); };
+    };
+
+    it("is named to whoever asks for something, and nothing of it begins", async () => {
+      const host = setup({ [ME]: grantFor(ME, { web: COMMAND }) }, undefined, undefined, undefined, undefined, true);
+      const workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      const change = vi.fn(async () => ({ path: "file", digest: sha256("after") })), rename = vi.fn(async () => true);
+      Object.assign(host.port, { changeCheckout: change, renameChat: rename });
+      host.port.calls = [];
+      const makeRoom = fill(host, "AFTER INSERT ON remote_receipts");
+      const asked = [
+        request("workspace.create", repo(), { baseBranch: "main" }), request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" }),
+        request("checkout.write", ws(workspaceId), { path: "file", expectedDigest: sha256("before"), text: "after" }), request("chats.rename", ws(workspaceId), { chatId, title: "Other" }),
+      ];
+      for (const { input, params } of asked) {
+        expect(await host.adapter.operate(me, input, params)).toEqual(FULL_DISK);
+        expect(await host.adapter.status(me, input, params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+      }
+      expect([host.port.calls.filter(call => ["createWorkspace", "startTurn"].includes(call)), change.mock.calls, rename.mock.calls]).toEqual([[], [], []]);
+      makeRoom();
+      const [create, message] = asked;
+      expect([await host.adapter.operate(me, create!.input, create!.params), await host.adapter.operate(me, message!.input, message!.params)]).toMatchObject([{ ok: true }, { ok: true }]);
+    });
+
+    it("doesn't hide what happened when only the end can't be written down, and the same id never runs twice", async () => {
+      const host = setup();
+      fill(host, "AFTER UPDATE ON remote_receipts");
+      const made = request("workspace.create", repo(), { baseBranch: "main" });
+      expect(await host.adapter.operate(me, made.input, made.params)).toMatchObject({ ok: true, result: { workspaceId: expect.any(String) } });
+      host.port.explode.add("createWorkspace");
+      const refused = request("workspace.create", repo(), { baseBranch: "main" });
+      expect(await host.adapter.operate(me, refused.input, refused.params)).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+      const asked = host.port.calls.filter(call => call === "createWorkspace").length;
+      expect(await host.adapter.operate(me, made.input, made.params)).toMatchObject({ ok: false });
+      expect(host.port.calls.filter(call => call === "createWorkspace")).toHaveLength(asked);
+    });
+
+    it("gives a message back whole when it can't be saved", async () => {
+      const host = setup(undefined, undefined, undefined, undefined, undefined, true);
+      const workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      host.port.calls = [];
+      fill(host, "AFTER INSERT ON host_prompt_states");
+      const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+      expect(await host.adapter.operate(me, input, params)).toEqual(FULL_DISK);
+      expect(host.port.calls).not.toContain("startTurn");
+      expect(await host.adapter.read(me, { principal: me, operation: "chats.queue", destination: ws(workspaceId), params: { chatId } })).toMatchObject({ ok: true, result: { waiting: [] } });
+    });
+
+    it("is named when a turn can't be written down, and for a change to its agents", async () => {
+      const host = setup(), full = Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      const workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      host.port.calls = [];
+      host.transcript.openTurn = () => { throw full; };
+      const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+      expect(await host.adapter.operate(me, prompt.input, prompt.params)).toEqual(FULL_DISK);
+      expect(host.port.calls).not.toContain("startTurn");
+      host.grants[ME] = grantFor(ME, { web: COMMAND });
+      Object.assign(host.port, { hostAgents: { change: async () => { throw full; } } });
+      for (const [operation, params] of [["hostAgents.allow", { provider: "codex", allowed: false }], ["hostAgents.signInLink", { provider: "codex" }]] as const) {
+        const { input } = request(operation, { kind: "host", hostId: HOST }, params);
+        expect(await host.adapter.operate(me, input, params), operation).toEqual(FULL_DISK);
+      }
+    });
+
+    it("is told from Git's own words and through what wraps it", async () => {
+      const full = (over: object) => Object.assign(new Error("git worktree failed"), over);
+      for (const error of [
+        full({ code: "ENOSPC" }), full({ code: "EDQUOT" }), full({ code: "HOST_ENGINE_PORT", cause: full({ code: "ENOSPC" }) }),
+        full({ code: "GIT_COMMAND_FAILED", context: { stderr: "error: unable to write file README.md: No space left on device\nfatal: could not reset" } }),
+        full({ code: "GIT_COMMAND_FAILED", context: { stderr: "fatal: cannot create directory at 'src': Disk quota exceeded" } }),
+      ]) {
+        const host = setup();
+        host.port.createWorkspace = async () => { throw error; };
+        const { input, params } = request("workspace.create", repo(), { baseBranch: "main" });
+        expect(await host.adapter.operate(me, input, params)).toEqual(FULL_DISK);
+        expect(host.ledger.get(input.operationId)).toMatchObject({ state: "failed", outcome: { error: { code: "no-space" } } });
+      }
+    });
+
+    it("is why an agent couldn't be checked, for whoever asks for a new look", async () => {
+      const host = setup(), looked = vi.fn(() => true);
+      const row = (unavailable: string[], allowed = true) => ({ provider: "claude", installed: null, runtime: null, signIn: "unverified", allowed, unavailable });
+      const rows = [row(["unverified"])];
+      Object.assign(host.port, { listAgents: async () => ({ checkedAt: NOW, agents: rows }) });
+      (host.adapter as unknown as { deps: { diskFull: () => boolean } }).deps.diskFull = looked;
+      const read = (params: object) => host.adapter.read(me, { principal: me, operation: "agents.list", params });
+      expect(await read({ refresh: true })).toEqual(FULL_DISK);
+      // The list itself stays readable: it says which agents there are.
+      expect(await read({})).toMatchObject({ ok: true });
+      looked.mockReturnValue(false);
+      expect(await read({ refresh: true })).toMatchObject({ ok: true });
+      looked.mockClear();
+      rows[0] = row(["signed-out"]);
+      await read({ refresh: true });
+      rows[0] = row(["unverified", "not-allowed"], false);
+      await read({ refresh: true });
+      expect(looked).not.toHaveBeenCalled();
+    });
+  });
+
   it("logs a create that fails before the engine is asked, at reserving its ids, once and without the error's text", async () => {
     const failed = { ok: false, reason: "failed", error: { code: "host-operation-failed", message: expect.any(String) } };
     const host = setup();
@@ -1414,7 +1520,7 @@ describe("host adapter status", () => {
     };
     const allocating = randomUUID();
     let create = request("workspace.create", repo(), {}, me, allocating);
-    expect(await host.adapter.operate(me, create.input, create.params)).toEqual(failed);
+    expect(await host.adapter.operate(me, create.input, create.params)).toEqual({ ...failed, error: { ...failed.error, code: "no-space" } });
 
     const reserving = randomUUID();
     host.port.allocateNativeWorkspaceId = FakePort.prototype.allocateNativeWorkspaceId.bind(host.port);

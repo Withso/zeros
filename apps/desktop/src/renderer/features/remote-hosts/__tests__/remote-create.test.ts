@@ -4,6 +4,7 @@
 // acknowledgement never makes a second workspace. Nothing falls back to Local.
 import type { RemoteAgentRow, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { describe, expect, it, vi } from "vitest";
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { classifySend, RemoteCreateFlow, RemoteCreates, startRemoteCreate, type RemoteCallResult, type RemoteCreateOps } from "../remote-create";
 import { RemoteCreateDrafts } from "../remote-create-drafts";
 
@@ -394,6 +395,15 @@ describe("starting a create in one scope (account, Mac, repository)", () => {
     expect(host.sent).toEqual([]);
     expect(busy()).toBe(false);
     expect(drafts.get(scope)).toEqual({ text: "Keep me" });
+  });
+
+  it("says that there is no space left, not that the agent can't start", async () => {
+    const host = fakeHost(), ops = { ...host.ops, ...admitted(async () => { throw new RemoteRefusedError("no-space"); }) };
+    const { drafts, creates } = setup(ops);
+    drafts.set(scope, { text: "Keep me" });
+    const flow = flowOf(startRemoteCreate({ ...scope, agentId: ready.provider }, { ops, creates, drafts, id: () => CHAT }));
+    expect(await flow.run()).toMatchObject({ phase: "failed", steps: { workspace: { reason: "no-space" } } });
+    expect([host.sent, drafts.get(scope)]).toEqual([[], { text: "Keep me" }]);
   });
 
   it("retains the unconfirmed workspace id if a provider becomes unavailable before retry", async () => {

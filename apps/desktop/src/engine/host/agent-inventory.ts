@@ -50,7 +50,7 @@ const CLI_NAMES: Record<Provider, string> = {
 };
 const MANAGED = { opencode: { id: "opencode", runtime: openCodeRuntime }, antigravity: { id: "antigravity", runtime: antigravityRuntime } };
 
-/** How long a list is answered from cache, and how often a refresh may check again. */
+/** How long a list is answered from cache, and how often a refresh may check again. One that couldn't check an agent counts no longer than that. */
 export const AGENT_INVENTORY_TTL_MS = 5 * 60_000;
 export const AGENT_INVENTORY_REFRESH_MS = 30_000;
 const PROBE_TIMEOUT_MS = 8_000;
@@ -250,7 +250,8 @@ export class HostAgentInventory {
       if (this.inflight === run) break;
     }
     const age = this.cached ? this.now() - this.cached.checkedAt : Infinity;
-    if (this.cached && !this.stale && age >= 0 && age < (params.refresh ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
+    const again = params.refresh || this.cached?.agents.some(row => row.allowed && row.unavailable.includes("unverified"));
+    if (this.cached && !this.stale && age >= 0 && age < (again ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
     this.stale = false;
     const run = this.detect().catch(error => {
       this.forget();
