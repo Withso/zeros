@@ -149,11 +149,13 @@ it("begins and stops nothing for an execution that is no longer the current one"
 
 it("goes on in that session: sends, reads, waits and stops", async () => {
   const done = begun({ state: "done", endedAt: 7_000, result: { text: "Nothing got slower", cut: false } }), runs = begun();
-  const f = agent({ "": [begun({ state: "queued" }), begun()], "/chat": [{ handovers: [done, runs] }] });
+  const waits = begun({ state: "queued" }), f = agent({ "": [waits, waits, begun()], "/one/read": [waits, begun({ revision: 4 })], "/chat": [{ handovers: [done, runs] }] });
   const at = { sessionId: SESSION };
   expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued" });
+  // It was in the queue for a moment only.
   expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered" });
-  expect(f.asked.map(({ path }) => path)).toEqual(["/chat", "", "/chat", ""]);
+  expect((await f.run("message.send", { ...at, text: "And last?" }, "four")).data).toMatchObject({ delivery: "delivered" });
+  expect(f.asked.map(({ route }) => route)).toEqual(["/chat", "", "/one/read", "/chat", "", "/one/read", "/chat", ""]);
   expect(f.asked[1]!.body).toMatchObject({ computerId: COMPUTER, to: { kind: "chat", ...CHAT }, text: "And now?" });
   expect((await f.run("session.status", at)).data).toMatchObject({ ...at, state: "working", stream: SESSION });
   expect(f.asked.at(-1)).toEqual({ route: "/chat", path: "/chat", body: { chatId: "chat", computerId: COMPUTER, chat: CHAT } });
@@ -205,6 +207,17 @@ it("says of work that stands behind other work that it hasn't started", async ()
   for (const rows of [[begun(), waits], [begun({ state: "done" })]]) expect(await look(...rows)).not.toHaveProperty("note");
 });
 
+it("asks once a second at most while the server answers at once and nothing is new", async () => {
+  let asked = 0;
+  const stop = new AbortController(), row = begun(), elsewhere = new CloudElsewhere(async path => { asked++; return path === "/chat" ? { handovers: [row] } : row; }, { workspaceId: FROM, chatId: "chat" }, () => {});
+  const waits = elsewhere.session({ operation: "session.wait", input: { sessionId: SESSION }, requestId: "" }, SESSION, stop.signal);
+  setTimeout(() => stop.abort(), 2_500);
+  await expect(waits).rejects.toMatchObject({ name: "AbortError" });
+  // Two for each time.
+  expect(asked).toBeGreaterThanOrEqual(4);
+  expect(asked).toBeLessThanOrEqual(6);
+});
+
 it("waits through a question there, and hears nothing of one that is answered meanwhile", async () => {
   const [asks, runs, done] = [begun({ state: "needs_answer", revision: 4 }), begun({ revision: 5 }), begun({ state: "done", revision: 6 })];
   const f = agent({ "/chat": [asks, runs, done].map(row => ({ handovers: [row] })), "/one/read": [runs, done] });
@@ -219,11 +232,11 @@ it.each([["needs_answer", "The person has to answer a question there first. Tell
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state });
     onTestFinished(() => clock.mockRestore());
-    const f = agent({ "/chat": [{ handovers: [row] }], "/one/read": [({ waitMs }) => { now += Math.max(waitMs - 1_000, 1_000); return row; }] });
+    const f = agent({ "/chat": [() => { now += 100; return { handovers: [row] }; }], "/one/read": [({ waitMs }) => { now += waitMs; return row; }] });
     expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: state === "running" ? "working" : state, timedOut: true, note });
     const held = f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.waitMs);
     // The last one holds only for the time that is left.
-    expect([now >= 598_000 && now <= 600_000, held.slice(0, 24).every(ms => ms === 25_000), held.at(-1)! < 25_000]).toEqual([true, true, true]);
+    expect([now, held.slice(0, -1).every(ms => ms === 25_000), held.at(-1)]).toEqual([600_100, true, 600_000 - 24 * 100 - 23 * 25_000]);
   });
 
 it("stops what runs there, unless the user has written in that chat since", async () => {

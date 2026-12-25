@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_HANDOVER_REFUSALS, agentHandoverEnded, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
 import { AGENT_HANDOVER_ENDS, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, type AgentHandoverState } from "@zeros/protocol/agent-handover-server";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { z } from "zod";
 
 /** One call to the server's `agent-handovers` routes. A refusal is thrown with its `status` and what the server `said`. */
@@ -77,7 +77,7 @@ export class CloudElsewhere {
         const { workspaceId, chatId, computerId } = this.place(sessionId);
         this.check(true);
         await this.work(sessionId, signal);
-        const { handoverId, state } = await this.hand(computerId, { kind: "chat", workspaceId, chatId }, action.input.text, action.requestId, signal);
+        const { handoverId, state } = await this.settled(await this.hand(computerId, { kind: "chat", workspaceId, chatId }, action.input.text, action.requestId, signal), signal);
         return { sessionId, messageId: handoverId, delivery: state === "queued" ? "queued" : "delivered" };
       }
       default: throw new WorkspaceToolError("NOT_FOUND", "That isn't possible with a session on another computer.");
@@ -102,12 +102,9 @@ export class CloudElsewhere {
   }
 
   private async start({ computer, repository, workspaceId, baseBranch, agent, model, effort, text, name }: Start, requestId: string, signal?: AbortSignal) {
-    let receipt = await this.hand(computer, { kind: "new-chat", repositoryId: repository,
+    const receipt = await this.settled(await this.hand(computer, { kind: "new-chat", repositoryId: repository,
       workspace: workspaceId ? { kind: "existing", workspaceId } : { kind: "new", name: null, baseBranch: baseBranch ?? null },
-      provider: agent, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null }, text, requestId, signal);
-    const chat = receipt.chat!;
-    // Everything stands in that queue for a moment, also where nothing comes before it.
-    if (receipt.state === "queued") receipt = await this.next(receipt, 2_000, signal).catch(() => receipt);
+      provider: agent, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null }, text, requestId, signal), signal), chat = receipt.chat!;
     return { sessionId: remoteScopedId({ hostId: computer, workspaceId: chat.workspaceId }, chat.chatId), workspaceId: chat.workspaceId, name: name ?? UNNAMED, agent, link: null,
       ...(receipt.state === "queued" && { note: ELSEWHERE_QUEUED }) };
   }
@@ -135,6 +132,11 @@ export class CloudElsewhere {
       AGENT_HANDOVER_REFUSALS[no.reason as AgentHandoverRefusal] ?? no.message, no.reason === "busy");
     throw unavailable(state === "no-answer" ? `No answer came in time, so nothing was started on ${name}. ${INSTEAD}`
       : `${name} didn't start this work. Nothing runs there, so you can send it again under a new requestId.`);
+  }
+
+  /** Everything stands in that computer's queue for a moment, also where nothing comes before it. */
+  private settled(receipt: Receipt, signal?: AbortSignal): Promise<Receipt> {
+    return receipt.state === "queued" ? this.next(receipt, 2_000, signal).catch(() => receipt) : Promise.resolve(receipt);
   }
 
   private next({ handoverId, revision }: Receipt, waitMs: number, signal?: AbortSignal): Promise<Receipt> {
@@ -171,7 +173,9 @@ export class CloudElsewhere {
       const work = await this.work(sessionId, signal), status = this.stands(sessionId, work), left = until - performance.now();
       if (!elsewhereGoesOn(status) || left <= 0) return elsewhereWaited(status);
       // They run in their order, so the oldest one is the next to change.
-      await this.next(work.find(({ state }) => !ENDED.has(state))!, Math.min(left, HOLD_MS), signal);
+      const oldest = work.find(({ state }) => !ENDED.has(state))!, hold = Math.min(left, HOLD_MS), asked = performance.now();
+      const { revision } = await this.next(oldest, hold, signal);
+      if (revision === oldest.revision && performance.now() - asked < hold) await sleep(ELSEWHERE_PAUSE_MS, undefined, { signal });
     }
   }
 

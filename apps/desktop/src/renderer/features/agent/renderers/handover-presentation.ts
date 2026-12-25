@@ -55,7 +55,7 @@ function handoverWords({ operation, computer, chatId, running, reply }: Handing)
     return { computer, ...chat, label: name => running ? `Stopping work ${where(name)}` : outcome === "stopped" ? `Stopped work ${where(name)}` : outcome === "already-ended" ? `Work ${where(name)} had already ended`
       : outcome === "goes-on-for-a-person" ? `Work ${where(name)} goes on · You wrote there` : `Work ${where(name)} not stopped` };
   }
-  const label = operation === "session.status" ? "Checked" : operation === "session.wait" ? "Waited for" : operation === "message.list" ? "Read chat" : null;
+  const label = operation === "session.status" ? "Checked" : operation === "session.wait" ? running ? "Waiting for" : "Waited for" : operation === "message.list" ? "Read chat" : null;
   return label && { computer, label: name => `${label} ${operation === "message.list" ? where(name) : name}`, ...chat };
 }
 

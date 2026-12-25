@@ -1,7 +1,7 @@
 import { agentHandoverEnded } from "@zeros/protocol/agent-handover";
 import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
@@ -22,8 +22,6 @@ type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 const UNNAMED = "Untitled", LISTED = 20;
 /** How long a wait goes on while nobody can say how the work stands, as while the person's app starts again, and how often it looks. */
 const AWAY_MS = 60_000, AWAY_LOOK_MS = 2_000;
-/** Before the same question again, when its answer came early and said nothing new: another wait for this work can send it back. */
-const AGAIN_MS = 1_000;
 /** As the session operations name them. What ended without its result isn't done. */
 const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "working" | "needs_answer" | "error">> = {
   waiting: "working", asking: "needs_answer", queued: "working", running: "working", needs_answer: "needs_answer", done: "idle",
@@ -131,7 +129,7 @@ export class HostElsewhere {
       try {
         const next = await this.status(turn, sessionId, status, waitMs, signal);
         heard = now();
-        if (next.state === status.state && next.standing === status.standing && heard - asked < waitMs) pause = AGAIN_MS;
+        if (next.state === status.state && next.standing === status.standing && heard - asked < waitMs) pause = ELSEWHERE_PAUSE_MS;
         status = next;
       } catch (error) {
         if (signal?.aborted || !(error instanceof WorkspaceToolError && error.retryable) || now() - heard >= AWAY_MS) throw error;

@@ -91,6 +91,8 @@ export const elsewhereOperations = {
 } as const;
 /** `session.wait` on a session elsewhere ends with the work there, or after this. The agent's own number counts only for sessions in the same place. */
 export const ELSEWHERE_WAIT_MS = 10 * 60_000;
+/** Before that wait asks again after an answer that came early and brought nothing new. Two waits for one session end each other's question. */
+export const ELSEWHERE_PAUSE_MS = 1_000;
 /** The `note` of work that has arrived there and hasn't begun. Its session reads as `working`. */
 export const ELSEWHERE_QUEUED = "It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so.";
 const ELSEWHERE_WAIT = "Waits until that work is over, at most ten minutes.";

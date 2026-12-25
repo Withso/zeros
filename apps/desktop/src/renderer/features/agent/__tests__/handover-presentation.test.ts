@@ -71,6 +71,8 @@ describe("an agent's work for another computer in the chat that sent it", () => 
       expect(says(call({ operation, input: { sessionId: there } }, "completed", ok({})))).toBe(words);
     }
     expect(says(call({ operation: "computer.list", input: {} }, "completed", ok({ items: [] })))).toBe("Computers listed");
+    // It can last ten minutes.
+    expect(says(call({ operation: "session.wait", input: { sessionId: there } }, "in_progress"))).toBe("Waiting for Server");
   });
 
   it.each([
