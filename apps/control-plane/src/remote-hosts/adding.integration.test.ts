@@ -11,6 +11,7 @@ import { remoteMachineHostProof } from "./machine-contract.js";
 import { ADDING_PATHS, createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
+import { purgeRemoved } from "./removed.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const pair = () => {
@@ -201,15 +202,19 @@ suite("adding one's own computer without a line", () => {
     expect(await heard()).toEqual(before);
   });
 
-  it("hands out nothing that is older than ten minutes", async () => {
+  it("hands out nothing that is older than ten minutes, and keeps it no longer, also when nobody asks again", async () => {
     const w = await setup();
     await w.studio.listen();
     const { id } = (await w.ask()).body!;
     await w.studio.answer(id);
     // Answered, so the computer isn't asked for it again.
     expect((await w.studio.listen()).body).toEqual({ wish: null });
+    await purgeRemoved(pool);
+    expect(await w.rows()).toHaveLength(1);
     await w.later(REMOTE_ADDING_LIMITS.lifeMs);
     expect((await w.wait(id)).status).toBe(404);
+    await purgeRemoved(pool);
+    expect(await w.rows()).toEqual([]);
   });
 
   it("brings the computer's own part and a device together, and gains nothing by exchanging what it carries", async () => {
