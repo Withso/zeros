@@ -104,24 +104,60 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       expect([await stands(id), await stop()]).toEqual([["idle", expect.any(Number)], { result: "over" }]);
     });
 
-    it("says when a person stopped the work, and still does once they have written there", async () => {
-      const id = await begun(), ends = async () => (await get(at(id)))[1];
-      const { rows: [{ epoch }] } = await pool.query("SELECT epoch FROM cloud_v2_prompt_chats WHERE chat_id=$1", [id]);
-      expect(await ends()).not.toHaveProperty("stopped");
-      await f.cp.store.prompts.stop(f.workspace.id, f.creator.id, id, epoch);
-      expect(await ends()).toMatchObject({ state: "idle", endedAt: expect.any(Number), stopped: true });
-      expect((await f.send(f.prompt(randomUUID(), { chatId: id }))).status).toBe(201);
-      expect(await ends()).toMatchObject({ state: "working", stopped: true });
-    });
+    describe("that a person is in as well", () => {
+      const ends = async (id: string) => { const [, { state, stopped, endedAt }] = await get(at(id)); return [state, stopped, endedAt === null]; };
+      const stop = async (id: string, by: "person" | "agent" = "person") => f.cp.store.prompts.stop(f.workspace.id, f.creator.id, id, (await pool.query("SELECT epoch FROM cloud_v2_prompt_chats WHERE chat_id=$1", [id])).rows[0].epoch, undefined, by);
+      /** The person writes there themselves. */
+      const writes = async (id: string) => { const prompt = f.prompt(randomUUID(), { chatId: id }); expect((await f.send(prompt)).status).toBe(201); return prompt.userMessageId; };
 
-    it("doesn't take for a person's stop what an agent stopped, or what ended before by itself", async () => {
-      const id = await begun();
-      expect((await f.call(`${ROOT}/${id}/stop`, "POST")).status).toBe(200);
-      const [, stopped] = await get(at(id));
-      expect([stopped.state, stopped.stopped]).toEqual(["idle", undefined]);
-      const other = await begun();
-      await becomes(other, "completed");
-      expect((await get(at(other)))[1]).not.toHaveProperty("stopped");
+      it("says that a person stopped the work, and still does once they have written there", async () => {
+        const id = await begun();
+        expect(await ends(id)).toEqual(["working", undefined, true]);
+        await stop(id);
+        expect(await ends(id)).toEqual(["idle", true, false]);
+        const own = await writes(id);
+        expect(await ends(id)).toEqual(["working", true, true]);
+        await becomes(own, "failed");
+        expect(await ends(id)).toEqual(["idle", true, false]);
+      });
+
+      it("says so also when the work only waited for what it had handed on", async () => {
+        const id = await begun();
+        await becomes(id, "completed"); await handedOn(id);
+        await stop(id);
+        expect(await ends(id)).toEqual(["idle", true, false]);
+      });
+
+      it("doesn't take for the end of the work what became of the person's own turn after it", async () => {
+        const id = await begun();
+        await becomes(id, "completed");
+        await becomes(await writes(id), "failed");
+        expect(await ends(id)).toEqual(["idle", undefined, false]);
+        await writes(id); await stop(id);
+        expect(await ends(id)).toEqual(["idle", undefined, false]);
+        const failed = await begun();
+        await becomes(failed, "failed");
+        await becomes(await writes(failed), "completed");
+        expect(await ends(failed)).toEqual(["error", undefined, false]);
+      });
+
+      it("says nothing of its end from before its last turn was over", async () => {
+        const id = await begun(), { api } = f.cp.store, activity = api.activity.bind(api);
+        // It fails between the two reads that make one answer.
+        vi.spyOn(api, "activity").mockImplementationOnce(async (...asked) => { await becomes(id, "failed"); return activity(...asked); });
+        expect(await ends(id)).toEqual(["working", undefined, true]);
+        expect(await ends(id)).toEqual(["error", undefined, false]);
+      });
+
+      it("counts a turn that a result started there as part of the work, and an agent's stop as nobody's", async () => {
+        const id = await begun(), next = randomUUID();
+        await becomes(id, "completed");
+        await writes(id).then(own => pool.query("UPDATE cloud_v2_prompt_outbox SET user_message_id=$2::text,sender_credential_kind='agent_result',sender_credential_id=$2::uuid,state='interrupted',terminal_at=clock_timestamp() WHERE user_message_id=$1", [own, next]));
+        expect(await ends(id)).toEqual(["error", undefined, false]);
+        const other = await begun();
+        await stop(other, "agent");
+        expect(await ends(other)).toEqual(["idle", undefined, false]);
+      });
     });
 
     it("wakes no machine that sleeps", async () => {

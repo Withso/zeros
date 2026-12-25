@@ -48,12 +48,17 @@ async function handedOver(tx: Tx, user: AuthedUser, workspaceId: string, chatId:
   return found.id;
 }
 
-/** A person stopped the chat, or its machine, during the last work that agents there handed to it. What the person writes there
- * afterwards is their own. */
-async function stoppedByPerson(tx: Tx, workspaceId: string, chatId: string, { computer = null }: Asker): Promise<boolean> {
-  return !!(await tx.query(`SELECT 1 FROM cloud_v2_prompt_chats c WHERE c.workspace_id=$1 AND c.chat_id=$2 AND (c.stopped_by_person OR (
-    SELECT p.cancel_requested AND p.cancel_cause='user' FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=$1 AND p.chat_id=$2 AND p.sender_credential_kind='agent_handover'
-      AND ($3::uuid IS NULL OR p.sender_computer_id=$3) ORDER BY p.sequence DESC LIMIT 1))`, [workspaceId, chatId, computer])).rowCount;
+/** How the last work that agents there handed to this chat ended: by its own turn, or by one that a result started after it.
+ * What becomes of a person's own turn there says nothing about it. */
+async function endOfWork(tx: Tx, workspaceId: string, chatId: string, { computer = null }: Asker): Promise<{ open: boolean; failed: boolean; stopped: boolean }> {
+  const { rows: [end] } = await tx.query<{ open: boolean; failed: boolean; stopped: boolean }>(`SELECT p.state IN ('queued','inboxed','dispatching','accepted') AND NOT p.cancel_requested AS open, p.state IN ('failed','interrupted') OR p.state='cancelled' AND coalesce(p.cancel_cause,'user')<>'user' AS failed,
+      p.state<>'completed' AND p.cancel_requested AND coalesce(p.cancel_cause='user',false) OR c.stopped_by_person
+        AND EXISTS (SELECT 1 FROM agent_handovers h WHERE h.workspace_id=$1 AND h.chat_id=$2 AND h.told_at IS NULL AND h.created_at>=work.created_at) AS stopped
+    FROM (SELECT sequence,created_at FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND sender_credential_kind='agent_handover' AND ($3::uuid IS NULL OR sender_computer_id=$3) ORDER BY sequence DESC LIMIT 1) work
+    JOIN cloud_v2_prompt_chats c ON c.workspace_id=$1 AND c.chat_id=$2
+    JOIN cloud_v2_prompt_outbox p ON p.workspace_id=$1 AND p.chat_id=$2 AND (p.sequence=work.sequence OR p.sequence>work.sequence AND p.sender_credential_kind='agent_result')
+    ORDER BY p.sequence DESC LIMIT 1`, [workspaceId, chatId, computer]);
+  return end ?? { open: false, failed: false, stopped: false };
 }
 
 /** What the person's app reads for an agent that hands work to Cloud: where it can go, and what became of it. */
@@ -73,11 +78,13 @@ export class CloudAgentHandoverReads {
       const waiting = left ? observer.wait(activityKey(workspaceId, chatId, known !== "working"), left, signal) : null;
       try {
         // First: a turn that such a result starts in between is then found by the next read.
-        const { waits, endedAt, stopped } = await withSystemTx(this.deps.pool, async tx => ({ ...await resultsOutstanding(tx, workspaceId, chatId), stopped: await stoppedByPerson(tx, workspaceId, chatId, by) }), { consistentRead: true });
+        const { waits, endedAt, open, failed, stopped } = await withSystemTx(this.deps.pool, async tx => ({ ...await resultsOutstanding(tx, workspaceId, chatId), ...await endOfWork(tx, workspaceId, chatId, by) }), { consistentRead: true });
         const { status } = await api.activity(scope, workspaceId, chatId, { timeoutMs: 0, sequence: 0 }, async tx => { await handedOver(tx, user, workspaceId, chatId, by); });
-        const stands = StateSchema.catch("idle").parse(status.state), on = !!this.deps.comeBack && waits && stands !== "needs_answer", state = on ? "working" : stands;
+        const over = status.state === "idle" || status.state === "error", stands = over ? failed && !stopped ? "error" : "idle" : StateSchema.catch("idle").parse(status.state);
+        // `open`: that turn has ended since the first read. The next one knows how.
+        const on = over && open || !!this.deps.comeBack && waits && stands !== "needs_answer", state = on ? "working" : stands;
         if (!waiting || state !== known || signal.aborted)
-          return { state, revision: on ? `${status.revision}/results` : status.revision, endedAt: state === "working" || state === "needs_answer" ? null : endedAt, ...(stopped && { stopped }), ...this.results() };
+          return { state, revision: on ? `${status.revision}/results` : status.revision, endedAt: state === "working" || state === "needs_answer" ? null : endedAt, ...(stopped && { stopped: true }), ...this.results() };
         await heldOpen(waiting.wait);
       } finally { waiting?.dispose(); }
     }
