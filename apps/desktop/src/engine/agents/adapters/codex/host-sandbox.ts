@@ -1,6 +1,7 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { CodexPermissionModeId, RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { forms, splitAroundCheckout } from "../shared/around-checkout";
 import { hostProjectRoots } from "../shared/host-project-roots";
 
 /**
@@ -48,8 +49,7 @@ export function codexHostSandboxArgs(denied: readonly string[], cwd: string, pla
   fixed: { values: Record<string, string>; home: string } | null = null): string[] {
   const windows = platform === "win32";
   const projects = hostProjectRoots(cwd);
-  const none = (opened: readonly string[]) => outermost(denied, opened, windows).map(entry => [entry, "none"] as const);
-  const hidden = none(throughLinks(cwd));
+  const hidden = codexHostHidden(denied, cwd, platform).map(entry => [entry, "none"] as const);
   const writable = [[":workspace_roots", "write"], [":tmpdir", "write"], ...(windows ? [] : [["/tmp", "write"] as const]),
     ...projects.map(root => [path.join(root, ".git"), "read"] as const)] as const;
   // Codex 0.175.0 takes only absolute paths, so Windows names the root `:root`, its special path for it.
@@ -61,27 +61,50 @@ export function codexHostSandboxArgs(denied: readonly string[], cwd: string, pla
   return [
     ...profile(CODEX_HOST_PROFILES.ask, [...hidden, ...writable], true),
     ...profile(CODEX_HOST_PROFILES.sandboxed, [...hidden, ...writable], false),
-    // Only a profile that may write opens the checkout again.
-    ...profile(CODEX_HOST_PROFILES.readOnly, none([]), false),
+    ...profile(CODEX_HOST_PROFILES.readOnly, hidden, false),
     "-c", `default_permissions=${JSON.stringify(CODEX_HOST_PROFILES.readOnly)}`,
     "-c", `projects=${table(projects.map(root => [root, '{trust_level="untrusted"}'] as const), false)}`,
     ...(fixed ? fixedForCommands(fixed.values, fixed.home) : []),
   ];
 }
 
-const throughLinks = (folder: string) => { try { return [folder, realpathSync.native(folder)]; } catch { return [folder]; } };
+/**
+ * What a host session's commands can't read or write. A hidden folder that holds the checkout is named entry by entry
+ * around it: for a command that runs outside the sandbox, Codex 0.180.0 drops every rule that opens a folder again, and
+ * with its checkout hidden Linux starts that command in the home folder. What is made beside the checkout later is
+ * missing here until the list is made again. Windows writes these rules into the folders' own access lists, which all
+ * sessions share, so there every session names the same folders.
+ */
+export function codexHostHidden(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "win32") return outermost(denied, forms(cwd), platform);
+  const { whole, around } = splitAroundCheckout(denied, cwd);
+  // Codex refuses every command outside the sandbox when a hidden path is a link. What it leads to is hidden by its own name.
+  return outermost([...new Set([...whole, ...around.filter(entry => !isLink(entry))])], [], platform);
+}
+
+/** Whether `hidden` covers all of `entries`. */
+export function codexHides(hidden: readonly string[], entries: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
+  const inside = insideOn(platform);
+  return entries.every(entry => hidden.some(folder => folder === entry || inside(entry, folder)));
+}
+
+const isLink = (entry: string) => { try { return lstatSync(entry).isSymbolicLink(); } catch { return false; } };
+
+const insideOn = (platform: NodeJS.Platform) => {
+  const { relative, isAbsolute, sep } = platform === "win32" ? path.win32 : path.posix;
+  return (entry: string, folder: string) => {
+    const at = relative(folder, entry);
+    return at !== "" && at !== ".." && !at.startsWith(".." + sep) && !isAbsolute(at);
+  };
+};
 
 /**
  * Codex 0.179.0 covers each hidden path on Linux, and can't put a cover into a folder it has covered: every command then
  * fails. What lies in a hidden folder is hidden with it, so only that folder is named. Except in the checkout, where it is
  * `opened` again inside such a folder: what is hidden in there stays named.
  */
-function outermost(denied: readonly string[], opened: readonly string[], windows: boolean): string[] {
-  const { relative, isAbsolute, sep } = windows ? path.win32 : path.posix;
-  const inside = (entry: string, folder: string) => {
-    const at = relative(folder, entry);
-    return at !== "" && at !== ".." && !at.startsWith(".." + sep) && !isAbsolute(at);
-  };
+function outermost(denied: readonly string[], opened: readonly string[], platform: NodeJS.Platform): string[] {
+  const inside = insideOn(platform);
   return denied.filter(entry => !denied.some(folder => inside(entry, folder) && !opened.some(root => inside(root, folder) && inside(entry, root))));
 }
 

@@ -28,7 +28,7 @@ import {
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
 import { fixedGitLogin } from "../../git-login";
-import { codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
+import { codexHides, codexHostHidden, codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
 
 const fixedFor = (env: Record<string, string> | undefined) => {
   const values = fixedGitLogin(env);
@@ -386,10 +386,13 @@ export interface CodexSession {
   cliBinary?: string;
   /** Admission options a Local connection change reboots this thread with. */
   readonly boot: {
+    authenticationContext?: string;
     mcpServers?: McpServerRegistration[];
     designSkill?: boolean;
     systemInstruction?: string;
   };
+  /** On a remote host, what this process hides from its commands. It can't take a new list. */
+  hostHidden?: readonly string[];
   /** A connection change that arrived during a turn; applied at the next one. */
   pendingConnection?: ProviderCredentialUpdate;
   /** A replacement thread is empty. Reject its first send before native I/O
@@ -1469,9 +1472,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // "unknown codex session" Error → protocol-error → red "Agent error"
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
-    const connection = staged?.turnActive ? undefined : staged?.pendingConnection;
+    const connection = !staged || staged.turnActive ? undefined
+      : staged.pendingConnection ?? (this.hidesTooLittle(staged) ? { keys: [], env: {} } : undefined);
     if (staged && connection) {
-      // A connection change that landed during the previous turn.
+      // A connection change that landed during the previous turn, or a new list of what to hide.
       staged.pendingConnection = undefined;
       try {
         await this.rebootWithConnection(staged, connection);
@@ -2187,9 +2191,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await this.rebootWithConnection(session, opts);
   }
 
+  /** Whether something to hide has appeared since a host session's process started, such as another checkout beside its
+   *  own. A process whose commands still run stays, so a server the agent started isn't ended by a new workspace. */
+  private hidesTooLittle(session: CodexSession): boolean {
+    if (!session.hostHidden || !this.ctx.hostSandboxDenied || session.backgroundTasks.size) return false;
+    return !codexHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd));
+  }
+
   private async rebootWithConnection(
     session: CodexSession,
-    update: ProviderCredentialUpdate,
+    update: Omit<ProviderCredentialUpdate, "sessionId" | "authenticationContext"> & { authenticationContext?: string },
   ): Promise<void> {
     const env = withProviderConnection(session.env, update);
     const previousHome = nativeHistoryRoot("codex", session.env);
@@ -2211,7 +2222,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     const loaded = await this.loadSession({
       ...session.boot,
-      authenticationContext: update.authenticationContext,
+      ...(update.authenticationContext ? { authenticationContext: update.authenticationContext } : {}),
       executionId: zerosSessionId,
       providerBinding: providerBindingForResume(AGENT_ID, threadId, {
         scopeId: providerSessionId,
@@ -2646,6 +2657,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         "[codex-app-server] Direct SSE MCP connections are unavailable in Codex. Use Streamable HTTP, or an authenticated server through the Zeros gateway. Other MCP servers remain available.",
       );
     }
+    const hostHidden = this.ctx.hostSandboxDenied ? codexHostHidden(this.ctx.hostSandboxDenied(), opts.cwd) : undefined;
     const bootRuntime = async (): Promise<CodexAppServerHandle> => {
       let booted: CodexAppServerHandle | undefined;
       try {
@@ -2657,8 +2669,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
           executionBoundary: opts.executionBoundary,
           mcpServers,
           logTag: `codex-app-server:${zerosSessionId.slice(0, 8)}`,
-          ...(this.ctx.hostSandboxDenied
-            ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd, process.platform, fixedFor(opts.env)) }
+          ...(hostHidden
+            ? { configArgs: codexHostSandboxArgs(hostHidden, opts.cwd, process.platform, fixedFor(opts.env)) }
             : {}),
           onApprovalRequest: (request) =>
             this.handleApprovalRequest(session, request),
@@ -2988,12 +3000,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       env: opts.env,
       cliBinary: opts.cliBinary,
       boot: {
+        authenticationContext: opts.authenticationContext,
         mcpServers: opts.mcpServers,
         designSkill: opts.designSkill,
         systemInstruction: opts.systemInstruction,
       },
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
+      ...(hostHidden ? { hostHidden } : {}),
       runtime,
       translator,
       notifications,
@@ -3834,6 +3848,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     request: CodexApprovalRequest,
   ): void {
     session.translator.disallowTurnRetry();
+    // Linux starts a command whose folder is hidden from it in the home folder instead. It doesn't start at all.
+    if (session.hostHidden && process.platform !== "win32" && request.method === "item/commandExecution/requestApproval" &&
+      typeof request.params.cwd === "string" && codexHides(session.hostHidden, [request.params.cwd])) {
+      session.runtime.respondToPermission(request.permissionId, { decision: "decline" });
+      return;
+    }
     // Approve for me auto-settles in-sandbox tool gates only. Permission-profile
     // escalations (network / out-of-workspace paths) still require a user card.
     if (session.modeId === "auto-edit" && autoEditCanAutoApprove(request)) {

@@ -55,9 +55,8 @@ export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SES
  * still asks before edits and commands, or makes none: a mode that acts
  * without asking is never offered, since a person on another device answers
  * for this one. OpenCode's sessions ask through the permission defaults its
- * Local adapter installs, and offer no choice here. Codex's Read-Only is left
- * out: Codex 0.179.0 opens a folder inside the hidden profile again only for
- * writing, so its commands couldn't read the chat's own checkout.
+ * Local adapter installs, and offer no choice here. Codex's Read-Only isn't
+ * offered.
  */
 export const HOST_SESSION_MODES = {
   claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
