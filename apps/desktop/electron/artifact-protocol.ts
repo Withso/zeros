@@ -1,20 +1,22 @@
 import { BrowserWindow, protocol, type IpcMainInvokeEvent } from "electron";
 import { randomBytes } from "node:crypto";
+import { DESIGN_CAPTURE_HTML_BYTES } from "@zeros/protocol/design-capture";
 import { HTML_ARTIFACT_SCHEME, htmlArtifactFileLimit } from "@zeros/protocol/visualize";
 
 // Sent as a header so the document gets this policy instead of inheriting the
 // app's: agent-authored script runs, in an opaque origin, with nothing to load.
 export const ARTIFACT_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
 
-/** Agent-authored documents held for the cards that show them. A document is
+/** Agent-authored documents, and live Design frames without the engine's own address, held for whoever shows them. A document is
  * reachable only by its unguessable address and belongs to one app window. */
 export class ArtifactDocuments {
   private readonly documents = new Map<string, { owner: number; html: string }>();
 
   open(owner: number, input: Record<string, unknown>): string {
     const html = input.html;
-    // The limit is in bytes; the wrapper the card adds is well under the slack.
-    if (typeof html !== "string" || !html || html.length > htmlArtifactFileLimit + 4096) throw new Error("Invalid artifact");
+    // The limit is in bytes; the wrapper the card adds is well under the slack. A Design frame has its images inside.
+    const limit = input.kind === "design" ? DESIGN_CAPTURE_HTML_BYTES : htmlArtifactFileLimit + 4096;
+    if (typeof html !== "string" || !html || html.length > limit) throw new Error("Invalid artifact");
     if (this.documents.size >= 32) this.documents.delete(this.documents.keys().next().value!);
     const token = randomBytes(32).toString("hex");
     this.documents.set(token, { owner, html });
