@@ -1627,7 +1627,7 @@ async function main() {
       if (workbenchHarness && message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: { scripts: {}, design: {} }, sources: {}, warnings: [] } };
       if (workbenchHarness && message.op === "workspace.setupInfo") return { type: "WORKSPACE_RESPONSE", result: { state: "not-configured", hasCommand: false, command: null, truncated: false, log: "" } };
       if (message.op === "design.status") return { type: "WORKSPACE_RESPONSE", result: { conflicts: new URLSearchParams(location.search).has("conflicts") ? ["North One - Design/design.toml"] : [], operation: new URLSearchParams(location.search).has("conflicts") ? "merge" : null } };
-      const directoryReply = directoriesFixture?.request(message.op, message.params);
+      const directoryReply = directoriesFixture && await directoriesFixture.request(message.op, message.params);
       if (directoryReply) return { type: "WORKSPACE_RESPONSE", result: directoryReply };
       if (message.op === "design.listDirectories") return { type: "WORKSPACE_RESPONSE", result: { directories: ["North One - Design"], directoryIds: { "North One - Design": "design_harness" }, active: "North One - Design", pointer: "North One - Design", target: { directory: "North One - Design", exists: true } } };
       if (workbenchHarness && message.op === "workspace.list") return { type: "WORKSPACE_RESPONSE", result: { workspaces: message.params?.archived === true ? [] : workspaces } };

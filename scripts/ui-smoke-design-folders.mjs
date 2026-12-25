@@ -141,6 +141,31 @@ export async function runDesignFoldersSmoke({ page, check }) {
   check("the last folder stays", (await state()).directories.length === 1);
   await page.keyboard.press("Escape");
 
+  // While a name is saved, its keys are not for the canvas.
+  await open("newDesignTab&folders");
+  await page.evaluate(() => {
+    window.__zerosHarnessDesignSurface.ui.getState().setSelection("ws_design_harness", "home.html", "home-heading");
+    window.__zerosHarnessDirectories.answerAfter(700);
+  });
+  const layers = () => page.evaluate(() => window.__zerosHarnessHomeSource().match(/data-oid="home-/g).length);
+  const all = await layers();
+  await choose("Rename folder…");
+  await expect(rename).toBeFocused();
+  await page.keyboard.type("Web shop");
+  await page.keyboard.press("Enter");
+  await expect(rename).not.toBeEditable();
+  for (const key of ["Backspace", "r", "Escape", "Enter"]) await page.keyboard.press(key);
+  await expect(trigger).toHaveText("Web shop");
+  check("keys pressed while a name is saved leave the layers, the tool and the name alone", await layers() === all && await count() === 1 &&
+    await page.locator('[data-design-canvas-viewport][data-design-active-tool="select"]').count() === 1);
+  await refuse("taken");
+  await choose("Rename folder…");
+  await page.keyboard.type("Playground");
+  await page.locator("[data-design-canvas-viewport]").click({ position: { x: 640, y: 600 } });
+  await expect(toast("There is something with this name already.")).toBeVisible();
+  await expect(trigger).toHaveText("Web shop");
+  check("a name that is refused after a click elsewhere leaves no open field behind", await rename.count() === 0);
+
   await open("newDesignTab&folders=older-engine");
   await trigger.click();
   await expect(line("Playground")).toBeVisible();

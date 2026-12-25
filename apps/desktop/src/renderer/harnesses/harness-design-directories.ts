@@ -7,10 +7,11 @@ import type { DesignWorkspaceSnapshotWire } from "../platform/git";
 export function createDesignDirectoriesHarness(first: string) {
   const ids: Record<string, string> = { [first]: "design_harness", "Old site - Design": "design_old", "Playground": "design_playground" };
   let directories = [first, "Playground"], hidden = ["Old site - Design"], active = first;
-  let refuse: DesignDirectoryRefusal | null = null, created = 0;
+  let refuse: DesignDirectoryRefusal | null = null, created = 0, delay = 0;
   const changes: DesignDirectoryChange[] = [];
   Object.assign(window, { __zerosHarnessDirectories: {
     changes, state: () => ({ directories, hidden, active }), refuse: (reason: DesignDirectoryRefusal | null) => { refuse = reason; },
+    answerAfter: (milliseconds: number) => { delay = milliseconds; },
   } });
   const listing = (): DesignDirectoryListing => ({
     directories, hidden, directoryIds: { ...ids }, pointer: active, active, target: { directory: active, exists: true },
@@ -54,7 +55,8 @@ export function createDesignDirectoriesHarness(first: string) {
       if (op === "design.directory.change") {
         const asked = params!.change as DesignDirectoryChange;
         changes.push(asked);
-        return { ...change(asked), listing: listing() };
+        const answer = () => ({ ...change(asked), listing: listing() });
+        return delay ? new Promise((resolve) => setTimeout(() => resolve(answer()), delay)) : answer();
       }
       const id = op === "settings.write" ? (params?.patch as { design?: { directory_id?: string } } | undefined)?.design?.directory_id : undefined;
       if (!id) return undefined;

@@ -22,7 +22,8 @@ export function DesignNameField({ label, draft, onDraft, pending, inputRef, onSu
         aria-label={label}
         className="h-7 w-48 min-w-0 text-xs"
         value={draft}
-        disabled={pending}
+        // Not disabled: that would hand its keys to the canvas, and Backspace would delete a layer.
+        readOnly={pending}
         maxLength={120}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => onDraft(event.target.value)}
@@ -30,6 +31,7 @@ export function DesignNameField({ label, draft, onDraft, pending, inputRef, onSu
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== "Escape") return;
           event.preventDefault();
+          if (pending) return;
           if (event.key === "Enter") onSubmit();
           else onCancel();
         }}

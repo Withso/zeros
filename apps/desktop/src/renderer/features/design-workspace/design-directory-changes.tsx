@@ -136,10 +136,11 @@ export function useDesignDirectoryChanges({ workspace, active, name, listing, op
     if (!title || (title === proposed && (left || kind === "rename"))) return setNaming(null);
     const done = await change(kind === "rename" ? { kind, directory: name, name: title } : { kind, directory: beside(name, title) });
     if (!mounted.current) return;
-    if (done) return setNaming(null);
-    // The field was off during the save. It waits for another name.
+    // Left behind, the field would stand there without the focus, and Escape couldn't close it.
+    if (done || left) return setNaming(null);
+    // It waits for another name.
     giveBack.current = null;
-    typeOn.current = !left;
+    typeOn.current = true;
     setNaming({ ...naming, draft: title });
   };
 
