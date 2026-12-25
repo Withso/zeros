@@ -210,6 +210,26 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["Settings"].exists)
     }
 
+    /// At the largest text a card is longer than the screen. A tap on the strip under it closes the menu and chooses none
+    /// of the rows that run on below the card's edge.
+    @MainActor
+    func testATapUnderAMenuLongerThanTheScreenClosesIt() {
+        let app = fixtureApp()
+        app.launchArguments += ["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        waitForHome(app)
+        app.buttons["View options"].tap()
+        let filter = app.buttons["Filter"].firstMatch, unread = app.buttons["Unread only"].firstMatch
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
+        XCTAssertTrue(unread.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 17)).tap()
+        XCTAssertTrue(unread.waitForNonExistence(timeout: 5), "The tap chose a hidden row")
+        XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No workspaces match these filters"].exists)
+    }
+
     /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
     /// scrolled it. The menu leaves with the keyboard and inside a workspace.
     @MainActor
@@ -345,6 +365,30 @@ final class LaunchTests: XCTestCase {
             }
             app.terminate()
         }
+    }
+
+    /// Workspaces that come and go while you hold the list pulled down wait until it rests, then all of them are right.
+    @MainActor
+    func testWorkspacesThatChangeDuringAPullComeWhenTheListRests() {
+        let app = fixtureApp()
+        app.launchArguments += ["-fixture-lists", "-fixture-changed-list"]
+        app.launch()
+        waitForHome(app)
+        let project = heading(app, "repository:example/project"), list = app.collectionViews.firstMatch
+        let gone = app.buttons["workspace-70000000-0000-4000-8000-000000000007"]
+        let new = app.buttons["workspace-70000000-0000-4000-8000-000000000008"]
+        XCTAssertTrue(gone.waitForExistence(timeout: 5))
+        waitUntilStill(project)
+        let place = project.frame.midY
+        // The first second's reads are still the old list.
+        for _ in 0..<3 where !new.exists {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
+                       withVelocity: .default, thenHoldForDuration: 1)
+            _ = new.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(new.isHittable && !gone.exists)
+        XCTAssertTrue(eventually { project.isHittable && abs(project.frame.midY - place) < 1 })
     }
 
     /// A first read without an answer leaves one line and one button, with nothing to filter or write in.

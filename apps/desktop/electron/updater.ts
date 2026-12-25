@@ -496,10 +496,16 @@ export function isDiskFullError(err: unknown): boolean {
  *  "Restart to Update" item) only appear in the ready state, so false means a
  *  stale click raced a state change and should do nothing. */
 export function installStagedUpdate(): boolean {
+  logRestartChosen();
   if (!updateDownloaded) return false;
   if (requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) return false;
   applyAndRelaunch();
   return true;
+}
+
+/** The press itself, so that a log tells it from what came of it. */
+function logRestartChosen(): void {
+  console.log(`[updater] restart chosen: ${updateDownloaded ? `${stagedVersion} is ready` : `${pendingVersion || "an update"} is still downloading`}`);
 }
 
 function armRelaunchGuard(): ChildProcess | null {
@@ -761,6 +767,7 @@ export const updaterCheck: CommandHandler = async () => {
 export const updaterInstall: CommandHandler = async (args) => {
   if (args.requireReady !== undefined && typeof args.requireReady !== "boolean") throw new Error("Invalid update restart request");
   if (!updaterEnabled()) return;
+  logRestartChosen();
   if (!updateDownloaded && (requiredUpgrade || args.requireReady === true)) throw new Error("The update must be staged before restarting");
   if (updateDownloaded && requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) throw new Error("A compatible update must be staged before restarting");
   if (updateDownloaded) {

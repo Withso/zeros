@@ -51,9 +51,11 @@ describe("operation catalogue", () => {
   });
 
   it("is announced as one more session capability, within the eight an older host reads", () => {
-    const names = [...RemoteSessionCapabilitySchema.options];
-    expect(names).toEqual(expect.arrayContaining(["authority", "operation-catalog"]));
-    expect(RemoteSessionCapabilitiesParamsSchema.safeParse({ announce: names }).success).toBe(true);
+    const names = [...RemoteSessionCapabilitySchema.options], earlier = names.slice(0, 8);
+    expect(earlier).toEqual(expect.arrayContaining(["authority", "operation-catalog"]));
+    expect(RemoteSessionCapabilitiesParamsSchema.safeParse({ announce: earlier }).success).toBe(true);
+    // That host refuses a longer list whole, and with it everything in it.
+    expect(RemoteSessionCapabilitiesParamsSchema.safeParse({ announce: names }).success).toBe(false);
   });
 });
 

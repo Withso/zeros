@@ -41,8 +41,8 @@ restoreCloudWorkspaceCatalog([cloudV2Document(CloudV2WorkspaceSchema.parse({ id:
   creatorUserId: "33333333-3333-4333-8333-333333333333", name: "w-7", repository: "example/website", branch: "zeros/w-7", baseBranch: "main", state: "running",
   errorCode: null, archivedAt: null, createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", version: 2,
   capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude"] } }))]);
-const bridge = new RemoteHostBridge({ active: () => true, commands: { handout: async (askId: string, yes: boolean) => {
-  calls.push(`${askId}:${yes}`);
+const bridge = new RemoteHostBridge({ active: () => true, commands: { handout: async (askId: string, yes: boolean, always?: boolean) => {
+  calls.push(`${askId}:${always ? "always" : yes}`);
   const result = next ?? await new Promise<HandoutPressed>(resolve => { held = resolve; });
   return { ok: true, result };
 } } as never });
@@ -60,8 +60,8 @@ useSessionsStore.getState().setSession(chatId, { ...BLANK, agentId: "claude", ag
   ] as never });
 
 /** `id`: also the ask's number, so that a check can name it. */
-const card = ({ id, text = "Run the benchmarks and send me the numbers.", refused }: { id: string; text?: string; refused?: AgentHandoverAnswerRefusal }) => ({
-  askId: id, hostId: null, computer: "tower", repository: "website", until: Date.now() + 600_000, ...(refused && { refused }),
+const card = ({ id, text = "Run the benchmarks and send me the numbers.", refused, always }: { id: string; text?: string; refused?: AgentHandoverAnswerRefusal; always?: string }) => ({
+  askId: id, hostId: null, computer: "tower", repository: "website", until: Date.now() + 600_000, ...(refused && { refused }), ...(always && { always }),
   draft: { from: { workspaceId: target.workspaceId, chatId: "chat", title: "Benchmarks", depth: 0, mode: "ask" as const }, text,
     to: { kind: "new-chat" as const, at: { at: "computer" as const, computerId: TOWER }, projectId: "web", workspace: { kind: "new" as const, name: null, baseBranch: null }, provider: "codex", model: null, effort: null, name: null, mode: "ask" as const } } });
 Object.assign(window, { cloudHandouts: {

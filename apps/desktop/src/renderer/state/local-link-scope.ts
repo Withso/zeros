@@ -1,6 +1,7 @@
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { isLocalMainWorkspace } from "./local-main-workspace";
+import { isRemoteWorkspaceRow } from "./remote-destination";
 import { normalizeProjectRoot, type Project } from "./projects-store";
 
 export function isPersonalLocalLinkWorkspace(
@@ -12,6 +13,7 @@ export function isPersonalLocalLinkWorkspace(
     workspace.placement !== "cloud" &&
     !isCloudWorkspace(workspace.path) &&
     !isCloudWorkspace(workspace.repoRoot) &&
+    !isRemoteWorkspaceRow(workspace) &&
     workspace.archivedAt == null &&
     workspace.present !== false
   );

@@ -4181,8 +4181,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       pq.dialogResolve?.({ behavior: "cancelled" });
       pq.toolResolve?.({
         behavior: "deny",
-        message:
-          "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
+        message: outcome.outcome === "dismissed" && outcome.unanswerable
+          ? "The user can't answer this here. Go on with your best judgment, and say in your reply what is still open."
+          : "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
       });
     }
 
@@ -4703,7 +4704,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const host = denied ? {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
-      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
+      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd, this.ctx.hostSandboxShown?.()) : undefined,
       hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd)],
     } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort

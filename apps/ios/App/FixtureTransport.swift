@@ -212,6 +212,18 @@ actor FixtureTransport: ShellTransport {
         return try decode(["workspace": row])
     }
 
+    /// `-fixture-changed-list`, with `-fixture-lists`: every list after the first has a new workspace and one less.
+    private static let changedList = ProcessInfo.processInfo.arguments.contains("-fixture-changed-list")
+
+    private static func changed(_ list: [[String: Any]]) -> [[String: Any]] {
+        list.map { row in
+            guard row["name"] as? String == "Docs cleanup" else { return row }
+            let now = Date().formatted(.iso8601)
+            return row.merging(["id": "70000000-0000-4000-8000-000000000008", "name": "New idea", "createdAt": now,
+                                "activeAt": now]) { $1 }
+        }
+    }
+
     private func writable(_ workspaceID: String) -> Bool {
         workspaceID == Self.writableID || created.contains { $0["id"] as? String == workspaceID }
     }
@@ -226,7 +238,8 @@ actor FixtureTransport: ShellTransport {
             throw URLError(.timedOut)
         }
         if firstList == nil { firstList = Date() }
-        let list = try rows(owner)
+        var list = try rows(owner)
+        if Self.changedList, isLaterList { list = Self.changed(list) }
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in
             (!query.mine || row["creatorUserId"] as? String == owner.account.accountID) &&

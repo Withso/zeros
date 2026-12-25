@@ -67,9 +67,24 @@ describe("work that an agent in Cloud wants to hand to one of the person's compu
     await tell([mine]);
     expect(s.notified.mock.calls).toEqual([[id("other"), expect.any(String)], [id(), mine.askId]]);
     await press("Approve once");
-    expect([pressed.mock.calls, shown()]).toEqual([[[mine.askId, true]], ""]);
+    expect([pressed.mock.calls, shown()]).toEqual([[[mine.askId, true, false]], ""]);
     await tell([]);
     expect(marks()).toEqual([null, null, "running"]);
+  });
+
+  it("offers the project for good where its computer keeps such a choice, with No still first", async () => {
+    const [mine] = [card({ always: "Acme web" })];
+    await tell([mine]);
+    expect([...element.querySelectorAll("[data-permission-card] button")].map(item => item.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("Always allow in Acme web")]));
+    expect(document.activeElement).toBe(button("No"));
+    await press("Always allow in Acme web");
+    expect(pressed.mock.calls).toEqual([[mine!.askId, true, true]]);
+    await tell([]);
+    const other = card();
+    await tell([other]);
+    expect(button("Always")).toBeUndefined();
+    await press("No");
+    expect(pressed.mock.calls.at(-1)).toEqual([other.askId, false, false]);
   });
 
   it("asks the second question only once the first is settled, and an Enter meant for the first doesn't answer it", async () => {
@@ -85,10 +100,10 @@ describe("work that an agent in Cloud wants to hand to one of the person's compu
       if (document.activeElement!.dispatchEvent(event)) (document.activeElement as HTMLElement).click();
     });
     await enter(); await enter(true);
-    expect(pressed.mock.calls).toEqual([[first.askId, true]]);
+    expect(pressed.mock.calls).toEqual([[first.askId, true, false]]);
     // The same key later answers it, with the choice that has the focus.
     await vi.waitFor(async () => { await enter(); expect(pressed).toHaveBeenCalledTimes(2); });
-    expect(pressed).toHaveBeenLastCalledWith(second.askId, false);
+    expect(pressed).toHaveBeenLastCalledWith(second.askId, false, false);
   });
 
   it.each([
@@ -106,7 +121,7 @@ describe("work that an agent in Cloud wants to hand to one of the person's compu
     await show(false); await show();
     expect(s.error).toHaveBeenCalledTimes(1);
     await press("Approve once");
-    expect(pressed.mock.calls).toEqual(off ? [] : [[again.askId, true]]);
+    expect(pressed.mock.calls).toEqual(off ? [] : [[again.askId, true, false]]);
   });
 
   it("says that Zeros has paused connections, or that no answer came, and then lets them press again", async () => {
