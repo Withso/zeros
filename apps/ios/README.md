@@ -254,6 +254,11 @@ After Apple processes the build, select it for the intended tester group in
 App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes to
 `main` use the unsigned simulator workflow only.
 
+The control plane's tests also replay what the uploaded builds ask of it. After an
+upload, copy `ios-next.json` of the uploaded commit to
+`apps/control-plane/src/client-contracts/released/ios-0.1.<build number>.json`, and
+keep the newest two.
+
 Automatic signing on a fresh runner may create a new **Apple Development**
 certificate for each archive. Apple limits the number of active certificates.
 After the first two dispatches, check the team's certificate list. If it grows,

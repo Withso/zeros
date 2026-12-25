@@ -96,8 +96,12 @@ it("hands work from a Local chat to another computer, which starts it once and t
   control.receive = send;
   const { items } = await elsewhere.messages("lead", row.sessionId, {});
   expect(items.filter(item => item.role === "user").map(item => item.text.split("\n").at(-1))).toEqual(["Run the tests", "And the linter"]);
-  expect(asked).toHaveLength(2);
-  h.port.finish(started()[1]!.turnId);
+  // One runs and one waits behind it. A stop ends both, and nothing starts afterwards.
+  expect(await elsewhere.send(from, row.sessionId, "And the docs", claim("behind"), () => {})).toMatchObject({ delivery: "queued" });
+  expect(await elsewhere.cancel("lead", row.sessionId)).toEqual({ sessionId: row.sessionId, outcome: "stopped" });
+  expect(await elsewhere.status("lead", row.sessionId)).toMatchObject({ state: "idle" });
+  expect(await elsewhere.cancel("lead", row.sessionId)).toMatchObject({ outcome: "already-ended" });
+  expect([started().length, asked.splice(2)]).toEqual([2, ["Server: And the docs"]]);
 
   // One press on the card: this project isn't asked about again, and Settings has the choice.
   answer = "always";

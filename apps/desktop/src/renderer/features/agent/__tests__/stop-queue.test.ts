@@ -8,15 +8,16 @@ import { composerSubmitState } from "../composer-submit-action";
 import { STOP_TURN_SHORTCUT } from "../stop-turn-shortcut";
 
 const agentChat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-const agentChatAst = ts.createSourceFile(
-  "agent-chat.tsx",
-  agentChat,
+const keyboard = readFileSync(new URL("../use-composer-keyboard.ts", import.meta.url), "utf8");
+const chatBoxAst = ts.createSourceFile(
+  "chat-box.tsx",
+  readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8"),
   ts.ScriptTarget.Latest,
   true,
   ts.ScriptKind.TSX,
 );
 
-function callbackFromAgentChat(
+function callbackFromChatBox(
   tagName: string,
   attributeName: string,
   nodeIncludes: string,
@@ -25,12 +26,12 @@ function callbackFromAgentChat(
   function visit(node: ts.Node): void {
     if (
       ts.isJsxOpeningElement(node) &&
-      node.tagName.getText(agentChatAst) === tagName &&
-      node.getText(agentChatAst).includes(nodeIncludes)
+      node.tagName.getText(chatBoxAst) === tagName &&
+      node.getText(chatBoxAst).includes(nodeIncludes)
     ) {
       const attribute = node.attributes.properties.find(
         (property): property is ts.JsxAttribute =>
-          ts.isJsxAttribute(property) && property.name.getText(agentChatAst) === attributeName,
+          ts.isJsxAttribute(property) && property.name.getText(chatBoxAst) === attributeName,
       );
       if (
         attribute?.initializer &&
@@ -42,14 +43,14 @@ function callbackFromAgentChat(
     }
     if (!callback) ts.forEachChild(node, visit);
   }
-  visit(agentChatAst);
+  visit(chatBoxAst);
   if (!callback) throw new Error(`Missing ${tagName}.${attributeName} callback`);
   return callback;
 }
 
 function evaluateCallback(callback: ts.Expression, globals: Record<string, unknown>) {
   const javascript = ts.transpileModule(
-    `globalThis.callback = ${callback.getText(agentChatAst)};`,
+    `globalThis.callback = ${callback.getText(chatBoxAst)};`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
   ).outputText;
   vm.runInNewContext(javascript, globals);
@@ -57,17 +58,17 @@ function evaluateCallback(callback: ts.Expression, globals: Record<string, unkno
 }
 
 function jsxName(node: ts.JsxElement | ts.JsxSelfClosingElement): string {
-  return (ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName).getText(agentChatAst);
+  return (ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName).getText(chatBoxAst);
 }
 
 function jsxElement(tagName: string, nodeIncludes: string): ts.JsxElement | ts.JsxSelfClosingElement {
   let found: ts.JsxElement | ts.JsxSelfClosingElement | undefined;
   function visit(node: ts.Node): void {
     if ((ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) && jsxName(node) === tagName &&
-      node.getText(agentChatAst).includes(nodeIncludes)) found = node;
+      node.getText(chatBoxAst).includes(nodeIncludes)) found = node;
     if (!found) ts.forEachChild(node, visit);
   }
-  visit(agentChatAst);
+  visit(chatBoxAst);
   if (!found) throw new Error(`Missing ${tagName}`);
   return found;
 }
@@ -120,7 +121,7 @@ describe("running composer submit controls", () => {
     const stop = jsxElement("IconButton", 'label="Stop agent"');
     const sendSlot = toolbarSlot(send), stopSlot = toolbarSlot(stop);
     const row = sendSlot.parent as ts.JsxElement;
-    const slots = row.children.filter(child => !ts.isJsxText(child) || child.getText(agentChatAst).trim() !== "");
+    const slots = row.children.filter(child => !ts.isJsxText(child) || child.getText(chatBoxAst).trim() !== "");
     expect(slots.at(-1)).toBe(sendSlot);
     expect(slots.at(-2)).toBe(stopSlot);
     const sendTooltip = send.parent;
@@ -130,22 +131,22 @@ describe("running composer submit controls", () => {
     const stopTooltipOpening = (stopTooltip as ts.JsxElement).openingElement;
     const attributes = Object.fromEntries(stopTooltipOpening.attributes.properties
       .filter((property): property is ts.JsxAttribute => ts.isJsxAttribute(property))
-      .map(property => [property.name.getText(agentChatAst), property.initializer?.getText(agentChatAst)]));
+      .map(property => [property.name.getText(chatBoxAst), property.initializer?.getText(chatBoxAst)]));
     expect(attributes).toEqual({ label: '"Stop"', shortcut: "{STOP_TURN_SHORTCUT}" });
     expect(STOP_TURN_SHORTCUT).toBe("⇧⌘⌫");
-    expect(stop.getText(agentChatAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
-    expect(stop.getText(agentChatAst)).toContain('size="compact"');
-    expect(send.getText(agentChatAst)).not.toContain("Stop agent");
-    expect(send.getText(agentChatAst)).not.toContain("<Square");
+    expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
+    expect(stop.getText(chatBoxAst)).toContain('size="compact"');
+    expect(send.getText(chatBoxAst)).not.toContain("Stop agent");
+    expect(send.getText(chatBoxAst)).not.toContain("<Square");
   });
 
   it("submits a draft and never cancels from Send; Stop cancels", () => {
-    const submit = callbackFromAgentChat(
+    const submit = callbackFromChatBox(
       "PromptInput",
       "onSubmit",
       "composerSubmit.primary === \"save\"",
     );
-    const stopClick = callbackFromAgentChat(
+    const stopClick = callbackFromChatBox(
       "IconButton",
       "onClick",
       'label="Stop agent"',
@@ -168,19 +169,24 @@ describe("running composer submit controls", () => {
     }
 
     const cancel = vi.fn(() => Promise.resolve());
-    evaluateCallback(stopClick, { session: { cancel } })();
+    // The box calls what the chat's place answers for Stop.
+    const [answer] = /onStop: \(\) => void session\.cancel\(\)/.exec(agentChat)!;
+    const { onStop } = vm.runInNewContext(`({ ${answer} })`, { session: { cancel } }) as { onStop: () => void };
+    evaluateCallback(stopClick, { place: { onStop } })();
     expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("binds ⇧⌘⌫ to Stop's own cancel, only while Stop shows in the visible composer", () => {
     const stop = jsxElement("IconButton", 'label="Stop agent"');
-    expect(stop.getText(agentChatAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
+    expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
     expect(agentChat).toContain(
       "const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;",
     );
-    expect(agentChat).toContain("cancelTurnRef.current = session.cancel;");
-    expect(agentChat).toMatch(/if \(!stopShortcutLive\) return;\s*return listenForStopTurnShortcut\(/);
-    expect(agentChat).toContain("stop: () => void cancelTurnRef.current(),");
+    expect(agentChat).toMatch(/useStopTurnKeys\(\{[^}]*\n {4}stop: session\.cancel,/);
+    expect(keyboard).toContain("cancelTurnRef.current = stop;");
+    expect(agentChat).toMatch(/useStopTurnKeys\(\{[^}]*\n {4}live: stopShortcutLive,/);
+    expect(keyboard).toMatch(/if \(!live\) return;\s*return listenForStopTurnShortcut\(/);
+    expect(keyboard).toContain("stop: () => void cancelTurnRef.current(),");
   });
 
   it("saves an edited queued message from Send while running, with Stop beside it", () => {

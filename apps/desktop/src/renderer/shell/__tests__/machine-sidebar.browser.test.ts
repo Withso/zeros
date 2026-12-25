@@ -54,16 +54,17 @@ async function app({ paired = true, feature = true, project = true }: Options = 
     const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId },
       access: { accessRevision: "r1", owner: { accountId: ME, name: "Me" }, visibility: null } });
     const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected: true, state: null,
-      grant: { repositories: { web: ["read", "edit"], tools: ["read"] } }, pairing: "first", organizationId: null }] : [];
+      grant: { repositories: { web: ["read", "edit", "run-agent"], tools: ["read"] } }, pairing: "first", organizationId: null }] : [];
     const github: Record<string, string | null> = { web: "acme/web", tools: null };
     const rows = [workspace(1, "web", "boston"), workspace(2, "tools", "lisbon")];
+    let chatTitle = "Fix the menu";
     const read = (operation: string, destination: { workspaceId?: string } | undefined) => {
       const row = rows.find(entry => entry.workspaceId === destination?.workspaceId);
       if (operation === "session.operations") return { operations: ["workspace.get", "workspace.list", "chats.list"].map(name => ({ operation: name, revision: 1, state: "available" }))
-        .concat({ operation: "workspace.access", revision: 2, state: "available" }) };
+        .concat({ operation: "workspace.access", revision: 2, state: "available" }, ...["workspace.rename", "chats.rename"].map(name => ({ operation: name, revision: 1, state: "available" }))) };
       if (operation === "workspace.list") return { workspaces: rows };
       if (operation === "workspace.get" && row) return row;
-      if (operation === "chats.list") return { chats: [{ chatId: ids[9], title: "Fix the menu", agentId: "opencode", updatedAt: 5 }] };
+      if (operation === "chats.list") return { chats: [{ chatId: ids[9], title: chatTitle, agentId: "opencode", updatedAt: 5 }] };
       if (operation === "workspace.access" && row) return { workspaceId: row.workspaceId, accessRevision: "r1", github: github[row.repository.repositoryId] ?? null, sharing: null,
         may: { capabilities: ["read"], share: false, agents: true, terminal: "none", untrackedFiles: false } };
       return undefined;
@@ -80,6 +81,12 @@ async function app({ paired = true, feature = true, project = true }: Options = 
       remote_hosts_read: params => {
         const result = read(String(params.operation), params.destination as never);
         return result === undefined ? { ok: false, reason: "not-available" } : { ok: true, result };
+      },
+      remote_hosts_operate: params => {
+        const { title } = params.params as { title: string }, { workspaceId } = params.destination as { workspaceId: string };
+        if (params.operation === "workspace.rename") rows.find(row => row.workspaceId === workspaceId)!.title = title;
+        if (params.operation === "chats.rename") chatTitle = title;
+        return { ok: true, result: params.operation === "workspace.rename" ? { workspaceId, title } : params.params };
       },
     };
     const listeners = new Set<(event: unknown) => void>();
@@ -149,6 +156,43 @@ it("opens one in the ordinary panels", async () => {
     await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
     expect(await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).getAttribute("aria-current")).toBe("page");
     expect(await remoteCalls(page)).toEqual(expect.arrayContaining(["workspace.get", "chats.list"]));
+  } finally { await page.close(); }
+}, 60_000);
+
+it("renames one from its row and from the header, and its chat from the list of sessions, as for any other", async () => {
+  const page = await app();
+  const picture = async (name: string) => {
+    if (!process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) return;
+    // Its menu or card fades in.
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, `${name}.png`) });
+  };
+  const item = page.getByRole("menuitem", { name: /^Rename/ });
+  try {
+    const row = page.getByRole("button", { name: "Open workspace boston, studio-linux" });
+    await row.click({ button: "right" });
+    await picture("remote-row-menu");
+    await item.press("Enter");
+    await page.getByRole("textbox", { name: "Workspace name" }).fill("Login");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Open workspace Login, studio-linux" }).click();
+    const sessions = page.getByRole("navigation", { name: "Sessions" });
+    await sessions.getByRole("button", { name: "Fix the menu" }).click({ timeout: 10_000 });
+    await picture("remote-session-menu");
+    const chat = page.getByRole("textbox", { name: "Rename session" });
+    await chat.fill("Fix the form");
+    await chat.press("Enter");
+    await page.keyboard.press("Escape");
+    await sessions.getByText("Fix the form").waitFor({ timeout: 10_000 });
+    await page.locator("button[data-workspace-identity]").click();
+    const card = page.getByRole("dialog", { name: "Remote workspace details" });
+    await card.getByText("studio-linux").waitFor({ timeout: 10_000 });
+    await picture("remote-details");
+    await card.getByRole("button", { name: "Rename workspace" }).click();
+    await card.getByRole("textbox").first().fill("Sign-in");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Open workspace Sign-in, studio-linux" }).waitFor({ timeout: 10_000 });
+    expect((await remoteCalls(page)).filter(call => String(call).endsWith(".rename"))).toEqual(["workspace.rename", "chats.rename", "workspace.rename"]);
   } finally { await page.close(); }
 }, 60_000);
 

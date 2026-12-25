@@ -84,7 +84,7 @@ const IN_NAME_LINE = "ml-1.5 h-4 min-w-3 shrink-[9999] flex-wrap content-start j
 /** How wide a frame is on the screen for "Waiting for you" to fit there. */
 const WAITING_WORDS_MIN_PIXELS = 160;
 /** From that width on these words stay, and a long name is cut instead. */
-const WAITING_WORDS_STAY = { minWidth: `clamp(0.75rem, calc((100% - ${WAITING_WORDS_MIN_PIXELS - 1}px) * 999), 6.25rem)` };
+const WAITING_WORDS_STAY = { width: "6.25rem", minWidth: `clamp(0.75rem, calc((100% - ${WAITING_WORDS_MIN_PIXELS - 1}px) * 999), 6.25rem)` };
 
 /** Behind the name of a frame, or of one that is just being written. */
 export function DesignAgentFrameMark({ workspaceId, folder, directory, file, selected }: {

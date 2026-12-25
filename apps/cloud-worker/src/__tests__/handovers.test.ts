@@ -45,6 +45,18 @@ it("offers the person's computers only where the turn's person has one", async (
   expect(none.asked).toEqual([]);
 });
 
+it("points from the list for single commands to the one for agents, only where the turn's person has a computer", async () => {
+  const targets = async (access: object) => {
+    const tools = new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: async () => undefined, diff: async () => ({ text: "", truncated: false }),
+      localCommands: { run: vi.fn(), checkout: "/tmp", targets: async () => [{ kind: "mac", name: "Laptop", platform: "darwin", shell: "posix", reachable: true, isDefault: true }] } as never,
+      coordination: () => ({ env: {}, writable: true, check: () => {}, ...access }), handovers: { call: vi.fn(), workspaceId: FROM, chatId: "chat" } });
+    return [tools.listTools().find(tool => tool.name === "ListCommandTargets")!.description, (await tools.callTool("ListCommandTargets", {}, new AbortController().signal)).content[0]!.text];
+  };
+  // Asked for "my computers", an agent looked here and said that no other one could take work.
+  for (const said of await targets({ elsewhere: {} })) expect(said).toMatch(/another of the person's computers, use CallWorkspaceTool with computer\.list\.$/);
+  for (const said of await targets({})) expect(said).not.toContain("computer.list");
+});
+
 it("lists each computer with where its agents may work, and asks only one that is there", async () => {
   const [ready, off, away, silent] = Array.from({ length: 4 }, () => randomUUID());
   const f = agent({ "/computers": [{ computers: [["Studio", ready, "ready", true], ["Office", off, "off", true], ["Laptop", away, "away", false], ["Box", silent, "ready", true]]

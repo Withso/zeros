@@ -7,7 +7,8 @@ import { spawnDefaultChatForWorkspace, spawnNewChatTab } from "../../../state/sp
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import { setRemoteRouter, type RemoteRouter } from "../../../platform/bridge/remote-router";
 import { readsFromHost } from "../../agent/remote-session";
-import { agentForNewChat, createRemoteChat, readyAgents } from "../new-remote-chat";
+import { editChat } from "../../../state/cloud-chat-edits";
+import { agentForNewChat, createRemoteChat, readyAgents, startRemoteChat } from "../new-remote-chat";
 
 const operate = vi.hoisted(() => vi.fn<RemoteHostBridge["operate"]>());
 vi.mock("../../../platform/bridge/remote-host-bridge", async original => ({
@@ -56,6 +57,17 @@ it("makes the chat there under one id, however often it is asked", async () => {
     [to, "AGENT_SET_MODE", { chatId, modeId: "plan" }], [to, "AGENT_SET_MODEL", { chatId, modelId: "gpt" }],
   ]);
   expect([isNewRemoteChat(id), readsFromHost(id)]).toEqual([false, true]);
+});
+
+it("keeps the name a person gave it before its first message, and saves none there until then", async () => {
+  const named = await spawnNewChatTab(args), unnamed = await spawnNewChatTab(args);
+  editChat(dispatch, named.id, { title: "Login" });
+  const now = (id: string) => chats().find(chat => chat.id === id)!;
+  expect(now(named.id).title).toBe("Login");
+  expect(operate).not.toHaveBeenCalled();
+  for (const { id } of [named, unnamed]) await startRemoteChat(now(id), "codex", "Fix the build now", dispatch);
+  expect(operate.mock.calls.map(([, operation, params]) => [operation, (params as { chat: { title: string } }).chat.title])).toEqual([["chats.upsert", "Login"], ["chats.upsert", "Fix the build now"]]);
+  expect([now(named.id).title, now(unnamed.id).title]).toEqual(["Login", "Fix the build now"]);
 });
 
 it("stays unsent when its computer refuses it", async () => {

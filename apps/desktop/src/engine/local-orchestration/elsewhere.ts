@@ -2,9 +2,9 @@ import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/lo
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
 import type { ElsewhereAction, WorkspaceMessages, WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
-import { CLOUD, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
+import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
-import { localLastElsewhere, localNameElsewhere, localRequestedElsewhere, updateLocalRequest } from "../db/local-orchestration";
+import { localNameElsewhere, localRequestedElsewhere, localSentElsewhere, updateLocalRequest } from "../db/local-orchestration";
 import type { LocalHandOns } from "./hand-ons";
 import type { LocalElsewherePort } from "./types";
 
@@ -99,9 +99,9 @@ export class LocalElsewhere {
 
   /** Ends the work there. Not a person's: what they wrote there since goes on. */
   async cancel(chatId: string, sessionId: string, signal?: AbortSignal) {
-    const { hostId } = this.place(chatId, sessionId), last = localLastElsewhere(chatId, sessionId);
-    if (hostId !== CLOUD || !last) throw new LocalOrchestrationError("NOT_FOUND", "That isn't possible with a session on another computer.");
-    const { result } = await this.port.stop(handoverId(last.chatId, last.requestId), signal);
+    const { hostId } = this.place(chatId, sessionId), sent = localSentElsewhere(chatId, sessionId, HANDOVER_STOPS_AT_ONCE);
+    if (!sent.length) throw notFound();
+    const { result } = await this.port.stop(hostId, sent.map(row => handoverId(row.chatId, row.requestId)), signal);
     return { sessionId, outcome: STOPPED[result] };
   }
 
