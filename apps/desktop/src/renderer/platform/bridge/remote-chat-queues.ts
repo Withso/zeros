@@ -281,7 +281,8 @@ function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: Remo
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
     const own = mine.get(sender.operationId);
     mine.delete(sender.operationId);
-    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender, state: "waiting" };
+    // This device's own, also where it no longer keeps it.
+    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender: sender.controllerId === deviceId ? null : sender, state: "waiting" };
   });
   const paused = host?.paused ?? null;
   return {

@@ -33,6 +33,11 @@ it("shows what waits there in its order, this device's own with its whole text, 
   expect(w.queues.view(CHAT)!.paused).toMatchObject({ reason: "stopped" });
 });
 
+it("knows this device's own message also where it no longer keeps it", async () => {
+  const w = setup({ waiting: [{ sender: { ...person(1, "Priya"), controllerId: DEVICE }, text: "mine", cut: false }, { sender: person(1, "Priya"), text: "from my other Mac", cut: false }] });
+  await vi.waitFor(() => expect(w.shown()).toEqual(["mine (me, waiting)", "from my other Mac (Priya, waiting)"]));
+});
+
 it("reads the host again on each event, and at most once more for a burst of them", async () => {
   const w = setup();
   await w.settled();

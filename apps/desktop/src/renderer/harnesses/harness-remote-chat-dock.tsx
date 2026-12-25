@@ -22,7 +22,7 @@ const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
 const chat = { hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT };
 type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null };
-const by = (controllerId: string, name: string | null) => ({ accountId: id(100), controllerId, name });
+const by = (controllerId: string, name: string | null) => ({ accountId: id(controllerId === PRIYA ? 101 : 100), controllerId, name });
 
 const there = {
   connected: true,
