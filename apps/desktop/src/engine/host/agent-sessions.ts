@@ -7,6 +7,7 @@ import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
+import type { HostGithubCommands } from "./github-commands";
 import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -258,6 +259,8 @@ export interface HostSessionTripwire {
   zero(): void;
   /** The host profile's private runtime folder: scratch for reading login files, and where the admin token is. */
   useRuntime?(folder: string): void;
+  /** Replaces what is watched for under this name. */
+  setSource?(name: string, values: Buffer[]): void;
 }
 
 /** Whether a provider asks for one of the host's own tools. A host's sessions have no other server that could use the names. */
@@ -449,6 +452,9 @@ export class HostAgentSessions {
     private readonly windowsStorage: (base: string, file: string) => Promise<void> = inspectWindowsManagedFile,
     private readonly marks?: SessionMarks,
   ) {}
+
+  /** `git` and `gh` for the agents of a personal computer's own person. */
+  github: Pick<HostGithubCommands, "environment"> | null = null;
 
   /**
    * Starts the turn when every check here passes and `authorize`, which must
@@ -1163,7 +1169,7 @@ export class HostAgentSessions {
     const marked: Marked | undefined = this.marks && { mark: this.marks.create(), chatId: turn.chatId, nativeWorkspaceId: input.nativeWorkspaceId, askedAt: Date.now(), allowed: input.authorize };
     // The turn's own signal ends with it. The session, and what it was opened with, stays for the chat's next turns.
     const opening = new AbortController(), stopOpening = () => opening.abort();
-    const env: Record<string, string> = {
+    const own: Record<string, string> = {
       ...PROVIDER_SESSIONS[turn.provider].env,
       // Empty when nobody is signed in, so that no key of the account's environment is used instead.
       // Its transcripts of the chat stay in Zeros' own data; its sign-in is found without this.
@@ -1176,6 +1182,8 @@ export class HostAgentSessions {
       ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
       ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
     };
+    // Nobody else's agent gets the login of the computer's own person.
+    const env = input.gitActor === undefined && this.github ? this.github.environment(own, process.env) : own;
     const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: { ...env, ...(marked && this.marks!.variables(marked.mark, !!PROVIDER_SESSIONS[turn.provider].shells, env)) },

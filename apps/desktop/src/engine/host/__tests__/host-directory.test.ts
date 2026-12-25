@@ -8,6 +8,7 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
+import { REMOTE_GITHUB_STANDING_MS, remoteGithubSigned } from "@zeros/protocol/remote-github";
 import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 import type { RemoteAccessFrame, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
@@ -27,6 +28,7 @@ import { HostInstalls } from "../host-installs";
 import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
+import type { HostGithubCommands } from "../github-commands";
 import { composeHostServices, serveHost, type ComposedHostServices, type HostServeProfile } from "../serve";
 import { loopbackDirectory } from "./directory-fixtures";
 import { connectDevice } from "./people-fixtures";
@@ -50,7 +52,7 @@ function computer() {
   return { clock: { wall: () => Date.now() + slept + set, awake: () => performance.now() }, sleep(ms: number) { slept += ms; }, setClock(by: number) { set += by; } };
 }
 
-async function enrolledHost(options: { kind?: "organization" | "personal"; before?: (db: Database.Database) => void; members?: (keys: { arun: string; priya: string }) => Member[] } = {}) {
+async function enrolledHost(options: { kind?: "organization" | "personal"; before?: (db: Database.Database) => void; members?: (keys: { arun: string; priya: string }) => Member[]; port?: (port: ScriptedPort) => void } = {}) {
   const kind = options.kind ?? "organization";
   const dir = tempDir("zhd-"), repo = tempDir("zhd-repo-");
   cleanups.push(() => { for (const at of [dir, repo]) fs.rmSync(at, { recursive: true, force: true }); });
@@ -81,6 +83,7 @@ async function enrolledHost(options: { kind?: "organization" | "personal"; befor
 
   const problems: DirectoryProblem[] = [], told: string[] = [];
   const port = new ScriptedPort(), at = computer();
+  options.port?.(port);
   const serve = async () => {
     const services = await serveHost<HostServeProfile, ComposedHostServices>({
       openProfile: () => {
@@ -1530,5 +1533,105 @@ describe("agents on the computer itself", () => {
     const principal = { ...host.people.arun, grantEpoch: host.services.controllers.grant(host.people.arun.controllerId)!.epoch };
     expect(await as(principal).read("hostAgents.list")).toEqual({ ok: false, reason: "capability-not-granted" });
     expect(await as(principal).change("hostAgents.signInLink", { provider: "codex" })).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("GitHub for git and gh on a person's own computer", () => {
+  const place = { kind: "host", hostId: HOST } as const, TOKEN = "ghu_for_git_and_gh";
+  async function withGithub(kind: "organization" | "personal" = "personal") {
+    // Short, as a socket lies in it.
+    const home = fs.realpathSync(fs.mkdtempSync("/tmp/zhg-"));
+    vi.stubEnv("HOME", home);
+    cleanups.push(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }); });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    cleanups.push(() => vi.restoreAllMocks());
+    const given: (HostGithubCommands | null)[] = [];
+    const host = await enrolledHost({ kind, port: port => { port.useGithub = commands => { given.push(commands); }; } });
+    host.plane.githubUse(() => ({ state: "token", token: TOKEN, expiresInMs: 500_000 }));
+    host.services.repositories.confirmGithub("web", "me/web");
+    await answered(host);
+    const { arun } = host.people;
+    const word = (project = "me/web", at = Date.now()) => {
+      const payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, project, at });
+      return { payload, deviceKey: host.devices.arun, signature: host.keys.arun.sign(remoteGithubSigned("standing", payload)) };
+    };
+    const change = (operationName: "hostGithub.allow" | "hostGithub.end", params: unknown, principal = arun) => {
+      const sent = operation(principal, operationName, place as never, params);
+      return host.services.adapter.operate(principal, sent.request, sent.params);
+    };
+    const show = (principal = arun) => host.services.adapter.read(principal, { principal, operation: "hostGithub.show", destination: place });
+    const folders = () => { try { return fs.readdirSync(path.join(home, ".local-zeros-git")); } catch { return []; } };
+    /** The repositories that Git asks Zeros about. */
+    const settings = () => [...new Set([...fs.readFileSync(path.join(given.at(-1)!.bin, "..", "github.gitconfig"), "utf8").matchAll(/credential "https:\/\/github\.com\/(.+?)(?:\.git)?"/g)].map(found => found[1]))];
+    const listed = () => host.services.adapter.operationCatalog().operations.flatMap(each => each.state === "available" && each.operation.startsWith("hostGithub.") ? [each.operation] : []).sort();
+    return { ...host, given, word, change, show, folders, settings, listed };
+  }
+  const works = { timeout: 5_000, interval: 10 };
+
+  it("takes the permission of a device that may push there, uses it, and says how it went", async () => {
+    const host = await withGithub(), { arun } = host.people;
+    expect(host.listed()).toEqual(["hostGithub.allow", "hostGithub.end", "hostGithub.show"]);
+    await vi.waitFor(() => expect(host.given).toHaveLength(1), works);
+    expect(await host.show()).toEqual({ ok: true, result: { repositories: [{ repositoryId: "web", project: "me/web", until: null, answer: null }] } });
+    const at = Date.now(), until = at + REMOTE_GITHUB_STANDING_MS;
+    expect(await host.change("hostGithub.allow", { standing: host.word("me/web", at) })).toEqual({ ok: true, result: { until } });
+    await vi.waitFor(async () => expect(await host.show()).toEqual({ ok: true, result: { repositories: [{ repositoryId: "web", project: "me/web", until, answer: "works" }] } }), works);
+    expect([host.settings(), host.plane.used]).toEqual([["me/web"], ["me/web"]]);
+    // One that isn't here, and one that this device didn't sign.
+    for (const standing of [host.word("me/api"), { ...host.word(), signature: host.word("me/api").signature }])
+      expect(await host.change("hostGithub.allow", { standing })).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+    expect(await host.change("hostGithub.end", {})).toEqual({ ok: true, result: { ended: true } });
+    expect([host.settings(), await host.show()]).toEqual([[], { ok: true, result: { repositories: [{ repositoryId: "web", project: "me/web", until: null, answer: null }] } }]);
+    expect(host.services.adapter.hasTurnFor(arun.controllerId)).toBe(false);
+  });
+
+  it("ends with the repository and with the device", async () => {
+    const host = await withGithub();
+    await host.change("hostGithub.allow", { standing: host.word() });
+    await vi.waitFor(() => expect(host.settings()).toEqual(["me/web"]), works);
+    host.services.repositories.retire("web");
+    expect(host.settings()).toEqual([]);
+    const kept = () => host.profile.hostDb.prepare("SELECT project FROM host_github_standing").pluck().all();
+    expect(kept()).toEqual(["me/web"]);
+    host.services.controllers.revoke(host.people.arun.controllerId);
+    expect(kept()).toEqual([]);
+  });
+
+  it("ends when Zeros lists the device no more", async () => {
+    const host = await withGithub();
+    await host.change("hostGithub.allow", { standing: host.word() });
+    await vi.waitFor(() => expect(host.settings()).toEqual(["me/web"]), works);
+    host.plane.publish({ members: [{ ...host.arun, trusted: false, devices: [host.devices.priya] }] });
+    await vi.waitFor(() => expect(host.settings()).toEqual([]), works);
+  });
+
+  it("isn't for a device that may not push there", async () => {
+    const host = await withGithub(), { arun } = host.people;
+    const { epoch } = host.services.controllers.regrant(arun.controllerId, { repositories: { web: ALL.filter(each => each !== "push-publish") } });
+    const now = { ...arun, grantEpoch: epoch }, refused = { ok: false, reason: "capability-not-granted" };
+    expect(await host.show(now)).toMatchObject(refused);
+    expect(await host.change("hostGithub.allow", { standing: host.word() }, now)).toMatchObject(refused);
+    expect(await host.change("hostGithub.end", {}, now)).toMatchObject(refused);
+    expect(host.plane.used).toEqual([]);
+  });
+
+  it("isn't there on an organization's computer", async () => {
+    const host = await withGithub("organization");
+    expect([host.listed(), host.given, host.folders()]).toEqual([[], [], []]);
+    expect(await host.show()).toMatchObject({ ok: false, reason: "not-available" });
+    expect(await host.change("hostGithub.allow", { standing: host.word() })).toMatchObject({ ok: false, reason: "not-available" });
+    expect(await host.change("hostGithub.end", {})).toMatchObject({ ok: false, reason: "not-available" });
+    expect(host.plane.used).toEqual([]);
+  });
+
+  it("goes with the host, and is there again before anything starts", async () => {
+    const host = await withGithub();
+    await host.change("hostGithub.allow", { standing: host.word() });
+    await vi.waitFor(() => expect(host.settings()).toEqual(["me/web"]), works);
+    expect(host.folders()).toHaveLength(1);
+    await host.running.stop();
+    expect([host.folders(), host.given.at(-1)]).toEqual([[], null]);
+    await host.serve();
+    expect(host.settings()).toEqual(["me/web"]);
   });
 });
