@@ -1,14 +1,17 @@
 import { z } from "zod";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { answersRemoteSearch, RemoteMessageSearchParamsSchema, remoteTranscriptPrefix, type RemoteMessageSearchResult } from "@zeros/protocol/remote-agents";
+import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import { fileMediaType } from "@zeros/protocol/file-media";
 import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { AttachmentIdSchema } from "../../../../shared/remote-attachment-contract";
 import { base64Bytes, type checkoutReadResults, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
 import { RemoteRefusedError, remoteTooLargeError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import type { RemoteWireRecord } from "./remote-router";
 import { olderStoredMessages, storesHistory, type RemoteChatWindow } from "./remote-stored-history";
 import { olderMessages } from "./remote-transcripts";
+import { blobBase64 } from "../../shared/lib/blob-base64";
 
 /** What the shared panels ask a workspace runtime, answered with what a host offers. A request only partly answerable is refused as a whole. */
 
@@ -23,6 +26,10 @@ export interface PanelHost {
   terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
   /** The newest messages of a chat, as this window follows it. */
   latest(chatId: string): Promise<RemoteChatWindow>;
+  /** The same messages, each with the files it came with. */
+  withFiles(messages: AgentMessage[]): Promise<AgentMessage[]>;
+  /** A file that this window sent there itself, so it isn't read back over the line. */
+  sentFile(attachmentId: string): Blob | undefined;
 }
 
 type BranchTarget = z.infer<(typeof checkoutReadResults)["git.target"]>;
@@ -107,8 +114,9 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   },
   "messages.windowOlder": async (host, { chatId, limit = PAGE, beforeMsgId }) => {
     const chat = chatIn(host, chatId);
-    const older = await storesHistory(host) ? olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT)) : olderMessages(host, chat, beforeMsgId);
-    return { messages: (await older).map(storedRow) };
+    if (await storesHistory(host)) return { messages: (await olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT))).map(storedRow) };
+    const older = await olderMessages(host, chat, beforeMsgId);
+    return { messages: (await host.withFiles(older).catch(() => older)).map(storedRow) };
   },
   "messages.search": (host, params) => search(host, params),
 };
@@ -162,24 +170,60 @@ async function trackedFiles(host: PanelHost, limit: number): Promise<string[]> {
   return [...files];
 }
 
-export async function readFile(host: PanelHost, path: string, includeVideo: boolean) {
+/** The most a picture or a video of a message may weigh to be shown here. */
+const MEDIA_LIMIT = 25_000_000;
+/** Three divides it, so the pieces' letters only have to be put behind each other. */
+const PIECE = 3 * 349_525;
+
+type FileContent = { base64: string } | { size: number } | null;
+
+// Lost access must reach the caller: only this answer says the file itself can't be read.
+const unlessUnreadable = <T>(reading: Promise<T>) => reading.catch((error: unknown) => {
+  if (error instanceof RemoteRefusedError && error.reason === "failed") return null;
+  throw error;
+});
+
+async function checkoutFile(host: PanelHost, path: string): Promise<FileContent> {
   type Content = { base64: string; size?: number };
-  // Lost access must reach the caller: only this answer says the file itself can't be read.
-  const content = (params: object) => host.read<Content>("checkout.read", { path, encoding: "base64", ...params }).catch((error: unknown) => {
-    if (error instanceof RemoteRefusedError && error.reason === "failed") return null;
-    throw error;
-  });
+  const content = (params: object) => unlessUnreadable(host.read<Content>("checkout.read", { path, encoding: "base64", ...params }));
   const whole = await content({ maxBytes: MAX_TRANSFER_BYTES });
-  if (!whole) {
-    const size = (await content({ offset: 0, maxBytes: 1 }))?.size;
-    return size !== undefined && size > MAX_TRANSFER_BYTES ? { kind: "too-large" as const, path, bytes: size }
-      : { kind: "error" as const, path, bytes: 0, error: "This file can't be read on the other computer." };
+  if (whole) return whole;
+  const size = (await content({ offset: 0, maxBytes: 1 }))?.size;
+  return size !== undefined && size > MAX_TRANSFER_BYTES ? { size } : null;
+}
+
+/** A file that came with a message, by its id. Git ignores it, and its computer reads out no other file that Git ignores. */
+async function messageFile(host: PanelHost, attachmentId: string, limit: number): Promise<FileContent> {
+  const own = host.sentFile(attachmentId);
+  if (own) {
+    if (own.size > limit) return { size: own.size };
+    // A picked file can be moved or changed on this device since. Its computer still has the one that was sent.
+    const base64 = await blobBase64(own).catch(() => null);
+    if (base64 !== null) return { base64 };
   }
-  const bytes = base64Bytes(whole.base64);
-  const media = fileMediaType(path);
-  if (media?.kind === "image" || (media?.kind === "video" && includeVideo))
-    return { kind: media.kind, path, bytes, dataUrl: `data:${media.mimeType};base64,${whole.base64}` };
-  const data = Uint8Array.from(atob(whole.base64), char => char.charCodeAt(0));
+  type Piece = { digest: string; size: number; base64: string };
+  const pieces: string[] = [];
+  let digest: string | undefined;
+  for (let offset = 0, size = 1; offset < size; offset += PIECE) {
+    const piece = await unlessUnreadable(host.read<Piece>("chats.attachment", { attachmentId, offset, maxBytes: PIECE }));
+    if (!piece || (digest !== undefined && piece.digest !== digest)) return null;
+    ({ digest, size } = piece);
+    if (size > limit) return { size };
+    pieces.push(piece.base64);
+  }
+  return { base64: pieces.join("") };
+}
+
+export async function readFile(host: PanelHost, path: string, includeVideo: boolean) {
+  const media = fileMediaType(path), shown = media?.kind === "image" || (media?.kind === "video" && includeVideo) ? media : null;
+  const { data: attachmentId } = AttachmentIdSchema.safeParse(parseContextAttachmentPath(path)?.folderId);
+  const file = await (attachmentId && await host.supports("chats.attachment", 1)
+    ? messageFile(host, attachmentId, shown ? MEDIA_LIMIT : MAX_TRANSFER_BYTES) : checkoutFile(host, path));
+  if (!file) return { kind: "error" as const, path, bytes: 0, error: "This file can't be read on the other computer." };
+  if (!("base64" in file)) return { kind: "too-large" as const, path, bytes: file.size };
+  const bytes = base64Bytes(file.base64);
+  if (shown) return { kind: shown.kind as "image" | "video", path, bytes, dataUrl: `data:${shown.mimeType};base64,${file.base64}` };
+  const data = Uint8Array.from(atob(file.base64), char => char.charCodeAt(0));
   if (media || data.subarray(0, 8192).includes(0)) return { kind: "binary" as const, path, bytes };
   return { kind: "text" as const, path, bytes, content: new TextDecoder("utf-8", { ignoreBOM: true }).decode(data) };
 }

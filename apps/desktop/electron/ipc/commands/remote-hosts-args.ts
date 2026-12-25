@@ -5,6 +5,7 @@ import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
+import { MessageFilesSchema, saysSomething } from "../../../shared/remote-attachment-contract";
 import { unsignedFetch } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
@@ -42,15 +43,15 @@ export const ForgetArgs = HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]
 export const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
 /** More than a message may have, so that one too long to send isn't lost. */
 const DRAFT_LENGTH = 200_000;
-const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
+const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape, files = MessageFilesSchema.optional();
 export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt.min(1), modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, files, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }).refine(({ text, files }) => saysSomething(text, files)),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
-  z.strictObject({ do: z.literal("change"), operationId: uuid, text: PromptParams.prompt }),
+  z.strictObject({ do: z.literal("change"), operationId: uuid, text: PromptParams.prompt, files }).refine(({ text, files }) => saysSomething(text, files)),
   z.strictObject({ do: z.literal("steer"), operationId: uuid, turnId: uuid }),
   z.strictObject({ do: z.literal("draft") }),
-  z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH) }),
+  z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH), files }),
 ]) });
 export const HistoryArgs = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("keep"), on: z.boolean() }),

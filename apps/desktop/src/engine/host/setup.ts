@@ -16,6 +16,7 @@ import { appDataDir } from "../db/paths";
 import { inspectProfileOwner } from "../profile-owner";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { agentsFound } from "./agent-cli";
+import { agentSignedIn } from "./agent-inventory";
 import { linuxBubblewrap } from "./bubblewrap-setting";
 import { ClaudeLibraryError, claudeFromNpm, fetchClaudeLibrary } from "./claude-library";
 import { runHostCli } from "./cli";
@@ -47,9 +48,11 @@ const LOST = "The key of this computer's connection is gone, so nothing can open
 const SERVING_MS = 60_000;
 /** macOS names whoever signed the program that it starts, and shows that right when the service is registered. */
 const BACKGROUND = 'macOS may say that software from "Node.js Foundation" can run in the background. That is Zeros. Leave it on, or this Mac can\'t be reached after a restart.';
+const SIGNED_IN = "This computer is connected while you are signed in to Windows. Locking the screen is fine.";
 const ALONE = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
 /** The same line brings a newer version, through the update that knows about running services. */
 const INSTALL = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh";
+const GET_GIT: Partial<Record<NodeJS.Platform, string>> = { darwin: "Run xcode-select --install", win32: "Run winget install --id Git.Git --exact" };
 const GIT_NAME = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
 const ONCE = "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.";
 /** The app looks for a computer beside it every half minute. */
@@ -64,7 +67,7 @@ export function appRuns(place: BuiltPlace["place"]): boolean {
 }
 
 const steps = { app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
-  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
+  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, signedIn: agentSignedIn, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
   terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
 export type SetupDeps = Partial<SetupSteps> & {
@@ -156,7 +159,7 @@ class Setup {
     }
     await this.claude();
     const notes = await this.notes(git, stays, alone);
-    say(git ? "Done." : `Not finished: Git is missing. ${this.at.platform === "darwin" ? "Run xcode-select --install" : "Install it from your system's packages"}, then run zeros setup again.`);
+    say(git ? "Done." : `Not finished: Git is missing. ${GET_GIT[this.at.platform] ?? "Install it from your system's packages"}, then run zeros setup again.`);
     this.name();
     if (notes.length) say(["Worth knowing:", ...notes.map(note => `  ${note}`)].join("\n"));
     return git;
@@ -407,6 +410,12 @@ class Setup {
   private async notes(git: boolean, stays: boolean, alone: boolean): Promise<string[]> {
     const { platform } = this.at, lines: string[] = [];
     if (git && !(await this.does.author(this.at.home))) lines.push(GIT_NAME);
+    if (platform === "win32") {
+      lines.push(SIGNED_IN);
+      // The app can't open a sign-in there yet, and whoever sets it up sits before it now.
+      if (!await this.does.signedIn(this.at.home).catch(() => true))
+        lines.push(`No agent is signed in here yet. For Claude: ${(await this.does.agents(this.at.home)).includes("claude") ? "" : "zeros agents install claude, then "}zeros agents login claude`);
+    }
     if (platform === "linux") {
       const terminals = await this.does.terminals(this.root);
       if (terminals) lines.push(terminals);

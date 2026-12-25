@@ -17,7 +17,6 @@ import { hostUnlockKey, runInternalHost } from "../internal-launch";
 import { protectedHostKeys } from "../protected-host";
 import { hostServeSteps, serveHost } from "../serve";
 import { openHostProfile } from "../start";
-import { itDirectHost } from "./profile-fixtures";
 import { loopbackDirectory } from "./directory-fixtures";
 
 const LEASE = "zd-1/0123456789ab", PHRASE = "a phrase for tests only", ORG = randomUUID(), WEB = randomUUID();
@@ -82,8 +81,8 @@ async function zeros() {
 }
 
 async function profile() {
-  const parent = fs.realpathSync(tempDir("zhe-")), root = path.join(parent, "host");
-  cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const parent = fs.realpathSync.native(tempDir("zhe-")), root = path.join(parent, "host");
+  cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   const quiet = { out: () => undefined, err: () => undefined };
   expect(await runInternalHost(["init", "--profile", root], { secret: async () => PHRASE, io: quiet })).toBe(0);
   const service = await zeros(), said: string[] = [], lacks: string[] = [];
@@ -142,7 +141,7 @@ it("takes exactly the commands it documents", () => {
 });
 
 describe("enrolling", () => {
-  itDirectHost("an own computer keeps its owner every workspace, also when the answer was lost", async () => {
+  it("an own computer keeps its owner every workspace, also when the answer was lost", async () => {
     const host = await profile(), earlier = randomUUID();
     host.records(db => new HostWorkspaceBindings(db).create({ ...readHostIdentity(db)!, workspaceId: earlier, repositoryId: "web", nativeWorkspaceId: "ws_abc123-old" }));
     host.service.loseNextAnswer();
@@ -161,7 +160,7 @@ describe("enrolling", () => {
     await running.stop();
   }, 20_000);
 
-  itDirectHost("asks nothing of Zeros with the wrong phrase, and keeps nothing it refuses", async () => {
+  it("asks nothing of Zeros with the wrong phrase, and keeps nothing it refuses", async () => {
     const host = await profile();
     const wrong = await runEnrollment(["enroll", "--personal", "--preview", LEASE, "--profile", host.root], { secret: async () => "not the phrase at all", err: () => undefined, out: () => undefined, signedIn: host.service.signedIn as never });
     expect(wrong).not.toBe(0);
@@ -172,7 +171,7 @@ describe("enrolling", () => {
     expect(await host.run("people", "list", "--preview", LEASE)).toMatchObject({ code: 1, said: [expect.stringContaining("not enrolled")] });
   });
 
-  itDirectHost("an organization's computer: people are let in while it runs, and the owner hears what someone not trusted could change", async () => {
+  it("an organization's computer: people are let in while it runs, and the owner hears what someone not trusted could change", async () => {
     const host = await profile(), folder = host.repository("web");
     expect((await host.run("enroll", "--organization", ORG, "--preview", LEASE)).code).toBe(0);
     const running = await host.serve(), { services } = running;
@@ -218,7 +217,7 @@ describe("enrolling", () => {
 });
 
 describe("a workspace whose owner is gone", () => {
-  itDirectHost("is listed without its content and given an owner at the machine, running or not", async () => {
+  it("is listed without its content and given an owner at the machine, running or not", async () => {
     const host = await profile(), folder = host.repository("web");
     await host.run("enroll", "--organization", ORG, "--preview", LEASE);
     const orphan = randomUUID(), before = randomUUID(), retired = randomUUID();
@@ -268,7 +267,7 @@ describe("a workspace whose owner is gone", () => {
     expect((await host.run("workspaces", "owners")).said.every(line => line.endsWith(`Priya (${PRIYA})`))).toBe(true);
   }, 30_000);
 
-  itDirectHost("has no other owner to give on a personal computer", async () => {
+  it("has no other owner to give on a personal computer", async () => {
     const host = await profile(), id = randomUUID();
     host.records(db => new HostWorkspaceBindings(db).create({ ...readHostIdentity(db)!, workspaceId: id, repositoryId: "web", nativeWorkspaceId: "ws_abc123-old" }));
     expect(await host.run("workspaces", "assign", id, "--to", PRIYA)).toMatchObject({ code: 1, said: [expect.stringContaining("not enrolled")] });
@@ -279,7 +278,7 @@ describe("a workspace whose owner is gone", () => {
 });
 
 describe("releasing", () => {
-  itDirectHost("ends every device's access here, and lets the next owner start again with every workspace theirs", async () => {
+  it("ends every device's access here, and lets the next owner start again with every workspace theirs", async () => {
     const host = await profile(), workspaceId = randomUUID();
     await host.run("enroll", "--personal", "--preview", LEASE);
     const { controllerId } = host.records(db => {
@@ -299,7 +298,7 @@ describe("releasing", () => {
       .toEqual([{ creator_account: ARUN, owner_account: ARUN, visibility: "private" }]);
   });
 
-  itDirectHost("changes nothing here when Zeros refuses, and still works when Zeros is gone", async () => {
+  it("changes nothing here when Zeros refuses, and still works when Zeros is gone", async () => {
     const host = await profile();
     await host.run("enroll", "--organization", ORG, "--preview", LEASE);
     host.service.refuse({ status: 404, code: "not_found" });

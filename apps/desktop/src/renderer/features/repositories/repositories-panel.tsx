@@ -1469,7 +1469,7 @@ function ScriptsSection({
   const archive = pick(resolved.resolved, "scripts.archive");
 
   return (
-    <SettingsSection>
+    <SettingsSection description="On Windows these run in Git's shell.">
       <div className="flex flex-col gap-3">
         <OverrideField
           id={`script-setup-${project.id}`}

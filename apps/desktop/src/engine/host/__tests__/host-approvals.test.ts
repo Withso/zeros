@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { PermissionOption } from "@zeros/protocol/agent-events";
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { generateDeviceKey } from "../device-keys";
@@ -8,7 +8,6 @@ import { HostHandovers } from "../handovers";
 import { HostKeptApprovals } from "../kept-approvals";
 import { agentWorld } from "./agent-people";
 import { EVERYTHING } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const CHOICES: PermissionOption[] = [{ optionId: "yes", name: "Allow once", kind: "allow_once" }, { optionId: "always", name: "Allow for this chat", kind: "allow_always" },
   { optionId: "project", name: "Allow for this project", kind: "allow_always_project" }, { optionId: "no", name: "Deny", kind: "reject_once" }];
@@ -36,7 +35,7 @@ async function world(names?: Parameters<typeof agentWorld>[0]) {
   return { ...w, ask, waiting, answer, press, list, remove, ended, turn };
 }
 
-itDirectHost("asks once, then no more in that chat, and answers the agent itself with a yes for once", async () => {
+it("asks once, then no more in that chat, and answers the agent itself with a yes for once", async () => {
   const w = await world(), { ada } = w.principals, mine = await w.workspace("ada"), chat = await w.chat("ada", mine), session = await w.turn("ada", mine, chat);
   w.ask(session);
   const [asked] = await w.waiting(ada);
@@ -59,7 +58,7 @@ itDirectHost("asks once, then no more in that chat, and answers the agent itself
   expect(await w.waiting(ada)).toHaveLength(1);
 }, 30_000);
 
-itDirectHost("counts for a whole project in each of its chats, for the person who said it and nobody else", async () => {
+it("counts for a whole project in each of its chats, for the person who said it and nobody else", async () => {
   const w = await world(), { ada, ben } = w.principals, mine = await w.workspace("ada"), chat = await w.chat("ada", mine), first = await w.turn("ada", mine, chat);
   await w.share("ada", mine, "project");
   w.ask(first); await w.press(ada, "project"); await w.ended(first);
@@ -76,7 +75,7 @@ itDirectHost("counts for a whole project in each of its chats, for the person wh
   expect([await w.list(ben), (await w.list(ada)).map(row => row.text)]).toEqual([[], ["npm test …"]]);
 }, 30_000);
 
-itDirectHost("ends with a word of its person, with the workspace, and with the full terminal of the device it was said on", async () => {
+it("ends with a word of its person, with the workspace, and with the full terminal of the device it was said on", async () => {
   const w = await world(), { ada, ben } = w.principals, mine = await w.workspace("ada"), chat = await w.chat("ada", mine), session = await w.turn("ada", mine, chat);
   const keep = async (scope: string) => { w.ask(session); if ((await w.waiting(ada)).length) await w.press(ada, scope); };
   const texts = async () => (await w.list(ada)).map(row => row.text);
@@ -94,7 +93,7 @@ itDirectHost("ends with a word of its person, with the workspace, and with the f
   w.ask(session); expect((await w.waiting(ada)).map(row => row.options)).toEqual([undefined]);
 }, 30_000);
 
-itDirectHost("gives nothing back to somebody whose full terminal or place on the computer went and came again", async () => {
+it("gives nothing back to somebody whose full terminal or place on the computer went and came again", async () => {
   const w = await world(), { ada } = w.principals, mine = await w.workspace("ada"), chat = await w.chat("ada", mine), session = await w.turn("ada", mine, chat);
   w.ask(session); await w.press(ada, "project");
   await w.rights({ ada: true }); expect(await w.list(ada)).toHaveLength(1);
@@ -112,7 +111,7 @@ const ENDS: Record<string, (w: World, workspaceId: string) => unknown> = {
   "the person's place there": async w => { w.plane.publish({ members: [w.member("ben", { fullTerminal: true })] }); await w.heard(); },
   "the computer's enrollment": w => new HostDirectoryStore(w.db).release(Date.now()),
 };
-for (const [name, end] of Object.entries(ENDS)) itDirectHost(`ends with ${name}, in one chat and in the whole project`, async () => {
+for (const [name, end] of Object.entries(ENDS)) it(`ends with ${name}, in one chat and in the whole project`, async () => {
   const w = await world(), { ada, ben } = w.principals, workspaceId = await w.workspace("ada"), kept = new HostKeptApprovals(w.db);
   const left = () => (w.db.prepare("SELECT account_id, chat_id FROM host_kept_approvals").all() as { account_id: string; chat_id: string | null }[]).map(row => [row.account_id === w.people.ada.accountId ? "ada" : "ben", row.chat_id ? "chat" : "project"]);
   await w.rights({ ada: true, ben: true });
@@ -125,7 +124,7 @@ for (const [name, end] of Object.entries(ENDS)) itDirectHost(`ends with ${name},
   expect(left()).toEqual([...(name === "the workspace of its chat" ? [["ada", "project"]] : []), ...bens]);
 }, 30_000);
 
-itDirectHost("asks for work that another agent handed over, whatever its person said before", async () => {
+it("asks for work that another agent handed over, whatever its person said before", async () => {
   const w = await world(), { ada } = w.principals, mine = await w.workspace("ada"), chat = await w.chat("ada", mine), session = await w.turn("ada", mine, chat);
   w.ask(session); await w.press(ada, "project"); await w.ended(session);
   const sent = operation(ada, "AGENT_PROMPT", { kind: "workspace", hostId: w.hostId, workspaceId: mine }, { chatId: chat, prompt: "Handed over" });
@@ -143,7 +142,7 @@ itDirectHost("asks for work that another agent handed over, whatever its person 
   const own = await w.turn("ada", mine, chat); w.ask(own); expect(await w.waiting(ada)).toEqual([]);
 }, 30_000);
 
-itDirectHost("takes no more than once from a device without the full terminal, and lets it join no turn that has such a yes", async () => {
+it("takes no more than once from a device without the full terminal, and lets it join no turn that has such a yes", async () => {
   const w = await world(["ada"]), { ada } = w.principals, mine = await w.workspace("ada"), chat = await w.chat("ada", mine), other = generateDeviceKey().signer;
   const limited = w.services.controllers.register({ deviceKey: other.publicKey, displayName: "Phone", repositories: { web: EVERYTHING } });
   w.plane.publish({ members: [w.member("ada", { fullTerminal: true, devices: [w.people.ada.key.publicKey, other.publicKey] })] });

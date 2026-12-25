@@ -12,7 +12,7 @@ import { inviteMachine } from "../machine-invite";
 
 /** An organization's computer whose administrator approved a device. `offers`: what each look at its list says of the full terminal. */
 function computer(offers: (look: number) => boolean | undefined | Error, called: string | null = "org-host", kind: string | null = "organization") {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-invite-"))), said: string[] = [], asked: string[] = [], allowed: string[] = [], line: { name?: string } = {};
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-invite-"))), said: string[] = [], asked: string[] = [], allowed: string[] = [], line: { name?: string } = {};
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const profileId = randomUUID(), hostId = randomUUID(), bootId = randomUUID(), invitationId = randomUUID(), pairingId = randomUUID(), controllerId = randomUUID(), machineId = randomUUID();
   let looks = 0;
@@ -61,7 +61,7 @@ it.each(["Ctrl+C", "a computer that no longer answers"])("never says that an app
 });
 
 it("gives one's own device everything here, now and later, and still asks for the code and the full terminal", async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-invite-"))), asked: string[] = [], said: string[] = [], sent: Record<string, unknown>[] = [];
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-invite-"))), asked: string[] = [], said: string[] = [], sent: Record<string, unknown>[] = [];
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const profileId = randomUUID(), hostId = randomUUID(), bootId = randomUUID(), invitationId = randomUUID(), pairingId = randomUUID(), controllerId = randomUUID(), machineId = randomUUID();
   let later = true, looks = 0;
@@ -94,7 +94,7 @@ it("gives one's own device everything here, now and later, and still asks for th
 
 describe("beside the line, a device that asks through Zeros", () => {
   function own({ kind = "personal", listens = (_look: number): unknown => ({ state: "listening" }), comes = "asked", named = () => true }: { kind?: string; listens?: (look: number) => unknown; comes?: "asked" | "line" | null; named?: () => boolean } = {}) {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-invite-")));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-invite-")));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const profileId = randomUUID(), hostId = randomUUID(), bootId = randomUUID(), pairingId = randomUUID(), refused: string[] = [], approved: string[] = [], controllers: string[] = [], revoked: string[] = [];
     let looks = 0, reviews = 0, asked = false;

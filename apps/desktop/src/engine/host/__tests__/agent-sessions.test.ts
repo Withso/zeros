@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
@@ -367,7 +368,7 @@ describe("host agent sessions", () => {
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {
       OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1", ZEROS_PERMISSION_MODE: "build",
-    }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: "/home/ada/.zeros-host/antigravity" } });
+    }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: path.join("/home/ada", ".zeros-host", "antigravity") } });
   });
 
   it("says why Antigravity ended a turn, and leaves other providers' notices out", async () => {
@@ -1390,6 +1391,36 @@ describe("host session activity and the credential tripwire", () => {
     }
   });
 
+  it("lets no chat wait while others write, also where their words come one by one", async () => {
+    const h = harness(), turns: Array<{ turnId: string; sessionId: string }> = [];
+    for (let index = 0; index < 4; index++) {
+      const { turnId } = h.start(index ? { chatId: `chat-${index + 1}` } : undefined);
+      turns.push({ turnId, sessionId: await h.session(index) });
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Four agents that write a few words every 40 ms, as real ones do. That's more updates than the host may send, and each
+    // chat has nothing waiting for a moment after it was served.
+    const written = turns.map(() => 0), longest = turns.map(() => 0), last = turns.map(() => ({ at: Date.now(), updates: 0 }));
+    for (let tick = 0; tick < 500; tick++) {
+      for (const [index, { sessionId }] of turns.entries()) h.gateway.text(sessionId, `line-${written[index]!++}\n`, { messageId: `m-${index}` });
+      vi.advanceTimersByTime(40);
+      for (const [at, { turnId }] of turns.entries()) {
+        const updates = h.updates(turnId).length;
+        if (updates !== last[at]!.updates) last[at] = { at: Date.now(), updates };
+        longest[at] = Math.max(longest[at]!, Date.now() - last[at]!.at);
+      }
+    }
+    vi.advanceTimersByTime(2_000);
+    vi.useRealTimers();
+    for (const waited of longest) expect(waited, longest.join(" ")).toBeLessThan(500);
+    for (const [index, { turnId, sessionId }] of turns.entries()) {
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const text = h.updates(turnId).map(update => "text" in update ? update.text : "").join("");
+      expect(text).toBe(Array.from({ length: written[index]! }, (_, line) => `line-${line}\n`).join(""));
+    }
+  });
+
   it("keeps a turn's waiting totals equal to what waits, through appends, merges and partial sends", async () => {
     const h = harness();
     const { turnId } = h.start();
@@ -1573,6 +1604,11 @@ describe("host session activity and the credential tripwire", () => {
     expect(zero).toHaveBeenCalled();
   });
 });
+
+/** Windows has no such numbers, and the program doesn't ask for one there. */
+function asAccount(id: number) {
+  if (process.getuid) vi.spyOn(process as Required<Pick<typeof process, "getuid">>, "getuid").mockReturnValue(id);
+}
 
 describe("host session modes and models", () => {
   const CLAUDE_MODES = { currentModeId: "default", availableModes: ["default", "plan", "accept-edits", "auto", "bypass"].map(id => ({ id, name: id })) };
@@ -2207,7 +2243,7 @@ describe("host session modes and models", () => {
         opencode: { bypass: ["build", undefined] }, antigravity: { bypass: ["default", undefined] },
         cursor: { auto: ["auto", true], agent: ["agent", true] },
       } as const;
-      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      asAccount(1000);
       onTestFinished(() => { vi.restoreAllMocks(); });
       for (const [provider, modes] of Object.entries(expected) as [HostSessionProvider, Record<string, readonly [string, true | undefined]>][])
         for (const [modeId, [runs, open]] of Object.entries(modes)) {
@@ -2241,7 +2277,7 @@ describe("host session modes and models", () => {
     });
 
     it("go on in the same agent session, opened again where it has to be", async () => {
-      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      asAccount(1000);
       onTestFinished(() => { vi.restoreAllMocks(); });
       const gateway = new FakeGateway();
       gateway.newBinding = sessionId => binding(`native-${sessionId}`);
@@ -2322,8 +2358,8 @@ describe("host session modes and models", () => {
       expect(h.updates(turnId).flatMap(update => update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : [])).not.toContain("bypass");
     });
 
-    it("keep Claude closed off for a root account, whose program refuses to run otherwise", async () => {
-      vi.spyOn(process, "getuid").mockReturnValue(0);
+    it.skipIf(!process.getuid)("keep Claude closed off for a root account, whose program refuses to run otherwise", async () => {
+      asAccount(0);
       onTestFinished(() => { vi.restoreAllMocks(); });
       const h = harness({ choices: choiceStore({ "chat-1": { modeId: "bypass" } }) }), { turnId } = h.start(free), sessionId = await h.session();
       expect([h.gateway.sessions[0]!.opts.open, h.gateway.sessions[0]!.opts.env.ZEROS_PERMISSION_MODE]).toEqual([undefined, "default"]);

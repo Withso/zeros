@@ -7,18 +7,19 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { windowsAccountShell, windowsWorkspaceShell } from "../windows-workspace-shell";
 import { HostTerminals } from "../terminals";
 import { createPrivateWindowsProfile } from "../windows-profile";
+import { terminalProgram } from "./terminal-program";
 
 it.skipIf(process.platform === "win32")("does not open a Windows terminal through an ambient shell", () => {
   expect(() => windowsWorkspaceShell("cmd")).toThrow();
 });
 
-const helper = process.env.ZEROS_TEST_WINDOWS_PTY;
+const helper = process.platform === "win32" ? process.env.ZEROS_TEST_WINDOWS_PTY ?? terminalProgram() : "";
 
-describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for an installed host", () => {
+describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
   /** Each path's whole security descriptor (owner, group, DACL with its control flags), in one PowerShell run. */
   function descriptors(paths: string[]): string[] {
     const system = process.env.SystemRoot!;
-    const script = "$ErrorActionPreference = 'Stop'; foreach ($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { " +
+    const script = "$ErrorActionPreference = 'Stop'; Import-Module Microsoft.PowerShell.Utility; foreach ($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { " +
       "$s = if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }; " +
       "[Console]::Out.WriteLine($s.GetSecurityDescriptorSddlForm('Owner, Group, Access')) }";
     return execFileSync(join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),

@@ -44,6 +44,7 @@ import { fakePairedHost, fakeOverdue, fakeReconnects } from "../../../remote-hos
 const HOST = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE = "00000000-0000-4000-8000-000000000002";
 const CHAT = "00000000-0000-4000-8000-000000000003";
+const FILE = { attachmentId: "00000000-0000-4000-8000-000000000004", name: "a.png", mimeType: "image/png", size: 3 };
 const destination = { kind: "workspace", hostId: HOST, workspaceId: WORKSPACE };
 const repository = { kind: "repository", hostId: HOST, repositoryId: "web" };
 
@@ -203,7 +204,11 @@ describe("remote_hosts_* arguments", () => {
         { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" }, { do: "save", operationId: CHAT, text: "go", modelId: "opus", speed: "slow" },
         { do: "save", operationId: CHAT, text: "go", modelId: "opus", effort: "very hard" },
         { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
-        { do: "change", operationId: CHAT }, { do: "change", operationId: CHAT, text: "go", replaces: CHAT }, { do: "steer", operationId: CHAT }, { do: "steer", operationId: CHAT, turnId: "../x" },
+        { do: "change", operationId: CHAT }, { do: "change", operationId: CHAT, text: "go", replaces: CHAT }, { do: "change", operationId: CHAT, text: "", files: [] }, { do: "change", operationId: CHAT, text: "go", files: [FILE, FILE] }, { do: "steer", operationId: CHAT }, { do: "steer", operationId: CHAT, turnId: "../x" },
+        // Nothing at all, a file whose name is a path, one named twice, and one with its content.
+        { do: "save", operationId: CHAT, text: "", files: [] }, { do: "save", operationId: CHAT, text: "go", files: [{ ...FILE, name: "../a.png" }] },
+        { do: "save", operationId: CHAT, text: "go", files: [FILE, FILE] }, { do: "save", operationId: CHAT, text: "go", files: [{ ...FILE, base64: "AAAA" }] },
+        { do: "keep-draft", text: "go", files: [{ ...FILE, attachmentId: "a.png" }] },
       ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
       [remoteHostsDisconnect, { hostId: "studio" }],
       [remoteHostsDisconnect, { hostId: HOST, forget: true }],
@@ -301,6 +306,13 @@ describe("remote_hosts_* arguments", () => {
     const host = { kind: "host", hostId: HOST };
     for (const [operation, params] of [["repository.prepare", { source: "https://git.example/web" }], ["repository.cancelPrepare", { operationId: CHAT }]] as const)
       expect(await remoteHostsOperate({ hostId: HOST, operation, destination: host, params }, from(app))).toEqual({ ok: false, reason: "feature-off" });
+  });
+
+  it("lets a message and a half-written one name their files, also without a word", async () => {
+    for (const action of [
+      { do: "save", operationId: CHAT, text: "look", files: [FILE] }, { do: "save", operationId: CHAT, text: "", files: [FILE] },
+      { do: "keep-draft", text: "", files: [FILE] }, { do: "keep-draft", text: "" },
+    ]) expect(await remoteHostsPrompts({ hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, action }, from(app))).toEqual({ ok: false, reason: "feature-off" });
   });
 
   it("accepts well-formed requests in the host's shapes", async () => {

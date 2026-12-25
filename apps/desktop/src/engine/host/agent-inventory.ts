@@ -50,7 +50,7 @@ const CLI_NAMES: Record<Provider, string> = {
 };
 const MANAGED = { opencode: { id: "opencode", runtime: openCodeRuntime }, antigravity: { id: "antigravity", runtime: antigravityRuntime } };
 
-/** How long a list is answered from cache, and how often a refresh may check again. */
+/** How long a list is answered from cache, and how often a refresh may check again. One that couldn't check an agent counts no longer than that. */
 export const AGENT_INVENTORY_TTL_MS = 5 * 60_000;
 export const AGENT_INVENTORY_REFRESH_MS = 30_000;
 const PROBE_TIMEOUT_MS = 8_000;
@@ -216,6 +216,7 @@ export class HostAgentInventory {
   private stale = false;
   /** The PATH the last check searched, which a sign-in runs with. */
   private searched = "";
+  get searchedPath(): string { return this.searched; }
   private checkedHomes?: Record<string, string>;
   private policy: HostAgentPolicy = {};
   private checkedPolicy?: string;
@@ -249,7 +250,8 @@ export class HostAgentInventory {
       if (this.inflight === run) break;
     }
     const age = this.cached ? this.now() - this.cached.checkedAt : Infinity;
-    if (this.cached && !this.stale && age >= 0 && age < (params.refresh ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
+    const again = params.refresh || this.cached?.agents.some(row => row.allowed && row.unavailable.includes("unverified"));
+    if (this.cached && !this.stale && age >= 0 && age < (again ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
     this.stale = false;
     const run = this.detect().catch(error => {
       this.forget();
@@ -467,11 +469,10 @@ export class HostAgentInventory {
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
     if (settings === null) unavailable.push("unverified");
-    else if (platformRefused && provider === "cursor") unavailable.push("unsupported-platform");
+    else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!runtime) unavailable.push(found.untrusted && provider !== "cursor" ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
     else if (refused) unavailable.push(refused);
-    else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!supported(version)) unavailable.push("unsupported-version");
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
@@ -577,3 +578,6 @@ export function hostAgentInventory(privateRoots: () => readonly string[] = () =>
   const policy = async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) });
   return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), log: line => console.error(line) });
 }
+
+/** Whether any agent has a sign-in on this computer. */
+export const agentSignedIn = async (home: string): Promise<boolean> => (await new HostAgentInventory({ home }).list()).agents.some(({ signIn }) => signIn === "signed-in" || signIn === "configured");

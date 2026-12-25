@@ -98,7 +98,7 @@ describe("fixture device key store boundary and durability", () => {
     expect(() => new FixtureFileKeyStore(dir)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_FIXTURE_ONLY" }));
   });
 
-  it("does not accept a marker that is a link or readable by others", () => {
+  posixOnly("does not accept a marker that is a link or readable by others", () => {
     const dir = tempDir();
     const elsewhere = fixtureDir();
     fs.symlinkSync(path.join(elsewhere, "fixture-profile"), path.join(dir, "fixture-profile"));

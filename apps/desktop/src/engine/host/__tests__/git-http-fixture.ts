@@ -50,6 +50,9 @@ export async function gitServer(root: string, options: {
         HTTP_CONTENT_ENCODING: request.headers["content-encoding"] as string ?? "", GIT_PROTOCOL: request.headers["git-protocol"] as string ?? "", REMOTE_ADDR: "127.0.0.1",
       } });
       child.stdin.on("error", () => undefined);
+      // Whoever asked can be gone. This one would wait for ever then, and hold its folder on Windows.
+      const end = () => void child.kill();
+      if (request.socket.destroyed) end(); else response.once("close", end);
       request.pipe(child.stdin);
       let head = Buffer.alloc(0), started = false, said = 0;
       const say = (chunk: Buffer) => { if (said < most) response.write(chunk.subarray(0, most - said)); said += chunk.length; };

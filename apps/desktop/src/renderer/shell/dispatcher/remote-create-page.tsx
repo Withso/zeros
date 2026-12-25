@@ -5,12 +5,12 @@ import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/prot
 import { withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
+import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { ComposerTray } from "../../features/agent/composer-tray";
 import { PermissionToggle, PlanModeFrame } from "../../features/agent/composer-pills";
 import { COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../../features/agent/composer-shell";
 import { permissionModeShowsFrame } from "../../features/agent/model-catalog";
-import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel, useOwnModels } from "../../features/remote-hosts/offered-agents";
+import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel, uncheckedAgents, useAgentsAskedAgain, useOwnModels } from "../../features/remote-hosts/offered-agents";
 import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
@@ -65,6 +65,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const lists = bridge?.agentLists;
   const agents = useSyncExternalStore(useCallback(listener => active && lists ? lists.subscribe(hostId, listener) : NOTHING, [active, hostId, lists]),
     () => lists?.view(hostId)?.agents, () => undefined);
+  useAgentsAskedAgain(hostId, active);
   useSyncExternalStore(subscribeCreates, createsVersion, createsVersion);
   useEffect(() => retainCreateAccount(account), [account]);
 
@@ -78,7 +79,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const empty = !!repository && !repository.agents;
   const branch = base && base.repositoryId === repository?.repositoryId ? base.branch : null;
   const agentIn = (rows: typeof agents) => agentForNewChat(rows?.filter(row => !agentReason(row)) ?? [], picked.agent ?? null);
-  const agent = agentIn(agents), [asking, setAsking] = useState(false);
+  const agent = agentIn(agents), [asking, setAsking] = useState(false), [unread, setUnread] = useState<string>();
   useOwnModels();
   const choice = agent ? startChoice(agent, choices[agent.provider] ?? {}) : { modeId: null, modelId: null }, shown = agent && !empty ? shownModel(agent, choice) : undefined;
   const pickModel = (provider: RemoteAgentProvider, change: ModelChange) => pick({ agent: provider, choices: { ...choices, [provider]: withPick(choices[provider] ?? {}, change) } });
@@ -111,7 +112,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     createDrafts.delete(before);
   }, [scope, empty]);
   const holding = phase !== undefined && phase !== "failed";
-  const held = flow && holding && !busy ? createTrouble(flow) : null;
+  const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;
   /** Why Create does nothing now: the line under the box, and its tooltip. */
   const off = held ? held.message
@@ -119,11 +120,25 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     : !host?.connected ? offlineLine(`${name} is offline. Connect it in Settings, Machines.`, host?.paused)
       : !repositories.length ? `No repository on ${name} takes new workspaces from this device.`
         : !repository ? "Choose repository" : noAgent;
+  /** What a try came to, until the next one. Create may be pressed again. */
+  const said = busy || holding || (off && off !== noAgent) ? undefined : unread ?? (trouble && !(noAgent && trouble.agent) ? trouble.message : undefined);
   const alone = empty ? `You can’t run agents on ${name}. Create opens an empty workspace.` : null;
+  // A newer list says more than why the last one didn't come.
+  useEffect(() => setUnread(undefined), [agents]);
+  /** Its agents anew, also those it couldn't look at a moment ago. */
+  const lookAgain = async () => {
+    setAsking(true);
+    setUnread(undefined);
+    const failed = await bridge?.agents(hostId, { refresh: true }).then(() => undefined, (error: unknown) => refusalText(error instanceof RemoteRefusedError ? error.reason : undefined, name));
+    await lists?.refresh(hostId);
+    setAsking(false);
+    setUnread(failed);
+  };
   const here = useRef(false);
   useEffect(() => { here.current = active; return () => { here.current = false; }; }, [active]);
   const submit = async (hold: boolean) => {
     if (!active || busy || holding || off || !repository) return;
+    setUnread(undefined);
     const made = { scope: { ...scope, repositoryId: repository.repositoryId }, ...(branch && { baseBranch: branch }) };
     if (empty) return startCreate({ ...made, agentId: null, choice: {}, hold: false });
     let starter = agent;
@@ -131,12 +146,12 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
       // Its agents were not read yet, or couldn't be.
       setAsking(true);
       await lists?.refresh(hostId);
-      if (!here.current) return;
       setAsking(false);
+      if (!here.current) return;
       const rows = lists?.view(hostId)?.agents;
       starter = agentIn(rows);
       // With a list, the line under the box says that none can.
-      if (!starter) return rows ? undefined : void toast.error(refusalText(undefined));
+      if (!starter) return rows ? undefined : setUnread(refusalText(undefined));
     }
     const { provider: agentId } = starter, choice = startChoice(starter, choices[agentId] ?? {});
     // Its workspace is there: another try is only for what is missing in it.
@@ -185,7 +200,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
             {picker}
           </div>
           <section aria-label="Workspace prompt">
-            <ComposerTray message={off ?? alone} action={held?.action ?? (noAgent && managed ? { label: "Open Settings", onClick: managed } : undefined)}>
+            <ComposerTray message={said ?? off ?? alone} action={trouble?.action ?? (!noAgent || busy ? undefined : uncheckedAgents(agents!).length ? { label: "Retry", onClick: () => void lookAgain() } : managed && { label: "Open Settings", onClick: managed })}>
               <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
                 onDragOver={event => refuseFiles(event, event.dataTransfer)} onDrop={event => refuseFiles(event, event.dataTransfer)} onPaste={event => refuseFiles(event, event.clipboardData)}>
                 {guarded && <PlanModeFrame />}
@@ -208,7 +223,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
                         disabled={busy || holding || !host?.connected} cycleRef={cycle}
                         onSelectMode={modeId => pick({ choices: { ...choices, [agent.provider]: { ...choices[agent.provider], modeId } } })} />
                     )}
-                    <Tooltip label={off ?? alone ?? "Create without sending"} shortcut={off || alone ? undefined : "⌥↵"}>
+                    <Tooltip label={said ?? off ?? alone ?? "Create without sending"} shortcut={said || off || alone ? undefined : "⌥↵"}>
                       <Button ref={create} variant="primary" type="submit" className="ml-auto h-7 gap-1.5" loading={busy} aria-disabled={!!off || undefined}><span>Create</span><CornerDownLeft className="size-3" /></Button>
                     </Tooltip>
                   </div>

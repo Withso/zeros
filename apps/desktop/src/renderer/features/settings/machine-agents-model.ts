@@ -10,17 +10,17 @@ const NOT_THERE: Record<HostAgentInstallOutcome, string | null> = {
   installed: null, updated: null, "no-space": "Not enough space there", "download-failed": "The download failed", "not-started": "It didn’t start there", failed: "Couldn’t be installed",
 };
 
-/** What a row offers. `brings`: its program is installed first. `off`: why its sign-in can't be pressed now. `newer`: the version its menu can update to. */
+/** What a row offers. `brings`: its program is installed first. `off`: why its sign-in can't be pressed now. `newer`: the version its menu can update to. `command`: what signs it in at that computer. */
 export interface MachineAgentView {
-  line: string; offers: "menu" | "allow" | "sign-in" | "cancel" | "retry" | "install" | "retry-install" | "update" | "cancel-install" | null; brings?: true; off?: string; newer?: string;
+  line: string; offers: "menu" | "allow" | "sign-in" | "cancel" | "retry" | "install" | "retry-install" | "update" | "cancel-install" | null; brings?: true; off?: string; newer?: string; command?: string;
 }
 
-/** `own`: only on their own computer can someone sign an agent in from here. */
-export function machineAgentView({ allowed, installed, runtime, signingIn, unavailable, ways, installable, installing, lastInstall, newer }: HostAgentRow, own: boolean): MachineAgentView {
+/** `own`: only on their own computer can someone sign an agent in from here. `zeros`: how that is started there, where the computer said it. */
+export function machineAgentView({ provider, allowed, installed, runtime, signingIn, unavailable, ways, installable, installing, lastInstall, newer }: HostAgentRow, own: boolean, zeros?: string): MachineAgentView {
   const version = runtime?.version ?? installed?.version, off = own && ways.length ? undefined : SIGN_IN_THERE;
   const is = (...reasons: HostAgentRow["unavailable"]) => reasons.some(reason => unavailable.includes(reason));
   /** Zeros installed it. */
-  const zeros = runtime?.source === "managed";
+  const managed = runtime?.source === "managed";
   const signed = (words: string) => version ? `${words} · ${version}` : words;
   /** Zeros runs no program that is there, but has one. Where nobody signs in from here, it can only be installed. */
   const bring = (line: string): MachineAgentView => {
@@ -29,18 +29,20 @@ export function machineAgentView({ allowed, installed, runtime, signingIn, unava
   };
   if (signingIn) return signingIn.by === "another-device" ? { line: "Signing in from another device", offers: "sign-in", off: BUSY } : { line: "Signing in…", offers: "cancel" };
   if (!allowed) return { line: "Not allowed here", offers: "allow" };
-  if (installing) return { line: `${zeros && version ? "Updating" : "Installing"}…${installing.percent === null ? "" : ` ${installing.percent}%`}`, offers: "cancel-install" };
+  if (installing) return { line: `${managed && version ? "Updating" : "Installing"}…${installing.percent === null ? "" : ` ${installing.percent}%`}`, offers: "cancel-install" };
   if (is("not-installed")) return installable ? bring("Not installed") : { line: "Not installed", offers: null };
   if (is("untrusted-location", "changed")) {
     const line = "Other people can change this program";
     return !installable ? { line, offers: "sign-in", off: INSTALL_THERE } : is("changed") ? { line, offers: "install" } : bring(line);
   }
-  if (is("unsupported-platform")) return { line: "Not available on this computer", offers: null };
+  if (is("unsupported-platform")) return { line: `Zeros can’t run ${AGENT_PROVIDERS[provider].name} on Windows yet`, offers: null };
   if (is("unsupported-version")) {
     const line = version ? `Version ${version} is too ${installable && version.localeCompare(installable, "en", { numeric: true }) > 0 ? "new" : "old"}` : "This version is too old";
-    return installable && !zeros ? bring(line) : { line, offers: installable ? "update" : null };
+    return installable && !managed ? bring(line) : { line, offers: installable ? "update" : null };
   }
-  if (is("signed-out")) return { line: signed("Not signed in"), offers: "sign-in", off };
+  // No command there signs in to the Cursor that Zeros runs.
+  if (is("signed-out")) return off && provider !== "cursor" ? { line: "Sign in on that computer", offers: null, ...(zeros && { command: `${zeros} agents login ${provider}` }) }
+    : { line: signed("Not signed in"), offers: "sign-in", off };
   if (unavailable.length) return { line: "Couldn’t check this agent", offers: "retry" };
   return { line: signed("Signed in"), offers: "menu", off, ...(newer && { newer }) };
 }

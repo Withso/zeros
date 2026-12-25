@@ -13,11 +13,12 @@ import {
 interface ComposerAttachmentMenuProps {
   concealed: boolean;
   onAttachFiles: () => void;
-  onAttachTranscript: () => void;
-  onLinkWorkspace: () => void;
+  /** Left out where the chat's place has none of these. */
+  onAttachTranscript?: () => void;
+  onLinkWorkspace?: () => void;
   /** Pointer/focus intent warms the transcript catalog without changing the
    *  parent AgentChat's render state. */
-  onIntent: () => void;
+  onIntent?: () => void;
 }
 
 /**
@@ -58,7 +59,7 @@ export const ComposerAttachmentMenu = memo(function ComposerAttachmentMenu({
         <IconButton
           size="standard"
           type="button"
-          label="Add attachment or link a workspace"
+          label={onLinkWorkspace ? "Add attachment or link a workspace" : "Add attachment"}
           onPointerEnter={onIntent}
           onFocus={onIntent}
         >
@@ -72,18 +73,22 @@ export const ComposerAttachmentMenu = memo(function ComposerAttachmentMenu({
       >
         {/* The menu opens upward: the usual action sits next to the button
             and starts highlighted. */}
-        <DropdownMenuItem
-          onSelect={() => window.setTimeout(onLinkWorkspace, 0)}
-        >
-          <FolderInput size={14} />
-          Link workspaces
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => window.setTimeout(onAttachTranscript, 0)}
-        >
-          <MessageSquareText size={14} />
-          Attach chat transcript
-        </DropdownMenuItem>
+        {onLinkWorkspace && (
+          <DropdownMenuItem
+            onSelect={() => window.setTimeout(onLinkWorkspace, 0)}
+          >
+            <FolderInput size={14} />
+            Link workspaces
+          </DropdownMenuItem>
+        )}
+        {onAttachTranscript && (
+          <DropdownMenuItem
+            onSelect={() => window.setTimeout(onAttachTranscript, 0)}
+          >
+            <MessageSquareText size={14} />
+            Attach chat transcript
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           data-initial-focus=""
           aria-keyshortcuts="Meta+U"

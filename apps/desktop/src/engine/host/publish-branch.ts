@@ -13,6 +13,7 @@ import { runGit, runGitRead } from "../git/git-exec";
 import type { OwnSignIn } from "./own-git";
 import { killTree } from "./process-tree";
 import { workspaceBranch, type PublishedBranch } from "./published-branch";
+import { systemGit } from "./system-git";
 
 const scope = RemotePrincipalSchema.extend({
   repositoryId: z.string().min(1).max(256),
@@ -171,9 +172,7 @@ async function exchange(
     if (lends && !(lends.isFile() && lends.size === 0)) throw stop("git-folder-refused");
   }
   check();
-  const bin = process.platform === "win32"
-    ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe")
-    : "/usr/bin/git";
+  const bin = systemGit();
   const home = createPrivateDirectory("transfer-");
   const env: NodeJS.ProcessEnv = {
     HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: nullDevice,

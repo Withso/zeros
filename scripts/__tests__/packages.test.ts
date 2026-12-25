@@ -84,7 +84,7 @@ it("uploads what is new, then the lists, keeps three versions and never goes bac
   const publish = (version: number) => publishPackages(signed(signer, version), github.api as never, trusted);
   publish(7);
   const first = github.log.length;
-  expect(github.log.slice(-3)).toEqual(SYSTEMS.map(system => `rename ${listName(system)}`));
+  expect(github.log.slice(-SYSTEMS.length)).toEqual(SYSTEMS.map(system => `rename ${listName(system)}`));
   // Cut off while uploading: what is half there goes, what is there already isn't sent again.
   github.half("f".repeat(64));
   github.assets.set("zeros-linux-x64.next", "old");
@@ -104,6 +104,14 @@ it("uploads what is new, then the lists, keeps three versions and never goes bac
     for (const n of [8, 9, 10]) for (const { digest } of readList(github.assets.get(listName(system, n))!, trusted).files) { used.add(digest); expect(sha(Buffer.from(github.assets.get(digest)!, "latin1"))).toBe(digest); }
   }
   expect(names.filter(name => /^[a-f0-9]{64}$/.test(name)).sort()).toEqual([...used].sort());
+});
+
+it("has the same key and address in both install lines, and only plain letters for PowerShell", () => {
+  const [sh, ps] = [readFileSync("install.sh", "utf8"), readFileSync("install.ps1", "utf8")];
+  expect(/^ {2}\$key = '([A-Za-z0-9+/]{68})'/m.exec(ps)?.[1]).toBe(/^ {2}key=([A-Za-z0-9+/]{68})/m.exec(sh)?.[1]);
+  expect(/^ {2}\$from = '(.+)'$/m.exec(ps)?.[1]).toBe(/^ {2}from=(.+)$/m.exec(sh)?.[1]);
+  // Windows PowerShell reads anything else in the letters of an old code page. And `exit` would close the person's window.
+  expect([/^[\n -~]*$/.test(ps), /\bexit\b(?!`)/.test(ps.replace(/^ *#.*$/gm, "")), ps.trimEnd().endsWith("\nInstall-Zeros")]).toEqual([true, false, true]);
 });
 
 it("publishes nothing that isn't signed or that changed", () => {

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentHandoverPrompt } from "@zeros/protocol/agent-handover";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { AGENT_HANDOVER_SERVER_LIMITS, agentHandoverAnswerMessage, type AgentHandoverAnswer } from "@zeros/protocol/agent-handover-server";
@@ -17,7 +17,6 @@ import type { ComposedHostServices } from "../serve";
 import { HostTextTurns } from "../text-turns";
 import { loopbackHandovers } from "./handover-fixtures";
 import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 // A computer on which few agents run at once, so that work soon waits.
 vi.mock("../turn-limits", async load => ({ ...await load<object>(), hostTurnLimits: () => ({ running: 2, open: 4 }) }));
@@ -139,7 +138,7 @@ async function world(options: { asks?: true | number; installed?: "on" | "off" }
 }
 
 describe("work that agents hand to this computer through Zeros' server", () => {
-  itDirectHost("asks the person, and starts the work for their app only after its signed yes", async () => {
+  it("asks the person, and starts the work for their app only after its signed yes", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     const challenge = await w.asking(work);
@@ -155,7 +154,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
       .toMatchObject({ ok: true, result: { fromServer: true } });
   }, 60_000);
 
-  itDirectHost("starts at once what the person always allows, also from Cloud", async () => {
+  it("starts at once what the person always allows, also from Cloud", async () => {
     const w = await world(), work = w.handover();
     await w.choose(w.principals.person, w.always);
     w.server.hand(work);
@@ -163,7 +162,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect([w.states(work), w.sender(work)]).toEqual([[[1, "running", null]], w.principals.person.controllerId]);
   }, 60_000);
 
-  itDirectHost("drops a document whose time is over when it arrives, without a question", async () => {
+  it("drops a document whose time is over when it arrives, without a question", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work, 0);
     await w.reaches(work, "dropped");
@@ -171,7 +170,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect(w.started).toEqual([]);
   }, 60_000);
 
-  itDirectHost("takes a yes only for this text, computer, person, paired app and time, once, and keeps asking meanwhile", async () => {
+  it("takes a yes only for this text, computer, person, paired app and time, once, and keeps asking meanwhile", async () => {
     const w = await world(), work = w.handover(), { key } = w.people.person;
     const removed = await w.pair("person"), listed = generateDeviceKey().signer;
     w.services().controllers.revoke(removed.principal.controllerId);
@@ -204,7 +203,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect(w.states(work)).toHaveLength(10);
   }, 90_000);
 
-  itDirectHost("ends a question nobody answered in time, and a yes after that starts nothing", async () => {
+  it("ends a question nobody answered in time, and a yes after that starts nothing", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work, 1_500);
     const challenge = await w.asking(work);
@@ -214,7 +213,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect([w.states(work), w.started]).toEqual([[[1, "asking", null], [2, "no-answer", null]], []]);
   }, 60_000);
 
-  itDirectHost("ends a question at once when the person turns such work off, and a yes after that starts nothing", async () => {
+  it("ends a question at once when the person turns such work off, and a yes after that starts nothing", async () => {
     const w = await world(), work = w.handover(), other = w.handover({ startedBy: { ...w.handover().startedBy, accountId: w.people.other.accountId } });
     w.server.hand(work);
     w.server.hand(other);
@@ -229,7 +228,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect([w.states(work), w.started]).toEqual([[[1, "asking", null], [2, "refused", "disabled"]], []]);
   }, 60_000);
 
-  itDirectHost("ends a question at once when an administrator turns such work off here, and asks for no new work then", async () => {
+  it("ends a question at once when an administrator turns such work off here, and asks for no new work then", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     await w.asking(work);
@@ -240,7 +239,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     await vi.waitFor(() => expect(w.server.questions.at(-1)?.takes).toBe(false), wait);
   }, 60_000);
 
-  itDirectHost("hears a person's no", async () => {
+  it("hears a person's no", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     w.server.answer(work.handoverId, w.answer(w.people.person.key, work, await w.asking(work), { decision: "no" }));
@@ -248,7 +247,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect(w.started).toEqual([]);
   }, 60_000);
 
-  itDirectHost("starts work once when two apps of the person say yes at the same time", async () => {
+  it("starts work once when two apps of the person say yes at the same time", async () => {
     const w = await world(), work = w.handover(), second = await w.pair("person");
     w.server.hand(work);
     const challenge = await w.asking(work);
@@ -259,7 +258,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect(w.sender(work)).toBe(second.principal.controllerId);
   }, 60_000);
 
-  itDirectHost("asks when the app that let work from Cloud in can't see the workspace, and starts it for the app that said yes", async () => {
+  it("asks when the app that let work from Cloud in can't see the workspace, and starts it for the app that said yes", async () => {
     const w = await world(), first = await w.pair("person", { ownWorkspaces: true }), work = w.handover();
     await w.choose(first.principal, w.always);
     w.server.hand(work);
@@ -270,7 +269,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect([w.states(work), w.sender(work)]).toEqual([[[1, "asking", null], [2, "asking", "app"], [3, "running", null]], w.principals.person.controllerId]);
   }, 60_000);
 
-  itDirectHost("starts nothing while Zeros paused connections, and refuses nothing for that: afterwards it goes on", async () => {
+  it("starts nothing while Zeros paused connections, and refuses nothing for that: afterwards it goes on", async () => {
     const w = await world(), open = w.handover();
     w.server.hand(open);
     const challenge = await w.asking(open);
@@ -289,7 +288,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect([w.states(work), w.states(open)]).toEqual([[[1, "running", null]], [[1, "asking", null], [2, "running", null]]]);
   }, 90_000);
 
-  itDirectHost("takes the yes of an app on its own clock five minutes off, and no more", async () => {
+  it("takes the yes of an app on its own clock five minutes off, and no more", async () => {
     const w = await world(), work = w.handover(), { key } = w.people.person;
     w.server.hand(work);
     const challenge = await w.asking(work), askedAt = Date.now();
@@ -299,7 +298,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect(w.states(work).map(([, , reason]) => reason)).toEqual([null, "time", null]);
   }, 60_000);
 
-  itDirectHost("reports what it can't place as unknown, and takes the rest of an answer it partly can't read", async () => {
+  it("reports what it can't place as unknown, and takes the rest of an answer it partly can't read", async () => {
     const w = await world(), work = w.handover(), stranger = randomUUID();
     w.server.offer([{ kind: "later", handoverId: randomUUID() }, { kind: "handover", handover: { version: 2 }, leftMs: MINUTE }, { kind: "state", handoverId: stranger }]);
     w.server.hand(work);
@@ -313,7 +312,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     w.server.offer([]);
   }, 60_000);
 
-  itDirectHost("tells Zeros where work stands when it asks, and repeats nothing on its own", async () => {
+  it("tells Zeros where work stands when it asks, and repeats nothing on its own", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     await w.asking(work);
@@ -327,7 +326,7 @@ describe("work that agents hand to this computer through Zeros' server", () => {
 describe("what becomes of work handed over here", () => {
   const last = (w: Awaited<ReturnType<typeof world>>, work: AgentHandover) => w.server.last(work.handoverId);
 
-  itDirectHost("says when the work waits for the person, and gives its last answer when it is done", async () => {
+  it("says when the work waits for the person, and gives its last answer when it is done", async () => {
     const w = await world({ asks: true }), work = w.handover(), { person } = w.principals, adapter = w.services().adapter;
     await w.choose(person, w.always);
     w.server.hand(work);
@@ -345,7 +344,7 @@ describe("what becomes of work handed over here", () => {
     expect(last(w, work)).toMatchObject({ chat: { workspaceId: w.workspaceId, chatId: work.handoverId }, result: { text: "All 12 pass.", cut: false }, stop: null });
   }, 60_000);
 
-  itDirectHost("ends work its sender stops before it begins, and a yes after that starts nothing", async () => {
+  it("ends work its sender stops before it begins, and a yes after that starts nothing", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     const challenge = await w.asking(work);
@@ -358,7 +357,7 @@ describe("what becomes of work handed over here", () => {
     expect([w.states(work), w.started]).toEqual([[[1, "asking", null], [2, "stopped", null]], []]);
   }, 60_000);
 
-  itDirectHost("ends work its sender stops while it waits in its chat or runs, and no person's stop holds those chats", async () => {
+  it("ends work its sender stops while it waits in its chat or runs, and no person's stop holds those chats", async () => {
     const w = await world(), works = [w.handover(), w.handover(), w.handover()];
     await w.choose(w.principals.person, w.always);
     for (const work of works) w.server.hand(work);
@@ -375,7 +374,7 @@ describe("what becomes of work handed over here", () => {
     expect(w.db().prepare("SELECT count(*) FROM host_stopped_chats").pluck().get()).toBe(0);
   }, 60_000);
 
-  itDirectHost("leaves work alone that a person wrote in since, says so, and gives its answer later", async () => {
+  it("leaves work alone that a person wrote in since, says so, and gives its answer later", async () => {
     const w = await world(), work = w.handover();
     await w.choose(w.principals.person, w.always);
     w.server.hand(work);
@@ -390,7 +389,7 @@ describe("what becomes of work handed over here", () => {
     await vi.waitFor(() => expect(w.started).toHaveLength(2), wait);
   }, 60_000);
 
-  itDirectHost("takes a stop, and a yes for other work, while a workspace is being made, and the stopped work never starts there", async () => {
+  it("takes a stop, and a yes for other work, while a workspace is being made, and the stopped work never starts there", async () => {
     const w = await world(), apart = w.handover(), other = w.handover();
     apart.to = { ...apart.to, workspace: { kind: "new", name: null, baseBranch: null } } as AgentHandover["to"];
     let made!: () => void;
@@ -413,7 +412,7 @@ describe("what becomes of work handed over here", () => {
       .toEqual([[PROMPT], null, [[1, "stopped", null]]]);
   }, 60_000);
 
-  itDirectHost("says where work stands to whoever asks here, and tells only its number when that changes", async () => {
+  it("says where work stands to whoever asks here, and tells only its number when that changes", async () => {
     const w = await world(), work = w.handover(), asked = w.handover(), adapter = w.services().adapter, told: string[] = [];
     const unwatch = adapter.watchHandovers(handoverId => told.push(handoverId)), chat = { workspaceId: w.workspaceId, chatId: work.handoverId };
     w.server.hand(asked);
@@ -439,7 +438,7 @@ describe("what becomes of work handed over here", () => {
     expect(adapter.handoverStanding(randomUUID())).toBeNull();
   }, 60_000);
 
-  itDirectHost("reports waiting work as dropped at once, whoever took it out: the person, an archived workspace, their Off or an administrator", async () => {
+  it("reports waiting work as dropped at once, whoever took it out: the person, an archived workspace, their Off or an administrator", async () => {
     const w = await world(), { person } = w.principals, other = await w.workspace("person");
     const state = (work: AgentHandover) => w.db().prepare("SELECT state FROM host_server_handovers WHERE handover_id = ?").pluck().get(work.handoverId);
     const queued = async (...works: AgentHandover[]) => {
@@ -478,7 +477,7 @@ describe("what becomes of work handed over here", () => {
       .toEqual([[removed, archived, off, ruled].map(work => work.handoverId), [PROMPT, PROMPT]]);
   }, 90_000);
 
-  itDirectHost("says at once what became of work in a workspace that an app archives, and starts none of it when it comes back", async () => {
+  it("says at once what became of work in a workspace that an app archives, and starts none of it when it comes back", async () => {
     const w = await world(), other = await w.workspace("person"), there = () => {
       const work = w.handover();
       return { ...work, to: { ...work.to, workspace: { kind: "existing", workspaceId: other } } } as AgentHandover;
@@ -496,7 +495,7 @@ describe("what becomes of work handed over here", () => {
     expect([last(w, elsewhere)!.state, w.started]).toEqual(["running", [PROMPT, PROMPT]]);
   }, 60_000);
 
-  itDirectHost("names where a person's agents may send work here and which agents can start, and nothing while they turned it off", async () => {
+  it("names where a person's agents may send work here and which agents can start, and nothing while they turned it off", async () => {
     const w = await world(), { person, other } = w.people, said = (requestId: string) => w.server.others.find(report => report.kind === "repositories" && report.requestId === requestId);
     const ask = async (accountId: string) => {
       const requestId = randomUUID();
@@ -522,7 +521,7 @@ describe("what becomes of work handed over here", () => {
 });
 
 describe("handed over work across lost messages and restarts", () => {
-  itDirectHost("loses each kind of message once and still starts the work once", async () => {
+  it("loses each kind of message once and still starts the work once", async () => {
     const w = await world(), work = w.handover(), { faults } = w.server;
     const lose = async (list: typeof faults.question, fault: (typeof faults.question)[number], then = () => {}) => {
       list.push(fault);
@@ -545,7 +544,7 @@ describe("handed over work across lost messages and restarts", () => {
     expect(w.problems.length).toBeLessThanOrEqual(4);
   }, 90_000);
 
-  itDirectHost("decides after a restart the work that arrived but wasn't decided", async () => {
+  it("decides after a restart the work that arrived but wasn't decided", async () => {
     const w = await world(), work = w.handover();
     const crashed = vi.spyOn(w.services().adapter, "passedOn").mockImplementation(async () => ({ state: "unavailable" }));
     w.server.hand(work);
@@ -557,7 +556,7 @@ describe("handed over work across lost messages and restarts", () => {
     expect(w.states(work)).toEqual([[1, "asking", null], [2, "running", null]]);
   }, 90_000);
 
-  itDirectHost("sends after a restart a report it saved but couldn't send, with the same number for the question", async () => {
+  it("sends after a restart a report it saved but couldn't send, with the same number for the question", async () => {
     const w = await world(), work = w.handover();
     w.server.faults.report.push(...Array<"lost">(50).fill("lost"));
     w.server.hand(work);
@@ -572,7 +571,7 @@ describe("handed over work across lost messages and restarts", () => {
     expect(w.states(work)).toEqual([[1, "asking", null], [2, "running", null]]);
   }, 90_000);
 
-  itDirectHost("starts after a restart the work whose yes arrived but which hadn't begun", async () => {
+  it("starts after a restart the work whose yes arrived but which hadn't begun", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     const challenge = await w.asking(work), adapter = w.services().adapter;
@@ -585,7 +584,7 @@ describe("handed over work across lost messages and restarts", () => {
     expect(w.states(work)).toEqual([[1, "asking", null], [2, "running", null]]);
   }, 90_000);
 
-  itDirectHost("keeps its sender's stop across a restart on both ways, so a yes from the person's second app starts nothing", async () => {
+  it("keeps its sender's stop across a restart on both ways, so a yes from the person's second app starts nothing", async () => {
     const w = await world(), served = w.handover(), computer = { at: "computer" as const, computerId: randomUUID(), workspaceId: randomUUID(), chatId: "lead" };
     const carried = w.handover({ startedBy: { accountId: w.people.person.accountId, name: null, chat: computer }, from: { chat: computer, title: "Benchmarks", depth: 0, mode: "ask" } });
     // As one of the person's apps carries work from another of their computers here.
@@ -610,7 +609,7 @@ describe("handed over work across lost messages and restarts", () => {
     expect([w.started, w.states(served), w.services().adapter.handoverStanding(carried.handoverId)?.state]).toEqual([[], [[1, "asking", null], [2, "stopped", null]], "stopped"]);
   }, 90_000);
 
-  itDirectHost("says that work failed which this computer's own restart cut off, and that only a person's Stop stopped it", async () => {
+  it("says that work failed which this computer's own restart cut off, and that only a person's Stop stopped it", async () => {
     const w = await world(), [cut, stopped] = [w.handover(), w.handover()], { person } = w.principals;
     await w.choose(person, w.always);
     w.server.hand(cut);
@@ -625,7 +624,7 @@ describe("handed over work across lost messages and restarts", () => {
     await w.reaches(stopped, "stopped");
   }, 60_000);
 
-  itDirectHost("starts nothing twice after a restart between beginning the work and telling Zeros", async () => {
+  it("starts nothing twice after a restart between beginning the work and telling Zeros", async () => {
     const w = await world(), work = w.handover();
     w.server.hand(work);
     const challenge = await w.asking(work);
@@ -643,7 +642,7 @@ describe("handed over work across lost messages and restarts", () => {
 });
 
 describe("the program that zeros setup starts", () => {
-  itDirectHost("asks the Zeros it was enrolled with right after it starts, also after a restart, and takes work from there", async () => {
+  it("asks the Zeros it was enrolled with right after it starts, also after a restart, and takes work from there", async () => {
     const w = await world({ installed: "on" });
     await vi.waitFor(() => expect(w.server.questions.length).toBeGreaterThan(0), wait);
     const before = Date.now();
@@ -657,7 +656,7 @@ describe("the program that zeros setup starts", () => {
     expect([await w.fromCloud(), w.said]).toEqual([true, []]);
   }, 60_000);
 
-  itDirectHost("asks a Zeros without such work once an hour, writes nothing about it, and offers no Cloud until Zeros takes its question", async () => {
+  it("asks a Zeros without such work once an hour, writes nothing about it, and offers no Cloud until Zeros takes its question", async () => {
     const w = await world({ installed: "off" });
     // Its first question goes at its start, and the list that it hears then wakes it once more.
     await vi.waitFor(() => expect(w.plane.handoversAsked.length).toBeGreaterThanOrEqual(4), wait);
@@ -671,7 +670,7 @@ describe("the program that zeros setup starts", () => {
     expect(w.said).toEqual([]);
   }, 60_000);
 
-  itDirectHost("goes on with chats, files, choices and its list of people while its record of such work can't be read, and says so once", async () => {
+  it("goes on with chats, files, choices and its list of people while its record of such work can't be read, and says so once", async () => {
     const w = await world({ installed: "on" });
     await vi.waitFor(() => expect(w.server.questions.length).toBeGreaterThan(0), wait);
     w.db().exec("ALTER TABLE host_server_handovers RENAME TO host_server_handovers_lost");
@@ -690,7 +689,7 @@ describe("the program that zeros setup starts", () => {
     expect(w.said).toEqual([HANDOVER_PROBLEM_TEXT.broken]);
   }, 60_000);
 
-  itDirectHost("ends a person's own turn for their app also while the record of handed over work can't be read", async () => {
+  it("ends a person's own turn for their app also while the record of handed over work can't be read", async () => {
     const w = await world({ installed: "on" }), told = vi.spyOn(w.services().transport, "publish"), chatId = randomUUID();
     expect(await w.operate("person", "chats.upsert", w.workspaceId, { chat: { chatId } })).toMatchObject({ ok: true });
     expect(await w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId, prompt: "Look at the tests" })).toMatchObject({ ok: true });
@@ -726,7 +725,7 @@ describe("the people for whom agents hand work over", () => {
   const author = (w: World, name: "person" | "other") => ({ accountId: w.people[name].accountId, name, email: `${name}@users.noreply.github.com` });
   const settled = () => new Promise(resolve => setTimeout(resolve, 500));
 
-  itDirectHost("says at every stage that a person lost access, and ends nothing of anybody else's", async () => {
+  it("says at every stage that a person lost access, and ends nothing of anybody else's", async () => {
     const w = await world(), { person, other } = w.principals, open = w.handover(), works = [w.handover(), w.handover(), w.handover()];
     const theirs = inWorkspace(from(w, "other"), await w.workspace("other"));
     w.server.hand(open);
@@ -769,7 +768,7 @@ describe("the people for whom agents hand work over", () => {
     for (const work of running) expect(standing(work)).toMatchObject({ state: "failed", reason: "no-access", result: { text: "Looking. ", cut: false } });
   }, 90_000);
 
-  itDirectHost("ends a question for good once its person may no longer run agents there, and asks nobody who may not when it arrives", async () => {
+  it("ends a question for good once its person may no longer run agents there, and asks nobody who may not when it arrives", async () => {
     const w = await world(), work = w.handover(), { key } = w.people.person;
     w.server.hand(work);
     const challenge = await w.asking(work), giveBack = await takeAway(w, "person", ["read", "edit"]);
@@ -784,7 +783,7 @@ describe("the people for whom agents hand work over", () => {
     expect([w.states(work), w.states(late), w.started]).toEqual([[[1, "asking", null], [2, "refused", "no-access"]], [[1, "refused", "no-access"]], []]);
   }, 60_000);
 
-  itDirectHost("ends a question about a colleague's workspace once they no longer share it", async () => {
+  it("ends a question about a colleague's workspace once they no longer share it", async () => {
     const w = await world(), theirs = await w.workspace("other"), work = inWorkspace(w.handover(), theirs);
     await w.share("other", theirs, "project");
     w.server.hand(work);
@@ -794,7 +793,7 @@ describe("the people for whom agents hand work over", () => {
     expect(w.states(work)).toEqual([[1, "asking", null], [2, "refused", "no-access"]]);
   }, 60_000);
 
-  itDirectHost("keeps a question open during a pause, with a list that is too old, and while its person has no app here", async () => {
+  it("keeps a question open during a pause, with a list that is too old, and while its person has no app here", async () => {
     const w = await world(), work = w.handover(), look = () => w.services().adapter.expirePending();
     w.server.hand(work);
     // Neither decides who may work here, not even by a list that names them no more.
@@ -817,7 +816,7 @@ describe("the people for whom agents hand work over", () => {
     await vi.waitFor(() => expect(last(w, work)?.state).toBe("running"), { timeout: 45_000, interval: 100 });
   }, 90_000);
 
-  itDirectHost("says that nobody answered the agent's question in time, with what it had written", async () => {
+  it("says that nobody answered the agent's question in time, with what it had written", async () => {
     const w = await world({ asks: 1_000 }), work = w.handover();
     await w.choose(w.principals.person, w.always);
     w.server.hand(work);
@@ -832,7 +831,7 @@ describe("the people for whom agents hand work over", () => {
     expect(last(w, work)).toMatchObject({ result: { text: "Looking. ", cut: false }, stop: null });
   }, 60_000);
 
-  itDirectHost.each(["lost the app it ran for", "ran out of its time"])("never calls work stopped that only %s", async why => {
+  it.each(["lost the app it ran for", "ran out of its time"])("never calls work stopped that only %s", async why => {
     const w = await world(), work = w.handover();
     await w.choose(w.principals.person, w.always);
     w.server.hand(work);
@@ -845,7 +844,7 @@ describe("the people for whom agents hand work over", () => {
     expect(last(w, work)).toMatchObject({ result: { text: "Looking. ", cut: false } });
   }, 60_000);
 
-  itDirectHost("leaves a chat alone in which a colleague wrote, and tells the sender only of its own work", async () => {
+  it("leaves a chat alone in which a colleague wrote, and tells the sender only of its own work", async () => {
     const w = await world(), work = w.handover();
     await w.share("person", w.workspaceId, "project");
     await w.choose(w.principals.person, w.always);
@@ -864,7 +863,7 @@ describe("the people for whom agents hand work over", () => {
     expect(w.states(work)).toEqual([[1, "running", null], [2, "running", null], [3, "done", null]]);
   }, 60_000);
 
-  itDirectHost("commits for the person who began it, also in a colleague's workspace", async () => {
+  it("commits for the person who began it, also in a colleague's workspace", async () => {
     const w = await world(), theirs = await w.workspace("other"), work = inWorkspace(w.handover(), theirs);
     await w.share("other", theirs, "project");
     await w.choose(w.principals.person, w.always);
@@ -873,7 +872,7 @@ describe("the people for whom agents hand work over", () => {
     expect([last(w, work)!.chat!.workspaceId, w.authors]).toMatchObject([theirs, [author(w, "person")]]);
   }, 60_000);
 
-  itDirectHost("keeps two people's work in one repository apart", async () => {
+  it("keeps two people's work in one repository apart", async () => {
     const w = await world(), apart = { workspace: { kind: "new" as const, name: null, baseBranch: null } };
     const works = (["person", "other"] as const).map(name => { const work = from(w, name); return { ...work, to: { ...work.to, ...apart } as AgentHandover["to"] }; });
     const [mine, theirs] = works as [AgentHandover, AgentHandover];

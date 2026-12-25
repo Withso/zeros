@@ -375,12 +375,15 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
   expect(loadConfig({ ...botsPreview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: true });
   expect(() => loadConfig({ ...botsPreview, CLOUD_V2_READY_COPIES_ENABLED: "true" })).toThrow("preview Boat");
   expect(() => loadConfig({ ...botsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
+  const projectsPreview = { ...preview, CLOUD_V2_READY_COPIES_ENABLED: "true" };
+  expect(loadConfig(projectsPreview).cloudV2).toMatchObject({ readyCopies: true, botsEnabled: false, sharedBaseOverride: { kind: "off" } });
+  expect(() => loadConfig({ ...projectsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
   expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2?.promptOutbox).toBe(true);
   expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" }).cloudV2?.promptOutbox).toBe(false);
   expect(() => loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "unexpected" })).toThrow("CLOUD_V2_PROMPT_OUTBOX_ENABLED");
   expect(loadConfig({ ...preview, CLOUD_V2_ENABLED: "false", ZEROS_PREVIEW_BOAT_PROOF: undefined }).cloudV2).toBeNull();
   for (const extra of [{ BOAT_API_KEY: "direct-provider-key" }, { BOAT_BILLING_ORG: "team_fixture" }, { ZEROS_PREVIEW_BOAT_PROOF: "" },
-    { CLOUD_V2_READY_COPIES_ENABLED: "true" }, { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
+    { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
     { CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-dev-ab12cd34-0123456789ab-base-aaaaaaaaaaaa" },
     { CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-alpha-base-aaaaaaaaaaaa" }])
     expect(() => loadConfig({ ...preview, ...extra })).toThrow("preview Boat");

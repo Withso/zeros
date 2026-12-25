@@ -12,6 +12,7 @@ vi.mock("../../../features/remote-hosts/open-remote-workspace", () => ({ openRem
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: h.toast }));
 
 import type { RemoteCallResult } from "../../../features/remote-hosts/remote-create";
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { createDrafts, forgetTyped, retainCreates } from "../../../features/remote-hosts/remote-create-here";
 import { setModelPreference } from "../../../features/agent/model-preferences";
 import { setDefaultAgentId } from "../../../features/settings/default-agent";
@@ -55,17 +56,20 @@ beforeEach(() => {
   c = computer();
 });
 const machine = { hostId: HOST, pairing: "p", name: "studio", connected: true };
-async function show() {
+async function show(at = { active: true }) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   const root = createRoot(parent);
   let gone = false;
   const leave = () => { if (!gone) act(() => root.unmount()); gone = true; parent.remove(); };
   onTestFinished(leave);
-  await act(async () => root.render(createElement(TooltipProvider, null, createElement(RemoteCreatePage, {
-    account: "me", machine, active: true, projects: [{ name: "Website", originUrl: "git@github.com:acme/web.git" }] as never, picker: null }))));
-  await settle();
-  return leave;
+  const render = async (active: boolean) => {
+    await act(async () => root.render(createElement(TooltipProvider, null, createElement(RemoteCreatePage, {
+      account: "me", machine, active, projects: [{ name: "Website", originUrl: "git@github.com:acme/web.git" }] as never, picker: null }))));
+    await settle();
+  };
+  await render(at.active);
+  return Object.assign(leave, { render });
 }
 const prompt = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
 const write = async (text: string) => { await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(prompt(), text); prompt().dispatchEvent(new Event("input", { bubbles: true })); }); };
@@ -79,8 +83,8 @@ const menu = async (label: string) => {
 const closed = (label: string) => vi.waitFor(async () => { await settle(); expect(document.activeElement).toBe(button(label)); });
 /** The line under the box, as on Local's Create page. */
 const line = () => document.querySelector("[role=status]")?.textContent ?? "";
-const refused = () => String(h.toast.error.mock.calls.at(-1)?.[0] ?? "");
-const offered = () => (h.toast.error.mock.calls.at(-1)?.[1] as { action?: { label: string } } | undefined)?.action?.label;
+const offered = () => document.querySelector("[role=status] button")?.textContent ?? "";
+const said = () => line().slice(0, line().length - offered().length);
 const off = () => button("Create")!.getAttribute("aria-disabled") === "true";
 const chatKey = () => `remote:${HOST}:${WORKSPACE}:${(c.calls[1]!.params.chat as { chatId: string }).chatId}`;
 
@@ -192,12 +196,118 @@ it("says why the computer refused and keeps the text for another try", async () 
   c.answers["workspace.create"] = () => ({ ok: false, reason: "failed", operationId: "op-1", error: { code: "workspace-limit" } });
   await show();
   await write("Fix the menu");
+  const again = vi.spyOn(c.bridge.agentLists, "refresh");
   await click("Create");
-  expect(refused()).toContain("You have reached the number of workspaces");
+  expect(said()).toContain("You have reached the number of workspaces");
   expect(prompt().value).toBe("Fix the menu");
+  // What refused it may have changed its agents too.
+  expect(again.mock.calls).toEqual([[HOST]]);
   c.answers["workspace.create"] = made;
   await click("Create");
   expect(c.saved).toMatchObject([{ text: "Fix the menu" }]);
+});
+
+it("never stays silent: whatever comes back stands under the box with the text still in it, and Create goes on from there", async () => {
+  const SPACE = "There is no space left on studio. Make some room there, then try again.";
+  const failed = (code: string) => () => ({ ok: false, reason: "failed", operationId: "op-1", error: { code } });
+  const nothing = /didn’t work|may have made the workspace|No answer|never got this/;
+  const cases: Array<[operation: string, answer: () => RemoteCallResult, says: string | RegExp]> = [
+    ["workspace.create", failed("no-space"), SPACE], ["workspace.create", failed("something-new"), "That didn’t work. Try again."],
+    ["workspace.create", () => ({ ok: false, reason: "something-newer", started: false }), "That didn’t work. Try again."],
+    ["workspace.create", () => ({ ok: false, reason: "failed", operationId: "op-1" }), nothing], ["workspace.create", () => { throw new Error("gone"); }, nothing],
+    ["workspace.create", () => ({ ok: true, operationId: "op-1", result: {} }), nothing], ["chats.upsert", failed("no-space"), SPACE], ["chats.upsert", failed("something-new"), "That didn’t work. Try again."],
+  ];
+  for (const [operation, answer, says] of cases) {
+    c = computer();
+    retainCreates(new Set());
+    const works = c.answers[operation]!;
+    c.answers[operation] = answer;
+    const leave = await show();
+    await write("Fix the menu");
+    await click("Create");
+    expect([said(), prompt().value, button("Create")!.getAttribute("aria-busy") ?? "false"]).toEqual([typeof says === "string" ? says : expect.stringMatching(says), "Fix the menu", "false"]);
+    expect([h.toast.error.mock.calls, h.toast.info.mock.calls]).toEqual([[], []]);
+    if (typeof says === "string") {
+      c.answers[operation] = works;
+      await click("Create");
+      expect([c.saved, line()]).toMatchObject([[{ text: "Fix the menu" }], ""]);
+    }
+    leave();
+    createDrafts.delete({ account: "me", hostId: HOST, repositoryId: "tools" });
+  }
+});
+
+it("says why a create was refused where the person is, when they went on meanwhile", async () => {
+  let answer!: (result: RemoteCallResult) => void;
+  c.bridge.operate = () => new Promise(resolve => { answer = resolve; });
+  const leave = await show();
+  await write("Fix the menu");
+  await click("Create");
+  leave();
+  answer({ ok: false, reason: "failed", operationId: "op-1", error: { code: "no-space" } });
+  await settle();
+  expect(h.toast.error).toHaveBeenCalledExactlyOnceWith("There is no space left on studio. Make some room there, then try again.", expect.anything());
+  // It's still there when they come back.
+  await show();
+  expect([said(), prompt().value, off()]).toEqual(["There is no space left on studio. Make some room there, then try again.", "Fix the menu", false]);
+});
+
+it("doesn't ask for a sign-in when an agent couldn't be checked, looks again when asked, and says what is in the way", async () => {
+  const unchecked = agent("opencode", { signIn: "unverified", unavailable: ["unverified"] }), missing = agent("codex", { runtime: null, signIn: "unavailable", unavailable: ["not-installed"] });
+  c.agents.splice(0, c.agents.length, unchecked as never, missing as never);
+  const asked: unknown[] = [];
+  let full = true;
+  c.bridge.agents = (async (_host: string, params: unknown) => {
+    asked.push(params);
+    if (full) throw new RemoteRefusedError("no-space");
+    c.agents.splice(0, c.agents.length, agent("opencode") as never);
+    return { agents: c.agents, checkedAt: 2 };
+  }) as never;
+  h.page = vi.fn();
+  onTestFinished(() => { h.page = undefined; });
+  await show();
+  await write("Fix the menu");
+  expect([said(), offered(), off()]).toEqual(["Couldn’t check OpenCode on studio.", "Retry", true]);
+  await click("Retry");
+  expect([asked, said(), offered(), off()]).toEqual([[{ refresh: true }], "There is no space left on studio. Make some room there, then try again.", "Retry", true]);
+  full = false;
+  await click("Retry");
+  expect([line(), off()]).toEqual(["", false]);
+  await click("Create");
+  expect(c.saved).toMatchObject([{ text: "Fix the menu" }]);
+});
+
+it("asks for the agents when it is shown and when somebody comes back to the window, not while another tab is in front", async () => {
+  const refresh = vi.fn(async () => {}), listeners = new Set<() => void>();
+  let list = { agents: [agent("opencode", { signIn: "signed-out", unavailable: ["signed-out"] })], checkedAt: 1 };
+  Object.assign(c.bridge.agentLists, { refresh, view: () => list, subscribe: (_host: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); } });
+  const leave = await show();
+  expect([refresh.mock.calls, said()]).toEqual([[[HOST]], "Sign in an agent on studio first."]);
+  refresh.mockImplementationOnce(async () => { list = { agents: [agent("opencode") as never], checkedAt: 2 }; for (const listener of listeners) listener(); });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle();
+  expect([refresh.mock.calls.length, line(), off()]).toEqual([2, "", false]);
+  leave();
+  window.dispatchEvent(new Event("focus"));
+  await show({ active: false });
+  window.dispatchEvent(new Event("focus"));
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it("isn't busy for good when somebody leaves it while it asks for the agents", async () => {
+  const answers: (() => void)[] = [], list = c.bridge.agentLists.view(), submit = () => document.querySelector<HTMLButtonElement>("button[type=submit], [data-create-submit]")!;
+  let known = false;
+  Object.assign(c.bridge.agentLists, { view: () => known ? list : undefined, refresh: () => new Promise<void>(resolve => { answers.push(resolve); }) });
+  const { render } = await show();
+  await write("Fix the menu");
+  await click("Create");
+  expect(submit().disabled).toBe(true);
+  await render(false);
+  known = true;
+  for (const answer of answers) answer();
+  await settle();
+  await render(true);
+  expect([submit().disabled, prompt().value, c.calls]).toEqual([false, "Fix the menu", []]);
 });
 
 it("goes on with the workspace it has when only the chat was refused", async () => {
@@ -206,7 +316,7 @@ it("goes on with the workspace it has when only the chat was refused", async () 
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(refused()).toContain("Only people this computer’s administrator trusts");
+  expect(said()).toContain("Only people this computer’s administrator trusts");
   expect([prompt().value, offered(), off()]).toEqual(["Fix the menu", "Open workspace", false]);
   c.answers["chats.upsert"] = made;
   await write("Fix the menu and the tab");
@@ -222,7 +332,7 @@ it("gives the message to the agent, model and mode on screen when it tries again
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(refused()).toBe("That agent can’t start on studio now.");
+  expect(said()).toBe("That agent can’t start on studio now.");
   c.answers["chats.upsert"] = made;
   await click("Model: OpenCode, Default model");
   await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
@@ -239,7 +349,7 @@ it("reads the agents again when Create is pressed without them, and says so when
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(refused()).not.toBe("");
+  expect(said()).not.toBe("");
   expect([c.sent(), prompt().value]).toEqual([[], "Fix the menu"]);
   agentLists.refresh = async () => { agentLists.view = listed; };
   await click("Create");
@@ -483,7 +593,7 @@ it("says why an empty workspace was refused", async () => {
   c.answers["workspace.create"] = () => ({ ok: false, reason: "failed", operationId: "op-1", error: { code: "workspace-limit" } });
   await show();
   await click("Create");
-  expect(refused()).toContain("You have reached the number of workspaces");
+  expect(said()).toContain("You have reached the number of workspaces");
   expect(off()).toBe(false);
 });
 

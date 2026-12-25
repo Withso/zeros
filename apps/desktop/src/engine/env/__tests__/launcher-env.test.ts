@@ -338,5 +338,7 @@ describe("SCRUBBED_COMMAND_ENV_NAMES", () => {
     expect(SCRUBBED_COMMAND_ENV_NAMES).toEqual(
       expect.arrayContaining(["PATH", "HOME", "TMPDIR", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", ...TOOLCHAIN_ENV_NAMES]),
     );
+    // What programs on Windows find their files and each other by, and nobody else has.
+    for (const name of ["SystemRoot", "PATHEXT", "APPDATA", "ProgramFiles"]) expect(SCRUBBED_COMMAND_ENV_NAMES.includes(name as never), name).toBe(process.platform === "win32");
   });
 });

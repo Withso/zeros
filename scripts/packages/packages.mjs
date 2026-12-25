@@ -2,11 +2,11 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-export const SYSTEMS = ["darwin-arm64", "linux-x64", "linux-arm64"];
+export const SYSTEMS = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
 /** The list of one system's newest version, and of each version we keep. */
 export const listName = (system, version) => `zeros-${system}${version === undefined ? "" : `-${version}`}`;
 
-/** The public half of the key that signs the packages. install.sh and every installed program have the same one. */
+/** The public half of the key that signs the packages. install.sh, install.ps1 and every installed program have the same one. */
 export function publicKey(text = readFileSync(new URL("../../install.sh", import.meta.url), "utf8")) {
   const found = /^ {2}key=([A-Za-z0-9+/]{68})(?: # gitleaks:allow)?$/m.exec(text)?.[1];
   const bytes = found && Buffer.from(found, "base64");
