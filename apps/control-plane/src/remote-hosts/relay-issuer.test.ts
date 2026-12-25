@@ -4,7 +4,7 @@ import { RELAY_ENVIRONMENTS, relayIssuer } from "./relay-issuer.js";
 
 type Reservation = { owner: string; roomId: string; roomKey: string; slot: string; issuedAt: number };
 let relay: {
-  authenticate(headers: Headers, environment: string, key: string, now: number): Reservation | null;
+  authenticate(headers: Headers, environment: string, keys: string[], now: number): Reservation | null;
   verify(key: string, signature: string, message: Uint8Array): boolean;
   issuerMessage(body: string): Uint8Array;
   registrationMessage(ticket: string): Uint8Array;
@@ -81,10 +81,10 @@ it("signs requests and tickets the Relay accepts, and nothing it should refuse",
     "X-Zeros-Room-Proof": sign(null, Buffer.from(relay.registrationMessage(value)), privateKey).toString("base64url"),
   });
   now += 1000;
-  expect(relay.authenticate(headers(ticket), "staging", issuer.publicKeys.ticket, now)).toEqual({ owner, ...reservation });
-  expect(relay.authenticate(headers(ticket), "dev", issuer.publicKeys.ticket, now)).toBeNull();
-  expect(relay.authenticate(headers(ticket), "staging", issuer.publicKeys.request, now)).toBeNull();
-  expect(relay.authenticate(headers(ticket), "staging", issuer.publicKeys.ticket, now + 10 * 60_000)).toBeNull();
+  expect(relay.authenticate(headers(ticket), "staging", [issuer.publicKeys.ticket], now)).toEqual({ owner, ...reservation });
+  expect(relay.authenticate(headers(ticket), "dev", [issuer.publicKeys.ticket], now)).toBeNull();
+  expect(relay.authenticate(headers(ticket), "staging", [issuer.publicKeys.request], now)).toBeNull();
+  expect(relay.authenticate(headers(ticket), "staging", [issuer.publicKeys.ticket], now + 10 * 60_000)).toBeNull();
   const forged = ticket.replace(slot, id(16));
-  expect(relay.authenticate(headers(forged), "staging", issuer.publicKeys.ticket, now)).toBeNull();
+  expect(relay.authenticate(headers(forged), "staging", [issuer.publicKeys.ticket], now)).toBeNull();
 });
