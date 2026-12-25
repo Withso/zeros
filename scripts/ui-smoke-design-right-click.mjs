@@ -81,7 +81,7 @@ export async function runDesignRightClickSmoke({ page, check }) {
   check("an instance leads to its main component", (await selection()).layers.join() === "home-composer" &&
     await row("Go to main component").count() === 1 && await row("Make component").count() === 0, await names());
   await close();
-  const chip = [390, 604];
+  const chip = [390, 564];
   await page.keyboard.down("ControlOrMeta");
   await page.mouse.click(...chip);
   await page.keyboard.up("ControlOrMeta");

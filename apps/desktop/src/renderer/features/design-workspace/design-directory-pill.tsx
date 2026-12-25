@@ -3,13 +3,14 @@
 // PURPOSE: Secondary Design toolbar: the directory switcher on the left; zoom,
 //          Design system and the Properties toggle on the right. The page
 //          picker follows the directory as "/ <page>". The
-//          component name and DOM hooks remain compatible.
+//          component name and DOM hooks remain compatible. In the new Design
+//          tab the same stands in the two upper corners of the canvas.
 // USED IN: DesignWorkspaceColumn
 // ============================================
 
 import { DesignPanelToggle } from "./design-canvas-controls";
-import React from "react";
-import { BookOpen } from "./design-icons";
+import React, { useEffect, useRef } from "react";
+import { BookOpen, Search } from "./design-icons";
 
 import type { Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -18,8 +19,11 @@ import {
   useDesignDirectoryTarget,
 } from "../../state/design-directory-target";
 
+import { observeDesignCanvasPaint } from "./design-canvas-camera";
+import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
 import { DesignDirectoryMenu } from "./design-directory-menu";
 import { DesignZoomMenu } from "./design-zoom-menu";
+import { DESIGN_FRAME_NAME_LINE } from "./design-selection-placement";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { IconButton, PanelHeader, Tooltip } from "../../shared/ui/primitives";
 import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
@@ -50,69 +54,134 @@ export interface DesignNavigation {
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   cameraZoom?: number;
   onActionsSlot?: (slot: HTMLElement | null) => void;
+  /** The new Design tab: words in the corners of the canvas, over these frames. */
+  corners?: { frames: readonly DesignCanvasRect[]; ownBackground: boolean };
+  onCommands?: () => void;
+}
+
+/** Plain words, which get a ground where a frame lies under them, or where the
+ * canvas has a color of its own they might not be read on. */
+function DesignCorners({ frames, ownBackground, left, right, ...header }: NonNullable<DesignNavigation["corners"]> & {
+  left: React.ReactNode;
+  right: React.ReactNode;
+} & React.HTMLAttributes<HTMLDivElement>) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const header = ref.current;
+    const world = header?.closest("[data-design-workspace-surface]")?.querySelector<HTMLDivElement>("[data-design-canvas-world]");
+    if (!header || !world) return;
+    const corners = [...header.querySelectorAll<HTMLElement>("[data-design-corner]")];
+    // Measured only when a word or the tab changes its size: while the canvas
+    // moves nothing here may ask for a new layout.
+    let places: { x: number; y: number; right: number; bottom: number }[] = [];
+    let camera: DesignViewport | null = null;
+    const update = () => {
+      if (!camera) return;
+      const { zoom, panX, panY } = camera;
+      places.forEach(({ x, y, right, bottom }, index) => corners[index]!.toggleAttribute("data-ground", ownBackground || frames.some((frame) => {
+        const left = frame.x * zoom + panX, top = frame.y * zoom + panY;
+        return left < right && left + frame.width * zoom > x && top - DESIGN_FRAME_NAME_LINE < bottom && top + frame.height * zoom > y;
+      })));
+    };
+    const sizes = new ResizeObserver(() => {
+      places = corners.map((corner) => {
+        const x = header.offsetLeft + corner.offsetLeft, y = header.offsetTop + corner.offsetTop;
+        return { x, y, right: x + corner.offsetWidth, bottom: y + corner.offsetHeight };
+      });
+      update();
+    });
+    for (const part of [header, ...corners]) sizes.observe(part);
+    const stop = observeDesignCanvasPaint(world, (next) => {
+      camera = next;
+      update();
+    });
+    return () => {
+      stop();
+      sizes.disconnect();
+    };
+  }, [frames, ownBackground]);
+  return (
+    <div ref={ref} {...header} className="zd-design-corners pointer-events-none absolute z-chrome flex items-start justify-between">
+      <div data-design-corner="left" className="zd-design-corner pointer-events-auto flex min-w-0 items-center">{left}</div>
+      <div data-design-corner="right" className="zd-design-corner pointer-events-auto flex shrink-0 items-center">{right}</div>
+    </div>
+  );
 }
 
 export function DesignDirectoryPill({
   workspaceId, active, panelVisible, onTogglePanel, directory, page, afterPage, actions,
-  findings, designSystemOpen, onToggleDesignSystem, zoomActionsRef, cameraZoom, onActionsSlot,
+  findings, designSystemOpen, onToggleDesignSystem, zoomActionsRef, cameraZoom, onActionsSlot, corners, onCommands,
 }: DesignNavigation & {
   workspaceId: string;
   active: boolean;
   panelVisible: boolean;
   onTogglePanel: () => void;
 }) {
+  const place = (
+    <>
+      {"workspace" in directory
+        ? <RegisteredDirectory workspace={directory.workspace} active={active} />
+        : directory.menu}
+      {page ? (
+        <>
+          <span aria-hidden="true" className="zd-design-breadcrumb-separator">/</span>
+          {page}
+        </>
+      ) : null}
+      {afterPage}
+    </>
+  );
+  const tools = (
+    <>
+      {/* The design system has no zoom; the canvas keeps its own. */}
+      {designSystemOpen ? null : (
+        <DesignZoomMenu
+          workspaceId={cameraZoom === undefined ? workspaceId : null}
+          {...(cameraZoom !== undefined ? { cameraZoom } : {})}
+          disabled={!active}
+          zoomActionsRef={zoomActionsRef}
+        />
+      )}
+      {onToggleDesignSystem && (!corners || designSystemOpen) && <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} shortcut={designSystemOpen ? "Esc" : undefined} side="bottom">
+        <IconButton
+          label="Design system"
+          size="standard"
+          className="hover:bg-bg1-hover"
+          data-design-system-trigger=""
+          aria-pressed={designSystemOpen}
+          disabled={!active}
+          onClick={onToggleDesignSystem}
+        >
+          <BookOpen />
+        </IconButton>
+      </Tooltip>}
+      {onActionsSlot && !corners && <span ref={onActionsSlot} data-design-header-actions="" className="contents" />}
+      {actions}
+      {corners && onCommands && !designSystemOpen && <Tooltip label="Commands" shortcut="⌘K" side="bottom">
+        <IconButton label="Commands" size="standard" data-design-commands="" disabled={!active} aria-keyshortcuts="Meta+K" onClick={onCommands}>
+          <Search />
+        </IconButton>
+      </Tooltip>}
+      <DesignPanelToggle workspaceId={workspaceId} panelVisible={panelVisible} active={active}
+        findings={findings} onTogglePanel={onTogglePanel} />
+    </>
+  );
+  // The toolbar slot sits outside the Design surface, so the header names
+  // its owner for Command-Z after one of its buttons takes focus.
+  const owner = {
+    role: "group",
+    "aria-label": "Design directory",
+    "data-design-directory-workspace": workspaceId,
+    "data-design-history-owner": workspaceId,
+    "data-design-controls": "",
+  };
+  if (corners && !designSystemOpen)
+    return <DesignCorners {...corners} {...owner} data-design-directory-header="" left={place} right={tools} />;
   return (
-    // The toolbar slot sits outside the Design surface, so the header names
-    // its owner for Command-Z after one of its buttons takes focus.
     <WorkbenchTabToolbar>
-      <PanelHeader
-        size="window"
-        role="group"
-        aria-label="Design directory"
-        data-design-directory-header=""
-        data-design-directory-workspace={workspaceId}
-        data-design-history-owner={workspaceId}
-        data-design-controls=""
-        className="zd-design-directory-pill min-w-0"
-      >
-        {"workspace" in directory
-          ? <RegisteredDirectory workspace={directory.workspace} active={active} />
-          : directory.menu}
-        {page ? (
-          <>
-            <span aria-hidden="true" className="zd-design-breadcrumb-separator">/</span>
-            {page}
-          </>
-        ) : null}
-        {afterPage}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {/* The design system has no zoom; the canvas keeps its own. */}
-          {designSystemOpen ? null : (
-            <DesignZoomMenu
-              workspaceId={cameraZoom === undefined ? workspaceId : null}
-              {...(cameraZoom !== undefined ? { cameraZoom } : {})}
-              disabled={!active}
-              zoomActionsRef={zoomActionsRef}
-            />
-          )}
-          {onToggleDesignSystem && <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} shortcut={designSystemOpen ? "Esc" : undefined} side="bottom">
-            <IconButton
-              label="Design system"
-              size="standard"
-              className="hover:bg-bg1-hover"
-              data-design-system-trigger=""
-              aria-pressed={designSystemOpen}
-              disabled={!active}
-              onClick={onToggleDesignSystem}
-            >
-              <BookOpen />
-            </IconButton>
-          </Tooltip>}
-          {onActionsSlot && <span ref={onActionsSlot} data-design-header-actions="" className="contents" />}
-          {actions}
-          <DesignPanelToggle workspaceId={workspaceId} panelVisible={panelVisible} active={active}
-            findings={findings} onTogglePanel={onTogglePanel} />
-        </div>
+      <PanelHeader {...owner} size="window" data-design-directory-header="" className="zd-design-directory-pill min-w-0">
+        {place}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">{tools}</div>
       </PanelHeader>
     </WorkbenchTabToolbar>
   );

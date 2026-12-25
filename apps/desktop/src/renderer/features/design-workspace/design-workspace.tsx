@@ -9,6 +9,8 @@
 
 import { useDesignSurfaceChord } from "./design-canvas-controls";
 import { DesignCanvasSurface } from "./design-canvas-surface";
+import { designCanvasOf } from "./design-card-frame";
+import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
@@ -515,6 +517,13 @@ export function DesignWorkspaceColumn({
   }, [workspaceId, focusCanvas]);
   useDesignSurfaceChord(".", surfaceActive && newDesignTab && !designSystemOpen, workspaceId, sectionRef, toggleOnlyCanvas);
 
+  const corners = useMemo(() => ({ frames: designFrameViews(pageSnapshot), ownBackground: storedCanvasBackground !== null }),
+    [pageSnapshot, storedCanvasBackground]);
+  const openCommands = useCallback(() => {
+    const canvas = designCanvasOf(sectionRef.current);
+    if (canvas) pressDesignKeys(canvas, { key: "k", meta: true });
+  }, []);
+
   const toggleDesignSystem = useCallback(() => {
     if (!workspaceId) return;
     if (designSystemOpen) {
@@ -605,6 +614,8 @@ export function DesignWorkspaceColumn({
         onToggleDesignSystem: toggleDesignSystem,
         zoomActionsRef,
         onActionsSlot: setHeaderActions,
+        corners: newDesignTab ? corners : undefined,
+        onCommands: openCommands,
         page: designSystemOpen ? (
             <span data-design-system-crumb="" className="text-fg1 min-w-0 truncate px-1.5 text-xs font-medium">Design system</span>
           ) : workspaceId && pageSnapshot?.pages?.length ? (

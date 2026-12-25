@@ -1059,14 +1059,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // Radix Slot may own the outer Tooltip ref; use the scoped hook too.
       const trigger = themeEditorTriggerRef.current ??
         viewportRef.current?.closest("[data-design-workspace-surface]")
-          ?.querySelector<HTMLButtonElement>("[data-design-theme-trigger]") ?? null;
+          ?.querySelector<HTMLButtonElement>("[data-design-theme-trigger]") ?? viewportRef.current;
       const mayRestoreFocus = captureDeferredFocus(trigger);
       setThemeEditorOpen(open);
       if (open) return;
       // Controlled dialogs have no Radix DialogTrigger to restore. Wait until
       // FocusScope has unmounted, then return keyboard users to the canvas tool.
       window.requestAnimationFrame(() => {
-        if (mayRestoreFocus()) trigger?.focus();
+        if (mayRestoreFocus()) trigger?.focus({ preventScroll: true });
       });
     },
     [],

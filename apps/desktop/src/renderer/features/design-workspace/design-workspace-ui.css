@@ -990,6 +990,40 @@
   width: 100%;
 }
 
+/* The new Design tab: the same words, in the two upper corners of the canvas. */
+.zd-design-corners {
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  gap: 8px;
+}
+
+.zd-design-corner {
+  padding: 4px;
+  gap: 2px;
+  border-radius: var(--radius-xl);
+}
+
+.zd-design-corner[data-ground] {
+  background: var(--bg2);
+  box-shadow:
+    0 0 0 1px var(--border2),
+    var(--shadow-dropdown);
+}
+
+.zd-design-corner .zd-design-directory-trigger {
+  border-radius: var(--radius-lg);
+  font-weight: normal;
+}
+
+.zd-design-corner .zd-design-directory-trigger > svg {
+  display: none;
+}
+
+.zd-design-corner [data-design-directory-trigger] {
+  color: var(--fg2);
+}
+
 .zd-design-directory-trigger {
   display: inline-flex;
   min-width: 0;
@@ -1084,6 +1118,10 @@
 /* The properties panel floats over the canvas, 8px inside its edges. Its
  * edge is a ring, not a border, so the narrowest panel keeps all its width
  * for the fields. */
+.zd-design-corners ~ [data-design-canvas-area] .zd-design-floating-panel {
+  top: 52px;
+}
+
 .zd-design-floating-panel {
   top: 8px;
   right: 8px;
@@ -2443,7 +2481,7 @@
   justify-content: flex-start;
   color: var(--fg2);
   font-size: 13px;
-  font-weight: var(--weight-regular);
+  font-weight: normal;
   text-align: left;
   white-space: nowrap;
 }
@@ -2638,7 +2676,7 @@
   padding-inline: 7px 9px;
   color: var(--fg3);
   font-size: 13px;
-  font-weight: var(--weight-regular);
+  font-weight: normal;
 }
 
 [data-design-inspector-view="panel"] > [data-popover-pages]:not(:empty),
@@ -2686,7 +2724,7 @@
   justify-content: flex-start;
   color: var(--fg2);
   font-size: 13px;
-  font-weight: var(--weight-regular);
+  font-weight: normal;
 }
 
 /* Design system Assets (frame DS-08): a quiet checkerboard under each asset,
