@@ -1,6 +1,11 @@
-import { PendingPanelChange } from "../../platform/bridge/remote-unavailable";
+import { refusalText } from "../../features/remote-hosts/remote-chat-words";
+import { gitErrorDescription } from "../../platform/git";
+import { PendingPanelChange, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { toast } from "../../shared/ui/primitives/elements";
 import { triggerGitRefresh } from "../use-git-refresh-key";
+
+/** In words also where another computer said no. */
+export const changeErrorDescription = (error: unknown) => error instanceof RemoteRefusedError ? refusalText(error.reason) : gitErrorDescription(error);
 
 export function showPendingChange(error: unknown, workspaceId: string, action: "Push" | "Pull" | "Discard") {
   if (!(error instanceof PendingPanelChange)) return false;
