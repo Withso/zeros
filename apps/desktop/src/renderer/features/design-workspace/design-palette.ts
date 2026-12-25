@@ -10,11 +10,13 @@ import { designComponentCandidate } from "./design-component-candidate";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
+import { saveDesignPicture } from "./design-picture";
 import type { DesignCodeTarget } from "./design-show-code";
 import { setDesignAgentFollowing, useDesignAgentDraftStore, useDesignAgentFollowStore } from "./state/design-agent-drafts";
 import { designWarningsShown, toggleDesignWarnings } from "./state/design-cards";
 import { designSelectableLayerTree } from "./state/design-component-bindings";
 import { designLayerDisplayName } from "./state/design-component-parts";
+import { designFramePlayback } from "./state/design-frame-playback";
 import { designFrameViews, designPresentedFrame, type DesignFrameView } from "./state/design-frame-view";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { selectDesignTargets } from "./state/design-selection";
@@ -201,6 +203,15 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
       run: main.open });
   if (showCode && targets.length === 1) entries.push({ id: "design:code", group: selected, label: "Show the code", icon: "command", first: false,
     keywords: ["file", "source", "html", "css", "line"], run: () => showCode({ frame: target!.frame, nodeId: target!.nodeId }) });
+  const playback = designFramePlayback(workspaceId), plays = playback?.playing?.file ?? (has.frame && targetFrame?.kind !== "text" ? target!.frame : null);
+  if (plays && playback && !playback.disabled) entries.push({ id: "design:play", group: playback.playing ? "This page" : selected, label: playback.playing ? "Stop playing" : "Play the frame",
+    icon: "command", first: false, keywords: ["preview", "run", "try", "scripts", "motion"], run: () => playback.toggle(plays) });
+  if (targets.length === 1 && targetFrame) {
+    // Its own root stands for the whole frame.
+    const nodeId = target!.nodeId && target!.nodeId !== runtime?.[target!.frame]?.snapshot?.frame.oid ? target!.nodeId : null;
+    entries.push({ id: "design:picture", group: selected, label: "Save as PNG", icon: "command", first: false, keywords: ["export", "picture", "image", "download", "share"],
+      run: () => void saveDesignPicture({ workspaceId, folder, frame: targetFrame, nodeId, scale: 2, name: nodeId ? `${targetFrame.title} ${selected}` : targetFrame.title }) });
+  }
   const candidate = askAgent && designComponentCandidate(workspaceId);
   if (candidate) entries.push({ id: "design:component", group: selected, label: "Make component", icon: "command", first: false,
     keywords: ["create", "reuse", "variant"], run: () => askAgent(designCreateComponentBrief(candidate)) });

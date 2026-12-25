@@ -45,7 +45,6 @@ import {
   designFrameRuntime,
   waitForDesignFrameRuntime,
 } from "../../platform/bridge/design-frame-runtime";
-import { exportDesignPng } from "../../platform/design";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { openDesignFramePreview } from "../../platform/bridge/design-context-bridge";
 import { shellOpenUrl } from "../../platform/app";
@@ -95,6 +94,7 @@ import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
 import { useDesignFramePlayback } from "./state/design-frame-playback";
+import { saveDesignPicture } from "./design-picture";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
 import {
@@ -233,7 +233,6 @@ import { designLayoutToolsKey, emphasizeDesignLayoutTools } from "./state/design
 import { DesignGesturePreview } from "./state/design-gesture-preview";
 import {
   beginDesignHistorySelection,
-  captureDesignRuntimeScreenshot,
   clearDesignNodeStylePreviewTransient,
   previewDesignNodeGeometry,
   selectDesignNode,
@@ -598,7 +597,9 @@ export function InspectorEditField({
     const resolved = styleProperty
       ? normalizeDesignStyleFieldInput(styleProperty, next, baseline)
       : resolveDesignNumericExpression(next, baseline);
-    return whole ? roundDesignLayoutValue(resolved) : resolved;
+    const rounded = whole ? roundDesignLayoutValue(resolved) : resolved;
+    // A frame's place and size are saved as plain numbers of pixels.
+    return whole && !styleProperty ? rounded.replace(/(?<=\d)px$/i, "") : rounded;
   };
   const resolveDraft = (next: string, baseline: string) => withinRange(typedValue(next, baseline));
   /** Why a typed value is not taken, in the words the field message shows. */
@@ -608,15 +609,17 @@ export function InspectorEditField({
     const maths = evaluateDesignNumericExpression(next, baseline);
     if (maths && "refused" in maths)
       return maths.refused === "mixed-units" ? "Use CSS for mixed units." : `Cannot divide by zero.${kept}`;
-    if (!styleProperty) return null;
     const typed = typedValue(next, baseline);
+    if (!styleProperty) return whole && typed.trim() !== "" && !Number.isFinite(Number(typed)) ? `${label} takes a number here.${kept}` : null;
     const refused = designStyleFieldRefusal(styleProperty, typed);
-    const unit = measured ? parseDesignStyleNumericParts(typed)?.unit : "";
+    const parts = measured ? parseDesignStyleNumericParts(typed) : null, unit = parts?.unit;
     const lost = unit && unit !== (styleProperty === "rotate" ? "deg" : "px");
-    if (refused === null && !lost) return null;
+    // "auto" or calc(…): nothing that could be measured.
+    const wordy = measured && !parts && typed.trim() !== "";
+    if (refused === null && !lost && !wordy) return null;
     const field = messageField();
     const name = field ? readDesignCardField(field, styleProperty).label : label;
-    if (refused === null) return `${name} takes ${styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
+    if (refused === null) return `${name} takes ${wordy ? "a number" : styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
     return refused === "negative" ? `${name} cannot be negative.${kept}` : `${name} does not take ${next.trim()}.${kept}`;
   };
   /** Steps a Mixed field's scrub or arrows have moved its layers. */
@@ -2246,31 +2249,9 @@ export const DesignInspector = React.memo(function DesignInspector({
     // itself (or its authored root) exports the whole frame.
     const exportNodeId =
       selectedNodeId && selectedNodeId !== layoutRootId ? selectedNodeId : null;
-    try {
-      const screenshot = await captureDesignRuntimeScreenshot(
-        workspaceId,
-        folder,
-        frame.file,
-        frame.sourceVersion,
-        exportNodeId,
-        exportScale,
-      );
-      if (!screenshot) {
-        throw new Error("The selected frame is not ready to export yet.");
-      }
-      await exportDesignPng(
-        screenshot.dataUrl,
-        exportNodeId && elementDetails
-          ? `${frame.title} ${designRuntimeLayerLabel(elementDetails)}`
-          : frame.title,
-      );
-    } catch (exportError) {
-      toast.error("Couldn’t export the design", {
-        description: errorMessage(exportError),
-      });
-    } finally {
-      setFrameAction(null);
-    }
+    await saveDesignPicture({ workspaceId, folder, frame, nodeId: exportNodeId, scale: exportScale,
+      name: exportNodeId && elementDetails ? `${frame.title} ${designRuntimeLayerLabel(elementDetails)}` : frame.title });
+    setFrameAction(null);
   };
 
   const styleNodeIds = useMemo(

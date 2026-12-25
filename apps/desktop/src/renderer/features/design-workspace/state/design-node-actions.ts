@@ -103,10 +103,13 @@ export async function applyDesignNodeAction(input: {
   /** A confirmed deletion: it deletes exactly these layers, or nothing once
    * anything it was asked about changed. */
   expect?: DesignPendingDeletion;
+  /** Layers of a frame, whatever is selected. The selection stays as it is. */
+  layers?: { frame: string; nodeIds: readonly string[] };
 }): Promise<void> {
   const { workspaceId, folder, action } = input;
   if (input.expect && !designPendingDeletionFor(input.expect, workspaceId)) return;
-  const selection = designWorkspaceView(workspaceId);
+  const view = designWorkspaceView(workspaceId), { layers } = input;
+  const selection = layers ? { ...view, selectedFrame: layers.frame, selectedNodeIds: layers.nodeIds } : view;
   // Before any preview: an instance's part is read only.
   if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) throw new DesignComponentPartWriteError();
   const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data)
@@ -114,7 +117,7 @@ export async function applyDesignNodeAction(input: {
   if (!frame || !isPreparedDesignFrame(frame) || !selection.selectedNodeIds.length) return;
   const lane: NodeCommandLane = commands.get(workspaceId) ?? { pending: 0, latest: 0 };
   const tree = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.tree ?? [];
-  const pendingCopy = action === "delete" && lane.copy?.frame === frame.file && lane.copy.selectionEvent === selection.selectionEvent &&
+  const pendingCopy = action === "delete" && !layers && lane.copy?.frame === frame.file && lane.copy.selectionEvent === selection.selectionEvent &&
     isCurrentDesignPageOwner(lane.copy.owner) ? lane.copy : undefined;
   const nodeIds = pendingCopy?.nodeIds ?? designLayerTopLevelSelectionIds(tree, selection.selectedNodeIds);
   if (!nodeIds.length) return;
@@ -151,9 +154,9 @@ export async function applyDesignNodeAction(input: {
   if (duplicateHistory) duplicates.set(workspaceId, duplicateHistory);
   // Retire deleted targets immediately. Another Delete cannot submit the same
   // vanished identity while persistence or runtime adoption is still pending.
-  if (action === "delete") useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true });
+  if (action === "delete" && !layers) useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true });
   const event = designWorkspaceView(workspaceId).selectionEvent;
-  const follows = () => lane.latest === intent && isCurrentDesignPageOwner(owner) &&
+  const follows = () => !layers && lane.latest === intent && isCurrentDesignPageOwner(owner) &&
     designWorkspaceView(workspaceId).selectionEvent === event && designWorkspaceView(workspaceId).selectedFrame === frame.file;
   const transactionId = `desktop:${crypto.randomUUID()}`;
   const runtime = designFrameRuntime(workspaceId, frame.file);

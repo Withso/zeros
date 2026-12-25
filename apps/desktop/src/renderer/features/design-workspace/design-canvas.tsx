@@ -312,6 +312,7 @@ import {
   selectDesignNode,
   selectDesignNodeAtLocation,
   selectDesignNodes,
+  selectDesignTargets,
   selectDesignTargetsInRect,
   toggleDesignNodeSelection,
 } from "./state/design-selection";
@@ -2770,6 +2771,32 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       toast.error("Couldn’t delete the element", { description: errorMessage(error) });
     }
   }, [workspaceId, folder, boundDeleteConfirmable, askBoundDelete, deleteSelectedFrame, savedEditingSession]);
+
+  /** What is selected in several frames goes together. False when one frame
+   * has it all, or when a person has to be asked first. */
+  const deleteAcrossFrames = useCallback((): boolean => {
+    if (!workspaceId || !folder) return false;
+    const { selectedTargets, selectedFrame } = designWorkspaceView(workspaceId);
+    const frames = (designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames ?? [])
+      .filter((frame) => selectedTargets.some((target) => target.frame === frame.file));
+    if (frames.length < 2) return false;
+    const layersOf = (file: string) => selectedTargets.flatMap(({ frame, nodeId }) => frame === file && nodeId ? [nodeId] : []);
+    const isWhole = (frame: DesignCanvasFrameWire) => frame.kind === "text" || selectedTargets.some((target) => target.frame === frame.file && !target.nodeId);
+    const whole = frames.filter(isWhole), partly = frames.filter((frame) => !isWhole(frame));
+    const runtime = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
+    if (partly.some((frame) => layersOf(frame.file).some(isDesignComponentPartNodeId) ||
+      designDeleteBoundControls(workspaceId, frame as never, runtime?.[frame.file]?.snapshot?.tree ?? [], layersOf(frame.file)).length)) return false;
+    void selectDesignTargets({ workspaceId, folder, explicit: false,
+      targets: whole.length ? whole.map(({ file }) => ({ frame: file })) : [{ frame: selectedFrame ?? partly[0]!.file }] }).catch(() => {});
+    const save = (async () => {
+      for (const { file } of partly) await applyDesignNodeAction({ workspaceId, folder, action: "delete", layers: { frame: file, nodeIds: layersOf(file) } });
+      // A main last: by then its instances may be gone, and nobody has to be asked.
+      for (const frame of [...whole.filter(({ component }) => !component), ...whole.filter(({ component }) => component)]) await onDeleteFrame(frame);
+    })();
+    savedEditingSession?.retain(save);
+    void save.catch((error: unknown) => toast.error("Couldn’t delete everything", { description: errorMessage(error) }));
+    return true;
+  }, [workspaceId, folder, onDeleteFrame, savedEditingSession]);
 
   const navigateToNode = useCallback(
     (nodeId: string) => {
@@ -6852,6 +6879,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
           });
         } else if (selectionShortcut === "delete") {
+          if (newDesignTab && deleteAcrossFrames()) return;
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
         } else {
@@ -7209,6 +7237,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     activateTool,
     askRequested,
     deleteSelectedFrame,
+    deleteAcrossFrames,
     deleteSelectedNode,
     duplicateSelectedFrame,
     duplicateSelectedNode,
