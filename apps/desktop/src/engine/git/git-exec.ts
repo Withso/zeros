@@ -1996,6 +1996,21 @@ export function accountGitSetting(cwd: string, key: "user.name" | "user.email"):
   }).then(result => result.stdout.trim(), () => "");
 }
 
+/** What this account's own Git has set for connections, as it reads it in `cwd`. Left out is what that repository sets itself, where
+ * an agent can write. Reading runs none of the programs that it names. */
+export async function accountGitConnections(cwd: string): Promise<Array<readonly [string, string]>> {
+  const { stdout } = await runFile("git", ["config", "--includes", "--null", "--show-scope", "--get-regexp", "^((credential|http|url)\\.|core\\.sshcommand$|ssh\\.variant$)"], {
+    cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 256 * 1024,
+  }).catch(() => ({ stdout: "" }));
+  const parts = stdout.split("\0");
+  return parts.flatMap((row, at) => {
+    if (at % 2 === 0 || !["system", "global"].includes(parts[at - 1]!)) return [];
+    const end = row.indexOf("\n");
+    // Git's short form for a setting that is on has no value.
+    return [end < 0 ? [row, "true"] as const : [row.slice(0, end), row.slice(end + 1)] as const];
+  });
+}
+
 /** Run `git <args>` in `cwd`. Throws GitError on unexpected failures;
  *  returns `{ expectedError }` if the failure matches one of the
  *  caller-allowed categories. Transient `.git` lock contention is retried

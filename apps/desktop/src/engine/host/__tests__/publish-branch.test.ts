@@ -183,6 +183,13 @@ it("tells Git's endings apart in closed words, and a certificate is never the co
   for (const certificate of ["error adding trust anchors from file: /etc/ssl/certs/ca-certificates.crt", "server certificate verification failed. CAfile: none CRLfile: none",
     "SSL certificate problem: unable to get local issuer certificate"])
     expect(ended(access + certificate), certificate).toEqual(["git-stopped", "certificate"]);
+  const ssh = "\nfatal: Could not read from remote repository.";
+  for (const refused of ["git@github.com: Permission denied (publickey)." + ssh, "ERROR: Repository not found." + ssh, "fatal: unable to get password from user"]) expect(ended(refused), refused).toEqual(["github-denied", undefined]);
+  for (const unknown of ["No ED25519 host key is known for git.example.test and you have requested strict checking.\nHost key verification failed." + ssh, "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @"])
+    expect(ended(unknown), unknown).toEqual(["git-stopped", "unknown host"]);
+  expect(ended("ssh: connect to host github.com port 22: Connection refused" + ssh)).toEqual(["github-unreachable", "refused"]);
+  expect(ended("ssh: Could not resolve hostname github.com: Name or service not known" + ssh)).toEqual(["github-unreachable", "no host"]);
+  expect(ended("Connection closed by 140.82.121.4 port 22" + ssh)).toEqual(["github-unreachable", "broken off"]);
   expect(ended("fatal: remote helper 'https' aborted session")).toEqual(["git-stopped", "exit 128"]);
   expect(ended("fatal: something new")).toEqual(["git-stopped", "exit 128"]);
   const own = new TransferStopped("access-changed", "push"), other = new Error("x");
