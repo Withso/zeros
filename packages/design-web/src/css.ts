@@ -6,7 +6,7 @@ import { designDocumentBody, withExplicitDesignBody } from "./document-body";
 import { designPartOfNodeId, designPartStyleAttribute, mergeDesignPartStyleOverride } from "./component-overrides";
 import { mutateDesignComponentStateStyles } from "./component-states";
 import { designNodeAttributes, designNodeElements, identifyDesignHtmlNodes, mutateDesignNodeAttributeSource } from "./html";
-import { isContainedDesignReference, resolveDesignLocalReference } from "./references";
+import { htmlAttributeSource, isContainedDesignReference, resolveDesignLocalReference } from "./references";
 
 import type {
   DesignAuthoredKeyframes,
@@ -173,7 +173,10 @@ function decodeCssEscapes(value: string): string {
   });
 }
 
-function inlineDeclarations(value: string): InlineDeclaration[] {
+/** Reads the attribute as CSS sees it: the `;` of `&quot;` ends nothing. Spans
+ * are the ones in the source. */
+function inlineDeclarations(source: string): InlineDeclaration[] {
+  const { value, offset } = htmlAttributeSource(source);
   const declarations: InlineDeclaration[] = [];
   let segmentStart = 0;
   let quote = "";
@@ -223,10 +226,10 @@ function inlineDeclarations(value: string): InlineDeclaration[] {
         try {
           declarations.push({
             property: normalizeDesignCssProperty(property),
-            start: segmentStart,
-            end,
-            valueStart,
-            valueEnd,
+            start: offset(segmentStart),
+            end: offset(end),
+            valueStart: offset(valueStart),
+            valueEnd: offset(valueEnd),
             value: rawValue.replace(/\s*!\s*important\s*$/i, "").trimEnd(),
             important,
           });
@@ -430,7 +433,7 @@ function mutateInlineStyles(
   }
   if (additions.length > 0) {
     const separator = content.trim()
-      ? content.trimEnd().endsWith(";")
+      ? htmlAttributeSource(content).value.trimEnd().endsWith(";")
         ? " "
         : "; "
       : "";
