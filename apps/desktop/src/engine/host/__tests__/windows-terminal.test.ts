@@ -7,14 +7,15 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { windowsAccountShell, windowsWorkspaceShell } from "../windows-workspace-shell";
 import { HostTerminals } from "../terminals";
 import { createPrivateWindowsProfile } from "../windows-profile";
+import { terminalProgram } from "./terminal-program";
 
 it.skipIf(process.platform === "win32")("does not open a Windows terminal through an ambient shell", () => {
   expect(() => windowsWorkspaceShell("cmd")).toThrow();
 });
 
-const helper = process.env.ZEROS_TEST_WINDOWS_PTY;
+const helper = process.platform === "win32" ? process.env.ZEROS_TEST_WINDOWS_PTY ?? terminalProgram() : "";
 
-describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for an installed host", () => {
+describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
   /** Each path's whole security descriptor (owner, group, DACL with its control flags), in one PowerShell run. */
   function descriptors(paths: string[]): string[] {
     const system = process.env.SystemRoot!;

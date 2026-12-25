@@ -11,13 +11,17 @@ import { HostWorkspaceBindings } from "../bindings";
 import { HostCredentialTripwire } from "../credential-sources";
 import { HostWorkspaceAdmin } from "../workspace-removal";
 import { git, peopleOnOneHost } from "./people-fixtures";
+import { terminalProgram } from "./terminal-program";
 
+if (process.platform === "win32") terminalProgram();
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
 type Who = "arun" | "priya" | "sam";
 type Listed = { workspaces: { workspaceId: string; mayArchive?: boolean }[]; archived?: RemoteArchivedWorkspace[] };
 const wait = { timeout: 10_000, interval: 25 };
+/** A path inside a script. A backslash means something else there. */
+const inScript = (at: string) => at.replaceAll("\\", "/");
 
 /** Arun's workspace, which Priya may use too. */
 async function world() {
@@ -153,7 +157,7 @@ describe("a workspace archived from an app", () => {
 
   it("asks while somebody else's script runs there, and says that it is no agent", async () => {
     const w = await world(), started = join(w.parent, "started"), ended = join(w.parent, "ended");
-    w.settings(`[scripts]\nsetup="trap 'echo > ${ended}; exit' TERM; echo > ${started}; sleep 60 & wait"\n`);
+    w.settings(`[scripts]\nsetup="trap 'echo > ${inScript(ended)}; exit' TERM; echo > ${inScript(started)}; sleep 60 & wait"\n`);
     await w.permit();
     await w.must(w.operate("priya", "workspace.rerunSetup", w.id, {}));
     await vi.waitFor(() => expect(existsSync(started)).toBe(true), wait);
@@ -161,7 +165,8 @@ describe("a workspace archived from an app", () => {
     expect(ask).toMatchObject({ kind: "people", people: [{ person: { name: "priya" }, agent: false }] });
     expect([existsSync(w.folder), existsSync(ended)]).toEqual([true, false]);
     expect(await w.archive("arun", { confirmed: [ask.confirm] })).toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
-    expect([existsSync(w.folder), existsSync(ended)]).toEqual([false, true]);
+    // Windows ends a program without asking it first.
+    expect([existsSync(w.folder), existsSync(ended)]).toEqual([false, process.platform !== "win32"]);
   }, 60_000);
 
   it("asks before work goes that only a submodule has", async () => {
@@ -250,7 +255,7 @@ describe("a workspace archived from an app", () => {
 describe("the repository's archive script on a computer", () => {
   it("runs for whoever may run its setup, and is left out for others", async () => {
     const w = await world(), log = join(w.parent, "archived");
-    w.settings(`[scripts]\narchive="pwd >> ${log}"\n`);
+    w.settings(`[scripts]\narchive="node -p 'process.cwd()' >> ${inScript(log)}"\n`);
     expect(await w.archive("arun")).toEqual({ ok: true, result: { workspaceId: w.id, archivedAt: expect.any(Number), script: "not-allowed" } });
     expect(existsSync(log)).toBe(false);
     await w.must(w.restore("arun"));
@@ -258,7 +263,7 @@ describe("the repository's archive script on a computer", () => {
     expect(await w.archive("arun")).toEqual({ ok: true, result: { workspaceId: w.id, archivedAt: expect.any(Number) } });
     expect(readFileSync(log, "utf8")).toBe(`${w.folder}\n`);
     await w.must(w.restore("arun"));
-    w.settings(`[scripts]\narchive="echo no >> ${log}; exit 3"\n`);
+    w.settings(`[scripts]\narchive="echo no >> ${inScript(log)}; exit 3"\n`);
     expect(await w.archive("arun")).toMatchObject({ ok: true, result: { script: "failed" } });
     expect(readFileSync(log, "utf8")).toBe(`${w.folder}\nno\n`);
   }, 90_000);
@@ -280,7 +285,7 @@ describe("the repository's archive script on a computer", () => {
 
   it("leaves the workspace as it was when the computer went down while it ran and the repository needs it", async () => {
     const w = await world(), started = join(w.parent, "started");
-    w.settings(`[scripts]\narchive="echo >> ${started}; sleep 60"\narchive_required=true\narchive_timeout_seconds=120\n`);
+    w.settings(`[scripts]\narchive="echo >> ${inScript(started)}; sleep 60"\narchive_required=true\narchive_timeout_seconds=120\n`);
     await w.permit();
     writeFileSync(join(w.folder, "new.txt"), "still here\n");
     const archived = w.archive("arun");
@@ -302,7 +307,7 @@ describe("the repository's archive script on a computer", () => {
 
   it("ends with the computer, which then waits for nothing", async () => {
     const w = await world(), started = join(w.parent, "started");
-    w.settings(`[scripts]\narchive="echo > ${started}; sleep 60"\narchive_timeout_seconds=120\n`);
+    w.settings(`[scripts]\narchive="echo > ${inScript(started)}; sleep 60"\narchive_timeout_seconds=120\n`);
     await w.permit();
     const sent = operation(w.principals.arun, "workspace.archive", { kind: "workspace", hostId: w.hostId, workspaceId: w.id }, {});
     const client = await w.connect("arun");

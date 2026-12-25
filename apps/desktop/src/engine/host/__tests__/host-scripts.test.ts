@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -5,7 +6,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { operation, tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { HostCredentialTripwire } from "../credential-sources";
 import { peopleOnOneHost } from "./people-fixtures";
+import { terminalProgram } from "./terminal-program";
 
+if (process.platform === "win32") terminalProgram();
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
@@ -118,6 +121,50 @@ it("on host restart a run ends and its original request replays without another 
   expect(readFileSync(join(w.cwd, "count"), "utf8")).toBe("once\n");
 }, 45_000);
 
+it("runs every line of a script, with its quotes, and says how it ended", async () => {
+  const w = await world(), state = async (operationId: string) => (await w.must<{ latest: { state: string }; output: { log: string } }>(w.read("arun", "workspace.setupInfo", w.id, { operationId })));
+  await w.permit();
+  for (const [script, ended, log] of [["echo 'one  two'\nNAME=three\necho \"$NAME  (4)\" && echo five; echo \"$ZEROS_WORKSPACE_ID\" | wc -l | tr -d ' '", "passed", "one  two\nthree  (4)\nfive\n1\n"], ["echo one\nexit 3\necho two", "failed", "one\n"], ["false\necho two", "passed", "two\n"]]) {
+    w.settings(`[scripts]\nsetup=${JSON.stringify(script)}\n`);
+    const run = w.start("arun", "workspace.rerunSetup");
+    expect(await run.send()).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await state(run.operationId)).toMatchObject({ latest: { state: ended }, output: { log } }), wait);
+  }
+}, 60_000);
+
+// Node puts a path in quotation marks only where it has a space, and Git's has none where somebody installed it for their account alone.
+it.runIf(process.platform === "win32")("starts Git's shell at a path without a space too", async () => {
+  const short = spawnSync("cmd.exe", ["/d", "/s", "/c", '"for %I in ("%ProgramFiles%") do @echo %~sI"'], { encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();
+  expect(short).toMatch(/^[A-Z]:\\[^ ]+$/i);
+  vi.stubEnv("ProgramFiles", short);
+  cleanups.push(() => vi.unstubAllEnvs());
+  const w = await world();
+  w.settings(`[scripts]\nsetup=${JSON.stringify("echo 'one  two'\nexit 3")}\n`);
+  await w.permit();
+  const setup = w.start("arun", "workspace.rerunSetup");
+  expect(await setup.send()).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(await w.read("arun", "workspace.setupInfo", w.id, { operationId: setup.operationId }))
+    .toMatchObject({ result: { latest: { state: "failed" }, output: { log: "one  two\n" } } }), wait);
+}, 60_000);
+
+it("ends what a script left running behind it, once it is over and at Stop", async () => {
+  const w = await world(), beat = join(w.cwd, "beat"), size = () => existsSync(beat) ? readFileSync(beat).length : 0;
+  // Its own shell, not a part of the script's: on Windows nothing leads from the script to it any more.
+  const behind = "sh -c 'while :; do echo x >> beat; sleep 0.1; done' &";
+  w.settings(`[scripts]\nsetup="${behind} sleep 2"\nrun="${behind} wait"\n`);
+  await w.permit();
+  const over = async () => { const at = size(); await new Promise(resolve => setTimeout(resolve, 1_500)); expect([at > 0, size() - at]).toEqual([true, 0]); };
+  const setup = w.start("arun", "workspace.rerunSetup");
+  expect(await setup.send()).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(await w.read("arun", "workspace.setupInfo", w.id, {})).toMatchObject({ result: { latest: { state: "passed" } } }), wait);
+  await over();
+  const run = w.start("arun"), before = size();
+  expect(await run.send()).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(size()).toBeGreaterThan(before), wait);
+  expect(await w.operate("arun", "workspace.stopRun", w.id, { actionId: "run", operationId: run.operationId })).toMatchObject({ result: { stopped: true } });
+  await over();
+}, 60_000);
+
 it("returns only the sanitized log for this setup over the signed device transport", async () => {
   const w = await world();
   w.settings('[scripts]\nsetup="echo password=withheld; echo done"\n');
@@ -210,6 +257,6 @@ for (const personal of [true, false]) it(`${personal ? "finds" : "never finds"} 
     expect(await run.send()).toMatchObject({ ok: true });
     await vi.waitFor(async () => expect(await output(run.operationId)).toContain("over\n"), wait);
     const ours = (await output(run.operationId)).split("\n").filter(line => line.includes(".local-zeros-git"));
-    expect(ours.map(line => line.replace(/^.*\/git-[^/]+\//, ""))).toEqual(personal ? ["bin/gh", "github.gitconfig"] : []);
+    expect(ours.map(line => line.replace(/^.*\/git-[^/]+\//, ""))).toEqual(personal && process.platform !== "win32" ? ["bin/gh", "github.gitconfig"] : []);
   }
 }, 30_000);

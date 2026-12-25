@@ -363,8 +363,29 @@ internal static class WorkspaceTerminal {
             rule.FileSystemRights == FileSystemRights.FullControl && rule.PropagationFlags == PropagationFlags.None &&
             rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
     }
+    // What follows the first word of a command line, exactly as it was written.
+    static string After(string line) {
+        line = line.TrimStart();
+        int end = line.StartsWith("\"") ? line.IndexOf('"', 1) + 1 : line.IndexOf(' ');
+        return end <= 0 ? "" : line.Substring(end).TrimStart();
+    }
+    // `--script <shell> <arguments>`: a repository's script. Everything it starts ends with this program: once the script is over, and
+    // when the host ends this one. Following who started whom isn't enough, since Git's shell lets go of the programs it brings itself.
+    static int Script(string shell) {
+        string rest = After(After(After(Environment.CommandLine)));
+        P job = CreateJobObject(P.Zero, null);
+        Check(job != P.Zero);
+        var limits = new Limits { flags = 0x2000 };
+        Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(Limits))));
+        Check(AssignProcessToJobObject(job, System.Diagnostics.Process.GetCurrentProcess().Handle));
+        using (var script = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(shell, rest) { UseShellExecute = false })) {
+            script.WaitForExit();
+            return script.ExitCode;
+        }
+    }
     static int Main(string[] args) {
         try {
+            if (args.Length > 1 && args[0] == "--script") return Script(args[1]);
             bool account = args.Length == 4 && args[3] == "--account";
             if ((!account && args.Length != 3) || !Environment.Is64BitProcess) return 2;
             string root = Path.GetFullPath(args[0]);

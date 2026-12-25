@@ -95,19 +95,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build the program for its terminals
-        shell: bash
-        env:
-          ZEROS_TEST_WINDOWS_PTY: ${{ runner.temp }}\terminal.exe
-        run: |
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { windowsProgram } from './scripts/internal-release/windows-program.mjs';
-            writeFileSync(process.env.ZEROS_TEST_WINDOWS_PTY, windowsProgram('windows-terminal.cs', 'terminal.exe'))"
       - name: Run them
         id: tests
         continue-on-error: true
         env:
           PART: ${{ matrix.part }}
-          ZEROS_TEST_WINDOWS_PTY: ${{ runner.temp }}\terminal.exe
         shell: bash
         run: |
           file=apps/desktop/src/engine/host/__tests__/cli-account.test.ts

@@ -17,3 +17,10 @@ export function pathWithGit(platform: NodeJS.Platform = process.platform, env: E
   if (platform !== "win32" || path?.split(";").some(folder => folder && there(win32.join(folder, "git.exe"))) || !there(git)) return path;
   return [path, win32.dirname(git)].filter(Boolean).join(";");
 }
+
+/**
+ * The shell that Git for Windows brings, for a repository's scripts: they belong to a team whose other computers run them in such
+ * a shell. Never one from the PATH: that is often the one of a Linux beside Windows, which sees other files.
+ */
+export const gitShell = (env: Env = process.env, there: (file: string) => boolean = existsSync): string =>
+  win32.join(win32.dirname(systemGit("win32", env, there)), "..", "bin", "bash.exe");

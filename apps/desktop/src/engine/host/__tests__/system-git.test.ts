@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { pathWithGit, systemGit } from "../system-git";
+import { gitShell, pathWithGit, systemGit } from "../system-git";
 
 const everyone = "C:\\Program Files\\Git\\cmd", one = "C:\\Users\\Priya\\AppData\\Local\\Programs\\Git\\cmd", env = { ProgramFiles: "C:\\Program Files", ProgramW6432: "C:\\Program Files", USERPROFILE: "C:\\Users\\Priya", PATH: "C:\\Windows\\System32" };
 const has = (...folders: string[]) => (file: string) => folders.some(folder => file === `${folder}\\git.exe`);
@@ -19,4 +19,9 @@ it("finds Git for Windows in a window that was open before it was installed, and
   expect(pathWithGit("win32", other, has("D:\\tools", everyone))).toBe(other.PATH);
   expect(pathWithGit("win32", env, has())).toBe(env.PATH);
   expect(pathWithGit("linux", { PATH: "/usr/bin" }, () => true)).toBe("/usr/bin");
+});
+
+it("takes the shell beside the Git that Zeros uses, also where only this account has one", () => {
+  expect(gitShell(env, has(everyone, one))).toBe("C:\\Program Files\\Git\\bin\\bash.exe");
+  expect(gitShell(env, has(one))).toBe("C:\\Users\\Priya\\AppData\\Local\\Programs\\Git\\bin\\bash.exe");
 });
