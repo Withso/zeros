@@ -5674,7 +5674,10 @@ export class AgentGateway {
     const host = this.hostPolicy;
     if (!host) return undefined;
     const excluded = [cwd, ...(workspace?.path ? [workspace.path] : []), ...(workspace?.repoRoot ? [workspace.repoRoot] : [])];
-    return (probed: string) => hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+    return (probed: string) => {
+      const front = host.pathFront?.(), own = hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+      return front ? [front, ...own.split(path.delimiter).filter(entry => entry && entry !== front)].join(path.delimiter) : own;
+    };
   }
 
   private async completeSessionSpawnEnv(

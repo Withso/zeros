@@ -118,6 +118,19 @@ describe("a remote host's session environment", () => {
     expect(host.starts.map(start => start.env.PATH)).toEqual(["/usr/bin:/bin", `${bin}:/usr/bin:/bin`]);
   });
 
+  it.skipIf(process.platform === "win32")("puts the host's own programs first, also on a PATH refreshed during the start", async () => {
+    const cwd = await workspace("ws");
+    await writeFile(shellPath, "/usr/bin:/bin\n");
+    await getLoginShellPath();
+    await writeFile(shellPath, `${bin}:/usr/bin:/bin\n`);
+    let front: string | null = path.join(root, "programs");
+    const host = fixture({ ...policy, pathFront: () => front }, true);
+    await host.gateway.newSession("host-policy-agent", { cwd, workspaceId: "ws", env: {} });
+    front = null;
+    await host.gateway.newSession("host-policy-agent", { cwd, workspaceId: "ws", env: {} });
+    expect(host.starts.map(start => start.env.PATH)).toEqual([`${root}/programs:/usr/bin:/bin`, `${root}/programs:${bin}:/usr/bin:/bin`, `${bin}:/usr/bin:/bin`]);
+  });
+
   it("hands each provider adapter the host's sandbox denies, and Local adapters none", async () => {
     vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
     const context = async (gateway: AgentGateway) =>
