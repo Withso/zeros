@@ -3,6 +3,7 @@ import type { GithubDialog } from "./github-dialog";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
+import type { OwnComputerAdding } from "./adding-client";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
 import { SavedWorkspaceLists } from "./saved-workspaces";
@@ -110,6 +111,10 @@ export type RemotePairingProgress =
   | { step: "confirm-code"; code: RemotePairingCode }
   /** Confirmed: the host owner types the code on the host and chooses what to allow. */
   | { step: "waiting"; code: RemotePairingCode }
+  /** One's own computer, added through Zeros: its setup doesn't run yet, and main waits for it. */
+  | { step: "run-setup" }
+  /** It took the code. Whether it was that computer, only the owner can see there. */
+  | { step: "confirm-connected"; expiresAt: number }
   | { step: "approved"; host: RemoteHostView }
   /** `pending` names a pairing whose verdict was lost: it can be recovered or abandoned. */
   | { step: "failed"; reason: string; state?: RemoteHostConnectionState; pending?: string };
@@ -124,7 +129,9 @@ export interface RemotePairRequest {
 type PairRequest = RemotePairRequest | { carrier: "local"; profileId: string; controllerName: string } |
   { carrier: "local"; discover: true; controllerName: string } |
   ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) |
-  { carrier: "relay"; resume: string };
+  { carrier: "relay"; resume: string } |
+  /** One of the person's own computers in Zeros' list. */
+  { carrier: "relay"; machineId: string };
 
 /** Where a host event or snapshot stands in the host's own line: its boot and sequence. Never the cursor's controller ids. */
 export interface RemoteHostOrder {
@@ -297,6 +304,8 @@ export interface RemoteHostsServiceDeps {
   now?: () => number;
   /** What this device calls itself to a computer it asks to be added to. */
   deviceName?: () => Promise<string>;
+  /** Asks one of the person's own computers for an invitation, as the account signed in now. */
+  ownComputers?: () => Pick<OwnComputerAdding, "invitation"> | null;
   /** The name `zeros setup` offers for this computer. A separate host on it is shown under that name until Zeros says which one its person chose. */
   setupName?: () => string | undefined;
   /**
@@ -329,6 +338,8 @@ export interface RemoteHostsServiceDeps {
   };
 }
 
+/** Relay's words where the host may have ended this device's access. */
+const ACCESS_GONE: ReadonlySet<string> = new Set(["relay-pass-revoked", "relay-room-expired", "relay-ended"]);
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
 const EXPIRY_CHECK_MS = 60_000;
 /** Between two questions to Zeros about computers whose names are about to go. */
@@ -348,7 +359,7 @@ interface PairingRun {
   generation: number;
   stop: AbortController;
   progress: RemotePairingProgress;
-  /** Set while the owner is asked to compare the code: the window's answer resolves it. */
+  /** Set while the owner is asked, for the code and whether that computer is connected: the window's answer resolves it. */
   answer: ((go: boolean) => void) | null;
   /** The latest step has not reached the window yet: a revalidation held it, and a matching yes delivers it. */
   unsent: boolean;
@@ -1566,7 +1577,7 @@ export class RemoteHostsService {
       const reply = await this.reach(caller, hostId), controller = this.current();
       // Relay's word is all a computer that was removed can leave behind. "Ended": the host turned this device away before Relay heard of it.
       if (!reply.ok && controller && this.generation === generation &&
-          ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(controller.status(hostId).reading?.cause ?? "")) {
+          ACCESS_GONE.has(controller.status(hostId).reading?.cause ?? "")) {
         if (told) this.endAccess(controller, hostId);
         if (told || await this.removedAtZeros(hostId)) return refuse("access-revoked");
       }
@@ -2359,29 +2370,44 @@ export class RemoteHostsService {
       stop: new AbortController(), progress: { step: "connecting" }, answer: null, unsent: false, ended: false,
     };
     this.pairings.set(pairingId, run);
+    const asks = (progress: RemotePairingProgress) => new Promise<boolean>(resolve => {
+      if (run.stop.signal.aborted) return resolve(false);
+      run.answer = go => {
+        run.answer = null;
+        resolve(go);
+      };
+      this.progress(pairingId, run, progress);
+    });
     const confirmation: Omit<RelayConfirmation, "controllerName"> = {
       signal: run.stop.signal,
       mayAct: this.mayActFor(caller, run.generation),
-      confirmCode: view => new Promise<boolean>(resolve => {
-        if (run.stop.signal.aborted) return resolve(false);
-        run.answer = go => {
-          run.answer = null;
-          resolve(go);
-        };
-        this.progress(pairingId, run, { step: "confirm-code", code: codeOf(view) });
-      }),
+      confirmCode: view => asks({ step: "confirm-code", code: codeOf(view) }),
+      confirmConnected: expiresAt => asks({ step: "confirm-connected", expiresAt }),
       onWaiting: view => this.progress(pairingId, run, { step: "waiting", code: codeOf(view) }),
     };
     const named = async () => ({ ...confirmation, controllerName: pairingName(await (this.deps.deviceName ?? computerName)()) });
+    const pairs = (input: RelayConfirmation, given: Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) => controller.pairRelay({ ...given, ...input, replace: async hostId => {
+      // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
+      const { state, cause } = controller.status(hostId).reading ?? {};
+      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+    } });
+    const own = async (machineId: string): Promise<PairOutcome> => {
+      const input = await named();
+      const asked = await this.deps.ownComputers?.()?.invitation(machineId, input.controllerName, run.stop.signal, () => this.progress(pairingId, run, { step: "run-setup" }));
+      if (!asked?.ok) return asked ?? { ok: false, reason: "not-available" };
+      this.progress(pairingId, run, { step: "connecting" });
+      const paired = await pairs(input, { invitation: asked.invitation, source: "copied-text", label: asked.name });
+      if (!paired.ok || run.generation !== this.generation) return paired;
+      // Setup there waits for the Yes, but not for ever. Then it has taken this device off again.
+      const { hostId } = paired.host, reply = await this.connect(caller, hostId), { state, cause = "" } = controller.status(hostId).reading ?? {};
+      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forget(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
+    };
     const outcome = "ssh" in request
       ? controller.pair({ ...confirmation, controllerName: request.controllerName, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
       : request.carrier === "local" ? controller.pair({ ...confirmation, controllerName: request.controllerName, carrier: "local", profileId: request.profileId })
       : "resume" in request ? named().then(input => controller.resumeRelay(request.resume, input))
-      : named().then(input => controller.pairRelay({ ...request, ...input, replace: async hostId => {
-        // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
-        const { state, cause } = controller.status(hostId).reading ?? {};
-        return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
-      } }));
+      : "machineId" in request ? own(request.machineId)
+      : named().then(input => pairs(input, request));
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }

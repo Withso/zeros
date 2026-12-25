@@ -94,6 +94,7 @@ export const PairArgs = z.union([
     pendingAlias: pairingAlias.optional(),
   }),
   z.strictObject({ carrier: z.literal("relay"), resume: pairingAlias }),
+  z.strictObject({ carrier: z.literal("relay"), machineId: uuid }),
 ]);
 export const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
 export const AbandonArgs = z.object({ alias: pairingAlias }).strict();
