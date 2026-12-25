@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folder";
-import { cloudDesignTarget, directDesignLayers, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
+import { cloudDesignRepositoryFolder, cloudDesignTarget, directDesignLayers, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), edit: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false }));
@@ -94,6 +94,14 @@ it("gates the preview on a running owner without connecting to discover availabi
   state.status = "stopped";
   expect(cloudDesignTarget(key)).toBeUndefined();
   expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it("names a repository's folder only in a workspace of several repositories", () => {
+  expect(cloudDesignRepositoryFolder(key, "org/app")).toBeUndefined();
+  publishCloudRepositoryLayouts(new Map([[key, { repositories: [{ folder: "web", repository: "org/web" }, { folder: "api-2", repository: "org/api" }] }]]));
+  expect(cloudDesignRepositoryFolder(key, "org/api")).toBe("api-2");
+  expect(cloudDesignRepositoryFolder(key, "org/other")).toBeUndefined();
+  expect(cloudDesignRepositoryFolder("/work/project", "org/api")).toBeUndefined();
 });
 
 it("rejects source replies for preview requests and uses only the Design socket", async () => {

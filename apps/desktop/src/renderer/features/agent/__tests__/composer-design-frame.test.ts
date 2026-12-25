@@ -17,8 +17,12 @@ const mocks = vi.hoisted(() => ({
   project: { repoSlug: "project" },
   useWorkspaces: vi.fn(),
   peekWorkspaces: vi.fn(),
+  repositoryFolders: {} as Record<string, string>,
 }));
-vi.mock("../../../platform/bridge/direct-design", () => ({ cloudDesignTarget: () => ({ key: "boot", repositories: ["org/app"] }) }));
+vi.mock("../../../platform/bridge/direct-design", () => ({
+  cloudDesignTarget: () => ({ key: "boot", repositories: ["org/app", "org/web"] }),
+  cloudDesignRepositoryFolder: (_cwd: string, repository: string) => mocks.repositoryFolders[repository],
+}));
 vi.mock("../file-attachment-transfer", () => ({ ensureFileAttachment: mocks.upload }));
 vi.mock("../../../state/use-projects", () => ({
   useProjectForFolder: (cwd: string | null) => (cwd ? mocks.project : null),
@@ -286,4 +290,23 @@ it("attaches the shared editor's frames and layers on a cloud checkout as source
     expect(text).toContain("price");
     expect(text).toContain("org/app");
   } finally { release(); }
+});
+
+it("names a selection's source from the project folder in a workspace of several repositories", async () => {
+  const cwd = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+  const attached = async (repository: string) => {
+    const release = presentCloudSelection({ cwd, owner: "boot", repository, directory: "Design", revision: "a".repeat(64),
+      items: [{ workspaceId: cwd, directoryId: "design_one", pageId: "page", frame: "home/card.html", frameId: "card", label: "Card" }] });
+    try {
+      const [reference] = await readContext({ cwd, active: true }).captureCloud()!();
+      return JSON.parse((await reference!.sourceFile!.text()).split("\n").at(-1)!);
+    } finally { release(); }
+  };
+  mocks.repositoryFolders = { "org/app": "app", "org/web": "web" };
+  try {
+    expect(await attached("org/web")).toMatchObject({
+      repository: "org/web", directory: "web/Design", targets: [{ source: "web/Design/home/card.html" }] });
+  } finally { mocks.repositoryFolders = {}; }
+  expect(await attached("org/app")).toMatchObject({
+    repository: "org/app", directory: "Design", targets: [{ source: "Design/home/card.html" }] });
 });

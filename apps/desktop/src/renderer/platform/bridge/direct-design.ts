@@ -63,6 +63,12 @@ export function cloudDesignRepository(key: string): { folder: string; repository
   return repository ? { folder: cloudWorkspaceKey(target), repository } : undefined;
 }
 
+/** A repository's folder in the folder the workspace's agents run in: none for the only repository of a workspace, whose checkout is that folder. */
+export function cloudDesignRepositoryFolder(folder: string, repository: string): string | undefined {
+  const target = parseCloudWorkspaceKey(folder);
+  return target ? cloudRepositoryLayout(target)?.repositories.find(entry => entry.repository === repository)?.folder : undefined;
+}
+
 /** Catalog-only visibility. No connection, worker wake or grant on hover. */
 export function cloudDesignTarget(folder: string) {
   const target = parseCloudWorkspaceKey(folder);
