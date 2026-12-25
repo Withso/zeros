@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_COMES_BACK, ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { CloudElsewhere, type AgentHandoverCall } from "../handovers";
 import { WorkspaceAgentTools } from "../mcp/agent-tools";
@@ -207,6 +207,17 @@ it("says of work that stands behind other work that it hasn't started", async ()
   for (const rows of [[begun(), waits], [begun({ state: "done" })]]) expect(await look(...rows)).not.toHaveProperty("note");
 });
 
+it("tells the agent that it may end its turn, only where the server says that the answer comes back", async () => {
+  const comes = (change = {}) => begun({ comesBack: true, ...change }), silent = begun({ comesBack: false });
+  const says = async (row: object) => {
+    const f = agent({ "": [row], "/one/read": [row], "/chat": [{ handovers: [row] }] });
+    return [(await f.start()).data.note, (await f.run("message.send", { sessionId: SESSION, text: "And now?" }, "two")).data.note];
+  };
+  expect(await says(comes())).toEqual([ELSEWHERE_COMES_BACK, ELSEWHERE_COMES_BACK]);
+  expect(await says(silent)).toEqual([ELSEWHERE_BEGUN, ELSEWHERE_BEGUN]);
+  expect(await says(comes({ state: "queued" }))).toEqual([ELSEWHERE_QUEUED, ELSEWHERE_QUEUED]);
+});
+
 it("asks once a second at most while the server answers at once and nothing is new", async () => {
   let asked = 0;
   const stop = new AbortController(), row = begun(), elsewhere = new CloudElsewhere(async path => { asked++; return path === "/chat" ? { handovers: [row] } : row; }, { workspaceId: FROM, chatId: "chat" }, () => {});
@@ -227,10 +238,11 @@ it("waits through a question there, and hears nothing of one that is answered me
   expect(f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.after)).toEqual([4, 5]);
 });
 
-it.each([["needs_answer", "The person has to answer a question there first. Tell them so, then wait again."], ["running", "It still works. Wait again, or tell the person that it goes on without you."]])(
-  "says after ten minutes what to do about work that is %s", async (state, note) => {
+it.each([["needs_answer", "The person has to answer a question there first. Tell them so, then wait again."], ["running", "It still works. Wait again, or tell the person that it goes on without you."],
+  ["running", "It still works. Wait again, or end your turn: you'll be told when it's done.", true]])(
+  "says after ten minutes what to do about work that is %s: %s", async (state, note, comesBack = false) => {
     let now = 0;
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state });
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state, comesBack });
     onTestFinished(() => clock.mockRestore());
     const f = agent({ "/chat": [() => { now += 100; return { handovers: [row] }; }], "/one/read": [({ waitMs }) => { now += waitMs; return row; }] });
     expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: state === "running" ? "working" : state, timedOut: true, note });
