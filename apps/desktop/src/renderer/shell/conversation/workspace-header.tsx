@@ -20,6 +20,7 @@ import {
   workspaceNumberName,
 } from "../../shared/lib/workspace-name";
 import { CloudWorkspaceDetails } from "./cloud-workspace-details";
+import { useRemoteCheckout } from "../pr/remote-checkout";
 import { LocalWorkspaceDetails } from "./local-workspace-details";
 import { SessionActionsMenu, SessionSwitcher } from "./session-switcher";
 import { WorkspaceIdentityLabel } from "./workspace-identity";
@@ -88,7 +89,9 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
 function RemoteDetails({ owner, name, title, branch, readOnly }: { owner: Workspace; name: string; title?: string; branch?: string; readOnly?: boolean }) {
   const rename = useWorkspaceRename(owner), hostId = parseRemoteWorkspaceKey(owner.path)?.hostId;
   const machine = useRemoteMachines().find(row => row.hostId === hostId)?.name;
+  const renames = useRemoteCheckout(owner, false)?.renames;
   return <LocalWorkspaceDetails folder={owner.path} name={name} title={title} branch={branch} machine={machine ?? "Another computer"} owner={owner} readOnly={readOnly}
+    workspaceId={renames ? owner.id : undefined}
     onRename={readOnly ? undefined : rename} />;
 }
 

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
-import { HANDOUT_LIMITS, type HandoutAnswer, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutPlaces, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
+import { HANDOUT_LIMITS, type HandoutAnswer, type HandoutAsk, type HandoutDraft, type HandoutEnd, type HandoutFrame, type HandoutPlaces, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 
 /** One connection of a person's app that can carry work. */
-export interface HandoutApp { accountId: string; follows?: boolean; send(frame: HandoutFrame): void }
+export interface HandoutApp { accountId: string; follows?: boolean; ends?: boolean; send(frame: HandoutFrame): void }
 /** What an agent hears of work that it sent. `outdated`: an older Zeros on the person's device can't say. */
 export type HandoutNews<T> = { state: "told"; told: T | null } | Says<"no-app" | "not-there" | "outdated" | "unknown">;
 type Says<S extends string> = S extends string ? { state: S } : never;
@@ -128,6 +128,25 @@ export class HostHandouts {
   /** What became of work for Cloud whose answer was lost: sent once more without a yes, which begins nothing there, Cloud says it by its number. */
   inCloud(accountId: string, draft: HandoutDraft, signal?: AbortSignal): Promise<HandoutNews<Extract<HandoutSent, { chatId: string } | { state: "ask" }>>> {
     return this.about(accountId, CLOUD, { kind: "send", draft }, answer => "sent" in answer && ("chatId" in answer.sent || answer.sent.state === "ask") ? { told: answer.sent } : null, signal);
+  }
+
+  /** Whether an app of this person is open that can say which work is over. Without one, a chat here couldn't read a result either. */
+  hears(accountId: string): boolean { return this.of(accountId).some(app => app.ends); }
+
+  /** Which of this work is over, as far as any open app can say it. `on`: false while Zeros has switched off that results start
+   * anything. Null: nobody could say it. */
+  async over(accountId: string, work: Extract<HandoutAsk, { kind: "over" }>["work"]): Promise<{ on: boolean; ends: HandoutEnd[] } | null> {
+    const left = new Map(work.map(row => [row.handoverId, row])), ends: HandoutEnd[] = [];
+    let heard = false;
+    for (const app of this.of(accountId).filter(app => app.ends).reverse()) {
+      if (heard && !left.size) break;
+      const answer = await this.ask(app, { kind: "over", work: [...left.values()] }, HANDOUT_LIMITS.aboutMs);
+      if (!answer || !("over" in answer)) continue;
+      if (answer.results === false) return { on: false, ends: [] };
+      heard = true;
+      for (const end of answer.over) if (left.delete(end.handoverId)) ends.push(end);
+    }
+    return heard ? { on: true, ends } : null;
   }
 
   /** Any app that reaches that place can say it, so the next one does when a line breaks. */

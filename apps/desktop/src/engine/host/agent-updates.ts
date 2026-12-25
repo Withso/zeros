@@ -69,9 +69,10 @@ export function remotePath(value: string, roots: HostPathRoots): string | null {
  * tool's output keeps its start and end within the content budget, less
  * while the tool is `running`, a diff too large to send is named rather than
  * cut, and a plan's or to-do list's items travel with the tool call that set
- * them. Text replies are published separately, in pieces.
+ * them. `plans`: the agent has a tool of its own that shows a finished plan.
+ * Text replies are published separately, in pieces.
  */
-export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots, options: { running?: boolean } = {}): RemoteAgentUpdate | null {
+export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots, options: { running?: boolean; plans?: boolean } = {}): RemoteAgentUpdate | null {
   if (update.sessionUpdate === "current_mode_update") {
     const mode = RemoteAgentModeIdSchema.safeParse(update.currentModeId);
     return mode.success ? { sessionUpdate: "current_mode_update", currentModeId: mode.data } : null;
@@ -95,7 +96,12 @@ export function remoteToolUpdate(update: SessionUpdate, roots: HostPathRoots, op
     }).slice(0, MAX_LOCATIONS);
     if (locations.length) fields.locations = locations;
   }
-  if (Array.isArray(update.content)) {
+  const plan = options.plans ? planText(update) : null;
+  if (plan !== null) {
+    // An app knows it by the tool's name, which a change alone may leave out.
+    if (update.kind === "switch_mode") fields.title = "ExitPlanMode";
+    fields.content = toolContent([{ type: "content", content: { type: "text", text: plan } }], roots, REMOTE_AGENT_TEXT_LIMITS.toolText);
+  } else if (Array.isArray(update.content)) {
     const content = toolContent(update.content, roots, options.running ? HOST_RUNNING_TOOL_TEXT : REMOTE_AGENT_TEXT_LIMITS.toolText);
     if (content.length) fields.content = content;
   }
@@ -175,6 +181,13 @@ function toolContent(items: unknown[], roots: HostPathRoots, textLimit: number):
   if (!hidden && shown.length <= MAX_CONTENT) return shown;
   const kept = shown.slice(0, MAX_CONTENT - 1);
   return [...kept, { type: "text", text: `${shown.length - kept.length + hidden} more results not shown.` }];
+}
+
+/** A finished plan, from the input of the tool that shows it: Claude's, until the person has decided on it, or Cursor's. */
+function planText(update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>): string | null {
+  const { plan } = (update.rawInput ?? {}) as { plan?: unknown };
+  const shows = update.kind === "switch_mode" ? update.status !== "completed" && update.status !== "failed" : update.title === "Creating plan";
+  return shows && typeof plan === "string" && plan.trim() ? plan : null;
 }
 
 /** A plan's or to-do list's items, as Local shows them: from `todos` in the tool's input. */

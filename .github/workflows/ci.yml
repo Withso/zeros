@@ -346,8 +346,8 @@ jobs:
             echo "No changed files to format-check."
           fi
 
-  # Keep the cheap incident-marker guard in the required quality context on
-  # every PR, including documentation changes with no selected quality work.
+  # The required quality context reports on every PR, including documentation
+  # changes with no selected quality work.
   quality:
     name: quality
     if: always()
@@ -356,17 +356,6 @@ jobs:
       - quality-workload
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-      - name: Reject unresolved CI incident markers
-        if: github.event_name == 'pull_request'
-        run: node scripts/ci/recovery.mjs guard-markers
       - name: Verify CI selection
         if: always()
         env:

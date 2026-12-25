@@ -7,6 +7,7 @@ import { agentHandoverResult } from "@zeros/protocol/agent-handover-server";
 import { WORKSPACE_CHAIN_LIMITS } from "@zeros/protocol/workspace-tools";
 import { LOCAL_MODE_LEVEL_BY_FAMILY, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import type { HostSessionProvider } from "./agent-sessions";
+import type { Round } from "./sent-work";
 import { HOST_ASK_MODES, hostMode } from "./session-modes";
 
 const HOUR_MS = 60 * 60_000, UNANSWERED_MS = 24 * HOUR_MS;
@@ -23,7 +24,8 @@ export type AgentHandoverResult =
 /**
  * Where work that came here stands, in the shapes' words, whoever asks. `asking`: it came, and didn't begin. `reason`: why it
  * was refused in its chat's queue, or why its turn failed, where that is known. `result`: the last answer of its turn, once that
- * is done, or what it had written until it failed. `personSince`: a person wrote in its chat since, so its sender's stop leaves
+ * is done, or what it had written until it failed. Work that its agent handed on may start further turns of it once that is over:
+ * until then it goes on, and its last turn has the result. `personSince`: a person wrote in its chat since, so its sender's stop leaves
  * it alone. `senderStopped`: that stop ended it.
  */
 export type HandoverStanding = {
@@ -33,6 +35,8 @@ export type HandoverStanding = {
   result: { text: string; cut: boolean } | null;
   personSince: boolean;
   senderStopped: boolean;
+  /** When it was over, once it is. Null also where only its state says that it never began. */
+  endedAt: number | null;
 };
 
 /**
@@ -85,6 +89,11 @@ export class HostHandovers {
     return this.db.prepare("SELECT handover_id FROM host_handovers WHERE operation_id = ?").pluck().get(operationId) as string | undefined;
   }
 
+  /** Whether a message carried work into a chat that was made for handed over work, whose model its sender named or left open. */
+  sentTo(chatId: string, operationId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM host_handovers WHERE handover_id = ? AND chat_id = ?").get(chatId, chatId) && this.byOperation(operationId) !== undefined;
+  }
+
   /** Its sender stopped it. */
   halt(handoverId: string, now: number): void {
     this.db.prepare("UPDATE host_handovers SET stopped_at = coalesce(stopped_at, ?) WHERE handover_id = ?").run(now, handoverId);
@@ -124,9 +133,24 @@ export class HostHandovers {
    */
   begin({ handoverId, handOns, personAt, startedBy: { accountId, chat }, from, to }: AgentHandover, chatId: string, operationId: string, joins: boolean): void {
     const wrote = this.wrote(chatId, accountId), later = wrote !== null && wrote > personAt, at = later ? wrote : personAt;
-    const before = this.db.prepare("SELECT max(hand_ons) FROM host_handovers WHERE chat_id = ? AND account_id = ? AND person_at = ?").pluck().get(chatId, accountId, at) as number | null ?? 0;
+    const before = this.highest(chatId, accountId, at);
     this.db.prepare(`UPDATE host_handovers SET chat_id = ?, operation_id = ?, depth = ?, hand_ons = ?, person_at = ?, began_in = ? WHERE handover_id = ? AND chat_id IS NULL`)
       .run(chatId, operationId, to.kind === "new-chat" ? from.depth + 1 : null, later ? before + 1 : joins ? Math.max(before, handOns) : handOns, at, later ? null : JSON.stringify(chat), handoverId);
+  }
+
+  /** How often agents have handed work on in this round, as far as it has come to this chat. */
+  private highest(chatId: string, accountId: string, personAt: number): number {
+    const round = [chatId, accountId, personAt] as const;
+    return this.db.prepare(`SELECT max(hand_ons) FROM (SELECT hand_ons FROM host_handovers WHERE chat_id = ? AND account_id = ? AND person_at = ?
+      UNION ALL SELECT hand_ons FROM host_results_told WHERE chat_id = ? AND account_id = ? AND person_at = ?)`).pluck().get(...round, ...round) as number | null ?? 0;
+  }
+
+  /** The numbers of a turn that begins in this chat with the results of work it sent, which counts as handing it back. As in
+   * `begin`, the later person counts, and of one round the higher number. */
+  back(chatId: string, accountId: string, sent: readonly Round[]): Round {
+    const wrote = this.wrote(chatId, accountId), latest = sent.reduce((a, b) => b.personAt > a.personAt || (b.personAt === a.personAt && b.handOns > a.handOns) ? b : a);
+    const own = wrote !== null && wrote > latest.personAt, personAt = own ? wrote : latest.personAt;
+    return { handOns: Math.max(own ? 0 : latest.handOns, this.highest(chatId, accountId, personAt)) + 1, personAt, beganIn: own ? null : latest.beganIn };
   }
 
   private wrote(chatId: string, accountId: string): number | null {
@@ -141,8 +165,9 @@ export class HostHandovers {
 
   /** For the turn that this message began. */
   handOns(chatId: string, operationId: string, accountId: string, now: number): HandOns {
-    const work = this.db.prepare<[string, string], { hand_ons: number | null; person_at: number | null; began_in: string | null }>(
-      "SELECT hand_ons, person_at, began_in FROM host_handovers WHERE operation_id = ? AND chat_id = ?").get(operationId, chatId);
+    const work = this.db.prepare<[string, string, string, string], { hand_ons: number | null; person_at: number | null; began_in: string | null }>(
+      `SELECT hand_ons, person_at, began_in FROM host_handovers WHERE operation_id = ? AND chat_id = ?
+       UNION ALL SELECT hand_ons, person_at, began_in FROM host_results_told WHERE operation_id = ? AND chat_id = ?`).get(operationId, chatId, operationId, chatId);
     const wrote = this.wrote(chatId, accountId), depth = this.depth(chatId);
     if (!work || (wrote !== null && wrote > (work.person_at ?? 0))) return { depth, handOns: 0, personAt: wrote ?? now, beganIn: null };
     const beganIn = AgentChatPlaceSchema.nullable().safeParse(work.began_in === null ? null : JSON.parse(work.began_in));

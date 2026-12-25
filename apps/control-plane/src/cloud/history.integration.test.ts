@@ -126,7 +126,7 @@ suite("offline native history paging", () => {
 
   it("lists every rail prompt through HTTP and offline relay without waking, past the window and scoped to the chat", async () => {
     const rows = [row("u1", "user", { text: "first prompt" }), ...Array.from({ length: 600 }, (_, i) => row(`a${i}`)),
-      row("steer", "user", { steeredTurnId: "u1" }), row("note", "user", { localNote: { kind: "x" } }), row("resume", "user", { resumeBoundary: true }),
+      row("steer", "user", { steeredTurnId: "u1" }), row("note", "user", { localNote: { kind: "x" } }), row("over", "user", { autoAction: "handover-result" }), row("resume", "user", { resumeBoundary: true }),
       row("long", "user", { text: "x".repeat(250) }), { msgId: "bad", kind: "text", payload: "{invalid", createdAt: 1 },
       { msgId: "null", kind: "text", payload: "null", createdAt: 1 }, { ...row("tool", "user"), kind: "tool" }, row("u2", "user")];
     await mirror("native-chat", rows);

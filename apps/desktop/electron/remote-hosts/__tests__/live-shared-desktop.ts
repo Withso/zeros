@@ -258,7 +258,7 @@ export async function ownerJourney(window: Window, options: {
     step("see the member removed");
     const last = await until(() => inChat().find(event => event.kind === "message" && event.state === "running" &&
       event.sender.accountId === peer.accountId && event.operationId !== running.operationId), 60_000, "The member's last turn never began.");
-    await until(() => last.kind === "message" && inChat().find(event => event.kind === "done" && event.turnId === last.turnId && event.stopReason === "cancelled"),
+    await until(() => last.kind === "message" && inChat().find(event => event.kind === "done" && event.turnId === last.turnId && event.stopReason === "interrupted"),
       60_000, "The member's turn did not end.");
     check("the member's turn ended when they were removed", true);
     check("the workspace is shared with nobody now", (await host.access(workspaceId)).sharing!.sharedWith.length === 0);

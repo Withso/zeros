@@ -8,6 +8,8 @@ export interface GitServer {
   requests: string[];
   /** Holds each object transfer open, unanswered, until released. `held` settles once one waits. */
   hold(): { held: Promise<void>; release(): void };
+  /** From now on each answer says nothing more after its first `bytes`, and stays open. */
+  stall(bytes: number): void;
   close(): Promise<void>;
 }
 
@@ -20,7 +22,7 @@ export async function gitServer(root: string, options: {
   const backend = path.join(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "git-http-backend" + (process.platform === "win32" ? ".exe" : ""));
   const requests: string[] = [];
   let gate: Promise<void> | null = null;
-  let enter: (() => void) | null = null;
+  let enter: (() => void) | null = null, most = Infinity;
   const server = http.createServer((request, response) => {
     const url = new URL(request.url!, "http://host");
     requests.push(`${request.method} ${url.pathname}`);
@@ -49,9 +51,10 @@ export async function gitServer(root: string, options: {
       } });
       child.stdin.on("error", () => undefined);
       request.pipe(child.stdin);
-      let head = Buffer.alloc(0), started = false;
+      let head = Buffer.alloc(0), started = false, said = 0;
+      const say = (chunk: Buffer) => { if (said < most) response.write(chunk.subarray(0, most - said)); said += chunk.length; };
       child.stdout.on("data", (chunk: Buffer) => {
-        if (started) { response.write(chunk); return; }
+        if (started) { say(chunk); return; }
         head = Buffer.concat([head, chunk]);
         const end = head.indexOf("\r\n\r\n");
         if (end < 0) return;
@@ -60,9 +63,9 @@ export async function gitServer(root: string, options: {
         const status = Number((headers.Status ?? "200").slice(0, 3));
         delete headers.Status;
         response.writeHead(status, headers);
-        response.write(head.subarray(end + 4));
+        say(head.subarray(end + 4));
       });
-      child.on("close", () => response.end());
+      child.on("close", () => { if (said <= most) response.end(); });
     };
     if (gate && url.pathname.endsWith("/git-upload-pack")) {
       enter?.();
@@ -78,6 +81,7 @@ export async function gitServer(root: string, options: {
       gate = new Promise(resolve => { release = () => { gate = null; resolve(); }; });
       return { held: new Promise(resolve => { enter = resolve; }), release };
     },
+    stall(bytes) { most = bytes; },
     async close() {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));

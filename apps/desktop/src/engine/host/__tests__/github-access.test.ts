@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { remoteGithubSigned, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import { generateDeviceKey, nodeRemoteCrypto } from "../device-keys";
@@ -20,12 +20,13 @@ function fixture() {
   const lines: string[] = [];
   const access = new HostGithubAccess({ signer: host, deviceKey: () => device.publicKey, project: () => state.project, ask, log: line => lines.push(line) });
   const run = vi.fn(async (target: { token: Buffer }) => target.token.toString() === secret);
+  const fetched = (access: { token: Buffer } | "own") => access === "own" ? Promise.resolve(true) : run(access);
   const send = (change: Partial<RemoteGithubIntent> = {}, signer = device) => {
     const payload = JSON.stringify({ format: 1, operationId, hostId: scope.hostId, profileId: scope.profileId, project, use: "fetch", at: Date.now(), ...change });
     const intent = { deviceKey: signer.publicKey, payload, signature: signer.sign(remoteGithubSigned("intent", payload)) };
     return access.transfer(scope, operationId, { operation: "git.fetch", params: { project, intent } }, () => state.allowed, run);
   };
-  return { state, send, ask, run, secret, lines, access, scope, operationId, project };
+  return { state, send, ask, run, fetched, secret, lines, access, scope, operationId, project };
 }
 
 it("binds the device to this host, profile, operation, use and approved GitHub origin before asking", async () => {
@@ -110,6 +111,50 @@ it("writes one line for each push or fetch that stops, with its step, reason and
   expect(f.lines.join("\n")).not.toMatch(new RegExp([f.secret, f.project, f.scope.workspaceId, f.scope.controllerId, f.operationId, "https?:"].join("|")));
 });
 
+it("stops waiting for the access to a new workspace's base in time, and says so in one line", async () => {
+  const f = fixture(), standing = { access: () => new Promise<never>(() => {}), projects: () => [f.project] }, given = { ...standing, access: async () => ({ state: "token" as const, token: f.secret, expiresAt: Date.now() + 60_000 }) };
+  expect(await f.access.fetchForBase("web", standing, () => true, Date.now() + 50, f.fetched)).toEqual({ refusal: "github-unavailable" });
+  expect(await f.access.fetchForBase("other", given, () => true, Date.now() + 5_000, f.fetched)).toEqual({ result: true });
+  f.run.mockRejectedValueOnce(new TransferStopped("github-unreachable", "fetch", "timeout"));
+  await f.access.fetchForBase("other", given, () => true, Date.now() + 5_000, f.fetched);
+  expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at access: github-unavailable (timeout) after 0 s", "GitHub fetch for a new workspace stopped at fetch: github-unreachable (timeout) after 0 s"]);
+});
+
+it("lets the next workspaces of a repository begin at once for an hour after a fetch that ended at its limit", async () => {
+  const f = fixture(), standing = { projects: () => [f.project], access: vi.fn(async () => ({ state: "token" as const, token: f.secret, expiresAt: Date.now() + 3 * 3_600_000 })) };
+  const start = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(start), fetch = (repository = "web") => f.access.fetchForBase(repository, standing, () => true, Date.now() + 30_000, f.fetched);
+  // What ended by itself is tried again.
+  for (const [reason, detail] of [["github-unreachable", "refused"], ["github-denied", "http 403"]] as const) { f.run.mockRejectedValueOnce(new TransferStopped(reason, "connect", detail)); await fetch(); }
+  expect(f.lines).toHaveLength(2);
+  f.run.mockRejectedValueOnce(new TransferStopped("github-unreachable", "fetch", "timeout"));
+  await fetch();
+  f.run.mockClear(); standing.access.mockClear();
+  clock.mockReturnValue(start + 3_600_000 - 1);
+  expect(await fetch()).toEqual({ refusal: "github-unavailable" });
+  expect([f.run.mock.calls.length, standing.access.mock.calls.length, f.lines.slice(2)]).toEqual([0, 0, [
+    "GitHub fetch for a new workspace stopped at fetch: github-unreachable (timeout) after 0 s",
+    "GitHub fetch for a new workspace left out: the last one ended at its limit",
+  ]]);
+  expect(await fetch("other")).toEqual({ result: true });
+  clock.mockReturnValue(start + 3_600_000);
+  expect(await fetch()).toEqual({ result: true });
+  expect(await fetch()).toEqual({ result: true });
+});
+
+it("says of a fetch with the computer's own sign-in that it was one, and rests after it too", async () => {
+  const f = fixture(), run = vi.fn(async (access: { token: Buffer } | "own", current: () => boolean) => [access, current()]);
+  const fetch = () => f.access.fetchForBase("web", "own", () => f.state.allowed, Date.now() + 30_000, run);
+  f.state.project = null;
+  expect(await fetch()).toEqual({ result: ["own", true] });
+  f.state.allowed = false;
+  expect(await fetch()).toEqual({ result: ["own", false] });
+  for (const [reason, detail] of [["github-denied", undefined], ["git-stopped", "unknown host"], ["github-unreachable", "timeout"]] as const) { run.mockRejectedValueOnce(new TransferStopped(reason, "connect", detail)); await fetch(); }
+  await fetch();
+  expect(f.lines).toEqual(["stopped at connect: denied after 0 s", "stopped at connect: git-stopped (unknown host) after 0 s", "stopped at connect: unreachable (timeout) after 0 s", "left out: the last one ended at its limit"]
+    .map(how => "Git fetch for a new workspace with this computer's own sign-in " + how));
+  expect([run.mock.calls.length, f.ask.mock.calls.length]).toEqual([5, 0]);
+});
+
 it("writes a line when a pull request isn't opened, and none when it is", async () => {
   const f = fixture(), pull = { head: "zeros/" + f.scope.workspaceId, base: "main", title: "Fix", body: "", draft: false };
   const at = Date.now(), seconds = vi.spyOn(Date, "now").mockReturnValueOnce(at).mockReturnValue(at + 2_500);
@@ -117,4 +162,35 @@ it("writes a line when a pull request isn't opened, and none when it is", async 
     expect(await f.access.openPullRequest(f.scope, { deviceKey: "k", payload: "{}", signature: "s" }, pull, () => true)).toBeNull();
   } finally { seconds.mockRestore(); }
   expect(f.lines).toEqual(["GitHub pull request stopped at open: pull-request-unavailable after 2 s"]);
+});
+
+it("pushes with the repository's own access only while that counts, wipes it, and has one that GitHub refused looked at again", async () => {
+  const f = fixture(), given = { state: "token" as const, token: f.secret, expiresAt: Date.now() + 60_000 };
+  const standing = { access: vi.fn(async (_project: string, _rejected?: string) => given as typeof given | { state: "none" }), projects: () => works }, push = () => f.access.pushStanding("web", standing, () => f.state.allowed, f.run);
+  let works = [f.project];
+  expect(await push()).toEqual({ result: true });
+  expect(f.run.mock.calls[0]![0].token.every(byte => byte === 0)).toBe(true);
+  // Each of these ends while Zeros is asked.
+  const meanwhile: [() => void, () => void][] = [[() => { f.state.allowed = false; }, () => { f.state.allowed = true; }], [() => { works = []; }, () => { works = [f.project]; }],
+    [() => { f.state.project = "owner/other"; }, () => { f.state.project = f.project; }]];
+  for (const [ends, back] of meanwhile) {
+    standing.access.mockImplementationOnce(async () => { ends(); return given; });
+    expect(await push()).toEqual({ refusal: "access-changed" });
+    back();
+  }
+  standing.access.mockResolvedValueOnce({ ...given, expiresAt: Date.now() - 1 });
+  expect(await push()).toEqual({ refusal: "access-changed" });
+  standing.access.mockResolvedValueOnce({ state: "none" });
+  expect(await push()).toEqual({ refusal: "github-unavailable" });
+  expect(f.run).toHaveBeenCalledOnce();
+
+  standing.access.mockClear();
+  f.run.mockRejectedValueOnce(new TransferStopped("github-denied", "push"));
+  expect(await push()).toEqual({ refusal: "github-denied" });
+  expect(standing.access.mock.calls).toEqual([[f.project], [f.project, createHash("sha256").update(f.secret).digest("hex")]]);
+  f.state.project = null;
+  expect(await push()).toEqual({ refusal: "github-not-set" });
+  // Zeros' server gives this access, not the one for a single push.
+  expect(f.ask).not.toHaveBeenCalled();
+  expect(f.lines.join("\n")).not.toMatch(new RegExp([f.secret, f.project].join("|")));
 });

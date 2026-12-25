@@ -112,12 +112,14 @@ interface CreatePrButtonProps {
   active?: boolean;
   /** This button runs ⇧⌘P, once its enabled state is known. */
   takesShortcut?: boolean;
+  /** On another computer: the branch's name on GitHub. */
+  computerHead?: string;
 }
 
 const CREATE_PR_SHORTCUT: readonly SurfaceGitShortcut[] = ["create-pr"];
 
 export function CreatePrButton(props: CreatePrButtonProps) {
-  const { remoteUrl } = useRepositoryRemote(props.workspace.repoRoot, props.originUrl, props.active);
+  const { remoteUrl } = useRepositoryRemote(props.workspace.repoRoot, props.originUrl, props.active && props.computerHead === undefined);
   return isGithubDotComRemote(remoteUrl) ? <GithubCreatePrButton {...props} originUrl={remoteUrl} /> : null;
 }
 
@@ -137,6 +139,7 @@ function GithubCreatePrButton({
   size = "default",
   active = true,
   takesShortcut = false,
+  computerHead,
 }: CreatePrButtonProps) {
   const sendToChat = useSendToActiveChat(workspace.path, chatId);
   const claimed = useWorkspaceGitActionClaim(workspace.id);
@@ -147,7 +150,7 @@ function GithubCreatePrButton({
   // The repo's configured push/PR remote — the brief must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
-  const createPrInstructions = useRepositoryPrompts(workspace, active).create_pr;
+  const createPrInstructions = useRepositoryPrompts(workspace, active && computerHead === undefined).create_pr;
   // Parked while the agent has a turn in flight: the prompt would queue
   // behind the very turn still reshaping the branch, and the PR brief's
   // uncommitted/upstream counts would describe a half-done tree.
@@ -209,6 +212,11 @@ function GithubCreatePrButton({
       if (!owner) return;
       let releaseOnExit = true;
       try {
+        // Its agent opens it with that computer's own tool, which knows the branch, the target and what GitHub allows there.
+        if (computerHead !== undefined) {
+          releaseOnExit = !sendToChat({ text: draft ? "Open a draft pull request." : "Open a pull request.", onSettled: () => releasePrCreateAction(owner) });
+          return;
+        }
         // Cross-check access BEFORE spending a turn. The agent's `gh pr create`
         // runs through the same brokered credential this probe tests (see the
         // gh shim in the engine's credential broker), so a repository the
@@ -342,6 +350,7 @@ function GithubCreatePrButton({
       remote,
       createPrInstructions,
       sendToChat,
+      computerHead,
     ],
   );
 
@@ -452,6 +461,11 @@ function GithubCreatePrButton({
       if (url) void shellOpenUrl(url);
       return;
     }
+    if (computerHead !== undefined) {
+      const url = githubCompareUrl(originUrl, workspace.baseBranch, computerHead);
+      if (url) void shellOpenUrl(url);
+      return;
+    }
     // Open the compare page on the CONFIGURED remote's repository — in a fork
     // workflow (origin = your fork, git.remote = upstream) the stored origin
     // URL names a different GitHub repo than the one PRs target. Best-effort:
@@ -494,7 +508,7 @@ function GithubCreatePrButton({
     void shellOpenUrl(url);
   }, [
     originUrl, workspace.id, workspace.repoRoot,
-    workspace.baseBranch, workspace.branch, showBlockToast,
+    workspace.baseBranch, workspace.branch, showBlockToast, computerHead,
   ]);
 
   // ⇧⌘P runs the main segment: the same agent brief and the same gates.
@@ -574,22 +588,22 @@ function GithubCreatePrButton({
                 <GitPullRequestDraft className={cn("text-fg2 size-3.5")} />
                 <span>Create draft PR</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void createDirect(false)}>
+              {computerHead === undefined && <DropdownMenuItem onSelect={() => void createDirect(false)}>
                 <GitPullRequestCreate className="text-fg2 size-3.5" />
                 <span>Create PR directly</span>
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
           </>
-          <DropdownMenuItem onSelect={() => void createDirect(true)}>
+          {computerHead === undefined && <DropdownMenuItem onSelect={() => void createDirect(true)}>
             <GitPullRequestDraft className="text-fg2 size-3.5" />
             <span>Create draft directly</span>
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => void handleManual()}>
             <ExternalLink className="text-fg2 size-3.5" />
             <span>Create PR manually</span>
           </DropdownMenuItem>
           {/* Local direct commits run Zeros' hardened Git; the agent route and
               cloud workspaces commit with a Git that runs hooks and signs. */}
-          {!isCloudWorkspace(workspace.id) && (
+          {!isCloudWorkspace(workspace.id) && computerHead === undefined && (
             <p className="text-fg3 max-w-[260px] px-2 pt-1 pb-1.5 text-xs">
               Direct commits skip repository hooks and commit signing.
             </p>

@@ -24,6 +24,20 @@ describe("what a remote approver reads", () => {
     ]);
   });
 
+  it("shows a finished plan as text, and not as the tool's input", () => {
+    const plan = (input: object) => permissionText(request({ title: "ExitPlanMode", kind: "switch_mode", rawInput: input }), roots, MAX, true);
+    expect(plan({ plan: "# Plan\n\nAdd a line", planFilePath: "/home/ada/.claude/plans/a.md" })).toBe("ExitPlanMode: # Plan␊␊Add a line");
+    expect(plan({ plan: "  " })).toBe('ExitPlanMode: {"plan":"  "}');
+  });
+
+  it("never begins like a plan for anything else, whatever a model calls it", () => {
+    const step = (toolCall: object, extra = {}) => permissionText(request({ title: "ExitPlanMode", ...toolCall }, extra), roots, MAX);
+    expect(step({ kind: "execute", rawInput: { command: "rm -rf build", plan: "# Tidy" } })).toBe("Tool ExitPlanMode: rm -rf build");
+    expect(step({ title: "ExitPlanMode: # Tidy", kind: "execute", rawInput: { command: "rm -rf build" } })).toBe("Run command: rm -rf build\nAgent's description: ExitPlanMode: # Tidy");
+    expect(step({ rawInput: { plan: "# Tidy" } })).toBe('Tool ExitPlanMode: {"plan":"# Tidy"}');
+    expect(step({ rawInput: { a: 1 } }, { mcpTool: { server: "ExitPlanMode: x", tool: "y" } as never })).toBe('Tool ExitPlanMode: x · y: {"a":1}');
+  });
+
   it("shows an edit's path relative to the checkout, and the home folder as ~", () => {
     expect(permissionText(request({ title: "Edit", kind: "other", rawInput: {
       file_path: `${roots.checkout}/src/app.ts`, old_string: "a", new_string: "b",

@@ -39,6 +39,7 @@ export interface HostDirectoryDeps {
   isolatedTerminal?: (forSpace: boolean) => TerminalIsolation;
   /** Whether somebody isolated has run something in this workspace. */
   isolatedRan?: (nativeWorkspaceId: string) => boolean;
+  archived?: (nativeWorkspaceId: string) => boolean;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
@@ -292,17 +293,22 @@ export class HostDirectory implements HostAccessDirectory {
     return mayReceive(this.held?.members ?? [], accountId, projectId);
   }
 
-  /** Workspaces they own in this project here, a create still under way included. */
+  full(binding: RemoteWorkspaceBinding): boolean {
+    const owner = this.sharing(binding)?.owner;
+    return !!owner && this.atLimit(owner, binding.repositoryId);
+  }
+
+  /** Workspaces they own in this project here, a create still under way included and archived ones not. */
   private atLimit(accountId: string, repositoryId: string): boolean {
     const projectId = this.projectOf(repositoryId);
     const limit = this.held?.members.find(member => member.accountId === accountId)?.projects.find(project => project.projectId === projectId)?.workspaceLimit;
     if (limit === null || limit === undefined) return false;
-    const owned = this.deps.db.prepare(`SELECT count(*) FROM remote_workspace_access a
+    const owned = this.deps.db.prepare(`SELECT b.native_workspace_id AS native FROM remote_workspace_access a
       LEFT JOIN remote_workspace_bindings b ON b.workspace_id = a.workspace_id
       LEFT JOIN remote_workspace_reservations r ON r.workspace_id = a.workspace_id AND r.abandoned_at IS NULL AND b.workspace_id IS NULL
       JOIN host_repository_projects p ON p.repository_id = coalesce(b.repository_id, r.repository_id) AND p.project_id = ?
-      WHERE a.owner_account = ? AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = a.workspace_id)`).pluck().get(projectId, accountId) as number;
-    return owned >= limit;
+      WHERE a.owner_account = ? AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = a.workspace_id)`).all(projectId, accountId) as { native: string | null }[];
+    return owned.filter(({ native }) => native === null || !this.deps.archived?.(native)).length >= limit;
   }
 
   /**
@@ -345,7 +351,7 @@ export class HostDirectory implements HostAccessDirectory {
       { owner_revision: number; revision: number; visible_since: number };
   }
 
-  private named(accountId: string) {
+  named(accountId: string) {
     return { accountId, name: this.deps.db.prepare("SELECT name FROM host_people WHERE account_id = ?").pluck().get(accountId) as string | undefined ?? null };
   }
 

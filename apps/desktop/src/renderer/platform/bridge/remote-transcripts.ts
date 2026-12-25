@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver, readAgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { applyUpdate, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import { remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteToolContentSchema } from "@zeros/protocol/remote-agents";
@@ -229,12 +230,13 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   const id = prefix + entry.seq;
   const opened = openedBy(messages, entry.turnId);
   if (entry.kind === "user") {
-    const prompt: RemotePrompt = { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...(opened && { steeredTurnId: opened }), ...(entry.sender && { sender: entry.sender }) };
+    const prompt: RemotePrompt = { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...workOverWords(entry.text), ...(opened && { steeredTurnId: opened }), ...(entry.sender && { sender: entry.sender }) };
     return [...messages, prompt];
   }
   const turnId = opened ?? entry.turnId;
   const row = { id, turnId, createdAt: at };
   if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
+  if (entry.kind === "done") return opened ? endTurn(messages, opened, entry) : messages;
   if (entry.kind !== "text" && entry.kind !== "update") return messages;
   const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
   return applyUpdate(messages, { turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
@@ -243,12 +245,36 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   });
 }
 
+/** What the end says stands on the message that opened the turn, as Cloud keeps it. A step that Stop or a failure cut off has no other end. */
+function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt }: Extract<RemoteTranscriptEntry, { kind: "done" }>): AgentMessage[] {
+  const status = stopReason === "end_turn" ? "completed" : stopReason === "cancelled" ? "cancelled" : "failed";
+  return messages.map(message => {
+    if (message.kind === "text" && message.id === opened) return { ...message, turnSummary: {
+      agentId: null, ord: 0, summary: null, startedAt: message.createdAt, endedAt: recordedAt, stopReason: status === "failed" ? null : stopReason, status, files: [] } };
+    return status !== "completed" && message.kind === "tool" && message.turnId === opened && (message.status === "pending" || message.status === "in_progress")
+      ? { ...message, status: "failed" } : message;
+  });
+}
+
 export const toolContent = (content: readonly z.infer<typeof RemoteToolContentSchema>[]) =>
   content.map(item => item.type === "text" ? { type: "content" as const, content: item } : item);
+
+/** That computer's own message to its agent, shown as a row. Only the exact words: nothing else that was sent may be hidden. */
+export function workOverWords(text: string): Pick<AgentTextMessage, "text" | "retryText" | "autoAction"> | null {
+  const work = readAgentHandoverOver(text);
+  return work && agentHandoverOver(work) === text ? { text: AGENT_HANDOVER_OVER_LABEL, retryText: text, autoAction: AGENT_HANDOVER_OVER_ACTION } : null;
+}
 
 function openedBy(messages: AgentMessage[], turnId: string): string | undefined {
   const prompt = messages.filter(message => message.kind === "text" && message.role === "user" && message.turnId === turnId).at(-1);
   return prompt?.kind === "text" ? prompt.steeredTurnId ?? prompt.id : undefined;
+}
+
+/** The plan that a tool shows for approval. Its computer sends it as the tool's text, under this name. */
+function finishedPlan({ title, status, content }: Extract<RemoteAgentUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>): string | null {
+  const [plan] = content ?? [];
+  const shows = title === "ExitPlanMode" ? status !== "completed" && status !== "failed" : title === "Creating plan";
+  return shows && plan?.type === "text" ? plan.text : null;
 }
 
 function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
@@ -261,10 +287,10 @@ function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
     case "tool_call":
     case "tool_call_update": {
       const { todos, content, ...rest } = update;
-      const [file, another] = rest.kind === "read" ? rest.locations ?? [] : [];
+      const [file, another] = rest.kind === "read" ? rest.locations ?? [] : [], plan = finishedPlan(update);
       return {
-        ...rest, at, ...(todos ? { rawInput: { todos } } : file && !another && { rawInput: { file_path: file.path } }),
-        ...(content && { content: toolContent(content) }),
+        ...rest, at, ...(plan !== null ? { rawInput: { plan } } : todos ? { rawInput: { todos } } : file && !another && { rawInput: { file_path: file.path } }),
+        ...(content && plan === null && { content: toolContent(content) }),
       };
     }
     default: return update;

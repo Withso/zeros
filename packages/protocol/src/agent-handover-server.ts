@@ -24,6 +24,7 @@ export const AGENT_HANDOVER_SERVER_PATHS = Object.freeze({
   report: "/v1/remote-hosts/handovers/report",
   questions: "/v1/remote-hosts/handovers/questions",
   answer: "/v1/remote-hosts/handovers/answer",
+  goOn: "/v1/remote-hosts/handovers/go-on",
 });
 export const AGENT_HANDOVER_SERVER_LIMITS = Object.freeze({
   /** The longest the server holds a computer's question open. */
@@ -122,10 +123,24 @@ export const AgentHandoverQuestionSchema = z.strictObject({
   leftMs: z.int().positive().max(L.answerWithinMs),
   /** Why the computer didn't take the last answer from one of the keys the app named, or null. */
   refused: z.enum(AGENT_HANDOVER_ANSWER_REFUSALS).nullable(),
+  /** The chat in Cloud goes on by itself once the work is over. Only for an app that asks with AGENT_HANDOVER_RESULTS_QUERY:
+   * one from before reads no more than the fields above, and a server from before takes no notice of it. */
+  comesBack: z.literal(true).optional(),
 });
+export const AGENT_HANDOVER_RESULTS_QUERY = "results=1";
+/** For an app that also reads `goOn`. */
+export const AGENT_HANDOVER_GO_ON_QUERY = "results=2";
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
+/** A chat in Cloud whose agents have gone on `times` without the person. Work that it handed on is over, and it waits for their word.
+ * `since`: the server's own, so that an answer counts for this question and never for a later one. */
+export const AgentGoOnSchema = z.strictObject({ workspaceId: uuid, chatId, times: z.int().positive(), since: z.string().min(1).max(64) });
+export type AgentGoOn = z.infer<typeof AgentGoOnSchema>;
+export const AgentGoOnAnswerSchema = AgentGoOnSchema.omit({ times: true }).extend({ yes: z.boolean() });
+export type AgentGoOnAnswer = z.infer<typeof AgentGoOnAnswerSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
+  /** Only for an app that asks with AGENT_HANDOVER_GO_ON_QUERY. */
+  goOn: z.array(AgentGoOnSchema).max(L.items).optional(),
   /** What waits for an app of a computer that this one isn't paired with: which chat asks which computer, and nothing of what it says. */
   elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import type { DevicePromptAction, DevicePromptsView } from "../device-prompts";
+import type { DeviceDraftAction, DevicePromptAction, DevicePromptsView } from "../device-prompts";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
 
@@ -60,7 +60,7 @@ async function world() {
   const chatId = uuid(313), at = workspaceDestination(workspaceId);
   expect(await service.operate(OWNER, HOST, "chats.upsert", at, { chat: { chatId } })).toMatchObject({ ok: true });
   expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
-  const ask = (action: DevicePromptAction, caller = OWNER) => service.devicePrompts(caller, { hostId: HOST, workspaceId, chatId }, action);
+  const ask = (action: DevicePromptAction | DeviceDraftAction, caller = OWNER) => service.devicePrompts(caller, { hostId: HOST, workspaceId, chatId }, action);
   const save = (n: number, text = `prompt ${n}`) => ask({ do: "save", operationId: id(n), text });
   const view = async () => {
     await service["prompts"].idle();
@@ -81,6 +81,26 @@ async function world() {
   const waiting = async () => ((await service.read(OWNER, HOST, "chats.queue", at, { chatId })).result as { waiting: { text: string }[] }).waiting.map(item => item.text);
   return { h, c, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, chatId };
 }
+
+it("keeps what is written and not sent, also before its computer answers, and for its own account alone", async () => {
+  const w = await world();
+  await w.offline();
+  const chat = { hostId: HOST, workspaceId: uuid(900), chatId: uuid(901) }, draft = { ok: true, result: { text: "half a sentence" } };
+  expect(await w.service.devicePrompts(OWNER, chat, { do: "keep-draft", text: "half a sentence" })).toMatchObject({ ok: true });
+  // Nothing of it is a message.
+  expect(await w.view()).toEqual({ here: [], failed: [] });
+  const again = await w.relaunch();
+  // It never opened that workspace, and that computer doesn't know the chat.
+  expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toEqual(draft);
+  expect(await again.devicePrompts({ ...OWNER, contents: 2 }, chat, { do: "draft" })).toEqual({ ok: false, reason: "not-authorized" });
+  expect(await again.devicePrompts(OWNER, { ...chat, hostId: uuid(902) }, { do: "draft" })).toEqual({ ok: false, reason: "not-connected" });
+  w.account.key = { account: "acct_b", session: "s2" };
+  expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toMatchObject({ ok: false });
+  w.account.key = ACCOUNT;
+  expect(await again.devicePrompts(OWNER, chat, { do: "keep-draft", text: "" })).toMatchObject({ ok: true });
+  expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toEqual({ ok: true, result: { text: null } });
+  expect(w.sends()).toEqual([]);
+});
 
 describe("prompts this device keeps for a chat on another computer", () => {
   it("are saved, edited and taken back without a connection, then sent once each and in order", async () => {
@@ -112,6 +132,7 @@ describe("prompts this device keeps for a chat on another computer", () => {
     w.finish();
     await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2"]);
     expect(await w.view()).toEqual({ here: ["prompt 2: waiting", "prompt 3: waiting"], failed: [] });
+    expect(await w.ask({ do: "cancel", operationId: id(3) })).toEqual({ ok: false, reason: "not-connected" });
     await w.connect();
     expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
   });
@@ -130,6 +151,52 @@ describe("prompts this device keeps for a chat on another computer", () => {
     expect(await w.view()).toEqual({ here: ["prompt 2: waiting"], failed: [] });
     expect(w.sends()).toEqual([id(1), id(2)]);
     expect(w.prompts()).toEqual(["prompt 1"]);
+  });
+
+  it.each([["waits there", true], ["has begun there", false]])("leave their computer too when they are taken back before anybody knows that they arrived (%s)", async (_, waits) => {
+    const w = await world();
+    if (waits) { await w.save(1); await w.view(); }
+    w.lose.on = true;
+    await w.save(2);
+    await expect.poll(() => w.h.db.prepare("SELECT state FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe(waits ? "queued" : "running");
+    await w.offline();
+    expect(await w.view()).toMatchObject({ here: ["prompt 2: uncertain"] });
+    expect(await w.ask({ do: "dismiss", operationId: id(2) })).toMatchObject({ ok: true, result: { prompts: [] } });
+    await w.save(3);
+    w.lose.id = null;
+    w.carrier.release();
+    await w.connect();
+    expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
+    expect(await w.waiting()).toEqual(["prompt 3"]);
+    w.finish();
+    await expect.poll(w.prompts).toEqual([waits ? "prompt 1" : "prompt 2", "prompt 3"]);
+    expect(w.sends()).toEqual(waits ? [id(1), id(2), id(3)] : [id(2), id(3)]);
+  });
+
+  it("leave their computer too when the app was closed before it could tell it", async () => {
+    const w = await world();
+    await w.save(1); await w.view();
+    w.lose.on = true;
+    await w.save(2);
+    await expect.poll(() => w.h.db.prepare("SELECT state FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe("queued");
+    await w.offline();
+    expect(await w.ask({ do: "dismiss", operationId: id(2) })).toMatchObject({ ok: true });
+    const again = await w.relaunch();
+    w.lose.id = null;
+    w.carrier.release();
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    await again["prompts"].idle();
+    await expect.poll(() => w.h.db.prepare("SELECT state FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe("dropped");
+    again.disconnect(OWNER, HOST);
+  });
+
+  it("can be taken back when this device no longer knows them", async () => {
+    const w = await world();
+    await w.save(1); await w.view();
+    const sent = await w.service.operate(OWNER, HOST, "AGENT_PROMPT", w.at, { chatId: w.chatId, prompt: "from elsewhere" }) as { operationId: string };
+    expect(await w.waiting()).toEqual(["from elsewhere"]);
+    expect(await w.ask({ do: "cancel", operationId: sent.operationId })).toMatchObject({ ok: true });
+    expect([await w.waiting(), await w.view()]).toEqual([[], { here: [], failed: [] }]);
   });
 
   it("can be taken back while they wait there, and not once they started", async () => {

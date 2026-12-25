@@ -139,11 +139,20 @@ const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
  * `where`: "on mac-a", or "in Cloud". `has`: the IDs in that place's own order. A long list is cut, since an app from before reads
  * at most 1,000 characters. */
 export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
-  const say = (ids: readonly string[]) => `${agent} ${where} has no model "${model.length > 100 ? `${model.slice(0, 100)}…` : model}". It has: ${ids.join(", ")}${ids.length < has.length ? " and more" : ""}. ` +
-    "Without a model it takes its default.";
+  return listing(has, ids => `${agent} ${where} has no model "${short(model)}". It has: ${ids}. Without a model it takes its default.`);
+}
+/** The same for an effort, by the names that the model has for it there. Without a model nobody knows which one it would be for. */
+export function agentEffortMissing(agent: string, where: string, model: string | null, effort: string, has: readonly string[]): string {
+  if (model === null) return `${agent} ${where} takes an effort only for a model that is named with it. Name the model too, or leave the effort out.`;
+  return has.length ? listing(has, names => `"${short(model)}" ${where} has no effort "${effort}". It has: ${names}. Without an effort it takes its default.`)
+    : `"${short(model)}" ${where} has no effort to choose. Leave it out, and it takes its default.`;
+}
+const short = (id: string) => id.length > 100 ? `${id.slice(0, 100)}…` : id;
+function listing(has: readonly string[], say: (names: string) => string): string {
   let shown = has.slice(0, NAMED_MODELS);
-  while (shown.length > 1 && say(shown).length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
-  return say(shown);
+  const said = () => say(shown.join(", ") + (shown.length < has.length ? " and more" : ""));
+  while (shown.length > 1 && said().length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
+  return said();
 }
 
 /** Why work ended without being done, in the words that its sender hears, whichever way the news came. Null: nothing to say. */

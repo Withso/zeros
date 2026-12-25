@@ -2,7 +2,7 @@ import { withoutOwnGitLogin } from "../../../git-login";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeHostSandboxStatus } from "../host-sandbox";
@@ -150,6 +150,18 @@ describe("Claude on a remote host", () => {
     }
   });
 
+  it("leaves a plan in Claude's own folder to Claude's rule while it plans, and in no other mode", async () => {
+    status = { available: false, reason: "no sandbox" };
+    const config = path.join(root, "claude-config"), { options, state } = await session(true, { CLAUDE_CONFIG_DIR: config }), hook = options().hooks!.PreToolUse!.find(({ matcher }) => matcher === undefined)!.hooks[0]!;
+    const write = (mode: string, file_path: string) => {
+      (state as { permissionMode: string }).permissionMode = mode;
+      return hook({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path, content: "# Plan" }, tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+    };
+    expect(await write("plan", path.join(config, "plans", "a.md"))).toEqual({});
+    for (const [mode, file] of [["default", path.join(config, "plans", "a.md")], ["plan", path.join(config, "a.md")], ["plan", path.join(checkout, "plans", "a.md")]] as const)
+      expect(await write(mode, file), `${mode} ${file}`).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+  });
+
   it("lets Claude's own rules decide without the sandbox while the host says so for this session", async () => {
     status = { available: false, reason: "no sandbox" };
     const mine = new Set<string>();
@@ -238,7 +250,9 @@ describe("Claude on a remote host", () => {
     expect(built.env).not.toHaveProperty("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
     expect((built.systemPrompt as { append?: string }).append ?? "").not.toContain("AGENTS-TEXT");
-    expect(built.hooks?.PreToolUse).toBeUndefined();
+    // Only the one for a person who chooses Bypass during a turn, and it says nothing before that.
+    const [{ hooks: [bypass] }] = built.hooks!.PreToolUse as [{ hooks: [HookCallback] }];
+    expect([built.hooks!.PreToolUse!.length, await bypass({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "touch a" } } as never, "t1", { signal: new AbortController().signal })]).toEqual([1, {}]);
     expect(built).not.toHaveProperty("disallowedTools");
     expect(checks.count).toBe(0);
   });

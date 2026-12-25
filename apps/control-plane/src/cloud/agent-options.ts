@@ -11,7 +11,7 @@ import type { CloudExecutionContexts } from "./execution/store.js";
 /** The values CloudV2PromptSchema.permissionMode accepts, labelled as the desktop's cloud mode menu
  * (protocol agent-modes.ts cloudSessionModes). An omitted permissionMode runs as bypass. */
 const PERMISSION_MODES = [{ id: "bypass", label: "Full access" }, { id: "plan", label: "Plan" }] as const;
-const NAMES: Record<CloudV2Agent, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
+export const CLOUD_AGENT_NAMES: Record<CloudV2Agent, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
 
 export const CloudAgentOptionsSchema = z.object({
   workspaceId: z.string().uuid(),
@@ -54,7 +54,7 @@ export function cloudAgentOptions(workspaceId: string, presentation: CloudAgentP
         .map(model => ({ id: model.id, label: model.label, effortLevels: [...(model.effortLevels ?? [])],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}) }));
       const defaultModel = models.find(model => model.id === family?.defaultModel)?.id ?? models[0]?.id ?? null;
-      return { id: agent, name: NAMES[agent], available: available && models.length > 0, defaultModel, models };
+      return { id: agent, name: CLOUD_AGENT_NAMES[agent], available: available && models.length > 0, defaultModel, models };
     }),
     permissionModes: PERMISSION_MODES.map(mode => ({ ...mode })),
     defaultPermissionMode: "bypass",

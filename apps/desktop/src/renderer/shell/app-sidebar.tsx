@@ -228,6 +228,7 @@ const SIDEBAR_ENTRY_CLS =
   "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-(--surface-hover) hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2";
 
 const EMPTY_WORKSPACE_CHAT_IDS: readonly string[] = Object.freeze([]);
+const NO_MACHINE_WORKSPACES: readonly MachineWorkspace[] = Object.freeze([]);
 const ARCHIVED_GROUP_COLLAPSE_KEY = `group:${ARCHIVED_STATUS_GROUP.key}`;
 
 type SidebarWorkspaceEntryWithGroups = Extract<SidebarWorkspaceEntry, { kind: "group" | "repository" }>;
@@ -666,6 +667,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     const rows = machineRows(remote, machines, userId, ownerOrganizationId, projects);
     return rows.filter(row => !repositoryIds.length || (row.projectId !== null && repositoryIds.includes(row.projectId)));
   }, [remote, machines, userId, ownerOrganizationId, projects, repositoryIds, view]);
+  const remoteArchived = useMemo(() => remote?.archived?.length ? machineRows({ ...remote, rows: remote.archived }, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
+    [remote, machines, userId, ownerOrganizationId, projects]);
   const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
   const listedItems = useMemo(() => sidebarWorkspaceItems(entries), [entries]);
   const navigableWorkspaces = useMemo(
@@ -1067,7 +1070,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     <SidebarWorkspaceRow key={row.key} workspace={row.workspace} machine={row.machine} mayShare={row.mayShare}
       active={remote?.activeKey === row.key} grouped={grouped} surfaceActive={!hidden}
       compact={preferences.view.compact} chatIds={EMPTY_WORKSPACE_CHAT_IDS} repositoryLead
-      project={projects.find(project => project.id === row.projectId) ?? null} repositoryName={row.repository.name} onPrefetch={() => {}} onSelect={() => {
+      project={projects.find(project => project.id === row.projectId) ?? null} repositoryName={row.repository.name} onArchive={handleArchiveWorkspace} onPrefetch={() => {}} onSelect={() => {
         if (remoteMachines().includes(row.machine) && remote?.organizationId === getActiveOrganizationIdSnapshot())
           remote.onOpen(row.key);
       }} />
@@ -1409,6 +1412,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                         variant="group"
                         organization={activeOrganization}
                         personalCloudApplicability={personalCloudApplicability}
+                        elsewhere={remoteArchived}
                         collapsed={view.collapsedGroups.includes(ARCHIVED_GROUP_COLLAPSE_KEY)}
                         compact={preferences.view.compact}
                         showProjectName={preferences.view.showProjectName && !preferences.view.compact}
@@ -1424,6 +1428,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                 variant="section"
                 organization={activeOrganization}
                 personalCloudApplicability={personalCloudApplicability}
+                elsewhere={remoteArchived}
                 collapsed={preferences.view.collapsedSections.includes("archived")}
                 compact={preferences.view.compact}
                 showProjectName={preferences.view.showProjectName && !preferences.view.compact}

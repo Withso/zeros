@@ -193,6 +193,7 @@ export const DesignAgentDraftFrameOverlay = React.memo(function DesignAgentDraft
   live,
   active,
   theme,
+  named,
 }: {
   workspaceId: string;
   directory: string | undefined;
@@ -200,6 +201,8 @@ export const DesignAgentDraftFrameOverlay = React.memo(function DesignAgentDraft
   live: boolean;
   active: boolean;
   theme: string | null;
+  /** The frame's name line says what the agent does, not a badge here. */
+  named: boolean;
 }) {
   const drafts = useDesignAgentDrafts(workspaceId);
   const { session: savedEditingSession, state: savedEditing } = useDesignSavedEditing();
@@ -268,7 +271,7 @@ export const DesignAgentDraftFrameOverlay = React.memo(function DesignAgentDraft
   if (!active || !entry) return null;
   return (
     <div ref={rootRef} data-design-agent-draft={entry.draft.id} className="contents">
-      <DesignAgentDraftBadge entry={entry} />
+      {named ? null : <DesignAgentDraftBadge entry={entry} />}
       {themed && !savedEditing ? (
         <div ref={previewRef} className="pointer-events-none absolute inset-0 z-1 overflow-hidden">
           <DesignAgentDraftDocument srcDoc={themed} title={`${frame.title} draft`} />
@@ -343,12 +346,14 @@ const DesignAgentDraftGhost = React.memo(function DesignAgentDraftGhost({
   rect,
   title,
   theme,
+  mark,
 }: {
   workspaceId: string;
   entry: DesignAgentDraftEntry;
   rect: DesignAgentGhostRect;
   title: string;
   theme: string | null;
+  mark: DesignAgentGhostMark | undefined;
 }) {
   const name = entry.draft.file.split("/").at(-1)!;
   const srcDoc = entry.preview?.srcDoc ?? "";
@@ -367,23 +372,28 @@ const DesignAgentDraftGhost = React.memo(function DesignAgentDraftGhost({
     >
       <GhostTurnEnd workspaceId={workspaceId} entry={entry} />
       <div
-        className="absolute bottom-full left-0 flex origin-bottom-left items-center"
+        className={cn("absolute bottom-full left-0 flex origin-bottom-left items-center", mark && "h-4")}
         style={{
           maxWidth: `calc(${rect.width}px * var(--design-canvas-zoom))`,
-          transform: `translateY(${designCanvasScreenPixels(-8)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
+          // In the new tab as the name of a frame, which it becomes.
+          transform: `translateY(${designCanvasScreenPixels(mark ? -4 : -8)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
         }}
       >
-        <span className="text-fg3 text-3xxs block truncate leading-4 font-medium">
+        <span className={cn("text-fg3 block truncate", mark ? "text-2xxs" : "text-3xxs", "leading-4 font-medium")}>
           {title}
         </span>
+        {mark?.(entry.draft.file)}
       </div>
-      <DesignAgentDraftBadge entry={entry} />
+      {mark ? null : <DesignAgentDraftBadge entry={entry} />}
       <div className="absolute inset-0 overflow-hidden">
         <DesignAgentDraftDocument srcDoc={themed} title={`${name} draft`} />
       </div>
     </article>
   );
 });
+
+/** What stands behind a ghost's name in place of the badge. */
+type DesignAgentGhostMark = (file: string) => React.ReactNode;
 
 export interface DesignAgentGhost {
   entry: DesignAgentDraftEntry;
@@ -442,6 +452,7 @@ export const DesignAgentDraftGhosts = React.memo(function DesignAgentDraftGhosts
   frames,
   active,
   theme,
+  mark,
 }: {
   workspaceId: string;
   directory: string | undefined;
@@ -450,6 +461,7 @@ export const DesignAgentDraftGhosts = React.memo(function DesignAgentDraftGhosts
   frames: readonly Pick<DesignCanvasFrameWire, "file" | "title" | "x" | "y" | "width" | "height">[];
   active: boolean;
   theme: string | null;
+  mark?: DesignAgentGhostMark;
 }) {
   const drafts = useDesignAgentDrafts(workspaceId);
   const ghosts = useMemo(
@@ -466,6 +478,7 @@ export const DesignAgentDraftGhosts = React.memo(function DesignAgentDraftGhosts
           rect={rect}
           title={title}
           theme={theme}
+          mark={mark}
         />
       ))}
     </>
@@ -590,15 +603,7 @@ export function designAgentDraftRetireAt(
   return onPage && !registeredElsewhere ? null : settled;
 }
 
-export const DesignAgentActivityChip = React.memo(function DesignAgentActivityChip({
-  workspaceId,
-  directory,
-  pages,
-  activePageId,
-  frames,
-  active,
-  onReveal,
-}: {
+interface DesignAgentActivityInput {
   workspaceId: string;
   directory: string | undefined;
   pages: readonly DesignPageSummary[] | undefined;
@@ -607,7 +612,11 @@ export const DesignAgentActivityChip = React.memo(function DesignAgentActivityCh
   /** Hidden retained canvases show, follow and retire nothing. */
   active: boolean;
   onReveal: (target: DesignAgentRevealTarget) => void;
-}) {
+}
+
+/** What the agents of a workspace write now, newest first. Its one user per
+ * canvas also follows the agent and retires what nothing else hands off. */
+export function useDesignAgentActivity({ workspaceId, directory, pages, activePageId, frames, active, onReveal }: DesignAgentActivityInput) {
   const drafts = useDesignAgentDrafts(workspaceId);
   const following = useDesignAgentFollowStore((state) => Boolean(state.following[workspaceId]));
   const entries = useMemo(
@@ -652,12 +661,19 @@ export const DesignAgentActivityChip = React.memo(function DesignAgentActivityCh
   const followedRef = useRef<string | null>(null);
   const primaryId = primary?.draft.id ?? null;
   useEffect(() => {
+    if (!following) followedRef.current = null;
     if (!active || !following || !primaryId || followedRef.current === primaryId) return;
     if (!primaryTarget) return;
     followedRef.current = primaryId;
     onReveal(primaryTarget);
   }, [active, following, onReveal, primaryId, primaryTarget]);
 
+  return { entries, context, placements, primary, primaryTarget, following };
+}
+
+export const DesignAgentActivityChip = React.memo(function DesignAgentActivityChip(input: DesignAgentActivityInput) {
+  const { workspaceId, active, onReveal } = input;
+  const { entries, context, placements, primary, primaryTarget, following } = useDesignAgentActivity(input);
   if (!active || !primary) return null;
   const saved = primary.savedAt !== null;
   const status = saved ? "Saved" : primary.draft.phase === "saving" ? "Saving" : "Writing";
@@ -728,10 +744,7 @@ export const DesignAgentActivityChip = React.memo(function DesignAgentActivityCh
         tooltipSide="top"
         pressed={following}
         data-design-agent-activity-follow=""
-        onClick={() => {
-          followedRef.current = following ? followedRef.current : null;
-          setDesignAgentFollowing(workspaceId, !following);
-        }}
+        onClick={() => setDesignAgentFollowing(workspaceId, !following)}
       >
         <LocateFixed />
       </DesignToolbarButton>

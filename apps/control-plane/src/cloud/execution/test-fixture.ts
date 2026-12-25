@@ -33,7 +33,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   /** CLOUD_V2_HISTORY_GZIP_ENABLED. */
   historyGzip?: boolean;
   /** CLOUD_V2_AGENT_HANDOVERS, with connected computers unless they are switched off. */
-  agentHandovers?: boolean; noComputers?: boolean } = {}) {
+  agentHandovers?: boolean; noComputers?: boolean; agentHandoverResults?: boolean } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 27).toString("base64url") } };
   const signing = generateKeyPairSync("ed25519");
@@ -52,7 +52,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       ...(options.botsEnabled ? { botsEnabled: true } : {}),
       ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
       ...(options.historyGzip ? { historyGzip: true } : {}),
-      ...(options.agentHandovers ? { agentHandovers: true } : {}),
+      ...(options.agentHandovers ? { agentHandovers: true } : {}), ...(options.agentHandoverResults === undefined ? {} : { agentHandoverResults: options.agentHandoverResults }),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
       ...(options.workerSessionHeartbeatMs ? { workerSessionHeartbeatMs: options.workerSessionHeartbeatMs } : {}),
       // TEST_WORKER_SESSION_CACHE=on measures a turn with worker session verdicts served from memory (db-cost.measure.ts).

@@ -364,6 +364,7 @@ export function SidebarWorkspaceRow({
   const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
   const rename = useWorkspaceRename(workspace);
   const renameOffline = useRemoteChange(workspace.path, "workspace.rename") === "not-connected";
+  const archiveThere = useRemoteChange(workspace.path, "workspace.archive");
   const [renaming, setRenaming] = useState(false);
   const [sharing, setSharing] = useState(false);
   const editingName = renaming && !!rename && !archiving;
@@ -409,7 +410,7 @@ export function SidebarWorkspaceRow({
   // One hover/focus action per row: Archive for a managed worktree, folder
   // settings for a legacy plain folder, nothing for a primary checkout.
   const action =
-    archiving || modeSwitching || editingName || (!localFolder && !onArchive)
+    archiving || modeSwitching || editingName || (!localFolder && !onArchive) || (machine && archiveThere !== "yes")
       ? null
       : !localFolder
         ? {

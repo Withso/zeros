@@ -20,7 +20,7 @@ import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-r
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -30,8 +30,10 @@ import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices
 import { AgentHandoverControl, handoverAlways } from "../../remote-hosts/agent-handover-control";
 import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
+import { GithubStandings } from "../../remote-hosts/github-standings";
 import { CloudQuestions } from "../../remote-hosts/cloud-questions";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { attachHandovers } from "../../sidecar";
 import { getAppSetting, setAppSetting } from "./app";
 import {
@@ -107,14 +109,14 @@ const handovers = new AgentHandoverControl({
     status: (...input) => service.handoverHosts().status(...input) },
   person,
   computerId: accountId => deviceIdFor({ get: getAppSetting, set: setAppSetting }, accountId),
-  cloud: new CloudHandovers(accountRequest), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: any => handoverPipe.any(any),
+  cloud: new CloudHandovers(accountRequest, on => handovers.results(on)), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: (any, results) => handoverPipe.any(any, results),
   write: line => handoverPipe.write(line),
 });
 const handoverPipe = attachHandovers(message => { void handovers.receive(message); });
 /** Work that agents on a connected computer hand to another one through this app. */
 const handouts = new HandoutCarrier({
   control: handovers, person, hosts: { list: () => service.handoverHosts().list(), read: (...input) => service.handoverHosts().read(...input) },
-  offers: host => service.handoverHosts().asks(host), owners: () => service.handoverHosts().owners(),
+  offers: host => service.handoverHosts().asks(host), dates: host => service.handoverHosts().dates(host), owners: () => service.handoverHosts().owners(),
   cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
   log: line => console.warn(`[remote-hosts] ${line}`),
 });
@@ -125,6 +127,18 @@ const cloudQuestions = new CloudQuestions({
 });
 /** The app's stream to Zeros says that something waits for this person, or it opened. */
 export function remoteQuestionsHeard(opened: boolean): void { cloudQuestions.heard(opened); }
+
+/** GitHub for programs on the person's own computers. */
+const github = new GithubStandings({
+  hosts: { connected: () => service.githubHosts().connected(), show: host => service.githubHosts().show(host), allow: (...input) => service.githubHosts().allow(...input),
+    agreed: (...input) => service.githubHosts().agreed(...input) },
+  request: async (...request) => {
+    const owner = signedInIdentity(), reply = await accountRequest(...request);
+    if (!owner || !sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out");
+    return reply;
+  },
+  ask: () => { const window = getMainWindow(); return githubDialog(window, () => getMainWindow() === window); },
+});
 
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
@@ -142,7 +156,9 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, github,
+  handedOn: { ended: (hostId, workspaceId, chatId) => handoverPipe.ended(remoteScopedId({ hostId, workspaceId }, chatId)), back: hostId => handoverPipe.back(hostId) },
+  hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },
@@ -474,6 +490,15 @@ export const remoteHostsRemoveMachine: CommandHandler = async (args, event) => {
   const { enabled } = service.hosts(caller);
   if (!caller.appWindow || !enabled || !owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return false;
   return machinesOf(owner).remove(machineId);
+};
+
+/** Null where nothing is known: the person isn't admitted, or Zeros can't be reached. */
+export const remoteHostsGithub: CommandHandler = async (args, event) => {
+  const request = parsed(GithubArgs, args), caller = callerOf(event);
+  if (request.action === "added" || request.action === "shown") return service.githubAdded(caller, request.hostId, request.action === "shown");
+  await service.checked();
+  if (!caller.appWindow || !service.hosts(caller).enabled) return null;
+  return await (request.action === "set" ? github.set(request.on) : github.state()).catch(() => null);
 };
 
 export const remoteHostsList: CommandHandler = (args, event) => {

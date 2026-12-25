@@ -25,6 +25,11 @@ export function formatComputerLink(scheme: LocalLinkScheme, destination: string)
   return `${scheme}://${COMPUTER_LINK_ACTION}/${target.hostId}/w/${target.workspaceId}${chat ? `?session=${chat.id}` : ""}`;
 }
 
+/** The same for an agent's answer: null where that chat has no link. */
+export function computerLinkOf(scheme: LocalLinkScheme, destination: string): string | null {
+  try { return formatComputerLink(scheme, destination); } catch { return null; }
+}
+
 /** Exactly one link and nothing else in it: another option, a fragment or a different spelling makes it none. */
 export function parseComputerLink(text: string): ComputerLink | null {
   const match = LINK.exec(text.trim());

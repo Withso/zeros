@@ -598,6 +598,8 @@ function patchArchivedCollections(
 export function commitWorkspaceArchived(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
     forgetLastRunActions([workspace.id]);
+    // Another computer lists its own, live and archived.
+    if (workspace.placement === "remote") return;
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     // A mutation result is authoritative for this row, not for every sibling
     // in its repository. Never turn a cold key into a partial/empty exact-key
@@ -614,6 +616,7 @@ export function commitWorkspaceArchived(workspace: Workspace): void {
 
 /** Confirmed inverse of commitWorkspaceArchived. */
 export function commitWorkspaceRestored(workspace: Workspace): void {
+  if (workspace.placement === "remote") return;
   unstable_batchedUpdates(() => {
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     if (prior !== undefined) {

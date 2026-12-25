@@ -13,6 +13,8 @@ vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await 
 
 import type { RemoteCallResult } from "../../../features/remote-hosts/remote-create";
 import { createDrafts, forgetTyped, retainCreates } from "../../../features/remote-hosts/remote-create-here";
+import { setModelPreference } from "../../../features/agent/model-preferences";
+import { setDefaultAgentId } from "../../../features/settings/default-agent";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { RemoteCreatePage, remoteRepositories } from "../remote-create-page";
 
@@ -115,6 +117,16 @@ it("stays busy with its text until the new workspace is on screen", async () => 
 it("sends the first message with the mode shown, and keeps it for the chat", async () => {
   await show();
   await click("Permission mode: Default").catch(async () => click([...document.querySelectorAll("button")].find(element => /default/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!));
+  await write("Plan it");
+  await click("Create");
+  expect(c.calls.at(-1)).toMatchObject({ operation: "AGENT_SET_MODE", params: { modeId: "plan" } });
+  expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan" }]);
+});
+
+it("starts in the mode it shows where nobody picked another", async () => {
+  Object.assign(c.agents[1]!, { startModeId: "plan" });
+  await show();
+  expect([...document.querySelectorAll("button")].some(element => element.getAttribute("aria-label") === "Permission mode: Plan")).toBe(true);
   await write("Plan it");
   await click("Create");
   expect(c.calls.at(-1)).toMatchObject({ operation: "AGENT_SET_MODE", params: { modeId: "plan" } });
@@ -303,6 +315,37 @@ it("keeps the repository, model and mode picked when the person comes back to it
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
 });
 
+it("creates with a model's effort and Fast as they are on the button", async () => {
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }] }));
+  const leave = await show();
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await click("Model: Codex, Deep High");
+  await act(async () => document.querySelector<HTMLElement>("[data-model-fast-switch]")!.click());
+  await write("Plan it");
+  leave();
+  await show();
+  expect(button("Model: Codex, Deep High Fast")).toBeDefined();
+  await click("Create");
+  expect(c.calls.filter(call => call.operation === "AGENT_SET_MODEL").map(call => call.params)).toEqual([{ chatId: expect.any(String), modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modeId: null, modelId: "deep", effort: "high", speed: "fast" }]);
+});
+
+it("creates with the person's own agent and model, until they pick another", async () => {
+  c.agents.push(agent("codex", { models: [{ id: "gpt-6.1-sol", name: "Sol", efforts: ["low", "high"], speeds: ["fast"] }] }));
+  setDefaultAgentId("codex");
+  setModelPreference("codex", "gpt-6.1-sol", { effort: "low", fast: true });
+  onTestFinished(() => localStorage.clear());
+  await show();
+  expect(button("Model: Codex, Sol Low Fast")).toBeDefined();
+  // As changed in a chat meanwhile.
+  await act(async () => setModelPreference("codex", "gpt-6.1-sol", { effort: "high", fast: false }));
+  expect(button("Model: Codex, Sol High")).toBeDefined();
+  await write("Plan it");
+  await click("Create");
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modeId: null, modelId: "gpt-6.1-sol", effort: "high" }]);
+});
+
 it("forgets what one account typed only when that account forgets the computer", () => {
   const typed = (account: string) => ({ account, hostId: HOST, repositoryId: "web" });
   const texts = () => ["ann", "ben"].map(account => createDrafts.get(typed(account))?.text);
@@ -430,4 +473,14 @@ it("says why an empty workspace was refused", async () => {
   await click("Create");
   expect(refused()).toContain("You have reached the number of workspaces");
   expect(off()).toBe(false);
+});
+
+it("goes through a computer's modes in the order of this Mac", async () => {
+  // As a computer lists them.
+  const permissionModes = [["default", "Manual"], ["plan", "Plan"], ["accept-edits", "Accept Edits"], ["auto", "Auto"], ["bypass", "Bypass"]].map(([id, name]) => ({ id, name }));
+  c.agents[0] = agent("claude", { models: [{ id: "claude-sonnet-5", name: "Claude Sonnet 5" }], permissionModes });
+  await show();
+  const mode = () => [...document.querySelectorAll("button")].map(element => element.getAttribute("aria-label")).find(label => label?.startsWith("Permission mode: "))!, seen = [mode()];
+  for (let n = 0; n < 5; n++) { await click(mode()); seen.push(mode()); }
+  expect(seen.map(label => label.slice(17))).toEqual(["Manual", "Accept Edits", "Plan", "Auto", "Bypass", "Manual"]);
 });

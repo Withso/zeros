@@ -40,6 +40,17 @@ describe("placeDesignSelectionTools", () => {
     expect(placeDesignSelectionTools(tall, "frame", tools, area, [{ ...composer, width: 0 }])).toEqual({ x: 458, y: 668 });
   });
 
+  it("goes beside a card that stands next to the selection", () => {
+    const layers = { x: 48, y: 120, width: 240, height: 440 }, style = { ...layers, x: 700 };
+    const beside = (x: number, target: "frame" | "layer", chrome = [layers], within = area) =>
+      placeDesignSelectionTools({ x, y: 431, width: 26, height: 12 }, target, tools, within, chrome);
+    expect(beside(332, "layer")).toEqual({ x: 294, y: 459 });
+    expect(beside(668, "frame", [layers, style])).toEqual({ x: 610, y: 453 });
+    expect(beside(668, "frame", [style], { ...area, left: 640 })).toBeNull();
+    // Not beside it: above, as before.
+    expect(beside(270, "layer")).toBeNull();
+  });
+
   it("leaves the names and handles around a selection free", () => {
     const name = { x: 100, y: 312, width: 400, height: 28 };
     const beside = (selection: Parameters<typeof placeDesignSelectionTools>[0], marks: Parameters<typeof placeDesignSelectionTools>[5]) =>

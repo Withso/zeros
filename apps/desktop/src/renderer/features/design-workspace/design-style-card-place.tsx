@@ -7,7 +7,7 @@ import {
 import type { DesignCanvasRect } from "./design-canvas-math";
 import { designRoomForCards, placeDesignLayersCard, placeDesignStyleCard } from "./design-selection-placement";
 import { observeDesignSelectionRest } from "./design-selection-rest";
-import { closeDesignCard, useDesignCard, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
+import { closeDesignCard, useDesignCard, useDesignWarningsShown, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView } from "./state/design-workspace-ui";
 
 /** How long a value let go is still on its way to the canvas and back. */
@@ -30,6 +30,8 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
   const open = useOpenDesignCard(workspaceId, "style");
   const card = useDesignCard(workspaceId, "style");
   const layers = useDesignCard(workspaceId, "layers");
+  // They take room at the right without moving the canvas.
+  const warnings = useDesignWarningsShown(workspaceId);
   const frameBoundsRef = useRef(frameBounds);
   frameBoundsRef.current = frameBounds;
 
@@ -108,6 +110,8 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     });
     caughtUp.observe(element, { subtree: true, attributeFilter: ["data-design-selection-settling", "data-design-inspector-behind"] });
     const stopRest = observeDesignSelectionRest(surface, (state) => {
+      // Mostly one of its own, and it holds the row in the hand.
+      if (state === "value") return;
       if (state !== "rest") {
         const stays = held() || inUse(element);
         stopWaiting();
@@ -151,7 +155,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       element.style.transform = "";
       element.style.removeProperty("--design-card-room");
     };
-  }, [active, card, layers, workspaceId, zoomActionsRef]);
+  }, [active, card, layers, warnings, workspaceId, zoomActionsRef]);
 
   return <span ref={placeRef} hidden />;
 }

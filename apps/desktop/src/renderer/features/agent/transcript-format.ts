@@ -22,6 +22,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { partitionTurn } from "./turn-partition";
 import { groupMessagesIntoTurns, isProviderTurnTail } from "./turn-grouping";
 import { readableTextFromArray } from "./renderers/raw-output";
+import { workOver } from "./renderers/handover-presentation";
 import { fallbackProse } from "./model-fallback";
 import { wakeupDisplayText } from "./wakeup-notice";
 import { toolPresentationReady, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
@@ -376,14 +377,15 @@ function renderUser(m: AgentTextMessage, depth: Depth = 0): string {
   const head = `${h(2, depth)} User`;
   // Zeros Local CLI rows carry engine-stamped provenance: another agent's
   // message or a note are not the user's words.
+  const over = workOver(m) !== null;
   const lines = [
-    m.localNote
+    m.localNote || over
       ? `${h(2, depth)} Zeros note`
       : m.localFrom
         ? `${h(2, depth)} Agent message · from "${m.localFrom.title}" (${m.localFrom.link})`
         : m.autoAction ? `${head} · sent by Zeros (${m.autoAction})` : head,
     "",
-    clipField(m.text.trimEnd()) || "_(empty message)_",
+    clipField((over && m.retryText || m.text).trimEnd()) || "_(empty message)_",
   ];
   if (m.attachments?.length) {
     const names = m.attachments

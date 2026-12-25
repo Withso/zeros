@@ -21,8 +21,6 @@ import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import {
   ChevronDown,
   ChevronRight,
-  Component as ComponentGlyph,
-  Diamond,
   Eye,
   EyeClosed,
   Frame,
@@ -35,7 +33,9 @@ import {
   StretchHorizontal,
   StretchVertical,
   Type,
+  NewDesignIconsContext,
 } from "./design-icons";
+import { DesignComponentSign, type DesignComponentSignKind } from "./design-component-sign";
 import { useShallow } from "zustand/react/shallow";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import type { Workspace } from "../../platform/git";
@@ -56,6 +56,7 @@ import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { useDesignHistoryPresentation, useDesignHistorySelection } from "./state/design-history-presentation";
 import { noteDesignFrameIntent } from "./state/design-frame-intent";
 import { designComponentIdentityLabel, designFrameComponentPresentation, designLayerDisplayName, designLayerRowKind } from "./state/design-component-parts";
+import { isDesignNestedInstance } from "./state/design-main-component";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { useReadRecovery } from "../../state/use-read-recovery";
@@ -221,7 +222,7 @@ export function DesignLayerRowIcon({ kind, node }: {
   kind: ReturnType<typeof designLayerRowKind>;
   node: DesignRuntimeTreeNode;
 }) {
-  if (kind === "instance") return <Diamond className="text-violet-text" data-design-layer-instance="" aria-hidden="true" />;
+  if (kind === "instance") return <DesignComponentSign kind="instance" data-design-layer-instance="" />;
   if (kind === "slot") return <SquareDashed data-design-layer-slot="" aria-hidden="true" />;
   if (node.absolute) return <Scan data-design-layer-absolute="" aria-hidden="true" />;
   return (
@@ -328,7 +329,7 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
   tabbable: boolean;
   layoutKind: DesignFrameLayoutIconKind;
   identity: string | null;
-  identityKind: "main" | "instance" | null;
+  identityKind: DesignComponentSignKind | null;
   rename: LayerRename | null;
   actions: DesignLayerRowActions;
 }) {
@@ -375,9 +376,7 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
         ) : (
           <span className={DESIGN_LAYER_DISCLOSURE_SPACER} />
         )}
-        {identity ? identityKind === "instance"
-          ? <Diamond className="text-violet-text" data-design-frame-component-mark="instance" aria-hidden="true" />
-          : <ComponentGlyph className="text-violet-text fill-current" data-design-frame-component-mark="main" aria-hidden="true" />
+        {identityKind ? <DesignComponentSign kind={identityKind} data-design-frame-component-mark={identityKind} />
           : frame.kind === "text" ? <Type /> : <FrameLayoutIcon kind={layoutKind} />}
         <DesignLayerRowName rename={rename} name={identity ?? designFrameDisplayName(frame)} actions={actions} />
       </div>
@@ -386,10 +385,12 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
 });
 
 const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
-  row, displayName, rowIndex, blockRadius, selected, inSelectionSubtree, hovered, tabbable, rename, actions,
+  row, displayName, nested, rowIndex, blockRadius, selected, inSelectionSubtree, hovered, tabbable, rename, actions,
 }: {
   row: Extract<DesignPanelRow, { kind: "layer" }>;
   displayName: string;
+  /** A part that is an instance itself, inside the main it comes from. */
+  nested: boolean;
   rowIndex: number;
   blockRadius: string;
   selected: boolean;
@@ -463,7 +464,7 @@ const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
           ) : (
             <span className={DESIGN_LAYER_DISCLOSURE_SPACER} />
           )}
-          <DesignLayerRowIcon kind={kind} node={layer.node} />
+          <DesignLayerRowIcon kind={nested ? "instance" : kind} node={layer.node} />
           <DesignLayerRowName rename={rename} name={displayName} actions={actions} />
         </div>
       </Button>
@@ -562,10 +563,12 @@ function OwnedDesignWorkspaceSidebarPanels({
   // does: requests are shared per key, and connectivity only shapes recovery.
   const snapshot = useDesignWorkspaceSnapshot(workspaceId, folder, active);
   const snapshotFrames = snapshot.data?.frames;
-  const mainTitle = useCallback(
-    (file: string) => snapshotFrames?.find((candidate) => candidate.file === file)?.title,
+  const frameOf = useCallback(
+    (file: string) => snapshotFrames?.find((candidate) => candidate.file === file),
     [snapshotFrames],
   );
+  const mainTitle = useCallback((file: string) => frameOf(file)?.title, [frameOf]);
+  const newDesignTab = useContext(NewDesignIconsContext);
   const recovery = useReadRecovery(`design-layers:${JSON.stringify([workspaceId, folder])}`, {
     error: snapshot.error, pending: snapshot.loading || snapshot.refreshing,
     hasContent: snapshot.data !== undefined, retry: snapshot.refresh,
@@ -1522,7 +1525,7 @@ function OwnedDesignWorkspaceSidebarPanels({
                       tabbable={rovingRowKey === row.key}
                       layoutKind={frameLayoutIconsByFile[row.frame.file] ?? "frame"}
                       identity={identity}
-                      identityKind={presentation?.kind ?? null}
+                      identityKind={presentation?.kind === "main" && shownVariant ? "variant" : presentation?.kind ?? null}
                       rename={rowRename}
                       actions={rowActions}
                     />
@@ -1545,6 +1548,7 @@ function OwnedDesignWorkspaceSidebarPanels({
                     key={row.key}
                     row={row}
                     displayName={designLayerDisplayName(frame, layer.node, mainTitle)}
+                    nested={newDesignTab && isDesignNestedInstance(designPresentedFrame(frame), layer.node.oid, frameOf)}
                     rowIndex={rowIndex}
                     blockRadius={blockRadius}
                     selected={selectedLayer}

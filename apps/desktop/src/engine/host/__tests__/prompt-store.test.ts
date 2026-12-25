@@ -51,13 +51,24 @@ it("gives the last answer of a turn that ended by itself, and all that one cut o
     return transcript.ended(at);
   };
   const work = [text("Before"), { kind: "user" as const, text: "And the docs" }, text("I look."), tool("one"), tool("two"), text("Found "), tool("inner", "two"), text("it."), tool("three")];
-  expect(turn(60, "end_turn", ...work, text("Done."))).toEqual({ stopReason: "end_turn", answer: "Done.", whole: true });
+  expect(turn(60, "end_turn", ...work, text("Done."))).toEqual({ stopReason: "end_turn", answer: "Done.", whole: true, at: 10 });
   for (const [n, stopReason] of [[61, "cancelled"], [62, "interrupted"]] as const)
-    expect(turn(n, stopReason, ...work)).toEqual({ stopReason, answer: "I look.\n\nFound it.", whole: true });
-  expect(turn(63, "cancelled", tool("one"))).toEqual({ stopReason: "cancelled", answer: "", whole: true });
+    expect(turn(n, stopReason, ...work)).toEqual({ stopReason, answer: "I look.\n\nFound it.", whole: true, at: 10 });
+  expect(turn(63, "cancelled", tool("one"))).toEqual({ stopReason: "cancelled", answer: "", whole: true, at: 10 });
   // Of more than the sender may hear, what came last.
   const long = "a".repeat(AGENT_HANDOVER_SERVER_LIMITS.resultBytes / 2);
-  expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false });
+  expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false, at: 10 });
+});
+
+it("keeps the effort and speed a waiting message was sent with, and none for one sent without", () => {
+  const { db } = fixture(), choice = { modeId: "plan", modelId: "model-1" };
+  const queue = new HostPromptQueue(new SqlitePromptStore(db), { newId: () => id(41), allowed: () => true, publish() {}, interrupted() {}, start: async (_, dispatch) => dispatch() });
+  queue.send(message(1));
+  const sent = [{ ...choice, effort: "high", speed: "ultrafast" }, { ...choice, effort: "low" }, choice] as const;
+  for (const [at, choice] of sent.entries()) queue.send({ ...message(at + 2), choice });
+  expect(new SqlitePromptStore(db).load().flatMap(chat => chat.waiting.map(item => item.choice))).toEqual(sent);
+  for (const change of ["effort = 'max'", "effort = NULL", "speed = NULL"]) expect(() => db.prepare(`UPDATE host_prompt_queue SET ${change} WHERE operation_id = ?`).run(id(2))).toThrow("A waiting message keeps what was sent");
+  expect(() => db.prepare("UPDATE host_prompt_queue SET speed = 'slow'").run()).toThrow();
 });
 
 it("never reports a finished turn as interrupted after a crash between its transcript and queue writes", () => {

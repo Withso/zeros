@@ -107,6 +107,12 @@ export class LocalHandOns {
     else if (!known || !joins || own.personAt < personAt || count + 1 > own.count) this.chats.set(toChatId, { ...own, count: count + 1, personAt, chainId });
   }
 
+  /** A result from another place starts a turn here. There and back are two. */
+  back(chatId: string): void {
+    const own = this.of(chatId);
+    this.chats.set(chatId, { ...own, count: own.count + 2 });
+  }
+
   /** The same for an agent's message, which also counts for the hour. */
   send(fromChatId: string, toChatId: string, joins: boolean): void {
     this.sent.push(Date.now());

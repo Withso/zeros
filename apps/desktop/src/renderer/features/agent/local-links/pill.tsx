@@ -1,5 +1,5 @@
 import { memo, type MouseEvent } from "react";
-import { Building2, Folder, Lock } from "lucide-react";
+import { Building2, Folder, Lock, Server } from "lucide-react";
 import { formatParsedLocalLink } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef } from "@zeros/protocol/agent-messages";
 import { Button } from "../../../shared/ui/primitives/button";
@@ -14,7 +14,8 @@ import {
 } from "../composer-editor/pill-views";
 import { useLocalLinks } from "./context";
 import { useCloudLinkLabel } from "./cloud";
-import { chipLink, chipLinkInScope, isCloudChipLink } from "./model";
+import { useComputerLinkLabel } from "./computer";
+import { chipLink, chipLinkInScope, isCloudChipLink, isComputerChipLink } from "./model";
 
 const TINTS = {
   chat: "hover:border-(--pill-hover-border) hover:bg-(--pill-hover-bg) hover:text-fg1",
@@ -63,23 +64,26 @@ export const LocalLinkPill = memo(function LocalLinkPill({
 }) {
   const context = useLocalLinks();
   const parsed = chipLink(href, context.scheme);
-  const link = parsed && chipLinkInScope(parsed, context) ? parsed : null;
+  const chip = parsed && chipLinkInScope(parsed, context) ? parsed : null;
+  const there = useComputerLinkLabel(chip && isComputerChipLink(chip) ? chip : null);
+  const link = chip && !isComputerChipLink(chip) ? chip : null;
   const cloud = link !== null && isCloudChipLink(link);
   const cloudTarget = useCloudLinkLabel(cloud ? link : null);
-  if (!link) return <>{href}</>;
-  const target = cloudTarget ?? (
-    link.kind === "chat" ? context.index?.chats : context.index?.workspaces
-  )?.get(link.id);
+  const kind = there?.kind ?? link?.kind;
+  if (!kind) return <>{href}</>;
+  const target = there ?? cloudTarget ?? (
+    kind === "chat" ? context.index?.chats : context.index?.workspaces
+  )?.get(link!.id);
   const available = target?.available === true;
   const label =
-    (available || cloudTarget ? target?.label : fallback?.title) ||
-    (link.kind === "chat" ? "Chat" : "Workspace");
+    (available || there || cloudTarget ? target?.label : fallback?.title) ||
+    (kind === "chat" ? "Chat" : "Workspace");
   const organization = available ? cloudTarget?.organizationName : null;
   const locked = available && cloudTarget?.private === true;
   const agentId = available ? target.agentId : fallback?.agentId;
   const tone = !available
     ? "muted"
-    : link.kind === "workspace"
+    : kind === "workspace"
       ? "workspace"
       : "chat";
   const navigate = (event: MouseEvent) => {
@@ -87,7 +91,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
     event.preventDefault();
     event.stopPropagation();
     // A copied page opens through the same numbered link as the desktop's.
-    context.navigate(cloud ? formatParsedLocalLink(link) : href);
+    context.navigate(cloud ? formatParsedLocalLink(link!) : href);
   };
   const sender = appearance === "sender";
   const glyphSize = sender ? 16 : 13;
@@ -96,15 +100,17 @@ export const LocalLinkPill = memo(function LocalLinkPill({
       className="inline-flex size-4 shrink-0 items-center justify-center"
       aria-hidden="true"
     >
-      {link.kind === "chat" ? (
+      {kind === "chat" ? (
         <AgentIcon agentId={agentId} iconUrl={null} size={glyphSize} />
+      ) : there ? (
+        <Server size={glyphSize} />
       ) : cloud ? (
         <Building2 size={glyphSize} />
-      ) : link.id.startsWith("folder:") ? (
+      ) : link!.id.startsWith("folder:") ? (
         <Folder size={glyphSize} />
       ) : (
         <WorkspaceGlyph
-          seed={target?.glyphSeed ?? link.id}
+          seed={target?.glyphSeed ?? link!.id}
           size={glyphSize}
           className="text-inherit"
         />
@@ -128,20 +134,20 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   return (
     <Tooltip
       label={
-        hint ?? (available
+        hint ?? (there ? (available ? `${label} on ${there.computerName}` : `Unavailable ${kind}`) : available
           ? `${[label, organization, locked && "Private"].filter(Boolean).join(" · ")} — ${href}`
-          : `Unavailable ${link.kind} — ${href}`)
+          : `Unavailable ${kind} — ${href}`)
       }
     >
       <Button
         variant="ghost"
         type="button"
-        data-local-link-pill={link.kind}
+        data-local-link-pill={kind}
         data-local-link-href={href}
         data-local-link-appearance={sender ? "sender" : undefined}
         data-local-link-agent={agentId ?? undefined}
         data-local-link-available={available}
-        aria-label={`Open ${link.kind}: ${label}${locked ? ", private" : ""}`}
+        aria-label={`Open ${kind}: ${label}${locked ? ", private" : ""}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={navigate}
         onAuxClick={navigate}
@@ -153,9 +159,9 @@ export const LocalLinkPill = memo(function LocalLinkPill({
                 SENDER[tone],
               ]
             : [
-                link.kind === "chat" ? PILL_SHELL : `${PILL_METRICS} border-0`,
+                kind === "chat" ? PILL_SHELL : `${PILL_METRICS} border-0`,
                 // The workspace glyph sits closer to its name than a chat logo.
-                link.kind === "chat" ? COMPOSER_PILL_SPACING : "gap-1 px-1.5",
+                kind === "chat" ? COMPOSER_PILL_SPACING : "gap-1 px-1.5",
                 "focus-visible:ring-accent min-w-0 shrink-0 py-0 font-normal focus-visible:ring-1 [&_svg]:size-[13px]",
                 TINTS[tone],
                 selected && SELECTED[tone],
