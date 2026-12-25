@@ -411,7 +411,7 @@ export class AgentHandovers {
       mayHaveStarted: row.ended_at ? row.may_have_started : row.maybe, refusal: row.reason && { reason: row.reason, message: AGENT_HANDOVER_REFUSALS[row.reason] },
       chat: row.destination_workspace_id && row.destination_chat_id ? { workspaceId: row.destination_workspace_id, chatId: row.destination_chat_id } : null,
       result: row.result === null ? null : openHandover(row.result, Result, { kind: "result", id: row.id, userId: row.user_id }, this.keys),
-      stop: row.stop_result ?? (row.stop_requested_at && !row.ended_at ? "asked" : null), endedAt: row.ended_at?.getTime() ?? null, comesBack: row.comes_back,
+      stop: row.stop_result ?? (row.stop_requested_at && !row.ended_at ? "asked" : null), endedAt: row.ended_at?.getTime() ?? null, comesBack: !!this.options.comeBack && row.comes_back,
     };
   }
 }

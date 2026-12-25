@@ -30,7 +30,8 @@ const answered = () => new HttpError(409, "handover_answered", "This question al
  * the person whose yes it needs. Taking an answer grants nothing: the computer checks it again by what it knows itself. */
 export class AgentHandoverDelivery {
   constructor(readonly pool: pg.Pool, private readonly keys: CloudAgentCredentialKeys, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly options: { holdMs?: number } = {}) {}
+    /** `comeBack`: as in AgentHandovers. */
+    private readonly options: { holdMs?: number; comeBack?: boolean } = {}) {}
 
   // ── The computer ──
 
@@ -154,7 +155,7 @@ export class AgentHandoverDelivery {
       WHERE s.ends_as IS NULL AND s.left_ms>0 AND s.document IS NOT NULL ORDER BY s.created_at,s.id LIMIT ${L.items}`, [userId, deviceKeys]), { consistentRead: true });
     return {
       questions: rows.filter(({ here }) => here).map(row => ({ handover: this.document(row), challenge: row.challenge!, leftMs: row.left_ms,
-        refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null, ...(results && row.comes_back && { comesBack: true as const }) })),
+        refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null, ...(results && this.options.comeBack && row.comes_back && { comesBack: true as const }) })),
       elsewhere: rows.filter(({ here }) => !here).map(row => ({ workspaceId: row.workspace_id, chatId: row.chat_id, computer: label(row.computer) ?? "Computer" })),
     };
   }
