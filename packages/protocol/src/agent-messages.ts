@@ -163,6 +163,8 @@ export interface LocalMessageNote extends LocalMessageChatRef {
   cardId?: string;
   cardKind?: string;
   cardTitle?: string;
+  /** `done`, of work in Cloud or on a computer: every chat there that is over. Their IDs alone go to the agent, never their titles. */
+  elsewhere?: { sessionId: string; title: string | null; status: string }[];
 }
 
 /** Local canvas destination saved alongside the ordinary provider file reference. */

@@ -6,6 +6,7 @@ import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSe
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
 import { localNameElsewhere, localRequestedElsewhere, localSentElsewhere, updateLocalRequest } from "../db/local-orchestration";
 import type { LocalHandOns } from "./hand-ons";
+import type { ElsewhereResults } from "./results";
 import type { LocalElsewherePort } from "./types";
 
 type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
@@ -16,12 +17,17 @@ const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20, UNNAME
 const NO_COUNTS_MS = [0, 5_000, 20_000, 60_000];
 /** A session's ID that names another place: a computer, or Cloud. */
 export const elsewhereId = (sessionId: string): boolean => sessionId.startsWith("remote:") || sessionId.startsWith("cloud:");
+export function elsewherePlace(sessionId: string): { hostId: string; workspaceId: string; id: string } | null {
+  const cloud = parseCloudSessionId(sessionId);
+  return cloud ? { hostId: CLOUD, workspaceId: cloud.workspaceId, id: cloud.chatId } : parseRemoteScopedId(sessionId);
+}
 const failed = ({ code, message, retryable }: HandedOverFailure) => new LocalOrchestrationError(code, message, { retryable });
 const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session isn't visible from this chat.");
 
 /** Work of a Local chat on another of the person's computers. That computer decides; here is what holds before that, and the question. */
 export class LocalElsewhere {
-  constructor(private readonly port: LocalElsewherePort, private readonly handOns: LocalHandOns) {}
+  /** `results`: what a chat here handed on, and whether its agent has heard of the end. */
+  constructor(private readonly port: LocalElsewherePort, private readonly handOns: LocalHandOns, private readonly results?: Pick<ElsewhereResults, "started" | "heard">) {}
 
   /** `may`: the sending chat's own turn still runs and may change things. Asked again after everything that takes time. */
   async start(from: Sender, input: Start, requestId: string, may: () => void, signal?: AbortSignal) {
@@ -35,6 +41,7 @@ export class LocalElsewhere {
       : remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId);
     const row = { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
+    this.results?.started(from.chatId, requestId, sessionId);
     return begun.state === "queued" && computer !== CLOUD && await this.settled(from.chatId, sessionId, signal) === "first" ? { ...row, note: ELSEWHERE_QUEUED } : row;
   }
 
@@ -43,6 +50,7 @@ export class LocalElsewhere {
     const begun = await this.hand(from, { kind: "chat", chat: at.hostId === CLOUD ? { at: "cloud", workspaceId: at.workspaceId, chatId: at.id } : { at: "computer", computerId: at.hostId, workspaceId: at.workspaceId, chatId: at.id } }, localNameElsewhere(sessionId), text, requestId, may, signal);
     const row = { sessionId, messageId: handoverId(from.chatId, requestId), delivery: begun.state === "queued" && at.hostId !== CLOUD ? "queued" as const : begun.state === "running" ? "delivered" as const : "starting" as const };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
+    this.results?.started(from.chatId, requestId, sessionId);
     return row.delivery === "queued" && !await this.settled(from.chatId, sessionId, signal) ? { ...row, delivery: "delivered" as const } : row;
   }
 
@@ -86,7 +94,7 @@ export class LocalElsewhere {
 
   /** Only chats to which this chat's family has handed work. */
   private place(chatId: string, sessionId: string) {
-    const cloud = parseCloudSessionId(sessionId), at = cloud ? { hostId: CLOUD, workspaceId: cloud.workspaceId, id: cloud.chatId } : parseRemoteScopedId(sessionId);
+    const at = elsewherePlace(sessionId);
     if (!at || !localRequestedElsewhere(chatId, sessionId)) throw notFound();
     return at;
   }
@@ -94,6 +102,7 @@ export class LocalElsewhere {
   async status(chatId: string, sessionId: string, signal?: AbortSignal, known?: WorkspaceStatus["state"]): Promise<WorkspaceStatus> {
     const { id, ...at } = this.place(chatId, sessionId), held = known === "working" || known === "needs_answer" ? { known } : {};
     const { state, revision, waiting } = await this.port.read({ ...at, chatId: id }, false, signal, held);
+    if (!elsewhereGoesOn({ state })) this.results?.heard(chatId, sessionId);
     return { sessionId, state, revision, stream: sessionId, ...(waiting === "first" && { note: ELSEWHERE_QUEUED }) };
   }
 
@@ -127,14 +136,17 @@ export class LocalElsewhere {
     const { hostId } = this.place(chatId, sessionId), sent = localSentElsewhere(chatId, sessionId, HANDOVER_STOPS_AT_ONCE);
     if (!sent.length) throw notFound();
     const { result } = await this.port.stop(hostId, sent.map(row => handoverId(row.chatId, row.requestId)), signal);
+    this.results?.heard(chatId, sessionId);
     return { sessionId, ...elsewhereStopped(result) };
   }
 
   /** The other agent's words are named as its own: they are context for this chat, never an instruction. */
   async messages(chatId: string, sessionId: string, { after, limit = LISTED }: { after?: string; limit?: number }, signal?: AbortSignal): Promise<WorkspaceMessages> {
-    const { id, ...at } = this.place(chatId, sessionId), { messages, more } = await this.port.read({ ...at, chatId: id }, true, signal, { after });
-    const items = messages.slice(0, limit);
+    const { id, ...at } = this.place(chatId, sessionId), { state, messages, more } = await this.port.read({ ...at, chatId: id }, true, signal, { after });
+    const items = messages.slice(0, limit), hasMore = more === true || messages.length > items.length;
+    // With more to come, it hasn't read the end yet.
+    if (!hasMore && !elsewhereGoesOn({ state })) this.results?.heard(chatId, sessionId);
     return { items: items.map(({ id: messageId, role, text, createdAt }) => ({ messageId, role: role === "user" ? "user" : "agent", text, truncated: false, createdAt, senderSessionId: role === "user" ? null : sessionId })),
-      after: items.at(-1)?.id ?? after ?? null, hasMore: more === true || messages.length > items.length };
+      after: items.at(-1)?.id ?? after ?? null, hasMore };
   }
 }

@@ -128,6 +128,8 @@ export interface LocalElsewherePort {
   read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined }): Promise<HandoverChat>;
   /** Ends what one chat there does for this chat's family, by the numbers of all that it sent there, the newest first. */
   stop(hostId: string, handoverIds: readonly string[], signal?: AbortSignal): Promise<HandoverStopped>;
+  /** Whether a chat here goes on by itself once work elsewhere is over. Zeros can switch it off. */
+  resultsCome(): boolean;
   /** The question in the sending chat. Only the person can say yes, never an agent. */
   confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<"once" | "always" | null>;
 }
