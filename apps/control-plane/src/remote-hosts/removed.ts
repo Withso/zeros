@@ -28,9 +28,17 @@ export async function eraseComputersOf(tx: pg.PoolClient, userId: string): Promi
   await tx.query("UPDATE local_command_requests SET target_name=NULL,default_mac_name=NULL,result_summary=result_summary-'mac'-'connectedMacs' WHERE sender_user_id=$1", [userId]);
 }
 
+/** Accounts deleted while this didn't go with them yet. */
+async function eraseLeftBehind(pool: pg.Pool): Promise<void> {
+  const { rows } = await withSystemTx(pool, tx => tx.query<{ id: string }>(`SELECT id FROM users u WHERE auth_status='deleted'
+    AND (EXISTS (SELECT 1 FROM local_command_devices WHERE user_id=u.id) OR EXISTS (SELECT 1 FROM cloud_v2_device_machines WHERE user_id=u.id)
+      OR EXISTS (SELECT 1 FROM remote_machines WHERE owner_user_id=u.id))`));
+  for (const { id } of rows) await withSystemTx(pool, tx => eraseComputersOf(tx, id));
+}
+
 /** One that fails holds up no other, and is told once all were tried. `handovers`: whether agents hand work on (CLOUD_V2_AGENT_HANDOVERS). */
 export async function purgeRemoved(pool: pg.Pool, handovers = true): Promise<void> {
-  const done = await Promise.allSettled([...REMOVED, ...(handovers ? [] : [HANDOVERS_ENDED])].map(statement => withSystemTx(pool, tx => tx.query(statement))));
+  const done = await Promise.allSettled([eraseLeftBehind(pool), ...[...REMOVED, ...(handovers ? [] : [HANDOVERS_ENDED])].map(statement => withSystemTx(pool, tx => tx.query(statement)))]);
   if (done.some(result => result.status === "rejected")) throw new Error("Removed computers could not be erased");
 }
 

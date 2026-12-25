@@ -658,6 +658,40 @@ d("cloud v2 ready copies", () => {
     expect(boat.machine(personal.machineId!)!.state).toBe("deleted");
   });
 
+  it("forgets what a setup printed with its project, and the rest with the organization once no machine is left", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    boat.script = (_machine, command) => command.includes("make") ? { exitCode: 2, stdout: "setup said this", timedOut: false } : undefined;
+    const broken = await project([{ repository: "withso/broken", setup: "make broken" }]);
+    await copyBuilder().queueFirst(org, broken);
+    await copyBuilder().tick();
+    const printed = async () => (await pool.query<{ failure_repository: string | null; setup_output: string | null }>(
+      "SELECT failure_repository, setup_output FROM cloud_v2_ready_copies WHERE project_id=$1", [broken])).rows;
+    expect(await printed()).toEqual([{ failure_repository: "withso/broken", setup_output: "setup said this" }]);
+    await new CloudProjects(pool).remove(org, admin, broken);
+    await copyBuilder().tick();
+    expect(await printed()).toEqual([{ failure_repository: null, setup_output: null }]);
+
+    const store = new CloudV2Store(pool), id = randomUUID(), base = (await copies.base(org))!;
+    await store.createWorkspace({ id, organizationId: org, creatorUserId: admin, name: "zeros", repository: "withso/zeros",
+      branch: "zeros/w", baseBranch: "main", computerBuildId: base.buildId, projectId: zeros, ...one("withso/zeros", "zeros/w") });
+    const copy = (await copies.list(org)).find(entry => entry.state === "ready")!;
+    await pool.query("INSERT INTO cloud_v2_ready_copy_forks(workspace_id,org_id,copy_id,fork_key,completed_at) VALUES($1,$2,$3,$4,now())", [id, org, copy.id, `fork-${id}`]);
+    await withSystemTx(pool, tx => scheduleCloudDeletion(tx, { organizationId: org }));
+    await pool.query("DELETE FROM cloud_v2_workspaces WHERE org_id=$1", [org]);
+    await pool.query("DELETE FROM organizations WHERE id=$1", [org]);
+    const left = async () => (await pool.query("SELECT 1 FROM cloud_v2_ready_copies WHERE org_id=$1", [org])).rowCount;
+    const refuses = boat.delete.bind(boat);
+    boat.delete = async () => { throw new Error("unreachable"); };
+    await copyBuilder().tick();
+    // A row whose machine still stands is the only way back to it.
+    expect(await left()).toBe(1);
+    boat.delete = refuses;
+    await copyBuilder().tick();
+    expect(boat.machine(copy.machineId!)!.state).toBe("deleted");
+    expect(await left()).toBe(0);
+  });
+
   it("removes build secrets with the organization and with their project, and copies when cloud access ends", async () => {
     const keys = { keys: { 1: randomBytes(32).toString("base64url") }, currentKeyVersion: 1 };
     const secrets = new CloudV2ReadyCopySecrets(pool, keys);

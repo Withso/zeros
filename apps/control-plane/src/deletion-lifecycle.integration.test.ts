@@ -16,6 +16,7 @@ import {
   createDeletionLifecycleRoutes,
   DeletionLifecycleProcessor,
 } from "./deletion-lifecycle.js";
+import { purgeRemoved } from "./remote-hosts/removed.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 import { sealGithubCredential } from "./cloud/github-credential-envelope.js";
 import { createOpsRoutes } from "./ops.js";
@@ -1125,8 +1126,9 @@ d("account, organization, and operator deletion lifecycle", () => {
       VALUES($1,$2,$3,'My laptop','darwin','posix','session')`, [mac, customer.id, key()]);
     // The app itself on that computer, its key for approvals and a code it showed.
     const app = randomUUID(), approver = randomBytes(32).toString("hex");
-    await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
+    const registerApp = () => pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
       VALUES($1,$2,'session',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),sha256('x'),'My laptop')`, [customer.id, app]);
+    await registerApp();
     await pool.query("INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id) VALUES($1,$2,$3,$4)", [customer.id, approver, key(), app]);
     await pool.query(`INSERT INTO cloud_v2_device_pairings(id,user_id,workspace_id,chat_id,code_digest,approver_key_id,expires_at)
       VALUES(gen_random_uuid(),$1,$2,'chat',sha256('code'),$3,clock_timestamp()+interval '5 minutes')`, [customer.id, workspace, approver]);
@@ -1165,6 +1167,14 @@ d("account, organization, and operator deletion lifecycle", () => {
     expect((await pool.query("SELECT id FROM remote_machines WHERE id=ANY($1)", [[own, shared]])).rows).toEqual([{ id: shared }]);
     const commands = await pool.query("SELECT target_name,default_mac_name,result_summary FROM local_command_requests WHERE workspace_id=$1 ORDER BY outcome", [workspace]);
     expect(commands.rows).toEqual(["completed", "completed", "no_target"].map(outcome => ({ target_name: null, default_mac_name: null, result_summary: { outcome } })));
+    expect(await kept(owner)).toMatchObject({ remote_machine_people: 1, agent_handovers: 1 });
+
+    // What an account deleted before this left behind goes with the clean-up.
+    await registerApp();
+    await pool.query("UPDATE local_command_requests SET target_name='My laptop' WHERE workspace_id=$1", [workspace]);
+    await purgeRemoved(pool);
+    expect(await kept(customer)).toMatchObject({ local_command_devices: 0 });
+    expect((await pool.query("SELECT 1 FROM local_command_requests WHERE target_name IS NOT NULL")).rowCount).toBe(0);
     expect(await kept(owner)).toMatchObject({ remote_machine_people: 1, agent_handovers: 1 });
   });
 

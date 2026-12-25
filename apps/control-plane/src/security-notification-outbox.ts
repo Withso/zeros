@@ -197,6 +197,9 @@ function deliveryFailure(error: unknown): SecurityNotificationDeliveryError {
   return new SecurityNotificationDeliveryError(name, true);
 }
 
+/** A deleted account's last messages have no user any more. Once dealt with, nothing else needs their address. */
+const FORGET_ADDRESSES = `DELETE FROM security_notification_outbox WHERE user_id IS NULL AND state IN ('sent', 'dead')`;
+
 export class SecurityNotificationProcessor {
   private readonly workerId: string;
   private readonly logger: Pick<Console, "error">;
@@ -270,21 +273,22 @@ export class SecurityNotificationProcessor {
         html: content.html,
         idempotencyKey: `zeros-security:${notification.id}`,
       });
-      await withSystemTx(this.pool, (tx) =>
-        tx.query(
+      await withSystemTx(this.pool, async (tx) => {
+        await tx.query(
           `UPDATE security_notification_outbox
            SET state = 'sent', sent_at = now(), lease_owner = NULL,
                lease_expires_at = NULL, last_error_code = NULL,
                provider_message_id = $3
            WHERE id = $1 AND state = 'sending' AND lease_owner = $2`,
           [notification.id, this.workerId, receipt.providerMessageId],
-        ),
-      );
+        );
+        await tx.query(FORGET_ADDRESSES);
+      });
     } catch (error) {
       const failure = deliveryFailure(error);
       const retry = failure.retryable && notification.attemptCount < MAX_ATTEMPTS;
-      await withSystemTx(this.pool, (tx) =>
-        tx.query(
+      await withSystemTx(this.pool, async (tx) => {
+        await tx.query(
           `UPDATE security_notification_outbox
            SET state = $3::security_notification_state,
                next_attempt_at = CASE
@@ -301,8 +305,9 @@ export class SecurityNotificationProcessor {
             retryDelayMs(notification.attemptCount),
             failure.code,
           ],
-        ),
-      );
+        );
+        if (!retry) await tx.query(FORGET_ADDRESSES);
+      });
       if (!retry) {
         this.logger.error(
           `[security-email] dead notification=${notification.id} code=${failure.code}`,
