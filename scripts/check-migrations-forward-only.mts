@@ -22,14 +22,14 @@
 //
 // Structural, not regex: it imports the real `MIGRATIONS` array (the `up` bodies
 // are multi-line template literals a regex can't capture). Pure + offline —
-// migrations.ts and the files it imports only TYPE-import better-sqlite3, which
-// tsx erases, so importing it runs no DB code. Run: `pnpm check:migrations`. Needs origin/main fetched
-// (CI: actions/checkout with fetch-depth: 0); when it isn't, the cross-ref check
-// is skipped with a notice and only (1) runs.
+// migrations.ts and its neighbours only TYPE-import better-sqlite3, which tsx
+// erases, so importing them runs no DB code. Run: `pnpm check:migrations`. Needs
+// origin/main fetched (CI: actions/checkout with fetch-depth: 0); when it isn't,
+// the cross-ref check is skipped with a notice and only (1) runs.
 // ──────────────────────────────────────────────────────────
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -55,39 +55,36 @@ function headMigrations(): Promise<Migration[]> {
   return importMigrations(pathToFileURL(join(process.cwd(), MIG_PATH)).href);
 }
 
-/** Writes `path` into `dir`, with every file it imports by a relative path, at
- * the places they have in the repository. False when `read` has no such file. */
-export function writeWithImports(path: string, dir: string, read: (path: string) => string | null, written = new Set<string>()): boolean {
-  if (written.has(path)) return true;
-  const src = read(path);
-  if (src === null) return false;
-  written.add(path);
-  const file = join(dir, path);
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, src);
-  for (const [, specifier] of src.matchAll(/^(?:import|export)\b(?! type\b)[^;]*?["'](\.{1,2}\/[^"']+)["']/gm)) {
-    const target = posix.join(posix.dirname(path), specifier!);
-    [target, `${target}.ts`, `${target}.mts`, `${target}/index.ts`].some((candidate) => writeWithImports(candidate, dir, read, written));
-  }
-  return true;
-}
-
-/** A file as it is on origin/main; null when it isn't there or main isn't fetched. */
-function readFromMain(path: string): string | null {
-  try {
-    return execFileSync("git", ["cat-file", "blob", `origin/main:${path}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return null;
-  }
+/** The file at `path` and every neighbour that it needs when it runs, by name. A type-only import is erased at load. */
+export function withNeighbours(path: string, read: (path: string) => string): Map<string, string> {
+  const files = new Map<string, string>(), folder = posix.dirname(path);
+  const add = (name: string) => {
+    if (files.has(name)) return;
+    const source = read(posix.join(folder, name));
+    files.set(name, source);
+    for (const [, type, neighbour] of source.matchAll(/^import\s+(type\s)?[^;]*?from\s+"\.\/([\w-]+)";/gm))
+      if (!type) add(`${neighbour}.ts`);
+  };
+  add(posix.basename(path));
+  return files;
 }
 
 async function mainMigrations(): Promise<Migration[] | null> {
+  const read = (path: string) => execFileSync("git", ["show", `origin/main:${path}`], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  // The pre-move path stays a fallback for checkouts where origin/main still
+  // has the migration file at its former location.
+  const path = [MIG_PATH, LEGACY_MIG_PATH].find(path => { try { read(path); return true; } catch { return false; } });
+  if (!path) return null; // origin/main not fetched, or the file is absent there
+  // From here on a file that can't be read fails the check, and never skips it.
+  const files = withNeighbours(path, read);
+  // Into a temp folder of its own, so that tsx transpiles and imports main's files and not this checkout's.
   const dir = mkdtempSync(join(tmpdir(), "zeros-mig-main-"));
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
-  // The pre-move path is a fallback for checkouts where origin/main still has
-  // the migration file at its former location.
-  const path = [MIG_PATH, LEGACY_MIG_PATH].find((candidate) => writeWithImports(candidate, dir, readFromMain));
-  return path ? importMigrations(pathToFileURL(join(dir, path)).href) : null;
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  for (const [name, source] of files) writeFileSync(join(dir, name), source);
+  return importMigrations(pathToFileURL(join(dir, "migrations.ts")).href);
 }
 
 export function validateInternal(migs: Migration[]): string[] {

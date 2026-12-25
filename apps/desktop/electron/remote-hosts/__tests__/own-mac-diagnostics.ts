@@ -10,8 +10,8 @@ const labels = new Set([
   "Create", "Create project", "Choose project", "Start from scratch", "Start from scratch Start a fresh repo",
   "Open project", "Open GitHub project", "Browse", "Parent folder", "Project name", "This Mac", "Run on",
   "Cloud", "Publish", "Open", "New tab", "New chat", "Session actions", "Show sidebar", "Hide sidebar",
-  "Configure", "Configure models", "Save models", "OpenCode", "Search models", "Agents", "Internal",
-  "Remote workspaces", "Machines", "Add machine", "Remote access", "Allow", "Connect", "Invitation",
+  "Configure", "Configure models", "Save models", "OpenCode", "Search models", "Agents",
+  "Machines", "Add machine", "Remote access", "Allow", "Connect", "Invitation",
   "Send message", "Message", "Search", "Done", "Create a private GitHub repo?", "Initialize Git",
   "Remove from account", "Remove", "Forget", "Log out",
 ]);

@@ -912,6 +912,13 @@ describe("enrolled hosts", () => {
     expect(loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "Paused" }).remoteMachines).toEqual({ ...loadConfig(dev).remoteMachines, paused: true });
   });
 
+  it("are for staff until the server says for everyone", () => {
+    for (const REMOTE_MACHINES_FOR of [undefined, "", " ", "staff"]) expect(loadConfig({ ...dev, REMOTE_MACHINES_FOR }).remoteMachines).not.toHaveProperty("everyone");
+    expect(loadConfig({ ...dev, REMOTE_MACHINES_FOR: " Everyone " }).remoteMachines).toEqual({ ...loadConfig(dev).remoteMachines, everyone: true });
+    for (const REMOTE_MACHINES_FOR of ["on", "all", "true"]) expect(() => loadConfig({ ...dev, REMOTE_MACHINES_FOR })).toThrow("REMOTE_MACHINES_FOR must be staff or everyone");
+    expect(loadConfig({ ...baseEnv(), REMOTE_MACHINES_FOR: "everyone" }).remoteMachines).toBeUndefined();
+  });
+
   it("have a Relay secret of their own in Alpha, and only there", () => {
     const alpha = { ...dev, RAILWAY_ENVIRONMENT_NAME: "alpha" };
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).toMatchObject({ secrets: [{ sequence: 1 }, { sequence: 2 }], relaySecret: Buffer.from(secret, "hex") });
