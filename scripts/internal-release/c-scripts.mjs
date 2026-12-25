@@ -46,8 +46,8 @@ fs.writeFileSync(__filename + ".pid", String(process.pid), { flag: "wx" });
   try {
     step("terminal-job");
     const job = windows
-      ? 'start "" /b "%USERPROFILE%\\.local-zeros\\install\\node.exe" "%USERPROFILE%\\terminal-job.cjs"\r'
-      : '"$HOME/.local-zeros/install/node" "$HOME/terminal-job.cjs" &\r';
+      ? 'start "" /b "%USERPROFILE%\\.local-zeros-dev\\install\\node.exe" "%USERPROFILE%\\terminal-job.cjs"\r'
+      : '"$HOME/.local-zeros-dev/install/node" "$HOME/terminal-job.cjs" &\r';
     await change("PTY_WRITE", { terminalId, data: job });
     const pid = file("terminal-job.cjs.pid");
     await expect.poll(() => existsSync(pid) && Number(readFileSync(pid, "utf8")), wait).toBeGreaterThan(0);
