@@ -371,6 +371,29 @@ describe("KeyedAsyncCache", () => {
     expect(cache.getSnapshot("settings").data).toBe("written");
   });
 
+  it("keeps a read owed when a change to the held value ends it or lands before it", async () => {
+    const cache = new KeyedAsyncCache<string>();
+    cache.setData("workspace", "confirmed");
+    const version = () => cache.peekSnapshot("workspace").invalidationVersion;
+    cache.patchData("workspace", "changed");
+    expect(version()).toBe(0);
+    // Nobody shows the key, so nothing reads it yet.
+    cache.invalidate("workspace");
+    cache.patchData("workspace", "changed while stale");
+    const response = deferred<string>();
+    const fetcher = vi.fn(() => response.promise);
+    const read = cache.load("workspace", fetcher, { maxAgeMs: 60_000 });
+    await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledOnce();
+    const before = version();
+    cache.patchData("workspace", "changed during the read");
+    expect(version()).toBeGreaterThan(before);
+    response.resolve("older");
+    await read;
+    expect(cache.peekSnapshot("workspace").data).toBe("changed during the read");
+    await expect(cache.load("workspace", async () => "everything", { maxAgeMs: 60_000 })).resolves.toBe("everything");
+  });
+
   it("retains a successful snapshot when background refresh fails", async () => {
     const cache = new KeyedAsyncCache<string>();
     cache.setData("settings", "saved");

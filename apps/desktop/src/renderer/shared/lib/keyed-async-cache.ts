@@ -290,6 +290,15 @@ export class KeyedAsyncCache<T> {
     });
   }
 
+  /** Publish a change to the held value that says nothing about the rest of
+   * it. A read under way or still owed knows more, so it stays owed. */
+  public patchData(key: string, data: T): void {
+    const entry = this.getOrCreate(key);
+    const owed = entry.stale || entry.snapshot.loading || entry.snapshot.refreshing;
+    this.setData(key, data);
+    if (owed) this.invalidate(key);
+  }
+
   /** Surface an unavailable transport without discarding a resolved snapshot. */
   public setError(key: string, error: unknown): void {
     const entry = this.getOrCreate(key);

@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DesignWorkspaceSnapshotWire } from "../../../platform/git";
 import { DESIGN_FRAMES_CHANGES_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY } from "@zeros/protocol/design-catalog";
 
-const producer = vi.hoisted(() => ({ navigation: vi.fn(), prepare: vi.fn(), snapshot: vi.fn(), lint: vi.fn(), capabilities: new Set<string>() }));
+const producer = vi.hoisted(() => ({ navigation: vi.fn(), prepare: vi.fn(), snapshot: vi.fn(), lint: vi.fn(), audit: vi.fn(), capabilities: new Set<string>() }));
 vi.mock("../../../platform/git", async (original) => ({
   ...await original<typeof import("../../../platform/git")>(),
   designPrepareFrames: producer.prepare,
   designLintFrames: producer.lint,
   designSnapshot: producer.snapshot,
+  designSetRuntimeAudit: producer.audit,
 }));
 vi.mock("../../../platform/bridge/active-bridge", () => ({
   getActiveBridge: () => ({ supportsEngineCapability: (capability: string) => producer.capabilities.has(capability) }),
@@ -20,7 +21,7 @@ vi.mock("../state/design-workspace-preparation", async (original) => ({
 }));
 
 import { applyDesignFramesChange, applyDesignWorkspaceRefreshVersion, designFramePreparation, designWorkspaceSnapshotCache,
-  primeDesignWorkspaceSnapshot, resetDesignWorkspaceCacheForTests } from "../state/design-workspace-cache";
+  fetchDesignWorkspaceSnapshot, primeDesignWorkspaceSnapshot, reconcileDesignWorkspaceRuntimeAudit, resetDesignWorkspaceCacheForTests } from "../state/design-workspace-cache";
 
 const token = {};
 const revision = "a".repeat(64);
@@ -209,4 +210,72 @@ it("relies on the engine's named changes instead of every Git refresh when it se
   producer.capabilities.clear();
   applyDesignWorkspaceRefreshVersion(workspaceId, 3);
   expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).invalidationVersion).toBeGreaterThan(first);
+});
+
+const named = (...frames: string[]) => applyDesignFramesChange(workspaceId, { directoryId: "design_test", sequence: 1, frames, catalog: false, all: false });
+
+it.each([
+  { name: "a named change arrives during its page read", answer: 0, act: (engine: Map<string, string>) => {
+    engine.set("frame-1.html", "d".repeat(24));
+    named("frame-1.html");
+  } },
+  { name: "a named change arrives while it prepares frames", answer: 1, act: (engine: Map<string, string>) => {
+    engine.set("frame-1.html", "d".repeat(24));
+    named("frame-1.html");
+  } },
+  { name: "a frame it prepared, not shown as current yet, changes again", answer: 2, act: (engine: Map<string, string>) => {
+    engine.set("frame-0.html", "d".repeat(24));
+    named("frame-0.html");
+  } },
+  ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `a frame's audit settles in ${shown}`, shown, answer: 1, act: () => {
+    void reconcileDesignWorkspaceRuntimeAudit({ workspaceId: shown, frame: "frame-1.html", sourceVersion: "b".repeat(24), warnings: [] });
+  } })),
+] as Array<{ name: string; shown?: string; answer: number; act(engine: Map<string, string>): void }>)(
+  "shows everything a refresh was reading when $name", async ({ shown = workspaceId, answer, act }) => {
+  const before = prepared(20);
+  const files = before.frames.map(frame => frame.file);
+  const engine = new Map(files.map(file => [file, "b".repeat(24)]));
+  // The refresh answers with the page first, then with batches of frames.
+  let answers = 0;
+  const release: Array<() => void> = [];
+  const answered = <T,>(value: T) => answers++ === answer
+    ? new Promise<T>(resolve => { release.push(() => resolve(value)); }) : Promise.resolve(value);
+  producer.navigation.mockImplementation(() => answered({ ...before, preparation: { ...before.preparation!, epoch: 3, current: [] } }));
+  producer.prepare.mockImplementation((_workspace: string, _directory: string, _revision: string, asked: string[]) =>
+    answered({ catalogRevision: revision, errors: [], frames: before.frames.filter(frame => asked.includes(frame.file))
+      .map(frame => ({ ...frame, sourceVersion: engine.get(frame.file)! })) }));
+  producer.audit.mockResolvedValue({ sourceVersion: "b".repeat(24), violations: [lintRow("frame-1.html", "contrast", "audit")] });
+  designWorkspaceSnapshotCache.setData(shown, { ...before, preparation: { ...before.preparation!, current: files.slice(1) } });
+  // The mounted canvas reads again whenever its snapshot is said to be old.
+  let version = 0;
+  const stop = designWorkspaceSnapshotCache.subscribe(shown, () => {
+    const { invalidationVersion } = designWorkspaceSnapshotCache.peekSnapshot(shown);
+    if (invalidationVersion === version) return;
+    version = invalidationVersion;
+    queueMicrotask(() => void designWorkspaceSnapshotCache.load(shown, () => fetchDesignWorkspaceSnapshot(shown)));
+  });
+  try {
+    // A style build or a lost connection: nobody names what changed.
+    engine.set("frame-3.html", "c".repeat(24)).set("frame-18.html", "c".repeat(24));
+    designWorkspaceSnapshotCache.invalidate(shown);
+    designFramePreparation.setDemand(token, { workspaceId: shown, files });
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    act(engine);
+    await new Promise(resolve => setTimeout(resolve));
+    release[0]!();
+    await vi.waitFor(() => {
+      const { data, refreshing } = designWorkspaceSnapshotCache.peekSnapshot(shown);
+      expect([refreshing, data!.preparation!.current.length]).toEqual([false, files.length]);
+      expect(data!.frames.map(frame => [frame.file, frame.sourceVersion])).toEqual([...engine]);
+    });
+  } finally { stop(); }
+});
+
+it("still re-reads everything on opening when a frame changed after a refresh nobody was there for", async () => {
+  designWorkspaceSnapshotCache.setData(workspaceId, prepared());
+  designWorkspaceSnapshotCache.invalidate(workspaceId);
+  named("frame-1.html");
+  producer.navigation.mockResolvedValue(prepared());
+  await designWorkspaceSnapshotCache.load(workspaceId, () => fetchDesignWorkspaceSnapshot(workspaceId), { maxAgeMs: 60_000 });
+  expect(producer.navigation).toHaveBeenCalledOnce();
 });
