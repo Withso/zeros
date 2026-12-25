@@ -1,0 +1,35 @@
+name: Limited shells look
+on:
+  push:
+    branches: [conductor/windows-look3]
+permissions:
+  contents: read
+jobs:
+  shells:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y -q bubblewrap > /dev/null && bwrap --version && (sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true)
+      - if: matrix.os == 'ubuntu-22.04'
+        env: { ZEROS_TEST_OLD_BWRAP: /usr/bin/bwrap }
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/terminal.test.ts apps/desktop/src/engine/host/__tests__/linux-terminal-readiness.test.ts apps/desktop/src/engine/host/__tests__/bubblewrap-setting.test.ts
+      - if: matrix.os == 'ubuntu-24.04'
+        env: { ZEROS_TEST_BWRAP: /usr/bin/bwrap }
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/terminal.test.ts apps/desktop/src/engine/host/__tests__/linux-terminal-readiness.test.ts apps/desktop/src/engine/host/__tests__/bubblewrap-setting.test.ts
+      - if: runner.os == 'macOS'
+        env: { ZEROS_TEST_MAC_SHELL: "1" }
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/mac-terminal.test.ts
