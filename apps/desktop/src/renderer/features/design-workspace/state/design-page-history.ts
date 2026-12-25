@@ -1,7 +1,9 @@
 import { normalizeDesignPagesSnapshot, type DesignPageSummary } from "@zeros/protocol/design-pages";
 import type { DesignApiMutationReplyWire } from "../../../platform/git";
+import { designSeveralFrames, type DesignSelectionTarget } from "../design-selected-targets";
 import { designFrameViews } from "./design-frame-view";
-import { selectDesignFrame } from "./design-selection";
+import { useDesignRuntimeStore } from "./design-runtime-store";
+import { selectDesignFrame, selectDesignTargets } from "./design-selection";
 import {
   captureDesignPageOwner,
   designWorkspaceView,
@@ -18,6 +20,8 @@ export async function restoreDesignPageHistorySelection(
   result: DesignApiMutationReplyWire,
   direction: "undo" | "redo",
   onItem?: (itemId: string | null, page: DesignPageSummary) => void,
+  /** What a change to several frames had selected. */
+  targets?: readonly DesignSelectionTarget[],
 ) {
   if (owner.workspaceId !== workspaceId || !isCurrentDesignPageOwner(owner))
     return;
@@ -46,6 +50,10 @@ export async function restoreDesignPageHistorySelection(
     useDesignWorkspaceUiStore
       .getState()
       .setActivePage(workspaceId, page.id, owner.directoryId, { user: true });
+  if (targets) {
+    await selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "", targets, frames, explicit: false });
+    return;
+  }
   if (result.historySelection === undefined) {
     const frame = frames.find((frame) => frame.file === affected);
     if (
@@ -65,6 +73,8 @@ export async function restoreDesignPageHistorySelection(
   const selected = result.historySelection
     ? (frames.find((frame) => frame.file === result.historySelection) ?? null)
     : null;
+  // Frames that were changed together stay selected together.
+  if (selected && designSeveralFrames(designWorkspaceView(workspaceId).selectedTargets)?.includes(selected.file)) return;
   const restoredFrame = direction === "undo" && selected !== null;
   const selectionOwner = captureDesignPageOwner(workspaceId);
   await selectDesignFrame(workspaceId, selected, {

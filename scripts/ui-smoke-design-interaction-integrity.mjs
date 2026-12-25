@@ -245,9 +245,70 @@ export async function runDesignAbandonedReplacementSmoke({ page, check }) {
   }
 }
 
+/** A field paints its frame before the save; the undo arrives with the save. */
+export async function runDesignFrameFieldUndoSmoke({ page, check }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // A page reopened from its saved state holds edits back until it is ready.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&measureManipulation&engineDelayMs=60`, { waitUntil: "networkidle" });
+  await page.evaluate(async () => {
+    const base = "/apps/desktop/src/renderer/features/design-workspace/state/";
+    const { selectDesignTargets } = await import(`${base}design-selection.ts`);
+    await selectDesignTargets({ workspaceId: "ws_design_harness", folder: "/fixture", targets: [{ frame: "home.html" }] });
+  });
+  const place = () => page.locator('[data-design-frame="home.html"]').evaluate(({ style }) => [style.left, style.width]);
+  const settled = () => page.evaluate(async () => {
+    const { hasPendingDesignEdits } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return !hasPendingDesignEdits("ws_design_harness");
+  });
+  const before = await place();
+  for (const [name, value, painted] of [["W", "1000", [before[0], "1000px"]], ["X", "40", ["40px", before[1]]]]) {
+    const field = page.getByRole("textbox", { name, exact: true });
+    await expect(field).toBeVisible();
+    const known = await field.inputValue();
+    await field.fill(value);
+    await field.press("Enter");
+    await expect.poll(place).toEqual(painted);
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(settled).toBe(true);
+    await expect.poll(place).toEqual(before);
+    await expect(field).toHaveValue(known);
+    check(`an undo that overtakes the save of a frame's ${name} field also takes back its picture and its number`, true);
+  }
+  await page.evaluate(() => localStorage.clear());
+}
+
+/** Escape gives the keys to the canvas with the next picture, which may be
+ * late. A field that is typed in by then keeps them. */
+export async function runDesignFieldEscapeSmoke({ page, check }) {
+  await openDesign(page);
+  const canvas = page.locator("[data-design-canvas-viewport]");
+  const field = page.getByRole("textbox", { name: "Size", exact: true });
+  await field.click();
+  await page.keyboard.press("Escape");
+  await expect(canvas).toBeFocused();
+  await page.evaluate(() => {
+    const later = [], native = window.requestAnimationFrame;
+    window.requestAnimationFrame = (callback) => later.push(callback);
+    window.__zerosPaintLate = () => {
+      window.requestAnimationFrame = native;
+      for (const callback of later) callback(performance.now());
+    };
+  });
+  await field.focus();
+  await page.keyboard.press("Escape");
+  await field.focus();
+  await page.evaluate(() => window.__zerosPaintLate());
+  await expect(field).toBeFocused();
+  check("Escape gives the keys to the canvas, but never out of a field typed in by then", true);
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
   await runDesignMarqueeSelectionRaceSmoke(context);
   await runDesignInspectorScrubIntegritySmoke(context);
+  await runDesignFrameFieldUndoSmoke(context);
+  await runDesignFieldEscapeSmoke(context);
 }

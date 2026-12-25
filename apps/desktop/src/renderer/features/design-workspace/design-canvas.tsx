@@ -5,6 +5,7 @@ import { measureDesignCanvasInsets, measureDesignFitInsets } from "./design-canv
 import { DesignCanvasRoom } from "./design-canvas-room";
 import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
 import { DesignCanvasBar } from "./design-canvas-bar";
+import { DESIGN_CARD_SHOWN } from "./design-card-frame";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -18,7 +19,12 @@ import {
   DesignInlineTextEditor,
   type ExistingInlineTextEdit,
   type InlineTextEdit,
+  type InlineTextWords,
 } from "./design-inline-text-editor";
+import { DESIGN_MARKED_TEXT_MAX_LENGTH, designMarkedTextAround, designMarkedTextHtml, designMarkedTextLetters } from "./design-marked-text";
+import {
+  designPlainTextEdit, hideDesignMarkedText, readDesignMarkedTextEdit, resizeDesignMarkedText, showDesignMarkedText, type DesignMarkedTextEdit,
+} from "./design-marked-text-edit";
 
 // --- IMPORTS ---
 
@@ -47,6 +53,7 @@ import {
   type DesignOperation,
 } from "@zeros/design-core";
 import { DESIGN_MAX_FRAMES_PER_PAGE, normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
+import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_FRAMES_MOVE_LIMIT } from "@zeros/protocol/design-relocation";
 import {
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
   type DesignRuntimeNodeDetails,
@@ -95,7 +102,7 @@ import {
 } from "../../shared/ui/primitives";
 import { isEditableHotkeyTarget } from "../../shell/editable-target";
 import { handleShortcutLetter, matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
-import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { beginDesignClickGesture, beginDesignPointerGesture } from "./design-pointer-gesture";
 import { readDesignAssetDrag } from "./design-assets";
 import {
   canFillDesignContainer,
@@ -200,11 +207,17 @@ import {
 } from "./design-layer-tree";
 import { layerRowKey } from "./design-layer-panel-rows";
 import { startDesignLayoutDrag } from "./design-layout-drag-gesture";
+import { designFramesStacked, designLayersStandFree, designStackShortcut, isDesignStackKey, type DesignStackKey } from "./design-front-and-back";
 import { designLayersAreOrdered, startDesignOrderKeys, type DesignOrderKey, type DesignOrderKeys } from "./design-order-keys";
+import { designSelectionHiding } from "./state/design-hide";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
+import { DESIGN_NO_PLACE, designGroupedPlace, rememberDesignEditGroup, type DesignGroupedEdit } from "./state/design-edit-groups";
+import { designAcrossSelection, designFramesCopyGeometry } from "./design-frames-copy";
+import { designBoundsOf } from "./design-selection-placement";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
-import { designSelectionFitRects, designSelectionMutationTargets, type DesignSelectionTarget } from "./design-selected-targets";
+import { designSelectionFitRects, designSelectionMutationTargets, designSelectionSpansFrames, type DesignSelectionTarget } from "./design-selected-targets";
 import {
   DESIGN_SPACING_DRAG_THRESHOLD,
   designConstraintGuidesApply,
@@ -240,7 +253,7 @@ import { designComponentCandidate } from "./design-component-candidate";
 import { DesignCanvasMenu, designMenuTarget, type DesignCanvasMenuLayer } from "./design-canvas-menu";
 import { designSelectionStandsFree, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
-import { designCanvasStyleToolsBlocked, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
+import { designCanvasStyleToolsBlocked, DesignComponentPartWriteError, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
 import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
 import { captureDesignFrameComponentCopy } from "./state/design-component-variants";
@@ -275,15 +288,17 @@ import {
   publishDesignLayoutToolsLive,
   releaseDesignLayoutToolsLive,
 } from "./state/design-layout-tools-live";
-import { useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
+import { designRuntimeFrameState, useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
 import { cancelDesignFrameIntentDwell, clearDesignFrameIntent, noteDesignFrameIntent, noteDesignPointerMoved, primeDesignFrameIntent,
   useDesignFrameIntent } from "./state/design-frame-intent";
+import { useDesignFramesToRead } from "./state/design-frame-roots";
 import { useDesignFrameResidency } from "./state/use-design-frame-residency";
 import { designFramePreparationProblem, designFrameViews, designFramesAtPresentedGeometry, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
 import { isMacPlatform } from "../../platform/external-links";
+import { answerWaitingDesignHistory } from "./state/design-history-commands";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
 import { designBackgroundWork } from "./state/design-background-work";
@@ -312,6 +327,7 @@ import {
   selectDesignNode,
   selectDesignNodeAtLocation,
   selectDesignNodes,
+  selectDesignTargets,
   selectDesignTargetsInRect,
   toggleDesignNodeSelection,
 } from "./state/design-selection";
@@ -339,7 +355,9 @@ import {
   hasPendingDesignEdits,
   subscribePendingDesignEdits,
   retireHiddenDesignFrames,
+  holdDesignHistory,
 } from "./state/design-workspace-cache";
+import { useDesignWordsStore } from "./state/design-words";
 import {
   designWorkspaceView,
   isCurrentDesignPageOwner,
@@ -397,6 +415,7 @@ import {
   designStrokeWidth,
   frameGeometry,
   paintDesignConstraintGuides,
+  paintDesignFrameGeometryPreview,
   paintDesignInlineGapHandles,
   paintDesignInlinePaddingGeometry,
   paintDesignLabelText,
@@ -480,6 +499,8 @@ const EMPTY_NODE_DETAILS: readonly DesignRuntimeNodeDetails[] = Object.freeze(
 );
 const EMPTY_COMPONENT_VARIANTS: Record<string, string> = Object.freeze({});
 export const EMPTY_NODE_IDS: readonly string[] = Object.freeze([]);
+/** The canvas runs 12 documents at most, and the rest is for what is on screen. */
+const MAX_ACROSS_FILES = 8;
 const EMPTY_SELECTED_TARGETS: ReturnType<typeof designWorkspaceView>["selectedTargets"] = Object.freeze([]);
 /** The origin marker keeps a constant screen size, so on a selection only a few
  * marker-widths across it stops reading as a pivot and starts covering the
@@ -533,6 +554,10 @@ function designFrameSizeModes(
 
 const frameRootPreviewQueue = createDesignSerialQueue();
 const NO_SELECTED_TARGETS: readonly DesignSelectionTarget[] = [];
+
+const tellMixedMove = () => toast.error("Move frames or layers, not both", {
+  description: "Select only frames, or layers in one frame, to move them together. Nothing was moved.",
+});
 
 function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -1090,6 +1115,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     setHitStackMenu(null);
   }, [workspaceId, active, view.activePageId]);
   const frameActionIntentRef = useRef(0);
+  const acrossCopyIntentRef = useRef(0);
+  /** Copies of several frames that are still being saved. */
+  const acrossCopyRef = useRef<{ owner: ReturnType<typeof captureDesignPageOwner>; selectionEvent: number | undefined; selecting: Promise<boolean> } | null>(null);
+  const deleteAcrossFramesRef = useRef<() => boolean>(() => false);
   const frameActionPendingRef = useRef(0);
   const pendingFrameCopyRef = useRef<{
     owner: ReturnType<typeof captureDesignPageOwner>;
@@ -1128,6 +1157,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }>;
         dx: number;
         dy: number;
+        /** To the front or the back: heights instead of a distance. */
+        stacked: boolean;
       }
     | {
         mode: "resize";
@@ -1179,13 +1210,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     dx: number;
     dy: number;
     /** The arrows behind the distance, for layers that change places. */
-    keys: DesignOrderKey[];
+    keys: (DesignOrderKey | DesignStackKey)[];
     released: boolean;
+    /** ⌘D pressed while the arrow still waits for a save: it comes after. */
+    then?: KeyboardEvent;
   } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
     null,
   );
+  const typing = newDesignTab && !!inlineTextEdit;
   const workspaceDrafts = useDesignAgentDrafts(workspaceId);
   const blankPage = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
     !itemsPage?.itemsNotShown && !inlineTextEdit;
@@ -1201,12 +1235,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // and preview coalescing stay in refs so one keystroke cannot rerender every
   // frame, selection overlay, Layers row, and inspector field.
   const inlineTextDraftRef = useRef("");
+  const inlineTextWordsRef = useRef<InlineTextWords | null>(null);
   const inlineTextEditRef = useRef<InlineTextEdit | null>(null);
   inlineTextEditRef.current = inlineTextEdit;
   const inlineTextPreviewRef = useRef<{
     active: Promise<void> | null;
-    pending: { edit: ExistingInlineTextEdit; text: string } | null;
-  }>({ active: null, pending: null });
+    pending: { edit: ExistingInlineTextEdit; text: string; words?: InlineTextWords } | null;
+    /** The edit whose frame makes room for styled words, not for the letters alone. */
+    styled: string | null;
+  }>({ active: null, pending: null, styled: null });
   // Orders Escape/blur cancellation and Enter/blur commit deduplication.
   const textCommitGuardRef = useRef(
     createInlineTextCommitGuard<InlineTextEdit>(),
@@ -1367,8 +1404,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const layersCard = useDesignCard(newDesignTab ? workspaceId : null, "layers");
   const layersShown = newDesignTab ? layersCard !== null : view.propertiesOpen && view.layersDrawerOpen;
   const layersFrame = layersCard?.frame ?? null;
+  const framesToRead = useDesignFramesToRead(active ? workspaceId : null);
+  // One card reads and changes the layers of all these frames together.
+  const acrossFiles = useMemo(() => newDesignTab && designSelectionSpansFrames(view.selectedTargets)
+    ? [...new Set(view.selectedTargets.map(({ frame }) => frame))].slice(0, MAX_ACROSS_FILES) : [], [newDesignTab, view.selectedTargets]);
   const layersOpenFiles = useMemo(
     () => [
+      ...framesToRead,
+      ...acrossFiles,
       ...(currentPlayback ? [currentPlayback.file] : []),
       // Closed, Layers consumes no tree.
       ...Object.entries(layersShown ? layerDisclosures : {})
@@ -1378,7 +1421,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       ...(nestLiveFile ? [nestLiveFile] : []),
       ...(intentFile && !currentPlayback ? [intentFile] : []),
     ],
-    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
+    [acrossFiles, agentDraftFiles, currentPlayback, framesToRead, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
   );
   // The internal recorded canvas draws every passive frame from its Skia
   // recording on the GPU; bitmap pictures, covers and source surfaces stay off.
@@ -1462,6 +1505,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, [active, canvasDocumentOwner, folder, mountedFrames, view.panX, view.panY, view.zoom, viewportSize]);
   useLayoutEffect(() => active && worldRef.current ? observeDesignCanvasChrome(worldRef.current) : undefined,
     [active, canvasDocumentOwner]);
+  // A field paints its frame before the save. An Undo in the same commit as
+  // that save changes nothing for React, which would leave the field's value.
+  useLayoutEffect(() => {
+    if (!active || !workspaceId || !historyGeometry) return;
+    for (const [file, geometry] of historyGeometry.frames)
+      if (!frameGeometryPreviewsRef.current.has(`${canvasDocumentOwner}\0${file}`))
+        paintDesignFrameGeometryPreview(workspaceId, file, geometry);
+  }, [active, canvasDocumentOwner, historyGeometry, workspaceId]);
   const sourceSurfaceReady = useCallback((file: string, version: string) => {
     sourceSurfaceState.ready.set(file, version);
     refreshFrameResidency();
@@ -1489,7 +1540,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // more frames visible than sources can admit, as a picture of its prepared
   // generation, so all of them are demanded, centre first.
   useDesignFramePreparation(workspaceId,
-    [...(selectedDescription ? [selectedDescription.file] : []), ...liveFrameFiles, ...preparationOrder],
+    [...(selectedDescription ? [selectedDescription.file] : []), ...framesToRead, ...acrossFiles, ...liveFrameFiles, ...preparationOrder],
     active, snapshot?.preparation?.epoch);
   // Preview targets and demand follow the committed camera. The painted
   // gesture camera is up to 80ms ahead; using it here retargets picture
@@ -2135,7 +2186,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (canvasPageOwner && !isCurrentDesignPageOwner(canvasPageOwner)) return;
       const key = `${edit.frame ?? "canvas"}\u0000${edit.nodeId}\u0000${edit.sourceVersion ?? "draft"}`;
       if (!beginInlineTextCommit(textCommitGuardRef.current, edit, key)) return;
-      const draft = inlineTextDraftRef.current.slice(0, 10_000);
+      const marked = edit.kind === "existing" && !!edit.marked;
+      const draft = marked ? inlineTextDraftRef.current : inlineTextDraftRef.current.slice(0, 10_000);
+      const words = marked ? inlineTextWordsRef.current : null;
+      const layerStyles = words?.styles ?? {};
+      const textChanged = draft !== edit.initialText || (edit.kind === "existing" && edit.marked?.plain === true && !!words?.html);
       if (!workspaceId) {
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
@@ -2157,14 +2212,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         finishInlineTextCommit(textCommitGuardRef.current, key);
         return;
       }
-      if (edit.kind === "existing" && draft === edit.initialText) {
-        void clearDesignNodeTextPreviewTransient({
-          workspaceId,
-          frame: edit.frame,
-          sourceVersion: edit.sourceVersion,
-          runtime: edit.runtime,
-          nodeId: edit.nodeId,
-        }).catch(() => {});
+      if (edit.kind === "existing" && !textChanged && !Object.keys(layerStyles).length) {
+        if (edit.marked) showDesignMarkedText(edit);
+        if (!edit.marked || edit.marked.plain) {
+          void clearDesignNodeTextPreviewTransient({
+            workspaceId,
+            frame: edit.frame,
+            sourceVersion: edit.sourceVersion,
+            runtime: edit.runtime,
+            nodeId: edit.nodeId,
+          }).catch(() => {});
+        }
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
         return;
@@ -2189,6 +2247,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             { maxAgeMs: Number.POSITIVE_INFINITY },
           );
           const preserveLineBreaks =
+            words?.html == null &&
             draft.includes("\n") &&
             !["pre", "pre-wrap", "pre-line", "break-spaces"].includes(
               edit.whiteSpace,
@@ -2205,19 +2264,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               intent: `Edit text in ${edit.nodeId}`,
               createdAt: Date.now(),
               operations: [
-                {
-                  operationId: `text:${crypto.randomUUID()}`,
-                  type: "node.set-text",
-                  nodeId: edit.nodeId,
-                  text: draft,
-                },
-                ...(preserveLineBreaks
+                ...(!textChanged ? [] : [words?.html != null
+                  ? {
+                      operationId: `text:${crypto.randomUUID()}`,
+                      type: "node.set-html" as const,
+                      nodeId: edit.nodeId,
+                      html: words.html,
+                      mode: "replace-inner" as const,
+                    }
+                  : {
+                      operationId: `text:${crypto.randomUUID()}`,
+                      type: "node.set-text" as const,
+                      nodeId: edit.nodeId,
+                      text: draft,
+                    }]),
+                ...(preserveLineBreaks || Object.keys(layerStyles).length
                   ? ([
                       {
-                        operationId: `text-wrap:${crypto.randomUUID()}`,
+                        operationId: `text-style:${crypto.randomUUID()}`,
                         type: "node.set-styles",
                         nodeId: edit.nodeId,
-                        styles: { "white-space": "pre-wrap" },
+                        styles: { ...layerStyles, ...(preserveLineBreaks ? { "white-space": "pre-wrap" } : {}) },
                         scope: "auto",
                         responsiveContext: "base",
                         stateContext: "default",
@@ -2393,7 +2460,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
         }
       } catch (textError) {
-        if (edit.kind === "existing") {
+        // The words of a marked text stay hidden: the field paints them on.
+        if (edit.kind === "existing" && !marked) {
           void clearDesignNodeTextPreviewTransient({
             workspaceId,
             frame: edit.frame,
@@ -2418,7 +2486,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   /** Text targeting is one-shot. Once an editable leaf is found, return to
    * Select while the independent inline editor owns keyboard input. */
   const finishInlineTextTool = useCallback(
-    (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails) => {
+    (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails, marked?: DesignMarkedTextEdit) => {
       // A part is read only, and text a main component's option fills is
       // that option's to set.
       const lock = designComponentTextLock(frame, details.oid);
@@ -2426,8 +2494,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         toast.info(lock.message);
         return;
       }
-      const initialText = details.text ?? "";
+      // Words of any text can get a style while it is typed in.
+      marked ??= newDesignTab && (details.text?.length ?? 0) <= DESIGN_MARKED_TEXT_MAX_LENGTH
+        ? designPlainTextEdit(details, designCanvasStyleToolsBlocked(frame, [details.oid])) : undefined;
+      const initialText = !marked ? details.text ?? ""
+        : marked.plain ? designMarkedTextLetters(marked.text.runs, marked.text.keeps) : designMarkedTextHtml(marked.text);
       inlineTextDraftRef.current = initialText;
+      inlineTextWordsRef.current = null;
+      inlineTextPreviewRef.current.styled = null;
       activateTool("select");
       setInlineTextEdit({
         id: crypto.randomUUID(),
@@ -2440,10 +2514,45 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         whiteSpace: details.styles.whiteSpace ?? "normal",
         status: "editing",
         initialDetails: details,
+        ...(marked ? { marked } : {}),
       });
     },
-    [activateTool, workspaceId],
+    [activateTool, newDesignTab, workspaceId],
   );
+
+  /** Starts typing in a text whose words carry styles of their own. False when
+   * the layer is no such text; `otherwise` runs when only its file shows that
+   * it can't be edited as a whole. */
+  const editMarkedText = useLatestCallback((frame: DesignCanvasFrameWire, nodeId: string, otherwise: () => void, whole = false): boolean => {
+    if (!newDesignTab || !workspaceId || !folder) return false;
+    const tree = designRuntimeFrameState(workspaceId, frame.file)?.snapshot?.tree ?? [];
+    const around = designMarkedTextAround(tree, nodeId);
+    // An instance's part is read only.
+    if (!around || (around !== nodeId && !whole) || isDesignComponentPartNodeId(around)) return false;
+    const runtime = designFrameRuntime(workspaceId, frame.file);
+    if (!runtime) return false;
+    const tool = activeToolRef.current;
+    void (async () => {
+      const details = await runtime.getNodeDetails(around);
+      const lock = designComponentTextLock(frame, around);
+      const marked = lock ? null : await readDesignMarkedTextEdit({
+        workspaceId, frame, details, runtime, fixed: designCanvasStyleToolsBlocked(frame, [around]),
+      });
+      const selection = designWorkspaceView(workspaceId);
+      if (activeToolRef.current !== tool || inlineTextEditRef.current || designFrameRuntime(workspaceId, frame.file) !== runtime ||
+        (!whole && (selection.selectedFrame !== frame.file || selection.selectedNodeId !== nodeId))) return;
+      if (lock) toast.info(lock.message);
+      else if (!marked) otherwise();
+      else {
+        if (selection.selectedNodeId !== around)
+          void selectDesignNode({ workspaceId, folder, frame, nodeId: around, details }).catch(() => {});
+        finishInlineTextTool(frame, details, marked);
+      }
+    })().catch((textError) => {
+      toast.error("Couldn’t start text editing", { description: errorMessage(textError) });
+    });
+    return true;
+  });
 
   /** Runtime glyph paint is suppressed only after the host editor has
    * actually mounted with the same text. Requesting suppression before the
@@ -2453,6 +2562,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const suppressInlineTextGlyphs = useCallback(
     (edit: InlineTextEdit) => {
       if (edit.kind !== "existing" || !workspaceId) return;
+      if (edit.marked && !edit.marked.plain) {
+        hideDesignMarkedText(edit);
+        return;
+      }
       void previewDesignNodeTextTransient({
         workspaceId,
         frame: edit.frame,
@@ -2469,9 +2582,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const previewInlineTextDraft = useCallback(
-    (edit: InlineTextEdit, text: string) => {
-      const draft = text.slice(0, 10_000);
+    (edit: InlineTextEdit, text: string, words?: InlineTextWords) => {
+      const draft = edit.kind === "existing" && edit.marked ? text : text.slice(0, 10_000);
       inlineTextDraftRef.current = draft;
+      inlineTextWordsRef.current = words ?? null;
       if (
         edit.kind !== "existing" ||
         edit.status !== "editing" ||
@@ -2480,14 +2594,28 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       const queue = inlineTextPreviewRef.current;
-      queue.pending = { edit, text: draft };
+      queue.pending = { edit, text: draft, words };
       if (queue.active) return;
       const request = (async () => {
         while (queue.pending) {
           const pending = queue.pending;
           queue.pending = null;
           if (inlineTextEditRef.current?.id !== pending.edit.id) continue;
-          await previewDesignNodeTextTransient({
+          const { marked } = pending.edit;
+          /** The field stands where the frame has the text now. */
+          const follow = (details: DesignRuntimeNodeDetails | null) => details && setInlineTextEdit((current) =>
+            current?.id === pending.edit.id && current.kind === "existing" && !designGestureRectUnchanged(current.initialDetails.rect, details.rect)
+              ? { ...current, initialDetails: details } : current);
+          if (marked && pending.words) {
+            if (marked.plain && queue.styled !== pending.edit.id) {
+              await clearDesignNodeTextPreviewTransient({ ...pending.edit, workspaceId }).catch(() => {});
+              hideDesignMarkedText(pending.edit);
+            }
+            queue.styled = pending.edit.id;
+            follow(await resizeDesignMarkedText(pending.edit, pending.words));
+            continue;
+          }
+          const details = await previewDesignNodeTextTransient({
             workspaceId,
             frame: pending.edit.frame,
             sourceVersion: pending.edit.sourceVersion,
@@ -2497,7 +2625,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           }).catch(() => {
             // A source handoff or cancellation invalidates the speculative
             // preview. The uncontrolled editor still owns the visible draft.
+            return null;
           });
+          if (marked) follow(details);
         }
       })().finally(() => {
         if (queue.active === request) queue.active = null;
@@ -2550,10 +2680,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const displayed = frameElement.querySelector<HTMLIFrameElement>(
         'iframe[data-design-document-buffer="displayed"]',
       );
-      if (!designFrameVersionHolds(workspaceId, edit.frame!, edit.sourceVersion!, displayed?.dataset.designDocumentSourceVersion)) {
+      // A style on all of the text is taken over by the document in place.
+      const kept = edit.kind === "existing" && edit.runtime !== null && designFrameRuntime(workspaceId, edit.frame!) === edit.runtime;
+      const holds = (version?: string) => designFrameVersionHolds(workspaceId, edit.frame!, edit.sourceVersion!, version);
+      if (!holds(displayed?.dataset.designDocumentSourceVersion) && !(kept && holds(edit.runtime?.sourceVersion))) {
         return false;
       }
       settled = true;
+      if (kept) showDesignMarkedText(edit);
       const editor = frameElement.querySelector<HTMLElement>(
         "[data-design-inline-text-editor]",
       );
@@ -2644,8 +2778,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       owner: ReturnType<typeof captureDesignPageOwner>;
       /** A paste: the copy goes to the owner's page, wherever its frame is. */
       anyPage?: boolean;
-    }) => {
-      if (!workspaceId) return;
+      /** One of several copies. Who asked for all of them selects them, brings
+       * them into view and says what went wrong. */
+      among?: { geometry?: DesignFrameGeometryWire };
+    }): Promise<DesignCanvasFrameWire | null> => {
+      if (!workspaceId) return null;
       const selected = designWorkspaceView(workspaceId);
       const frameView = target?.frame ?? designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data)
         .find(candidate => candidate.file === selected.selectedFrame);
@@ -2653,25 +2790,25 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const frame = capture?.frame ?? (duplicateMode === "independent" ? frameView : designPresentedFrame(frameView));
       if (!frame) {
         toast.error(DESIGN_COPY_PREPARING, { id: DESIGN_COPY_PREPARING });
-        return;
+        return null;
       }
       if (capture?.identityUnknown && duplicateMode !== "independent") {
         toast.error("Couldn’t safely duplicate this frame", {
           description: "Component identity is unavailable. Update the Local engine or choose Duplicate as independent frame.",
         });
-        return;
+        return null;
       }
       const componentCopy = capture?.componentCopy;
       const sourceVersion = capture?.sourceVersion ?? (isPreparedDesignFrame(frame) ? frame.sourceVersion : undefined);
       if (capture?.statePreview) toast.info("State-preview copies use Default.");
       if (frameActionPendingRef.current >= 256) {
         toast.error("Let the pending copies finish before adding more");
-        return;
+        return null;
       }
       const owner = target?.owner ?? captureDesignPageOwner(workspaceId);
       if (!isCurrentDesignPageOwner(owner) || (target && !target.anyPage && frame.pageId !== owner.pageId)) {
         toast.error("The frame's page changed before it could be copied.");
-        return;
+        return null;
       }
       const intent = ++frameActionIntentRef.current;
       frameActionPendingRef.current++;
@@ -2681,7 +2818,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const catalog = normalizeDesignPagesSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!);
       const pageId = owner.pageId ?? catalog.pages[0]?.id;
       const page = designFrameViews(catalog).filter((candidate) => candidate.pageId === pageId);
-      const geometry = designFrameCopyGeometry([...page, ...[...pendingFrameCopySlotsRef.current.values()]
+      const geometry = target?.among?.geometry ?? designFrameCopyGeometry([...page, ...[...pendingFrameCopySlotsRef.current.values()]
         .filter((slot) => slot.pageId === pageId)], frame);
       pendingFrameCopySlotsRef.current.set(intent, { pageId, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h });
       const article = frameElementsRef.current.get(frame.file);
@@ -2692,28 +2829,32 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }) : null;
       if (provisional) {
         provisionalCopiesRef.current.add(provisional.retire);
-        revealAgentRects([{ x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h }]);
+        if (!target?.among) revealAgentRects([{ x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h }]);
       }
+      const place = target?.among?.geometry;
       const save = duplicateDesignFrameCached(workspaceId, frame.file, owner.pageId,
-        componentCopy ? { sourceVersion, componentCopy } : undefined);
+        componentCopy || place ? { sourceVersion, ...(componentCopy ? { componentCopy } : {}), ...(place ? { geometry: place } : {}) } : undefined);
       const pending = { owner, selectionEvent: selected.selectionEvent, frame: frame.file,
         result: save.then(result => result.snapshot.frames.find(candidate => candidate.file === result.frame.file) ?? null) };
-      pendingFrameCopyRef.current = pending;
+      if (!target?.among) pendingFrameCopyRef.current = pending;
       try {
         savedEditingSession?.retain(save);
         const duplicate = await pending.result;
         if (duplicate) provisional?.handoff(duplicate, (file) => frameElementsRef.current.get(file));
         else provisional?.retire();
-        if (frameActionIntentRef.current !== intent || !isCurrentDesignPageOwner(owner) || designWorkspaceView(workspaceId).selectionEvent !== selected.selectionEvent) return;
-        if (duplicate) {
+        if (duplicate && !target?.among && frameActionIntentRef.current === intent && isCurrentDesignPageOwner(owner) &&
+          designWorkspaceView(workspaceId).selectionEvent === selected.selectionEvent) {
           // A main's copy is an instance with its own panel; anything else
           // shows what the original showed until the copy reads back.
           if (!componentCopy) handDesignSelectionPresentation(workspaceId, { frame: frame.file, nodeId: null }, { frame: duplicate.file, nodeId: null });
           void selectDesignFrame(workspaceId, duplicate, { selected: true, reveal: true, owner }).catch(() => {});
         }
+        return duplicate;
       } catch (error) {
         provisional?.retire();
+        if (target?.among) throw error;
         toast.error(duplicateMode === "copy" ? "Couldn’t copy the frame" : "Couldn’t duplicate the frame", { description: errorMessage(error) });
+        return null;
       } finally {
         if (provisional) provisionalCopiesRef.current.delete(provisional.retire);
         pendingFrameCopySlotsRef.current.delete(intent);
@@ -2723,6 +2864,57 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [workspaceId, savedEditingSession, revealAgentRects],
   );
+
+  /** ⌘D for several frames, or layers of several: one change, one Undo. */
+  const duplicateAcrossFrames = useCallback((): boolean => {
+    const selection = newDesignTab && workspaceId && folder ? designAcrossSelection(workspaceId) : null;
+    if (!selection) return false;
+    const id = workspaceId!, { partly } = selection, owner = captureDesignPageOwner(id);
+    // From left to right, so that without a place of their own they keep their order too.
+    const whole = [...selection.whole].sort((a, b) => a.x - b.x || a.y - b.y);
+    if (partly.some(({ nodeIds }) => nodeIds.some(isDesignComponentPartNodeId))) {
+      toast.error("Couldn’t duplicate everything", { description: errorMessage(new DesignComponentPartWriteError()) });
+      return true;
+    }
+    const sources = whole.map((frame) => designPresentedFrame(frame));
+    if (sources.some((frame) => !frame) || partly.some(({ frame }) => !isPreparedDesignFrame(frame))) {
+      toast.error(DESIGN_COPY_PREPARING, { id: DESIGN_COPY_PREPARING });
+      return true;
+    }
+    const page = [...designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(id).data).filter(({ pageId }) => pageId === owner.pageId),
+      ...[...pendingFrameCopySlotsRef.current.values()].filter(({ pageId }) => pageId === owner.pageId)];
+    const places = whole.length && getActiveBridge()?.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, id)
+      ? designFramesCopyGeometry(page, whole) : [];
+    const { selectionEvent, selectedTargets: originals } = designWorkspaceView(id), intent = ++acrossCopyIntentRef.current;
+    const saves = [
+      ...whole.map(async (frame, index) => {
+        const copy = await duplicateSelectedFrame("duplicate", { frame, owner, among: { geometry: places[index] } });
+        return copy && { targets: [{ frame: copy.file }], edit: { frame: copy.file, before: DESIGN_NO_PLACE, after: designGroupedPlace(frameGeometry(copy)) } };
+      }),
+      ...partly.map(async ({ frame, nodeIds }) => {
+        const done = await applyDesignNodeAction({ workspaceId: id, folder: folder!, action: "duplicate", layers: { frame: frame.file, nodeIds } });
+        return done && { targets: done.copies.map((nodeId) => ({ frame: frame.file, nodeId })), edit: done.edit };
+      }),
+    ];
+    if (places.length) revealAgentRects([designBoundsOf(places.map(({ x, y, w, h }) => ({ x, y, width: w, height: h })))!]);
+    const saving = Promise.allSettled(saves).then((all) => {
+      const failed = all.find((save) => save.status === "rejected");
+      if (failed) toast.error("Couldn’t duplicate everything", { description: errorMessage(failed.reason) });
+      return all.flatMap((save) => save.status === "fulfilled" && save.value ? [save.value] : []);
+    });
+    rememberDesignEditGroup(id, saving.then((done) => done.map(({ edit }) => edit)),
+      saving.then((done) => ({ undo: originals, redo: done.flatMap(({ targets }) => targets) })));
+    savedEditingSession?.retain(saving);
+    const selecting = saving.then(async (done) => {
+      if (!done.length || acrossCopyIntentRef.current !== intent || !isCurrentDesignPageOwner(owner) || designWorkspaceView(id).selectionEvent !== selectionEvent) return false;
+      await selectDesignTargets({ workspaceId: id, folder: folder!, owner, targets: done.flatMap(({ targets }) => targets) }).catch(() => {});
+      return true;
+    });
+    const copying = { owner, selectionEvent, selecting };
+    acrossCopyRef.current = copying;
+    void selecting.finally(() => { if (acrossCopyRef.current === copying) acrossCopyRef.current = null; });
+    return true;
+  }, [workspaceId, folder, newDesignTab, duplicateSelectedFrame, revealAgentRects, savedEditingSession]);
 
   const deleteSelectedFrame = useCallback(async (frame: DesignCanvasFrameWire) => {
     const pending = pendingFrameCopyRef.current;
@@ -2774,6 +2966,55 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
   }, [workspaceId, folder, boundDeleteConfirmable, askBoundDelete, deleteSelectedFrame, savedEditingSession]);
 
+  /** What is selected in several frames goes together, or all of it stays.
+   * False when one frame has it all. */
+  const deleteAcrossFrames = useCallback((confirmed?: DesignPendingDeletion): boolean => {
+    const selection = newDesignTab && workspaceId && folder ? designAcrossSelection(workspaceId) : null;
+    if (!selection || !workspaceId || !folder) return false;
+    const { selectedFrame, selectionEvent, selectedTargets: deleted } = designWorkspaceView(workspaceId), copying = acrossCopyRef.current;
+    if (copying && copying.selectionEvent === selectionEvent && isCurrentDesignPageOwner(copying.owner)) {
+      // Delete right after ⌘D is about the copies, which don't exist yet.
+      void copying.selecting.then((selected) => { if (selected) deleteAcrossFramesRef.current(); });
+      return true;
+    }
+    const { whole, partly } = selection;
+    const runtime = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
+    const treeOf = (file: string) => runtime?.[file]?.snapshot?.tree;
+    // One of them is still being read.
+    if (partly.some(({ frame }) => !treeOf(frame.file))) return true;
+    if (partly.some(({ nodeIds }) => nodeIds.some(isDesignComponentPartNodeId))) {
+      toast.error("Couldn’t delete everything", { description: errorMessage(new DesignComponentPartWriteError()) });
+      return true;
+    }
+    const controls = [...new Set(partly.flatMap(({ frame, nodeIds }) => designDeleteBoundControls(workspaceId, frame as never, treeOf(frame.file)!, nodeIds)))];
+    const pending = controls.length && !confirmed ? captureDesignPendingDeletion(workspaceId) : null;
+    if (pending) {
+      askBoundDelete(controls, pending);
+      return true;
+    }
+    if (whole.length) void selectDesignTargets({ workspaceId, folder, explicit: false, targets: whole.map(({ file }) => ({ frame: file })) }).catch(() => {});
+    else void selectDesignFrame(workspaceId, (partly.find(({ frame }) => frame.file === selectedFrame) ?? partly[0]!).frame, { removed: true }).catch(() => {});
+    const edits: DesignGroupedEdit[] = [];
+    const save = (async () => {
+      for (const { frame, nodeIds } of partly) {
+        const done = await applyDesignNodeAction({ workspaceId, folder, action: "delete", layers: { frame: frame.file, nodeIds } });
+        if (done) edits.push(done.edit);
+      }
+      // A main last: by then its instances may be gone, and nobody has to be asked.
+      const isMain = (frame: DesignFrameView) => "component" in frame && Boolean(frame.component);
+      await onDeleteFrame(...whole.filter((frame) => !isMain(frame)), ...whole.filter(isMain));
+      const left = new Set(designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).map(({ file }) => file));
+      for (const frame of whole) if (!left.has(frame.file)) edits.push({ frame: frame.file, before: designGroupedPlace(frameGeometry(frame)), after: DESIGN_NO_PLACE });
+    })();
+    // One save after the other: an undo waits until all of them are through.
+    holdDesignHistory(workspaceId, save);
+    rememberDesignEditGroup(workspaceId, save.then(() => edits, () => edits), Promise.resolve({ undo: deleted, redo: [] }));
+    savedEditingSession?.retain(save);
+    void save.catch((error: unknown) => toast.error("Couldn’t delete everything", { description: errorMessage(error) }));
+    return true;
+  }, [workspaceId, folder, newDesignTab, askBoundDelete, onDeleteFrame, savedEditingSession]);
+  deleteAcrossFramesRef.current = deleteAcrossFrames;
+
   const navigateToNode = useCallback(
     (nodeId: string) => {
       if (!workspaceId || !folder || !selectedFrame) return;
@@ -2795,7 +3036,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // loading state. Held keys produce one write and undo step on release;
   // Escape, blur and owner changes restore the confirmed geometry.
   const nudgeSelectedFrames = useCallback(
-    (files: readonly string[], deltaX: number, deltaY: number): boolean => {
+    (files: readonly string[], deltaX: number, deltaY: number, stack?: DesignStackKey): boolean => {
       const viewport = viewportRef.current;
       if (!workspaceId || !selectedFrame || !viewport) return false;
       const selection = designWorkspaceView(workspaceId);
@@ -2808,20 +3049,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       let gesture = previous?.mode === "frames" ? previous : null;
       if (!gesture) {
-        const confirmed = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
-        const members = files.flatMap((file) => {
-          const frame = confirmed.find((candidate) => candidate.file === file);
+        const confirmed = new Map(designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).map((frame) => [frame.file, frame]));
+        const heights = stack && designFramesStacked(frameViewsRef.current.flatMap(({ file }) => confirmed.get(file) ?? []),
+          new Set(files), stack, DESIGN_MAX_FRAMES_PER_PAGE);
+        if (heights === null || (heights && heights.size > DESIGN_FRAMES_MOVE_LIMIT)) {
+          toast.error("Too many frames lie on top of each other", { description: "Nothing was changed. Move some of them apart first." });
+          return true;
+        }
+        const moving = heights ? [...heights.keys()] : files;
+        const members = moving.flatMap((file) => {
+          const frame = confirmed.get(file);
           const element = frameElementsRef.current.get(file) ?? null;
           const key = `${canvasDocumentOwner}\0${file}`;
           return frame && !frameGeometryPreviewsRef.current.has(key)
-            ? [{ file, key, start: frameGeometry(frame), element, preview: { geometry: frameGeometry(frame), settled: false } }]
+            ? [{ file, key, start: frameGeometry(frame), element, preview: { geometry: { ...frameGeometry(frame), z: heights?.get(file) ?? frame.z }, settled: false } }]
             : [];
         });
         // A deleted frame or pending move keeps the whole selection in place.
         // Offscreen members move from metadata without needing DOM residency.
-        if (members.length !== files.length) return true;
+        if (!members.length || members.length !== moving.length) return true;
         gesture = {
-          mode: "frames", frame: selectedFrame, selectionKey, members, dx: 0, dy: 0,
+          mode: "frames", frame: selectedFrame, selectionKey, members, dx: 0, dy: 0, stacked: Boolean(stack),
           owner: captureDesignPageOwner(workspaceId), selectionEvent: selection.selectionEvent,
           lifetime: nudgeLifetimeRef.current, canvasLifetime: canvasLifetimeRef.current, retired: false,
           runtime: null, runtimeRevision: undefined, theme: selection.activeTheme,
@@ -2832,7 +3080,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       current.dy += deltaY;
       for (const member of current.members) {
         member.preview.geometry = {
-          ...member.start,
+          ...member.preview.geometry,
           x: Math.max(-DESIGN_FRAME_COORDINATE_LIMIT, Math.min(DESIGN_FRAME_COORDINATE_LIMIT, member.start.x + current.dx)),
           y: Math.max(-DESIGN_FRAME_COORDINATE_LIMIT, Math.min(DESIGN_FRAME_COORDINATE_LIMIT, member.start.y + current.dy)),
         };
@@ -2849,7 +3097,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const nudgeSelectedNode = useCallback(
-    (deltaX: number, deltaY: number, keys: readonly DesignOrderKey[], held = false) => {
+    (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[], held = false) => {
       if (!workspaceId || !selectedFrame) return false;
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
@@ -2872,9 +3120,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const roots = designSelectionMutationTargets(selection.selectedTargets, new Map([[selectedFrame.file, selectedRuntimeTree]]));
       if (!roots.length) return false;
       if (roots.every((target) => !target.nodeId))
-        return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY);
+        return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY, keys.filter(isDesignStackKey).at(-1));
       if (roots.some((target) => target.frame !== selectedFrame.file)) {
-        toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
+        tellMixedMove();
         return true;
       }
       const runtime = designFrameRuntime(workspaceId, selectedFrame.file);
@@ -2920,7 +3168,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const selectionKey = nodes.map((node) => node.nodeId).join("\u0000");
       const current = nudgeGestureRef.current;
-      if (newDesignTab && designLayersAreOrdered(nodes.map((node) => node.details), selectedRuntimeTree)) {
+      const stacked = keys.some(isDesignStackKey), details = nodes.map((node) => node.details);
+      // A layer in a row or a column has its place from its parent.
+      if (stacked && !designLayersStandFree(details, selectedRuntimeTree)) return false;
+      if (stacked || (newDesignTab && designLayersAreOrdered(details, selectedRuntimeTree))) {
         type Ordering = Extract<NonNullable<typeof nudgeGestureRef.current>, { mode: "order" }>;
         let ordering = current?.mode === "order" && current.selectionKey === selectionKey ? current : null;
         if (!ordering) {
@@ -3120,7 +3371,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     const pending = (async () => {
       await gesture.pending;
-      if (!isCurrent() || (gesture.mode !== "resize" && gesture.dx === 0 && gesture.dy === 0)) {
+      if (!isCurrent() || (gesture.mode !== "resize" && gesture.dx === 0 && gesture.dy === 0 && !(gesture.mode === "frames" && gesture.stacked))) {
         if (isCurrent() && queuedNudgeRef.current) queuedNudgeRef.current.sourceVersion = gesture.frame.sourceVersion;
         await restore();
         return;
@@ -3182,15 +3433,52 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       (selection.selectedTargets.some((target) => target.nodeId) &&
         selection.selectedTargets.some((target) => target.nodeId && !selectedNodeDetailsList.some((details) => details.oid === target.nodeId && details.sourceVersion === queued.sourceVersion))))) return;
     queuedNudgeRef.current = null;
-    nudgeSelectedNode(queued.dx, queued.dy, queued.keys);
-    if (queued.released) finishNodeNudge();
+    const stack = queued.keys.filter(isDesignStackKey), arrows = queued.keys.filter((key) => !isDesignStackKey(key));
+    if (arrows.length || !stack.length) {
+      nudgeSelectedNode(queued.dx, queued.dy, arrows);
+      if (queued.released) finishNodeNudge();
+    }
+    // An arrow still held goes on, so the other key has to be pressed again.
+    if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
+    if (queued.then) void Promise.resolve(nudgeCommitRef.current).then(() => viewportRef.current?.dispatchEvent(queued.then!));
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
+  // An arrow key that still waits for a save has written nothing: Undo drops
+  // it, or the copy that waits behind it, and there is nothing to redo.
+  useEffect(() => {
+    if (!active || !workspaceId) return;
+    return answerWaitingDesignHistory(workspaceId, (direction) => {
+      const queued = queuedNudgeRef.current;
+      if (!queued || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
+        queued.selectionEvent !== designWorkspaceView(workspaceId).selectionEvent) return false;
+      if (direction === "undo") {
+        if (queued.then) delete queued.then;
+        else queuedNudgeRef.current = null;
+      }
+      return true;
+    });
+  }, [active, workspaceId]);
+
   /** Move/resize previews paint one node; release publishes one engine write. */
+  /** Frames and layers of different frames don't move together. A click on one
+   * of them still picks it, or takes it out. */
+  const refuseMixedMove = useCallback((event: React.PointerEvent<HTMLElement>, onClick: () => void) => {
+    gestureCancelRef.current?.();
+    gestureCancelRef.current = beginDesignClickGesture({
+      event,
+      onClick: () => { gestureCancelRef.current = null; onClick(); },
+      onEnd: (moved) => {
+        gestureCancelRef.current = null;
+        if (moved) tellMixedMove();
+      },
+    });
+  }, []);
+
   /** Several selected frames follow the pointer together, snap as one box
-   * and commit in one canvas write and one undo step. */
+   * and commit in one canvas write and one undo step. A click that moves
+   * nothing picks the `pressed` one alone. */
   const startFrameGroupMove = useCallback(
-    (event: React.PointerEvent<HTMLElement>, files: readonly string[]) => {
+    (event: React.PointerEvent<HTMLElement>, files: readonly string[], pressed: DesignFrameView) => {
       const viewport = viewportRef.current;
       if (!workspaceId || !viewport) return;
       const confirmed = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data ?? snapshot);
@@ -3319,6 +3607,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         gestureCancelRef.current = null;
         if (!ownerIsCurrent() || !moved || (offset.x === 0 && offset.y === 0)) {
           restore();
+          if (newDesignTab && !moved && ownerIsCurrent()) publishSelection(pressed, { selected: true });
           return;
         }
         completed = true;
@@ -3370,6 +3659,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       workspaceId,
       refreshFrameResidency,
       frameNudgeChrome,
+      newDesignTab,
+      publishSelection,
     ],
   );
 
@@ -3422,10 +3713,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         // Selected frames move together in one write and one undo step.
         if (currentSelection.selectedTargets.every((target) => !target.nodeId)) {
-          startFrameGroupMove(event, currentSelection.selectedTargets.map((target) => target.frame));
+          startFrameGroupMove(event, currentSelection.selectedTargets.map((target) => target.frame), frame);
           return;
         }
-        toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
+        refuseMixedMove(event, () => publishSelection(frame, { selected: true, reveal: true }));
         return;
       }
       if (selectedScene) useDesignWorkspaceUiStore.getState().setSelectedTargets(workspaceId, currentSelection.selectedTargets, { activeFrame: frame.file });
@@ -3995,6 +4286,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       startFrameGroupMove,
       workspaceId,
       frameNudgeChrome,
+      refuseMixedMove,
     ],
   );
 
@@ -5203,7 +5495,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             selectedNodeId: clickedNode.oid,
           })
             .then((selected) => {
-              if (activeTool !== "text" || !canEditDesignNodeText(selected)) {
+              if (activeTool !== "text" || !selected || editMarkedText(frame, selected.oid, () => {}, true) ||
+                !canEditDesignNodeText(selected)) {
                 return;
               }
               finishInlineTextTool(frame, selected);
@@ -5327,6 +5620,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [
       active,
       activeTool,
+      editMarkedText,
       finishInlineTextTool,
       folder,
       liveDesignZoom,
@@ -5708,6 +6002,41 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.stopPropagation();
         return;
       }
+      const overlay = event.currentTarget.closest<HTMLElement>(
+        "[data-design-element-overlay]",
+      );
+      const finishClickSelection = () => {
+        if (gestureMode !== "move" || !folder) return;
+        if (
+          event.detail > 1 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey
+        )
+          return;
+        if (event.shiftKey) {
+          void toggleDesignNodeSelection({
+            workspaceId,
+            folder,
+            frame,
+            nodeId: details.oid,
+            details,
+          }).catch(() => {});
+          return;
+        }
+        const bounds = overlay
+          ?.closest<HTMLElement>("[data-design-frame]")
+          ?.getBoundingClientRect();
+        if (!bounds) return;
+        void selectDesignFrameBodyAtLocation({
+          workspaceId,
+          folder,
+          frame,
+          x: ((event.clientX - bounds.left) * frame.width) / bounds.width,
+          y: ((event.clientY - bounds.top) * frame.height) / bounds.height,
+          intent: event.metaKey || event.ctrlKey ? "deepest" : "plain",
+        }).catch(() => {});
+      };
       if (gestureMode === "move") {
         viewportRef.current?.focus({ preventScroll: true });
       }
@@ -5717,10 +6046,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           event.preventDefault();
           event.stopPropagation();
           if (targets.every((target) => !target.nodeId)) {
-            startFrameGroupMove(event, targets.map((target) => target.frame));
+            startFrameGroupMove(event, targets.map((target) => target.frame), frame);
             return;
           }
-          toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
+          refuseMixedMove(event, finishClickSelection);
           return;
         }
         const roots = designSelectionMutationTargets(targets, new Map([[frame.file, selectedRuntimeTree]]));
@@ -5756,42 +6085,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (startNodeGroupMove(event, frame, group, details)) return;
         }
       }
-      const overlay = event.currentTarget.closest<HTMLElement>(
-        "[data-design-element-overlay]",
-      );
       if (!overlay) return;
-      const finishClickSelection = () => {
-        if (gestureMode !== "move" || !folder) return;
-        if (
-          event.detail > 1 &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.shiftKey
-        )
-          return;
-        if (event.shiftKey) {
-          void toggleDesignNodeSelection({
-            workspaceId,
-            folder,
-            frame,
-            nodeId: details.oid,
-            details,
-          }).catch(() => {});
-          return;
-        }
-        const bounds = overlay
-          .closest<HTMLElement>("[data-design-frame]")
-          ?.getBoundingClientRect();
-        if (!bounds) return;
-        void selectDesignFrameBodyAtLocation({
-          workspaceId,
-          folder,
-          frame,
-          x: ((event.clientX - bounds.left) * frame.width) / bounds.width,
-          y: ((event.clientY - bounds.top) * frame.height) / bounds.height,
-          intent: event.metaKey || event.ctrlKey ? "deepest" : "plain",
-        }).catch(() => {});
-      };
       if (
         gestureMode === "move" &&
         view.selectedNodeIds.length <= 1 &&
@@ -5833,6 +6127,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               return { x: world.x - frame.x, y: world.y - frame.y };
             } : undefined,
             isCurrent: () => nudgeLifetimeRef.current === lifetime,
+            makeRoom: newDesignTab,
             paint: (geometry, parent) => {
               const box = designSelectionBox(geometry);
               paintDesignNodeOverlayGeometry(
@@ -6321,6 +6616,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       childGeometryDetails,
       folder,
       liveDesignZoom,
+      newDesignTab,
       parentOutlineDetails,
       peerGeometryDetails,
       savedEditingSession,
@@ -6333,6 +6629,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       startNodeGroupMove,
       view.selectedNodeIds,
       workspaceId,
+      refuseMixedMove,
     ],
   );
 
@@ -6870,9 +7167,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
           });
         } else if (selectionShortcut === "delete") {
+          if (deleteAcrossFrames()) return;
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
+        } else if (queuedNudgeRef.current) {
+          Object.assign(queuedNudgeRef.current, { released: true, then: new KeyboardEvent("keydown", event) });
         } else {
+          if (duplicateAcrossFrames()) return;
           if (shortcutFrame?.kind === "text" || !selectedNodeIsTarget) {
             void duplicateSelectedFrame();
           } else {
@@ -6910,9 +7211,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // Keyboard-focused Layers rows keep every tree arrow, including edges
       // the tree itself cannot move past.
       const selectionPanel = newDesignTab ? designSelectionPanelShortcut(event) : null;
+      const stackKey = newDesignTab ? designStackShortcut(event) : null;
+      // A row of Layers that has the keyboard hides its own layer.
+      const hideKey = newDesignTab && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "h");
       const panelShortcutFocus =
         designSurfaceFocused &&
-        (arrowShortcut || toolShortcut || selectionPanel || escapeShortcut) &&
+        (arrowShortcut || toolShortcut || selectionPanel || stackKey || hideKey || escapeShortcut) &&
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
@@ -7054,6 +7358,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           selectedNavigationTree,
           view.selectedNodeId,
         );
+        if (childId && selectedFrame && editMarkedText(selectedFrame, view.selectedNodeId, () => navigateToNode(childId))) return;
         if (childId) navigateToNode(childId);
         else if (selectedFrame && canEditDesignNodeText(selectedNodeDetails)) {
           finishInlineTextTool(selectedFrame, selectedNodeDetails);
@@ -7105,7 +7410,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.preventDefault();
         // A held value would lose the panel under it.
         if (event.repeat || viewport.hasAttribute(DESIGN_PRESSED)) return;
-        toggleDesignSelectionPanel(workspaceId, selectionPanel);
+        toggleDesignSelectionPanel(workspaceId, selectionPanel, frameViews.map(({ file }) => file));
         // A closed panel cannot keep the focus its own row or field held.
         if (!viewport.contains(document.activeElement)) viewport.focus({ preventScroll: true });
         return;
@@ -7157,6 +7462,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.preventDefault();
         if (event.key === "-") zoomActionsRef.current?.zoomOut();
         else zoomActionsRef.current?.zoomIn();
+        return;
+      }
+      if (hideKey) {
+        const hiding = event.repeat || !workspaceId ? null : designSelectionHiding(workspaceId);
+        if (!hiding) return;
+        event.preventDefault();
+        void hiding.toggle();
+        return;
+      }
+      if (stackKey) {
+        if (event.repeat || nudgeGestureRef.current || !nudgeSelectedNode(0, 0, [stackKey])) return;
+        event.preventDefault();
+        finishNodeNudge();
         return;
       }
       if (newDesignTab && event.key === "F2" && !event.repeat && view.frameSelected && view.selectedTargets.length === 1) {
@@ -7212,7 +7530,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (document.visibilityState !== "visible") blur();
     };
     // The window folds the sidebar with the key that makes a text bold, and hears it first.
+    // While words are styled the key is theirs (`listenDesignWordsKeys`).
     const claimBold = (event: KeyboardEvent) => {
+      if (useDesignWordsStore.getState().edit) return;
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) keyDown(event);
     };
     window.addEventListener("keydown", claimBold, true);
@@ -7233,12 +7553,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     activateTool,
     askRequested,
     deleteSelectedFrame,
+    deleteAcrossFrames,
     deleteSelectedNode,
+    duplicateAcrossFrames,
     duplicateSelectedFrame,
     duplicateSelectedNode,
     commitInlineSpacing,
     folder,
     savedEditingSession,
+    editMarkedText,
     finishInlineTextTool,
     finishNodeNudge,
     fitFrames,
@@ -7320,7 +7643,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const edit = inlineTextEditRef.current;
       if (edit) {
         cancelInlineTextCommit(textCommitGuardRef.current, edit);
-        if (edit.kind === "existing" && workspaceId) {
+        if (edit.kind === "existing" && edit.marked) showDesignMarkedText(edit);
+        if (edit.kind === "existing" && !(edit.marked && !edit.marked.plain) && workspaceId) {
           void clearDesignNodeTextPreviewTransient({
             workspaceId, frame: edit.frame, sourceVersion: edit.sourceVersion, nodeId: edit.nodeId,
             runtime: edit.runtime,
@@ -7437,8 +7761,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       ) {
         return;
       }
-      // Panning outlines nothing; a hover left from before the Hand tool goes.
-      if (spacePressedRef.current || handToolRef.current) {
+      // Panning and typing outline nothing; a hover left from before goes.
+      if (spacePressedRef.current || handToolRef.current || typing) {
         if (canvasHoverLastRef.current) {
           canvasHoverLastRef.current = null;
           canvasHoverSampleRef.current = null;
@@ -7453,7 +7777,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       hoverFrameAt(frame, event.currentTarget, event, event.metaKey || event.ctrlKey);
     },
-    [active, folder, hoverFrameAt, workspaceId],
+    [active, folder, hoverFrameAt, typing, workspaceId],
   );
 
   const clearCanvasHover = useCallback(
@@ -7486,7 +7810,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const hoverAtRest = useLatestCallback(() => {
     const last = canvasHoverLastRef.current, at = wheelPointerRef.current ?? last;
     wheelPointerRef.current = null;
-    if (!at || !active || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
+    if (!at || !active || typing || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
     // The camera may have brought another frame under the pointer. A handle or
     // outline over the frame counts as the frame itself, a card over it doesn't.
     const bounds = last?.element.getBoundingClientRect();
@@ -7497,7 +7821,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const frame = element && (element === last?.element ? last.frame : preparedFrames.find((item) => item.file === element.dataset.designFrame));
     if (frame) hoverFrameAt(frame, element, at, structurePressed);
   });
-  useEffect(hoverAtRest, [hoverAtRest, hoverSelectionKey, structurePressed, view.panX, view.panY, view.zoom]);
+  useEffect(hoverAtRest, [hoverAtRest, hoverSelectionKey, structurePressed, typing, view.panX, view.panY, view.zoom]);
   // The pointer may move on before the scroll has ended, also to a panel,
   // into a frame's own document or out of the window.
   useEffect(() => {
@@ -7513,14 +7837,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, []);
 
   // A card can open under a still pointer. The frame hears no leave when its
-  // document is replaced at the same moment, so what covers it ends the hover.
-  const hoverCovered = useLatestCallback((event: PointerEvent) => {
+  // document is replaced at the same moment, and Chromium may tell nobody that
+  // something else is under the pointer. So what covers it ends the hover.
+  const hoverCovered = useLatestCallback((event: Event) => {
     const last = canvasHoverLastRef.current;
-    if (last && event.target instanceof Node && !viewportRef.current?.contains(event.target)) clearCanvasHover(last.frame);
+    const over = last && event.type === DESIGN_CARD_SHOWN ? document.elementFromPoint(last.clientX, last.clientY) : event.target;
+    if (last && over instanceof Node && !viewportRef.current?.contains(over)) clearCanvasHover(last.frame);
   });
   useEffect(() => {
-    window.addEventListener("pointerover", hoverCovered, true);
-    return () => window.removeEventListener("pointerover", hoverCovered, true);
+    for (const type of ["pointerover", DESIGN_CARD_SHOWN]) window.addEventListener(type, hoverCovered, true);
+    return () => { for (const type of ["pointerover", DESIGN_CARD_SHOWN]) window.removeEventListener(type, hoverCovered, true); };
   }, [hoverCovered]);
   // Chromium does not always tell a still pointer either, so a card that
   // comes in has what it covers looked up again.
@@ -7534,13 +7860,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     return () => shown.disconnect();
   }, [hoverAtRest]);
 
-  // Hand outlines nothing: a hover from before it goes at once, with any
-  // sample still queued.
+  // Hand and typing outline nothing: a hover from before goes at once, with
+  // any sample still queued.
   useEffect(() => {
-    if (activeTool !== "hand") return;
+    if (activeTool !== "hand" && !typing) return;
     const last = canvasHoverLastRef.current;
     if (last) clearCanvasHover(last.frame);
-  }, [activeTool, clearCanvasHover]);
+  }, [activeTool, clearCanvasHover, typing]);
 
   const selectMenuLayer = useCallback(async (frame: DesignCanvasFrameWire, nodeId: string | null) => {
     if (!workspaceId || !folder) return;
@@ -8517,6 +8843,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         })
           .then((details) => {
             if (activeToolRef.current !== "text") return;
+            const newText = () => void openNewText(start, undefined, details).catch((insertError) => {
+              toast.error("Couldn’t start text editing", { description: errorMessage(insertError) });
+            });
+            if (details && editMarkedText(frame, details.oid, newText, true)) return;
             if (canEditDesignNodeText(details) && details.text !== null) {
               void selectDesignNode({
                 workspaceId,
@@ -8528,9 +8858,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               finishInlineTextTool(frame, details);
               return;
             }
-            void openNewText(start, undefined, details).catch((insertError) => {
-              toast.error("Couldn’t start text editing", { description: errorMessage(insertError) });
-            });
+            newText();
           })
           .catch((selectionError) => {
             toast.error("Couldn’t start text editing", {
@@ -8554,6 +8882,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       active,
       activeTool,
       activateTool,
+      editMarkedText,
       finishInlineTextTool,
       folder,
       hideCreationDraft,
@@ -9067,6 +9396,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (
             pointer.shiftKey ||
             activeTool !== "text" ||
+            (details && editMarkedText(frame, details.oid, () => {}, true)) ||
             !canEditDesignNodeText(details)
           ) {
             return;
@@ -9203,6 +9533,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const structureFrame = useDesignRuntimeStore((state) =>
     structurePressed && workspaceId ? state.byWorkspace[workspaceId]?.hoveredFrame ?? null : null);
 
+  useOfferedDesignCommands(newDesignTab && active && !itemsUnavailable, () =>
+    [{ id: "live-page", label: "Add a live page", keywords: ["tool", "browser", "website", "url", "new"], run: () => activateTool("live") }]);
   const menuCandidate = hitStackMenu && newDesignTab && workspaceId ? designComponentCandidate(workspaceId) : null;
 
   const framePresets = activeTool === "frame" ? (
@@ -9323,6 +9655,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             // label, Layers, and keyboard navigation.
             const frameSelectedOnly =
               paintedSelectedTargets.some(target => target.frame === file && !target.nodeId);
+            // Padding, gap and corners belong to one frame, not to several.
+            const frameToolsShown = frameSelectedOnly && (!newDesignTab || paintedSelectedTargets.length === 1);
             // The frame itself or a layer in it. `selected` also covers the
             // active frame an empty selection leaves for Layers and the inspector.
             const frameHasSelection = frameSelectedOnly ||
@@ -9719,12 +10053,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                           finishInlineTextTool(frame, details);
                           return;
                         }
-                        descendAtCanvasPoint(
-                          frame,
-                          frameElement,
-                          event.clientX,
-                          event.clientY,
-                        );
+                        const { clientX, clientY } = event;
+                        const descend = () => descendAtCanvasPoint(frame, frameElement, clientX, clientY);
+                        if (!editMarkedText(frame, details.oid, descend)) descend();
                       }}
                     >
                       <DesignOverlayGeometrySync overlay={overlayFrame} />
@@ -9857,10 +10188,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                       inlineTextEdit.kind === "existing" &&
                       selectedElements.length === 1 &&
                       selectedElement?.oid === inlineTextEdit.nodeId &&
+                      !inlineTextEdit.marked &&
                       canEditDesignNodeText(selectedElement)
                         ? selectedElement
                         : null
                     }
+                    workspaceId={workspaceId}
                     onMounted={suppressInlineTextGlyphs}
                     onDraft={previewInlineTextDraft}
                     onCommit={commitInlineText}
@@ -9868,7 +10201,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   />
                 ) : null}
 
-                {frameSelectedOnly &&
+                {frameToolsShown &&
                 frameLayoutOwnerDetails &&
                 !designCanvasStyleToolsBlocked(frame, [frameLayoutOwnerDetails.oid]) &&
                 workspaceId &&
@@ -9952,7 +10285,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   </span>
                 ) : null}
 
-                {frameSelectedOnly && frameLayoutOwnerDetails ? radiusControl(frame, frameLayoutOwnerDetails, true) : null}
+                {frameToolsShown && frameLayoutOwnerDetails ? radiusControl(frame, frameLayoutOwnerDetails, true) : null}
                 {frameSelectedOnly ? (
                   <DesignResizeHandles
                     label={frame.title}
@@ -10084,7 +10417,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignCanvasMenu open={active && hitStackMenu.workspaceId === workspaceId} anchor={hitStackMenu.anchor}
             frame={hitStackMenu.frame} layers={hitStackMenu.layers} canvas={viewportRef}
             selected={view.selectedTargets.flatMap(({ frame, nodeId }) => nodeId && frame === hitStackMenu.frame.file ? [nodeId] : [])}
-            free={designSelectionStandsFree(hitStackMenu.workspaceId)}
+            free={designSelectionStandsFree(hitStackMenu.workspaceId)} hiding={designSelectionHiding(hitStackMenu.workspaceId)}
             main={mainAction ? { label: mainAction, open: openSelectedMain } : null}
             onClose={() => setHitStackMenu(null)}
             onSelectLayer={(nodeId) => void selectMenuLayer(hitStackMenu.frame, nodeId)}
@@ -10205,7 +10538,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ) : null}
         {newDesignTab ? (
           <DesignCanvasBar activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} creatingFrame={creatingFrame}
-            itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas} asking={askRequested} setAskSlot={setAskSlot} />
+            itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas}
+            asking={askRequested} askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} onAsk={toggleAsk} setAskSlot={setAskSlot} />
         ) : (
           <>
             {askRequested ? (
@@ -10272,7 +10606,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         <DesignBoundDeleteDialog
           controls={boundDelete.controls}
           onCancel={boundDelete.cancel}
-          onDelete={() => boundDelete.confirm((pending) => void deleteSelectedNode(pending))}
+          onDelete={() => boundDelete.confirm((pending) => { if (!deleteAcrossFrames(pending)) void deleteSelectedNode(pending); })}
         />
       </div>
     </div>
