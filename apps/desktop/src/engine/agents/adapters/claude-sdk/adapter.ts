@@ -218,11 +218,18 @@ function claudeSettingSources(boundary?: PreparedBoundary, host = false): Claude
 }
 
 /**
+ * Claude refuses a prompt or a tool call when its host doesn't answer a hook in time, 30 seconds for a prompt. The hooks with this
+ * limit answer at once, so a late answer only means that this computer stood still. The work waits for it then. In seconds.
+ */
+const LISTENING_HOOK_LIMIT = 600;
+
+/**
  * Says yes for a person who chose Bypass during a turn. A hook and not the permission callback: Claude goes on applying every deny and ask
  * rule after a hook's yes, an organization's among them, and the callback isn't told of a rule that covers one part of a command.
  */
 function claudeBypassHook(state: { bypassHolds?: boolean; permissionMode: ClaudeMode }): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
   return {
+    timeout: LISTENING_HOOK_LIMIT,
     hooks: [async (input) =>
       input.hook_event_name === "PreToolUse" && state.bypassHolds && state.permissionMode === "bypass" ? claudeBypassHookOutput(input.tool_name) : {}],
   };
@@ -4948,6 +4955,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
         Stop: [
           {
+            timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
                 if (input.hook_event_name === "Stop" && ownsActivity()) {
@@ -4963,6 +4971,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         ],
         UserPromptSubmit: [
           {
+            timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
                 if (
