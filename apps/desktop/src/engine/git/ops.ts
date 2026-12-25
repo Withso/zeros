@@ -798,11 +798,12 @@ async function checkedOutBranch(
   cwd: string,
   operation: "push" | "pull",
 ): Promise<string> {
-  const { stdout } = await runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], {
+  // Git's short names say `heads/<name>` where a tag has the same name.
+  const { stdout } = await runGit(cwd, ["branch", "--show-current"], {
     readOnly: true,
   });
   const branch = stdout.trim();
-  if (!branch || branch === "HEAD") {
+  if (!branch) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message: `Cannot ${operation} while this workspace has a detached HEAD.`,
@@ -863,10 +864,11 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     return { remoteRef, ahead: 0, behind: 0 };
   }
   const branch = await checkedOutBranch(ws.path, "push");
+  const ref = `refs/heads/${branch}`;
   const upstream = await runGit(ws.path, [
     "for-each-ref",
     "--format=%(upstream)",
-    `refs/heads/${branch}`,
+    ref,
   ], { readOnly: true });
   const destination = await probePushDestination(ws.path, remote, {
     localRefsFirst: Boolean(upstream.stdout.trim()),
@@ -893,7 +895,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   const args = ["push", "--porcelain"];
   if (opts.setUpstream !== false) args.push("-u");
   if (opts.force) args.push("--force-with-lease");
-  args.push(pushRemote, target ? `${branch}:refs/heads/${remoteBranch}` : branch);
+  args.push(pushRemote, target ? `${ref}:refs/heads/${remoteBranch}` : ref);
   let pushed: Awaited<ReturnType<typeof runGit>>;
   try {
     pushed = await runGit(ws.path, args, {
@@ -914,7 +916,6 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     }
     throw error;
   }
-  const ref = `refs/heads/${branch}`;
   const createdRemote = pushed.stdout.split("\n").some(line => line.split("\t")[0] === "*" && line.split("\t")[1] === `${ref}:${ref}`);
   if (createdRemote && beforeUrl && !beforeUrl.includes("\n") && beforeUrl === await pushUrl()) {
     const { createHash } = await import("node:crypto");
@@ -922,7 +923,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
       target: createHash("sha256").update(beforeUrl).digest("hex") }));
   }
   const remoteRef = `${pushRemote}/${remoteBranch}`;
-  const ahead = await aheadBehind(ws.path, remoteRef, branch);
+  const ahead = await aheadBehind(ws.path, remoteRef, ref);
   return { remoteRef, ...ahead };
 }
 
@@ -984,7 +985,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
       (await runGit(ws.path, args, { readOnly: true })).stdout,
     ));
   // A fork's head branch is only reachable through the base repository's PR ref.
-  const pullSource = target?.fork ? target.pullRef! : (target?.branch ?? branch);
+  const pullSource = target?.fork ? target.pullRef! : `refs/heads/${target?.branch ?? branch}`;
   // Pin the network result first. Fetch mutates refs only, so it cannot
   // overwrite a live Design draft. The preflight below then decides whether
   // integrating this exact FETCH_HEAD is safe before any checkout rewrite.
