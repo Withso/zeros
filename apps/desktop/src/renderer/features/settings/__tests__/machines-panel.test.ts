@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { MachinesPanel, type OpenMachine } from "../machines-panel";
-import { requestMachineSettings } from "../settings-navigation";
+import { askedForMachineAgent, requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
@@ -830,8 +830,10 @@ it("opens the computer another page asked for, once it is known to be this perso
   // Nobody is taken there later for a page they left.
   state.machines = [];
   draw(null);
-  act(() => requestMachineSettings(hostId));
+  act(() => requestMachineSettings(hostId, "codex"));
+  expect(askedForMachineAgent()).toEqual({ hostId, provider: "codex" });
   draw(null, false);
+  expect(askedForMachineAgent()).toBeNull();
   state.machines = [{ ...machine, organizationId: null }];
   draw(null);
   expect(opened).toHaveLength(1);

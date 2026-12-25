@@ -35,13 +35,13 @@ import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyb
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
-import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
+import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { NO_FILES } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
-import { useManagesAgents } from "./use-machine-page";
+import { useMachinePage, useManagesAgents } from "./use-machine-page";
 import { useRemoteChatAgent } from "./use-remote-chat-agent";
 import { shownModes } from "./offered-agents";
 
@@ -358,7 +358,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const { selectedId, collapsed: rowsCollapsed, setCollapsed } = rowsState, saveDisabled = editingId !== null && composer.isEmpty;
   const paused = view.paused !== null, label = pausedLabel(view, host);
   const agentWaits = connected && !paused && turnId === null && agent && view.messages.some(message => message.state === "waiting") ? waitsForAgent(agent, host) : undefined;
-  const statusMessage = waitingHere(view, host, connected, machine) ?? agentWaits, watchesProgram = surfaceActive && !!agentWaits && !!agent?.coming;
+  const otherwise = waitingHere(view, host, connected, machine), statusMessage = otherwise ?? agentWaits, watchesProgram = surfaceActive && !!agentWaits && !!agent?.coming;
+  const openAgent = useMachinePage(!otherwise && agentWaits && agent && agentNeedsHelp(agent) ? hostId : null, surfaceActive, agent?.provider);
   // Nothing tells this device how the installation there goes on.
   useEffect(() => {
     if (!watchesProgram) return;
@@ -368,8 +369,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const queueCard = useMemo((): ChatBoxPlace["queue"] => ({
     messages: rows, selectedId, editingId, collapsed: rowsCollapsed, onToggleCollapsed: () => setCollapsed(value => !value), onSelect: setSelectedId,
     onEdit, onSaveEdit, saveDisabled, onDelete, onSendNow, onCopy, copiedId, steeringSupported: true, streaming: false, active: surfaceActive, agentName: "",
-    paused, pausedLabel: label, onResume: paused && connected ? onResume : undefined, senderOf, actionsOf, statusMessage,
-  }), [actionsOf, connected, copiedId, editingId, label, onCopy, onDelete, onEdit, onResume, onSaveEdit, onSendNow, paused, rows, rowsCollapsed, saveDisabled, selectedId, senderOf, setCollapsed,
+    paused, pausedLabel: label, onResume: paused && connected ? onResume : undefined, senderOf, actionsOf, statusMessage, onSettings: openAgent,
+  }), [actionsOf, connected, copiedId, editingId, label, onCopy, onDelete, onEdit, onResume, onSaveEdit, onSendNow, openAgent, paused, rows, rowsCollapsed, saveDisabled, selectedId, senderOf, setCollapsed,
     setSelectedId, statusMessage, surfaceActive]);
   const problem = view.problem === undefined ? undefined : refusalText(view.problem);
   const beside = useMemo(() => (

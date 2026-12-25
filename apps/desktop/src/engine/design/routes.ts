@@ -1573,6 +1573,11 @@ export async function handleDesignWorkspaceRoute(
         remote,
       );
       const file = reqStr(params, "frame");
+      // The new title changes the frame's source outside its document, which
+      // then drops the edits it could undo. They are kept with this step.
+      const history = await getWorkspaceDesignApi(workspace.path)
+        .captureLocalHistory(designDocumentIdForFrame(file))
+        .catch(() => null);
       const before = await captureDesignFrameRestorePoint(workspace.path, file);
       const frame = await renameDesignFrame(
         workspace.path,
@@ -1581,10 +1586,16 @@ export async function handleDesignWorkspaceRoute(
       );
       const after = await captureDesignFrameRestorePoint(workspace.path, file);
       if (!sameDesignFrameRestorePoint(before, after)) {
-        host.recordDesignHistory(
-          workspace.path,
-          frameDesignHistoryEntry(before, after),
-        );
+        const entry: Extract<WorkspaceDesignHistoryEntry, { kind: "transfer" }> = {
+          kind: "transfer",
+          changes: [{ before, after }],
+          frame: file,
+          beforeHistory: history ? [history] : [],
+          afterHistory: [],
+          bytes: 0,
+        };
+        entry.bytes = transferDesignHistoryBytes(entry);
+        host.recordDesignHistory(workspace.path, entry);
       }
       return {
         frame,

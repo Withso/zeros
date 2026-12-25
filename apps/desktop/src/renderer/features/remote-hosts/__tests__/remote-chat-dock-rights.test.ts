@@ -5,10 +5,12 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
-const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>() }));
+const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>(), machines: [] as object[], settings: vi.fn() }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => null, useRemoteAsk: () => ({ prompt: null }) }));
+vi.mock("../remote-workspaces-sync", async original => ({ ...await original<object>(), useRemoteMachines: () => h.machines }));
+vi.mock("../../settings/settings-navigation", async original => ({ ...await original<object>(), requestMachineSettings: h.settings }));
 vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "acct_me" }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
@@ -114,4 +116,36 @@ it("goes through a computer's modes in the order of this Mac, without the one th
   expect([seen, saved]).toEqual([["Accept Edits"], []]);
   for (let n = 0; n < 4; n++) { await act(async () => button().click()); seen.push(mode()); }
   expect([seen, saved]).toEqual([["Accept Edits", "Plan", "Bypass", "Manual", "Accept Edits"], ["plan", "bypass", "default", "accept-edits"].map(modeId => ({ modeId }))]);
+});
+
+it.each<[string, object, string | null, boolean]>([
+  ["a missing sign-in", { signIn: "signed-out", unavailable: ["signed-out"] }, null, true],
+  ["one on a colleague's computer", { signIn: "signed-out", unavailable: ["signed-out"] }, "org", false],
+  ["a program that comes", { runtime: null, unavailable: ["not-installed"], coming: {} }, null, false],
+  ["one that somebody cancelled", { runtime: null, unavailable: ["not-installed"], coming: { failed: "cancelled" } }, null, true],
+])("leads from a message that waits to the agent's row in Settings: %s", async (_, change, organizationId, leads) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  h.machines = [{ hostId: HOST, name: "studio", organizationId, connected: true }];
+  h.settings.mockClear();
+  const target = { hostId: HOST, workspaceId: WORKSPACE }, chatId = remoteScopedId(target, CHAT);
+  let view: object = { messages: [{ operationId: "op-1", text: "Add tests", state: "waiting" }], failed: [], paused: null, pausedHere: false, turnId: null, choice: { modeId: null, modelId: null } };
+  const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], ...change }], checkedAt: 1 };
+  h.bridge = {
+    host: () => ({ name: "studio", organizationId, grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true,
+    rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
+    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => view }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh: async () => {} },
+  };
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); h.machines = []; });
+  const draw = () => act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { id: chatId, folder: remoteWorkspaceKey(target), agentId: "claude", title: "Menu" } as never })));
+  const open = () => [...parent.querySelectorAll("button")].find(button => button.textContent === "Open Settings");
+  await draw();
+  expect(!!open()).toBe(leads);
+  await act(async () => open()?.click());
+  expect(h.settings.mock.calls).toEqual(leads ? [[HOST, "claude"]] : []);
+  // While it waits for something else, its agent isn't what somebody has to look after.
+  view = { ...view, waitsForOthers: true };
+  await draw();
+  expect(open()).toBeUndefined();
 });
