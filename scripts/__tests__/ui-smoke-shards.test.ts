@@ -102,6 +102,7 @@ const originalOrder = [
   "design-selection-actions",
   "design-several-frames",
   "design-across-frames",
+  "design-copy-several",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

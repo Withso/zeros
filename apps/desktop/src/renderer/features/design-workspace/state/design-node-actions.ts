@@ -3,6 +3,7 @@ import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { designFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
 import { designLayerTopLevelSelectionIds } from "../design-layer-tree";
 import { designLayoutConstraint } from "../design-layout-values";
+import type { DesignGroupedEdit } from "./design-edit-groups";
 import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { DesignComponentPartWriteError, isDesignComponentPartNodeId } from "./design-component-parts";
 import { useDesignRuntimeStore } from "./design-runtime-store";
@@ -108,22 +109,22 @@ export async function applyDesignNodeAction(input: {
   expect?: DesignPendingDeletion;
   /** Layers of a frame, whatever is selected. The selection stays as it is. */
   layers?: { frame: string; nodeIds: readonly string[] };
-}): Promise<void> {
+}): Promise<{ copies: readonly string[]; edit: DesignGroupedEdit } | null> {
   const { workspaceId, folder, action } = input;
-  if (input.expect && !designPendingDeletionFor(input.expect, workspaceId)) return;
+  if (input.expect && !designPendingDeletionFor(input.expect, workspaceId)) return null;
   const view = designWorkspaceView(workspaceId), { layers } = input;
   const selection = layers ? { ...view, selectedFrame: layers.frame, selectedNodeIds: layers.nodeIds } : view;
   // Before any preview: an instance's part is read only.
   if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) throw new DesignComponentPartWriteError();
   const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data)
     .find(candidate => candidate.file === selection.selectedFrame);
-  if (!frame || !isPreparedDesignFrame(frame) || !selection.selectedNodeIds.length) return;
+  if (!frame || !isPreparedDesignFrame(frame) || !selection.selectedNodeIds.length) return null;
   const lane: NodeCommandLane = commands.get(workspaceId) ?? { pending: 0, latest: 0 };
   const tree = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.tree ?? [];
   const pendingCopy = action === "delete" && !layers && lane.copy?.frame === frame.file && lane.copy.selectionEvent === selection.selectionEvent &&
     isCurrentDesignPageOwner(lane.copy.owner) ? lane.copy : undefined;
   const nodeIds = pendingCopy?.nodeIds ?? designLayerTopLevelSelectionIds(tree, selection.selectedNodeIds);
-  if (!nodeIds.length) return;
+  if (!nodeIds.length) return null;
   const owner = captureDesignPageOwner(workspaceId);
   if (lane.pending >= 256 || (!commands.has(workspaceId) && commands.size >= 32))
     throw new Error("The pending edits are full. Let the current saves finish before adding more.");
@@ -134,7 +135,7 @@ export async function applyDesignNodeAction(input: {
   const duplicateNodeIds = action === "duplicate" ? nodeIds.map(id => `${id.slice(0, 210)}-copy-${crypto.randomUUID()}`) : [];
   // Until selection follows the saved copy, Delete still belongs to the copy
   // intent. Never delete the original merely because persistence is pending.
-  lane.copy = action === "duplicate" ? { intent, frame: frame.file, selectionEvent: selection.selectionEvent, nodeIds: duplicateNodeIds, owner } : undefined;
+  lane.copy = action === "duplicate" && !layers ? { intent, frame: frame.file, selectionEvent: selection.selectionEvent, nodeIds: duplicateNodeIds, owner } : undefined;
   const operations: DesignOperation[] = nodeIds.map((nodeId, index) => action === "duplicate"
     ? { operationId: crypto.randomUUID(), type: "node.duplicate", nodeId, duplicateNodeId: duplicateNodeIds[index]! }
     : { operationId: crypto.randomUUID(), type: "node.delete", nodeId });
@@ -176,15 +177,21 @@ export async function applyDesignNodeAction(input: {
   try {
     // Reserve the existing ordered mutation lane before any Foundation read.
     // Repeated commands queue here instead of disappearing behind a busy flag.
-    const result = await applyDesignEditCached(workspaceId, frame, {
-      schemaVersion: 1, transactionId, actor: { kind: "human", id: "desktop" },
+    const versionIn = (snapshot: { frames: readonly { file: string; sourceVersion: string }[] } | undefined) =>
+      snapshot?.frames.find((saved) => saved.file === frame.file)?.sourceVersion;
+    const edit = {
+      schemaVersion: 1 as const, transactionId, actor: { kind: "human" as const, id: "desktop" },
       intent: `${action === "delete" ? "Delete" : input.copy ? "Copy" : "Duplicate"} ${nodeIds.length} selected ${nodeIds.length === 1 ? "layer" : "layers"}`,
       createdAt: Date.now(), operations,
-    }, undefined, canPreview ? { structurePreviewId: transactionId } : undefined);
-    if (!follows()) return;
+    };
+    let before = frame.sourceVersion;
+    const result = await applyDesignEditCached(workspaceId, frame, layers ? () => { before = versionIn(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data) ?? before; return edit; } : edit, undefined, canPreview ? { structurePreviewId: transactionId } : undefined);
+    const done = { copies: duplicateNodeIds, edit: { frame: frame.file, intent: edit.intent, before, after: versionIn(result.snapshot) ?? before } };
+    if (!follows()) return done;
     const current = result.snapshot?.frames.find(candidate => candidate.file === frame.file) ?? frame;
     if (action === "duplicate") void selectDesignNodes({ workspaceId, folder, frame: current, nodeIds: duplicateNodeIds, owner }).catch(() => {});
     else void selectDesignFrame(workspaceId, current, { owner, removed: true }).catch(() => {});
+    return done;
   } catch (error) {
     if (action === "delete" && follows()) void selectDesignNodes({ workspaceId, folder, frame, nodeIds, owner }).catch(() => {});
     // A refused copy never existed: the next duplicate repeats from the
