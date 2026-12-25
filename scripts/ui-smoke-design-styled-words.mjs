@@ -204,4 +204,30 @@ export async function runDesignStyledWordsSmoke({ page, check }) {
   await page.mouse.dblclick(...await middle("copy-bold"));
   await expect.poll(selected).toBe("copy-bold");
   check("without the switch a double-click still goes to the word", await field.count() === 0);
+
+  // The words before are still being saved, and nobody waits for the field.
+  await open("&newDesignTab&panelClosed&measureManipulation&engineDelayMs=200");
+  await select("home-heading");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  await page.keyboard.type(" today");
+  await press("Escape");
+  await select("home-copy");
+  await press("Enter");
+  await page.keyboard.type(" More");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveText(`${PLAIN} More`);
+  await press("Escape");
+  await press("Enter");
+  await press("Delete");
+  await page.keyboard.type(" yet");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveText(`${PLAIN} More yet`);
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(" today<", " tonight<")));
+  await expect(layer("home-heading")).toContainText(" tonight");
+  await expect(layer("home-copy")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  await press("Escape");
+  await expect(field).toHaveCount(0);
+  await expect(layer("home-copy")).toHaveText(`${PLAIN} More yet`);
+  check("letters typed before the field of a text with styled words stands go into it", (await html()).includes("decisive</"), await html());
 }

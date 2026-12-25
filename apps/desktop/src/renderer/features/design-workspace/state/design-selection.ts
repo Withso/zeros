@@ -11,6 +11,7 @@ import { designShownComponentVariant } from "./design-component-variants";
 import { designPartSelectable, designSelectablePartLayers } from "./design-component-bindings";
 import { designComponentPartHost, isDesignComponentPartNodeId } from "./design-component-parts";
 import { designBackgroundWork } from "./design-background-work";
+import { keepDesignLayerVisibility } from "./design-kept-visibility";
 import { designFrameViews, isPreparedDesignFrame, type DesignFrameView } from "./design-frame-view";
 import type {
   DesignRuntimeNodeDetails,
@@ -2259,14 +2260,21 @@ export async function setDesignNodeVisibility(input: {
   sourceVersion: string;
   nodeId: string;
   visible: boolean;
-}): Promise<DesignRuntimeNodeDetails> {
+}): Promise<DesignRuntimeNodeDetails | undefined> {
   const runtime = designFrameRuntime(input.workspaceId, input.frame);
   if (!runtime) throw new Error("The design frame is not ready.");
   // The painted document is the connected generation. While a replacement
   // iframe loads, the workspace snapshot already names the newer one, and
   // rejecting on that difference would report a landed write as a failure.
   const runtimeSourceVersion = runtime.sourceVersion ?? input.sourceVersion;
-  const details = await runtime.setNodeVisibility(input.nodeId, input.visible);
+  keepDesignLayerVisibility(input.workspaceId, input.frame, input.nodeId, input.visible);
+  const details = await runtime.setNodeVisibility(input.nodeId, input.visible).catch((error: unknown) => {
+    // The document that takes this one's place does it as it opens.
+    if (designFrameRuntime(input.workspaceId, input.frame) !== runtime) return null;
+    keepDesignLayerVisibility(input.workspaceId, input.frame, input.nodeId, !input.visible);
+    throw error;
+  });
+  if (!details) return;
   if (details.sourceVersion !== runtimeSourceVersion) {
     throw new Error("The design frame changed before visibility was updated.");
   }
