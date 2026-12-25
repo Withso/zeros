@@ -34,6 +34,39 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(2);
   check("Another person's message can only be copied", true);
 
+  // A browser may keep its clipboard from the page, as CI's does. This one only notes what is copied.
+  await page.evaluate(() => {
+    window.copiedHere = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.copiedHere.push(text); } } });
+  });
+  // With the mouse, in the middle of each button, whatever lies there: the sender's name fades out over them, and took the click.
+  const press = async (row, name) => {
+    await row.hover();
+    const at = await row.getByRole("button", { name, exact: true }).boundingBox();
+    await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  };
+  const copied = row => row.getByRole("button", { name: "Copied", exact: true }).waitFor({ timeout: 2_000 }).then(() => true, () => false);
+  const [theirs, own] = [card.locator("[data-queued-id]").first(), card.locator("[data-queued-id]").nth(1)], pressed = [];
+  for (const row of [theirs, own]) { await press(row, "Copy"); pressed.push(await copied(row)); }
+  pressed.push(await page.evaluate(() => window.copiedHere.join()) === "Add tests for the retry,Then update the changelog");
+  await press(own, "Delete");
+  // The computer reports its changed list.
+  await drive("away");
+  pressed.push(await expect(card.locator("[data-queued-id]")).toHaveCount(1, { timeout: 2_000 }).then(() => true, () => false));
+  check("Each button of a waiting message takes the mouse, also under its sender's name", pressed.every(Boolean) && (await calls()).join() === "cancel", [...pressed, ...await calls()].join());
+  const unsent = page.locator("[data-turn-failure-card] [data-queued-id]"), did = [];
+  for (const name of ["Copy", "Remove", "Edit", "Retry"]) {
+    await drive("drop");
+    await expect(unsent).toHaveCount(1);
+    await press(unsent, name);
+    if (name === "Copy") did.push(await copied(unsent));
+    else await expect(unsent).toHaveCount(0);
+  }
+  check("So does each button of a message without a sender", did.every(Boolean) &&
+    (await calls()).slice(1).join() === "dismiss,dismiss,save: Refused by the computer (null, opus),dismiss", (await calls()).slice(1).join());
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await expect(card).toContainText("2 queued messages · Paused by Priya");
+
   await button("Resume").click();
   await expect(card).not.toContainText("Paused");
   await expect(button("Resume")).toHaveCount(0);
