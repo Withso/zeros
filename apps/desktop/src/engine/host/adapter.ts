@@ -2424,7 +2424,7 @@ export class HostAdapter {
       const queue = { ...this.prompts.view(chat), ...(includeReason && this.prompts.waitsForOthers(chat) && { waitsForOthers: true }) };
       const after = this.finalCheck(session, "read", target, binding.workspaceId);
       const choice = includeChoice && this.deps.port.setChatMode && isHostSessionProvider(this.deps.port.chatProvider?.(chatId)) && this.deps.port.chatChoice?.(chatId);
-      const own = whole && this.prompts.waiting(chat, whole, this.sender(session, target.repositoryId, whole));
+      const own = whole && !this.byAgents(whole) && this.prompts.waiting(chat, whole, this.sender(session, target.repositoryId, whole));
       return after.ok ? { ok: true, result: { ...queue, ...(whole && { whole: own ? { operationId: whole, text: own.prompt } : null }), ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);
     }
     if (operation === "messages.window") {
@@ -2926,6 +2926,9 @@ export class HostAdapter {
 
   /** This message, and where it only told of results: the ones whose turns had sent that work, back to the first. */
   private origins(operationId: string): string[] { return this.deps.sentWork?.origins(operationId) ?? [operationId]; }
+
+  /** Whether another agent wrote this message, or this host, to tell of a result: nobody puts other words into its place. */
+  private byAgents(operationId: string): boolean { return !!this.deps.handovers?.byOperation(operationId) || this.origins(operationId).length > 1; }
 
   /** Whether this message carries work that an agent elsewhere handed over, or a result of what that work had sent: for this person, or for anybody. */
   private fromElsewhere(operationId: string, accountId?: string): boolean {
@@ -3558,8 +3561,7 @@ export class HostAdapter {
       if (!authority && this.prompts && this.deps.port.agentAvailable && !await this.deps.port.agentAvailable(chatId))
         throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
-        // Another agent wrote what it handed over, and nobody puts other words into its place.
-        if (replaces && this.deps.handovers?.byOperation(replaces)) throw new HostFailure("turn-not-owned");
+        if (replaces && this.byAgents(replaces)) throw new HostFailure("turn-not-owned");
         const old = replaces ? this.prompts.waiting({ chatId, workspaceId, target }, replaces, sender) : null;
         const saved = old?.choice ?? this.deps.port.chatChoice?.(chatId);
         const model = modelId === undefined ? saved?.modelId ?? null : modelId;

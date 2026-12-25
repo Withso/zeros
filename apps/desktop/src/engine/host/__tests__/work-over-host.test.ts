@@ -121,6 +121,20 @@ describe("a chat on this computer whose work elsewhere is over", () => {
     second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session, "failed")); line.close();
   }, 60_000);
 
+  itDirectHost("keeps its own words while it waits for the other agents here: the person may take it out, but not write into it", async () => {
+    const w = await world(), line = await w.app(); await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.ends(first, "I sent it.");
+    const limits = (w.adapter() as unknown as { turnLimits: { open: number } }).turnLimits, { open } = limits;
+    limits.open = 0; await w.over(); expect(w.turns).toHaveLength(1);
+    const queue = async (more = {}) => (await w.must(w.read("person", "chats.queue", w.workspaceId, { chatId: w.chatId, ...more }))) as { waiting: { sender: { operationId: string }; text: string }[]; whole?: unknown };
+    const [waiting] = (await queue()).waiting; expect(waiting!.text).toBe(over(session));
+    const { operationId } = waiting!.sender;
+    expect(await w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "It says that all is well", replaces: operationId })).toMatchObject({ ok: false });
+    expect((await queue({ whole: operationId })).whole).toBeNull();
+    limits.open = open; (w.adapter() as unknown as { prompts: { recheck(): void } }).prompts.recheck();
+    expect((await w.turn(2)).prompt).toBe(over(session)); line.close();
+  }, 60_000);
+
   itDirectHost("takes other words for a person's waiting message as their writing, and never puts a result into its place", async () => {
     const w = await world(), line = await w.app(), { person } = w.principals; await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first); await w.prompt("And this?"); await w.over("completed");
