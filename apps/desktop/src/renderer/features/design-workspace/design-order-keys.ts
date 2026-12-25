@@ -25,9 +25,10 @@ const inFlow = (node: DesignRuntimeNodeDetails) => !["absolute", "fixed"].includ
 const rankOf = (node: DesignRuntimeNodeDetails) => node.styles.order || "0";
 
 /** A number or a name in the file holds the layer on that line of its grid,
- * whatever its order. */
-const isPinned = (node: DesignRuntimeNodeDetails, axis: "Column" | "Row") =>
-  [node.styles[`grid${axis}Start`], node.styles[`grid${axis}End`]].some((edge) => !/^(auto|span\b.*)?$/.test(edge?.trim() ?? ""));
+ * whatever its order. A selected layer brings both ends as one value. */
+const isPinned = ({ styles }: DesignRuntimeNodeDetails, axis: "Column" | "Row") =>
+  [...(styles[`grid${axis}`] ?? "").split("/"), styles[`grid${axis}Start`] ?? "", styles[`grid${axis}End`] ?? ""]
+    .some((edge) => !/^(auto|span\b.*)?$/.test(edge.trim()));
 
 /** The layers stand in the order of one row, column or grid, whose layers can
  * change places. */
@@ -69,7 +70,9 @@ export function designOrderMoves(
   /** Whom each layer passed. It takes the place beside that one. */
   const passed = new Map<DesignRuntimeNodeDetails, DesignRuntimeNodeDetails>();
   let later: boolean;
-  if (vertical === column) {
+  // Those held in a row have an order of their own among themselves.
+  const inRow = !vertical && flow === "grid" && siblings.some((node) => chosen.has(node.oid) && isPinned(node, "Row"));
+  if (vertical === column && !inRow) {
     later = forward !== (direction.endsWith("reverse") !== (!column && styles.direction === "rtl"));
     const step = later ? 1 : -1;
     // From the side they move to, so that a whole group keeps together.
@@ -82,7 +85,8 @@ export function designOrderMoves(
   } else {
     if (chosen.size > 1 || (flow === "flex" && ["", "nowrap"].includes(styles.flexWrap ?? ""))) return [];
     const from = line.findIndex(({ oid }) => chosen.has(oid)), node = line[from];
-    const to = node && !held(node) ? line.indexOf(nearestAcross(node, line, vertical, forward, flow === "flex", held)!) : -1;
+    const others = node && inRow ? line.filter((other) => isPinned(other, "Row") && sideBySide(node, other)) : line;
+    const to = node && !held(node) ? line.indexOf(nearestAcross(node, others, vertical, forward, flow === "flex", held)!) : -1;
     if (!node || to < 0) return [];
     later = to > from;
     passed.set(node, line[to]!);

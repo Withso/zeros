@@ -95,6 +95,11 @@ describe("arrow keys in a row, a column and a grid", () => {
     expect(press(["b"], "ArrowRight", hero).order).toBe("acb");
     // Held in columns 3 and 1, the other way round in the file.
     const held = [parent({ display: "grid" }), layer("a", 100, 0, at("3")), layer("b", 0, 0, at("1"))];
+    // Held in row 2, among others that are held there too.
+    const second = { gridRow: "2" }, rows = [parent({ display: "grid" }), layer("a", 0, 0), layer("b", 50, 50, second), layer("c", 0, 50, second), layer("d", 100, 50)];
+    expect(press(["b"], "ArrowLeft", rows).order).toBe("acbd");
+    expect(designOrderMoves(["b"], rows, "ArrowRight")).toEqual([]);
+    expect(designOrderMoves(["b"], rows, "ArrowUp")).toEqual([]);
     for (const id of ["a", "b"]) for (const key of ["ArrowLeft", "ArrowRight"] as const) expect(designOrderMoves([id], held, key)).toEqual([]);
   });
 
@@ -113,8 +118,10 @@ describe("arrow keys in a row, a column and a grid", () => {
     expect(designLayersAreOrdered([a, layer("c", 0, 0, {}, "other")], tree("div"))).toBe(false);
     expect(designLayersAreOrdered([], tree("div"))).toBe(false);
     // A named area decides the place, not the order. In a row it says nothing.
-    const named = { ...a, styles: { ...a.styles, gridColumnStart: "hero", gridColumnEnd: "hero", gridRowStart: "hero", gridRowEnd: "hero" } };
+    const named = { ...a, styles: { ...a.styles, gridColumn: "hero", gridRow: "hero" } };
     expect(designLayersAreOrdered([named], tree("div"))).toBe(true);
-    expect(designLayersAreOrdered([{ ...named, layout: { ...a.layout!, parentDisplay: "grid" } }], tree("div"))).toBe(false);
+    const inGrid = (gridColumn: string, gridRow: string) =>
+      designLayersAreOrdered([{ ...a, styles: { ...a.styles, gridColumn, gridRow }, layout: { ...a.layout!, parentDisplay: "grid" } }], tree("div"));
+    expect([inGrid("hero", "hero"), inGrid("3", "1 / span 2"), inGrid("3", "auto"), inGrid("auto / span 2", "span 2 / auto")]).toEqual([false, false, true, true]);
   });
 });
