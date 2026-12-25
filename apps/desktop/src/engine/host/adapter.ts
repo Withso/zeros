@@ -3844,7 +3844,7 @@ export class HostAdapter {
               const result = await this.deps.port.steerTurn?.(chatId, turnId, files.length ? attachments!.told(text, { ids: files }) : text, current).catch(() => "interrupted" as const) ?? "queued";
               return { result, leaves: result === "steered" || result === "interrupted" };
             };
-            const outcome = replaces ? await this.prompts.offer(message, replaces, sender, steer) : (await steer()).result;
+            const outcome = replaces ? await this.prompts.offer(message, replaces, sender, turnId, steer) : (await steer()).result;
             if (outcome === "denied") throw new HostFailure("turn-not-owned");
             if (outcome === "gone") return { state: "gone" };
             if (outcome === "steered" || outcome === "interrupted") {

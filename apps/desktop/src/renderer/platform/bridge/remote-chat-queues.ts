@@ -11,7 +11,7 @@ const id = z.string().min(1), choice = z.string().nullable().optional(), files =
 const DevicePromptsSchema = z.object({
   prompts: z.array(z.object({
     operationId: id, text: z.string(), files, modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
-    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(), replaces: id.optional(),
+    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(), replaces: id.optional(), joins: id.optional(),
   }).strict()),
   failed: z.array(z.object({ operationId: id, text: z.string(), files }).strict()),
   problem: z.string().optional(), deviceId: id,
@@ -68,6 +68,8 @@ export interface RemoteQueuedMessage {
   held?: "pairing-changed" | "workspace-changed";
   /** The one whose place it took, changed on this device. */
   replaces?: string;
+  /** On its way into the turn that runs. Its agent reads it once its present step has ended. */
+  joins?: true;
 }
 
 export interface RemoteQueueView {
@@ -291,7 +293,12 @@ export class RemoteChatQueues {
   event(chatKey: string, { kind, state, turnId, sender }: Pick<RemoteChatEvent, "kind" | "state" | "turnId" | "sender">): void {
     const chat = this.chats.get(chatKey);
     if (!chat) return;
-    if (kind === "message" && sender) this.starts(chat, sender.operationId, state === "running");
+    if (kind === "message" && sender) {
+      // One that the running turn took begins nothing, and in the chat it stands under another number, so no row there would take it away.
+      const joined = state === "running" && !!turnId && turnId === chat.turnId;
+      if (joined) chat.removed.add(sender.operationId);
+      this.starts(chat, sender.operationId, state === "running" && !joined);
+    }
     if (kind === "message" || kind === "queue") void this.read(chatKey, chat);
     if (!turnId || (kind === "message" && state !== "running")) return;
     if (kind !== "done") this.show(chat, { turnId });
@@ -356,8 +363,8 @@ export class RemoteChatQueues {
 
 function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: HostQueue | undefined, files: Chat["files"], turnId: string | null,
   starting: ReadonlyMap<string, RemoteQueuedMessage>): RemoteQueueView {
-  const mine = new Map(prompts.map(({ operationId, text, files, state, held, replaces }) =>
-    [operationId, { operationId, text, cut: false, ...(files?.length && { files }), sender: null, state, ...(held && { held }), ...(replaces && { replaces }) } satisfies RemoteQueuedMessage]));
+  const mine = new Map(prompts.map(({ operationId, text, files, state, held, replaces, joins }) =>
+    [operationId, { operationId, text, cut: false, ...(files?.length && { files }), sender: null, state, ...(held && { held }), ...(replaces && { replaces }), ...(joins && joins === turnId && { joins: true }) } satisfies RemoteQueuedMessage]));
   const changed = new Map(prompts.flatMap(({ operationId, replaces }) => replaces ? [[replaces, operationId] as const] : []));
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
     // Until its list is read again, it still names the one that was changed here.

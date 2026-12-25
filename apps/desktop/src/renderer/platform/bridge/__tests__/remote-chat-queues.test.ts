@@ -372,3 +372,37 @@ it("shows the choice from before the app's start, keeps it when an answer is los
   await vi.waitFor(() => expect(queues.view(CHAT)!.choice).toEqual(DEFAULTS));
   expect(keepChoice).toHaveBeenCalledExactlyOnceWith(CHAT, DEFAULTS);
 });
+
+it("lets go of a message at once when the running turn took it, whoever sent it and however late", async () => {
+  const mine = { sender: { ...person(2, null), controllerId: DEVICE }, text: "mine 2", cut: false }, hers = { sender: person(1, "Priya"), text: "first", cut: false };
+  const w = setup({ turn: "t", waiting: [mine, hers], prompts: [own(2, "waiting")] });
+  await vi.waitFor(() => expect(w.shown()).toEqual(["mine 2 (me, waiting)", "first (Priya, waiting)"]));
+  w.at.prompts = [{ ...own(2, "waiting"), joins: "t" } as never];
+  await w.queues.act(CHAT, { do: "steer", operationId: id(2), turnId: "t" });
+  expect(w.queues.view(CHAT)!.messages[0]).toMatchObject({ operationId: id(2), joins: true });
+  // Its command ended. In the chat it stands under another number, so nothing there would take this row away.
+  w.at.waiting = [];
+  for (const { sender } of [mine, hers]) w.queues.event(CHAT, { kind: "message", state: "running", turnId: "t", sender } as never);
+  w.at.prompts = [];
+  await w.queues.act(CHAT, { do: "list" });
+  await w.queues["chats"].get(CHAT)!.reading;
+  expect(w.shown()).toEqual([]);
+});
+
+it("also when the app was closed meanwhile, and still keeps the row of one that begins a turn until it's in the chat", async () => {
+  const mine = (n: number) => ({ sender: { ...person(n, null), controllerId: DEVICE }, text: `mine ${n}`, cut: false });
+  const w = setup({ turn: "t", waiting: [mine(1), mine(2)], prompts: [own(1, "waiting"), own(2, "waiting")] });
+  await vi.waitFor(() => expect(w.shown()).toHaveLength(2));
+  const runs = async (n: number, turnId: string) => {
+    w.at.waiting = w.at.waiting.filter(({ sender }) => sender.operationId !== id(n));
+    w.queues.event(CHAT, { kind: "message", state: "running", turnId, sender: mine(n).sender } as never);
+    w.at.prompts = w.at.prompts.filter(({ operationId }) => operationId !== id(n));
+    await w.queues.act(CHAT, { do: "list" });
+    await w.queues["chats"].get(CHAT)!.reading;
+  };
+  await runs(1, "t");
+  expect(w.shown()).toEqual(["mine 2 (me, waiting)"]);
+  w.queues.event(CHAT, { kind: "done", turnId: "t" } as never);
+  await runs(2, "u");
+  expect(w.shown()).toEqual(["mine 2 (me, starting)"]);
+});
