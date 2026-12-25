@@ -9,6 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { RequestPermissionRequest, RequestPermissionResponse, QuestionResponse } from "@zeros/protocol/agent-events";
 import type { LocalEnvelope } from "@zeros/protocol/local-orchestration";
+import { catalogModelName } from "../../host/catalog-models";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
@@ -1802,12 +1803,15 @@ describe("work for another computer", () => {
     expect(chatId).toBe("p");
     // Where it goes is part of what the person agrees to: which repository, or which chat.
     expect(handoverQuestion(question, id => ({ claude: "Claude" })[id]!)).toEqual({ computer: "Server", title: "Let this agent hand work to Server?", text: "Run the tests",
-      details: ["Claude", "New workspace in website, from feature-x", "Uses the sign-in on Server"] });
+      details: ["Claude · Default model", "New workspace in website, from feature-x", "Uses the sign-in on Server"] });
     await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
     elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Server", repository: "website" });
     await tool("session.create", { computer: HOST, repository: "web", workspaceId: THERE, agent: "claude", text: "More" }, "three");
-    expect(elsewhere.confirm.mock.calls.slice(1).map(([, ask]) => handoverQuestion(ask, () => "Claude").details.slice(0, 2))).toEqual([["In the chat “Tests”", "Uses the sign-in on Server"], ["Claude", "Existing workspace in website"]]);
+    expect(elsewhere.confirm.mock.calls.slice(1).map(([, ask]) => handoverQuestion(ask, () => "Claude").details.slice(0, 2))).toEqual([["In the chat “Tests”", "Uses the sign-in on Server"], ["Claude · Default model", "Existing workspace in website"]]);
     expect(JSON.stringify(first)).not.toMatch(/account/i);
+    // The model is what costs the person money: by its name where Zeros has one, and never left out.
+    const model = (model: string | null) => handoverQuestion({ ...question, draft: { ...question.draft, to: { ...question.draft.to, model } as never } }, () => "Claude", catalogModelName).details[0];
+    expect(["claude-haiku-5-5", "brand-new-1", null].map(model)).toEqual(["Claude · Haiku 5.5", "Claude · brand-new-1", "Claude · Default model"]);
   });
 
   it("starts nothing without a yes, and says so", async () => {
@@ -1929,7 +1933,7 @@ describe("work for another computer", () => {
     it("tells the person whose it is, whose sign-in pays, and that nobody is asked there", async () => {
       const card = (n: number) => handoverQuestion(elsewhere.confirm.mock.calls[n]![1], () => "Claude").details, alone = "Works on its own machine in Cloud without asking";
       await tool("session.create", { ...there, baseBranch: "main", name: "Tests" }, "one");
-      expect(card(0)).toEqual(["Claude", "New workspace in web, from main · Acme", "Uses your Claude sign-in in Cloud", alone]);
+      expect(card(0)).toEqual(["Claude · Default model", "New workspace in web, from main · Acme", "Uses your Claude sign-in in Cloud", alone]);
       elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: null, owner: "Acme" });
       await tool("message.send", { sessionId: cloud, text: "And the linter" }, "two");
       expect(card(1)).toEqual(["In the chat “Tests” · Acme", "Uses your sign-in in Cloud", alone]);
@@ -1937,7 +1941,7 @@ describe("work for another computer", () => {
       elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web" });
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
       await tool("session.create", there, "three");
-      expect(card(2)).toEqual(["Claude", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+      expect(card(2)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
     });
 
     it("says the chat's own mode, whatever the agent says of itself", async () => {

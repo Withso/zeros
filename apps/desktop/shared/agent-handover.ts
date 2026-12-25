@@ -98,11 +98,11 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
 export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
 /** `always`: the name of the choice between the two, where the card offers it. */
 export interface HandoverQuestion { computer: string; title: string; text: string; details: string[]; always?: string }
-/** What the person reads before they say yes: who asks is the chat itself; where, which agent, and whose sign-in pays. */
-export function handoverQuestion({ computer, repository, chat, owner, mode, always, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string): HandoverQuestion {
+/** What the person reads before they say yes: who asks is the chat itself; where, which agent and model, and whose sign-in pays. */
+export function handoverQuestion({ computer, repository, chat, owner, mode, always, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string, modelName: (provider: string, id: string) => string | undefined = () => undefined): HandoverQuestion {
   const at = repository ? ` in ${repository}` : "", whose = owner ? ` · ${owner}` : "", cloud = (to.kind === "chat" ? to.chat : to.at).at === "cloud";
   const details = to.kind === "chat" ? [`${chat ? `In the chat “${chat}”` : "In an earlier chat"}${whose}`]
-    : [`${agentName(to.provider)}${to.model ? ` · ${to.model}` : ""}`, `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
+    : [`${agentName(to.provider)} · ${to.model ? (modelName(to.provider, to.model) ?? to.model).replace(/^claude\s+/i, "") : "Default model"}`, `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
   // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step.
   const alone = cloud && mode !== "full" && !(to.kind === "new-chat" && to.mode === "plan");
   return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details,
