@@ -10,6 +10,7 @@ on:
       - "apps/desktop/src/engine/agents/rename-folder.ts"
       - "apps/desktop/src/engine/host/agent-*"
       - "apps/desktop/src/engine/host/__tests__/host-modes-real.test.ts"
+      - "scripts/internal-release/**"
       - ".github/workflows/real-agents.yml"
   schedule:
     - cron: "0 5 * * 1" # Mondays 05:00 UTC
@@ -52,3 +53,32 @@ jobs:
         run: |
           mkdir "$HOME/homes"
           ZEROS_TEST_HOMES="$HOME/homes" bash scripts/ci/with-userns.sh pnpm exec vitest run apps/desktop/src/engine/host/__tests__/host-modes-real.test.ts apps/desktop/src/engine/agents/__tests__/rename-folder.test.ts apps/desktop/src/engine/host/__tests__/agent-install.test.ts
+
+  host:
+    name: ${{ matrix.script }} on ${{ matrix.runner }}
+    # A computer's whole program, installed from a release of its own: two people over the Relay and by SSH, Git, a terminal,
+    # a host that is killed, removal. It checks the terminal and SSH on ARM, too.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-22.04, ubuntu-24.04-arm]
+        script: [native-shared, native-c]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: What a terminal of its own needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq bubblewrap
+      - name: Run it
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: bash scripts/ci/with-userns.sh node "scripts/internal-release/$SCRIPT.mjs"
