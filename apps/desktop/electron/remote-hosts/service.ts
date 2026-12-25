@@ -22,7 +22,7 @@ import type {
 } from "./controller";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { HandoverHosts } from "./agent-handover-control";
-import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere } from "../../shared/agent-handout";
+import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere, HandoutGoOn } from "../../shared/agent-handout";
 import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
@@ -169,7 +169,7 @@ export type RemoteHostsEvent =
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** Everything that agents on connected computers and in Cloud now ask this person to let them hand on. */
-  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[] }
+  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[]; goOn: readonly HandoutGoOn[] }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
     /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
@@ -314,7 +314,7 @@ export interface RemoteHostsServiceDeps {
   /** Carries work between the person's computers for agents on them. */
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
   /** What the person's computers ask about work of an agent in Cloud. */
-  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "has" | "press" | "seated" | "listed">;
+  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -1410,7 +1410,7 @@ export class RemoteHostsService {
   tellHandouts(): void {
     const { handouts, cloudQuestions } = this.deps;
     if (handouts || cloudQuestions)
-      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [] });
+      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [], goOn: cloudQuestions?.goesOn() ?? [] });
   }
 
   /** Whom an answer to a question from Zeros is signed as. */

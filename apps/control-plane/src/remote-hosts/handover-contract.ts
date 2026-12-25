@@ -77,6 +77,7 @@ export const AGENT_HANDOVER_SERVER_PATHS = Object.freeze({
   report: "/v1/remote-hosts/handovers/report",
   questions: "/v1/remote-hosts/handovers/questions",
   answer: "/v1/remote-hosts/handovers/answer",
+  goOn: "/v1/remote-hosts/handovers/go-on",
 });
 export const AGENT_HANDOVER_SERVER_LIMITS = Object.freeze({
   holdMs: 25_000,
@@ -138,9 +139,15 @@ export const AgentHandoverQuestionSchema = z.strictObject({
   comesBack: z.literal(true).optional(),
 });
 export const AGENT_HANDOVER_RESULTS_QUERY = "results=1";
+export const AGENT_HANDOVER_GO_ON_QUERY = "results=2";
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
+export const AgentGoOnSchema = z.strictObject({ workspaceId: uuid, chatId, times: z.int().positive(), since: z.string().min(1).max(64) });
+export type AgentGoOn = z.infer<typeof AgentGoOnSchema>;
+export const AgentGoOnAnswerSchema = AgentGoOnSchema.omit({ times: true }).extend({ yes: z.boolean() });
+export type AgentGoOnAnswer = z.infer<typeof AgentGoOnAnswerSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
+  goOn: z.array(AgentGoOnSchema).max(L.items).optional(),
   elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });
 export type AgentHandoverQuestionsReply = z.infer<typeof AgentHandoverQuestionsReplySchema>;

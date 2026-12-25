@@ -96,15 +96,23 @@ const SENDER = `(w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted')
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND c.deleted_at IS NOT NULL))`;
 /** So often results start a turn in one chat before a person writes there. */
 const ROUNDS_WITHOUT_PERSON = 50;
+const HAND_ONS_WITHOUT_PERSON = agentHandOnsAllowed(Infinity);
+const ROUNDS = `(SELECT count(DISTINCT r.told_by) FROM agent_handovers r WHERE r.workspace_id=c.workspace_id AND r.chat_id=c.chat_id AND r.told_at>=c.person_wrote_at)`;
+/** How often its agents have gone on without the person, once that is too often. Null: they may go on. `c`: the chat. */
+export const TOO_OFTEN = `(CASE WHEN ${ROUNDS}>=${ROUNDS_WITHOUT_PERSON} THEN ${ROUNDS} WHEN c.agent_hand_ons>=${HAND_ONS_WITHOUT_PERSON} THEN c.agent_hand_ons END)::int`;
 /** Its end can still start a turn in the chat that sent it. Not after any stop, of that work or of that chat, by a person or
  * an agent. A person's stop of the whole machine is one for the chat that worked then. */
-const COMES_BACK = `(h.returns AND h.told_at IS NULL AND h.stop_requested_at IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c
+const comesBack = (often: string) => `(h.returns AND h.told_at IS NULL AND h.stop_requested_at IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c
   JOIN cloud_v2_chats k ON k.workspace_id=c.workspace_id AND k.chat_id=c.chat_id AND k.row->>'archived' IS DISTINCT FROM 'true'
-  WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND NOT c.stopped_by_person AND c.agent_hand_ons<${agentHandOnsAllowed(Infinity)}
+  WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND NOT c.stopped_by_person
     AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.sequence=c.next_sequence AND p.cancel_requested AND p.cancel_cause='user')
-    AND (SELECT count(DISTINCT r.told_by) FROM agent_handovers r WHERE r.workspace_id=c.workspace_id AND r.chat_id=c.chat_id AND r.told_at>=c.person_wrote_at)<${ROUNDS_WITHOUT_PERSON}))`;
+    AND ${TOO_OFTEN} ${often}))`;
+const COMES_BACK = comesBack("IS NULL");
 /** The same, by everything that the work and its chat hang on. */
-export const GOES_ON = `(w.state<>'failed' AND ${ALLOWED} AND ${SENDER} AND ${COMES_BACK})`;
+const goesOn = (comes: string) => `(w.state<>'failed' AND ${ALLOWED} AND ${SENDER} AND ${comes})`;
+export const GOES_ON = goesOn(COMES_BACK);
+/** It would, if the person said so. */
+export const ASKS_TO_GO_ON = goesOn(comesBack("IS NOT NULL"));
 /** A row as it is now. `ends_as`: what has become of it by now; `refused` and `failed` only where that right is gone. A computer
  * that may have begun has a day to say so, as long as it remembers itself. One that hasn't asked for a week says nothing more
  * about what runs there. */
