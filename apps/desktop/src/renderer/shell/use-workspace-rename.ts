@@ -1,8 +1,12 @@
 import { useCallback, useSyncExternalStore } from "react";
 
+import { NOT_CONNECTED, renameRefusal } from "../features/remote-hosts/remote-chat-words";
+import { useRemoteChange } from "../features/remote-hosts/use-remote-change";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { subscribeOrganizationSnapshots } from "../features/team/team-store";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
+import { RemoteRefusedError } from "../platform/bridge/remote-unavailable";
 import { workspaceRename, type Workspace } from "../platform/git";
 import { useNativeRuntime } from "../platform/runtime";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../state/cloud-workspace-catalog";
@@ -31,8 +35,8 @@ export function cloudWorkspaceRenameAllowed(path: string): boolean {
 /** How a workspace is renamed, or undefined when this person cannot rename it,
  * by the rules of the workspace header's details card: a Local workspace
  * through the Local engine (never a repository's own folder), a cloud
- * workspace through the control plane for someone who can manage it. Another
- * computer's can't be renamed from here yet. */
+ * workspace through the control plane for someone who can manage it, another
+ * computer's on that computer for someone who may edit there. */
 export function useWorkspaceRename(workspace: Workspace): ((name: string) => Promise<void>) | undefined {
   const { ready: onHost } = useNativeRuntime();
   const { id, repoSlug, path } = workspace;
@@ -46,6 +50,15 @@ export function useWorkspaceRename(workspace: Workspace): ((name: string) => Pro
     const target = parseCloudWorkspaceKey(path);
     if (target) await renameSharedCloudWorkspace(target, name);
   }, [path]);
+  const remoteAllowed = useRemoteChange(path, "workspace.rename");
+  const remoteRename = useCallback(async (name: string) => {
+    const bridge = activeRemoteHostBridge();
+    if (!bridge) throw new Error(NOT_CONNECTED);
+    try { await bridge.renameWorkspace(path, name); }
+    catch (error) { throw error instanceof RemoteRefusedError ? new Error(renameRefusal(error.reason)) : error; }
+    commitWorkspaceTitle(id, repoSlug, name);
+  }, [id, path, repoSlug]);
   if (cloud) return cloudAllowed ? cloudRename : undefined;
-  return onHost && workspace.placement !== "remote" && !isLocalMainWorkspace(workspace) ? localRename : undefined;
+  if (workspace.placement === "remote") return remoteAllowed === "yes" ? remoteRename : undefined;
+  return onHost && !isLocalMainWorkspace(workspace) ? localRename : undefined;
 }

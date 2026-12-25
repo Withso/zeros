@@ -327,6 +327,27 @@ describe("batch Design thumbnails", () => {
     expect(capture.mock.calls.length).toBeLessThan(Math.ceil(files.length / Math.floor(DESIGN_BATCH_CAPTURE_PIXELS / (1280 * 1280))));
   });
 
+  it("answers a smaller reply limit in several asks, each with at least one picture", async () => {
+    const files = Array.from({ length: 6 }, (_, index) => `page-1/s${index}.html`);
+    for (const file of files) await writeFile(path.join(folder, file), frame(file, file.includes("s2") ? "hero oversize" : "hero"));
+    await register(files);
+    const current = await versions(files);
+    // The third picture alone is larger than the limit.
+    const capture = async (request: DesignBatchCaptureRequest) => ({ version: 1 as const, revision: request.revision, renderer: "small",
+      items: request.items.map((item) => ({ id: item.id, width: 1280, height: 800, data: "A".repeat(JSON.stringify(item).includes("oversize") ? 1_200_000 : 400_000) })) });
+    const pictured: string[][] = [];
+    let wanted = files.map((file) => ({ file, sourceVersion: current.get(file)! }));
+    while (wanted.length && pictured.length < files.length) {
+      const reply = await renderDesignThumbnails(root, input(wanted, 1280), { capture, replyBytes: 1_000_000 });
+      const bytes = reply.pictures.reduce((sum, picture) => sum + picture.data.length, 0);
+      expect(reply.pictures.length === 1 || bytes <= 1_000_000).toBe(true);
+      pictured.push(reply.pictures.map((picture) => picture.file));
+      wanted = reply.deferred;
+    }
+    expect(pictured.map((asked) => asked.length)).toEqual([2, 1, 2, 1]);
+    expect(pictured.flat().sort()).toEqual(files);
+  });
+
   it("fails frames a reply leaves out, names by path, or a restarted renderer drew, keeping the first pipeline", async () => {
     const files = Array.from({ length: 12 }, (_, index) => `page-1/f${index}.html`);
     for (const file of files) await writeFile(path.join(folder, file), frame(file, "hero"));

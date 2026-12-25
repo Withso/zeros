@@ -9,6 +9,7 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
@@ -35,6 +36,12 @@ export function boundRemoteText(text: string, max: number): string {
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const text = (max: number) => z.string().max(max);
+/** As the app's own name field leaves it. */
+const workspaceTitle = text(800).refine(value => {
+  const parsed = parseWorkspaceDisplayName(value);
+  return "title" in parsed && parsed.title === value;
+});
+const chatTitle = text(512).refine(value => value !== "" && value.trim() === value);
 const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
 
 /** Providers whose own sessions a host runs. */
@@ -102,6 +109,8 @@ export const HOST_OPERATION_PARAMS = {
   "workspace.createFromBranch": z.strictObject({ branch: branchName, expectedTarget: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
     .refine(input => input.chatId !== input.parentChatId),
+  "workspace.rename": z.strictObject({ title: workspaceTitle }),
+  "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
   "workspace.create": z.object({

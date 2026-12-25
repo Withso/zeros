@@ -1371,7 +1371,7 @@ export class RemoteHostsService {
       },
       takes: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 1),
       carries: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 2),
-      asks: async hostId => await offers(hostId, ["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await offers(hostId, ["handout.open"], 2) } : null,
+      asks: async hostId => await offers(hostId, ["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await offers(hostId, ["handout.open"], 2), cloud: await offers(hostId, ["handout.open"], 3) } : null,
       owners: async () => {
         const { owner } = this;
         return owner ? this.deps.registrations?.owners?.(this.current()?.paired() ?? [], { account: owner.account, session: owner.session }) : undefined;

@@ -337,9 +337,10 @@ export async function startHarness(
   const bootId = randomUUID();
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId, now });
   const port = options.port ?? new ScriptedPort();
-  const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now });
+  let directory: import("../../host/host-directory").HostDirectory | null | undefined = null;
+  const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now, directory: () => directory ?? null });
   const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
-  const directory = hostSigner && await options.directory?.({ db, identity: { hostId, profileId: PROFILE }, devices: controllers, signer: hostSigner });
+  directory = hostSigner && await options.directory?.({ db, identity: { hostId, profileId: PROFILE }, devices: controllers, signer: hostSigner });
   const bindings = new HostWorkspaceBindings(db, now, value => directory?.reserved(value));
   const pairings = hostSigner
     ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
