@@ -150,7 +150,7 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main }: DesignP
   }));
   if (main) entries.splice(entries.findIndex((entry) => entry.id === "design:delete"), 0,
     { id: "design:main", group: selected, label: main.label, icon: "component", first: true, keywords: ["component", "main"],
-      run: () => { viewport.current?.focus({ preventScroll: true }); main.open(); } });
+      run: main.open });
   // One group each: what is selected, then its page.
   entries.sort((a, b) => Number(a.group !== selected) - Number(b.group !== selected));
 

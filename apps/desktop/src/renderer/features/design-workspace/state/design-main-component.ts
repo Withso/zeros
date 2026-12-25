@@ -36,7 +36,7 @@ export function designMainComponentOf(
 /** Whether a part of an instance is an instance itself, one that its main
  * component holds. Known only while that main is a frame of the project. */
 export function isDesignNestedInstance(
-  frame: { instances?: DesignFrameInstances },
+  frame: { instances?: DesignFrameInstances } | null,
   nodeId: string,
   frameOf: (file: string) => { instances?: DesignFrameInstances } | undefined,
 ): boolean {

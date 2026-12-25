@@ -58,6 +58,46 @@ export async function runDesignComponentSignsSmoke({ page, check }) {
   await expect(toMain).toHaveCount(0);
   check("the sign selects the main component, which has no way to itself", true);
 
+  const pickInstance = async () => {
+    await label("home.html").click();
+    await expect.poll(view).toBe("home.html null");
+    // The cards this frame had come back by themselves.
+    await page.waitForTimeout(300);
+    if (!(await page.locator('[data-design-card="layers"]').count())) await page.keyboard.press("l");
+    await row("home-composer").click();
+    await expect(toMain).toBeVisible();
+  };
+  await pickInstance();
+  const place = await toMain.boundingBox();
+  await page.mouse.move(place.x + place.width / 2, place.y + place.height / 2);
+  await expect(page.getByText("Chat composer/Default · Go to main component", { exact: true }).first()).toBeVisible();
+  await page.mouse.dblclick(place.x + place.width / 2, place.y + place.height / 2, { delay: 40 });
+  await expect.poll(view).toBe("pricing.html null");
+  await page.waitForTimeout(200);
+  check("a double click on the sign, which says the name when pointed at, ends at the main too", await view() === "pricing.html null");
+  await pickInstance();
+  await toMain.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(view).toBe("pricing.html null");
+  await expect(canvas).toBeFocused();
+  check("Enter on the sign leaves the keys with the canvas", true);
+
+  await pickInstance();
+  const read = (whole) => page.evaluate(async ([id, ready]) => {
+    const { designWorkspaceSnapshotCache: cache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const { preparation: _, ...data } = cache.peekSnapshot(id).data;
+    cache.setData(id, ready ? data : { ...data, preparation: { revision: "r".repeat(64), epoch: 2, errors: {},
+      current: data.frames.filter(({ file }) => file !== "home.html").map(({ file }) => file),
+      descriptions: data.frames.map(({ sourceVersion: _s, nodeCount: _n, layerCount: _l, modifiedAt: _m, instances: _i, ...rest }) => ({ ...rest, preparation: "unprepared" })) } });
+  }, [WORKSPACE, whole]);
+  const wide = (await tools.boundingBox()).width;
+  await read(false);
+  await page.waitForTimeout(300);
+  check("the sign stays while the frame's file is read again", await toMain.isVisible() && (await tools.boundingBox()).width === wide);
+  await read(true);
+  await toMain.click();
+  await expect.poll(view).toBe("pricing.html null");
+
   await showVariant("compact");
   await expect(label("pricing.html").getByRole("img", sign("Variant"))).toHaveCount(1);
   await expect(label("pricing.html")).toContainText("Chat composer/Compact");

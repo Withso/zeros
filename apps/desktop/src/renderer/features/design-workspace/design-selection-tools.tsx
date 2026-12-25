@@ -29,6 +29,7 @@ const DRAG_THRESHOLD = 3;
 const HELD_CHECK_MS = 100;
 /** A second click within this time belongs to the first one. */
 const DOUBLE_CLICK_MS = 500;
+const CLICK_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"] as const;
 const EDGE = 8;
 /** Chrome that comes and goes at the bottom, where the tools go without room. */
 const PASSING_CHROME = "[data-design-canvas-ask], [data-design-agent-activity]";
@@ -38,6 +39,26 @@ const FRAME_RETRY = "[data-design-frame-retry]";
 /** Marks at the selection that a pointer takes hold of. */
 const HANDLES = "[data-design-inline-spacing], [data-design-radius-handle]";
 const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
+/** The tools leave with the selection, so the second click of a double click
+ * would fall on what lies below. */
+function keepSecondClick({ clientX, clientY }: { clientX: number; clientY: number }): void {
+  const until = performance.now() + DOUBLE_CLICK_MS;
+  let second = false;
+  const keep = (event: MouseEvent) => {
+    if (event.type === "pointerdown") {
+      second = performance.now() < until && Math.hypot(event.clientX - clientX, event.clientY - clientY) <= DRAG_THRESHOLD;
+      if (!second) end();
+    }
+    if (!second) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // The dblclick comes before the timer.
+    if (event.type === "click") window.setTimeout(end);
+  };
+  const end = () => { for (const type of CLICK_EVENTS) window.removeEventListener(type, keep, true); };
+  for (const type of CLICK_EVENTS) window.addEventListener(type, keep, true);
+  window.setTimeout(() => { if (!second) end(); }, DOUBLE_CLICK_MS);
+}
 /** The canvas around the tools, found from inside: when both mount together,
  * a ref of the canvas is set only after the first effects of the tools. */
 const canvasAround = (element: Element | null): HTMLElement | null =>
@@ -95,7 +116,7 @@ const heldBy = (target: Element): Held => target.closest("[data-design-resize-ha
 type CanvasFrame = DesignCanvasRect & { file: string; kind?: string };
 
 export const DesignSelectionTools = memo(function DesignSelectionTools({
-  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk, mainAction, onOpenMain,
+  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk, mainAction, mainName, onOpenMain,
 }: {
   workspaceId: string;
   world: RefObject<HTMLDivElement>;
@@ -117,6 +138,8 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   onAsk(): void;
   /** What the sign of a selected instance does, or null for all else. */
   mainAction: string | null;
+  /** The component of the selected instance, with its variant. */
+  mainName: string | null;
   onOpenMain(): void;
 }) {
   const elementRef = useRef<HTMLDivElement>(null);
@@ -489,8 +512,9 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
       {mainAction ? (
-        <Tooltip label={mainAction} side="bottom">
-          <IconButton size="dense" label={mainAction} data-design-open-main="" onClick={onOpenMain}>
+        <Tooltip label={mainName ? `${mainName} · ${mainAction}` : mainAction} side="bottom">
+          <IconButton size="dense" label={mainAction} data-design-open-main=""
+            onClick={(event) => { if (event.detail) keepSecondClick(event); onOpenMain(); }}>
             <DesignComponentSign kind="instance" />
           </IconButton>
         </Tooltip>
