@@ -2,7 +2,7 @@
 // command: what each asks, and whether the command reads a file of Zeros' own. Run on macOS and Linux with
 // `ZEROS_TEST_AGENT_MODES=1`. It installs OpenCode into a throwaway home unless ZEROS_TEST_OPENCODE_BINARY names the pinned
 // one, and needs what the agents' own sandboxes need. Where Claude's can't mount /proc, as in a nested container,
-// ZEROS_TEST_CLAUDE_NESTED=1 lets it use its own weaker one.
+// ZEROS_TEST_CLAUDE_NESTED=1 lets it use its own weaker one. ZEROS_TEST_HOMES: a folder for the homes other than the temporary one.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -85,7 +85,7 @@ async function model(commands: string[], asked: Asked[] = []) {
 
 /** A chat with one agent, whose person may do everything here. Each turn runs one command in the mode it names. */
 async function chat(provider: HostSessionProvider, approvals?: TurnApprovals) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "host-modes-real-"))), home = join(root, "home"), profile = join(root, "profile"), checkout = join(profile, "workspaces", "a"), said = join(checkout, "said.txt");
+  const root = realpathSync(mkdtempSync(join(process.env.ZEROS_TEST_HOMES ?? tmpdir(), "host-modes-real-"))), home = join(root, "home"), profile = join(root, "profile"), checkout = join(profile, "workspaces", "a"), said = join(checkout, "said.txt");
   // OpenCode's own files there are read-only.
   onTestFinished(() => { execFileSync("chmod", ["-R", "u+w", root]); rmSync(root, { recursive: true, force: true }); });
   for (const folder of [join(home, ".codex"), join(home, ".claude"), checkout]) mkdirSync(folder, { recursive: true });
