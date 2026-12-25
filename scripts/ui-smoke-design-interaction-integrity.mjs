@@ -274,8 +274,34 @@ export async function runDesignFrameFieldUndoSmoke({ page, check }) {
   }
 }
 
+/** Escape gives the keys to the canvas with the next picture, which may be
+ * late. A field that is typed in by then keeps them. */
+export async function runDesignFieldEscapeSmoke({ page, check }) {
+  await openDesign(page);
+  const canvas = page.locator("[data-design-canvas-viewport]");
+  const field = page.getByRole("textbox", { name: "Size", exact: true });
+  await field.click();
+  await page.keyboard.press("Escape");
+  await expect(canvas).toBeFocused();
+  await page.evaluate(() => {
+    const later = [], native = window.requestAnimationFrame;
+    window.requestAnimationFrame = (callback) => later.push(callback);
+    window.__zerosPaintLate = () => {
+      window.requestAnimationFrame = native;
+      for (const callback of later) callback(performance.now());
+    };
+  });
+  await field.focus();
+  await page.keyboard.press("Escape");
+  await field.focus();
+  await page.evaluate(() => window.__zerosPaintLate());
+  await expect(field).toBeFocused();
+  check("Escape gives the keys to the canvas, but never out of a field typed in by then", true);
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignFrameFieldUndoSmoke(context);
+  await runDesignFieldEscapeSmoke(context);
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
   await runDesignMarqueeSelectionRaceSmoke(context);
