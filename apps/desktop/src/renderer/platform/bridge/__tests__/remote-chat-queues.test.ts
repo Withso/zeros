@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
+const ask = vi.hoisted(() => vi.fn());
+vi.mock("../../notify-ask", () => ({ askForNotifications: ask }));
 import { changedChoice, RemoteChatQueues, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction } from "../remote-chat-queues";
 
 const HOST = "host-1", CHAT = "chat-1", DEVICE = "device-1";
@@ -31,6 +33,15 @@ it("shows what waits there in its order, this device's own with its whole text, 
   await vi.waitFor(() => expect(w.shown()).toEqual(["first (Priya, waiting)", "mine 2 (me, waiting)", "mine 3 (me, unsent)"]));
   expect(w.queues.view(CHAT)!.messages[1]!.cut).toBe(false);
   expect(w.queues.view(CHAT)!.paused).toMatchObject({ reason: "stopped" });
+});
+
+it("lets macOS ask about notifications when somebody sends a message, and for nothing else", async () => {
+  const w = setup();
+  await w.settled();
+  await w.queues.act(CHAT, { do: "retry", operationId: id(1) });
+  expect(ask).not.toHaveBeenCalled();
+  await w.queues.act(CHAT, { do: "save", operationId: id(2), text: "hello" });
+  expect(ask).toHaveBeenCalledOnce();
 });
 
 it("knows this device's own message also where it no longer keeps it", async () => {

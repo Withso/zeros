@@ -1792,7 +1792,7 @@ export class RemoteHostsService {
           for (const row of sync.snapshot?.workspaces ?? []) if (row.access) this.shown.set(`${hostId}/${row.workspaceId}`, row.access.accessRevision);
           if (this.emitFrom(generation, {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
-          })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
+          })) this.deps.notices?.sync(hostId, this.reader(hostId), this.nameOf(host), sync.snapshot, sync.requests);
         },
         onAccess: access => { if (this.generation === generation) void this.accessMoved(hostId, access); },
         onHandout: frame => { if (this.generation === generation && this.sessions.has(hostId)) this.deps.handouts?.frame(hostId, frame); },

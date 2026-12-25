@@ -12,6 +12,7 @@ import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
+import { askForNotifications } from "../../platform/notify-ask";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
@@ -2597,6 +2598,7 @@ export function AgentSessionsProvider({
       // First, before queue admission, the optimistic bubble, credential
       // preparation or any bridge dispatch. Throwing keeps the composer draft.
       if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
+      askForNotifications();
       const dispatch = takeQueuedPromptDispatch(flushBubbleRef.current, chatId);
       const flushBubbleId = dispatch?.bubbleId;
       const localBackgroundOverride = dispatch?.localBackgroundOverride === true;
