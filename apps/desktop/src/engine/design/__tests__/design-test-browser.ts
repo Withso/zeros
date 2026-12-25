@@ -1,8 +1,9 @@
 import { chromium, type Browser } from "@playwright/test";
 import { readDesignPage } from "@zeros/design-runtime/agent-page";
+import { DESIGN_STATIC_RENDER_CSS } from "@zeros/protocol/design-capture";
 import { afterAll, beforeAll } from "vitest";
 import type { DesignMeasureHost } from "../capture-service";
-import { sanitizeDesignFrameMarkup } from "../source";
+import { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } from "../source";
 
 /** One browser for a test file. `measure` loads a page as both hosts do, with
  * the frame's own scripts off, and `colors` reads a picture's pixels. */
@@ -16,7 +17,7 @@ export function designTestBrowser() {
     try {
       signal.throwIfAborted();
       const page = await context.newPage();
-      await page.setContent(sanitizeDesignFrameMarkup(input.html));
+      await page.setContent(insertDesignHeadMarkup(sanitizeDesignFrameMarkup(input.html), `<style>${DESIGN_STATIC_RENDER_CSS}</style>`));
       const debug = await context.newCDPSession(page);
       return await readDesignPage(input, { evaluate: script => page.evaluate(script), debug: (method, params) => debug.send(method, params as never) });
     } finally { await context.close(); }

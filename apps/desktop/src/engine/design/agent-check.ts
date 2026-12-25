@@ -11,7 +11,7 @@ import { designCanvasItemViolations } from "./canvas-items";
 import { DesignBrowserBusyError, measureDesignFrame } from "./capture-client";
 import { designUnknownThemeMessage, lintDesignFrames, readDesignThemeNames } from "./document";
 import type { CanvasDocument, DesignLintViolation } from "./document-model";
-import { readBoundedDesignFrameSource } from "./document-storage";
+import { isFrameFile, readBoundedDesignFrameSource } from "./document-storage";
 
 type Check = DesignToolInput<"design_check">;
 type Finding = z.infer<typeof designFindingSchema>;
@@ -68,7 +68,7 @@ async function folderFindings(folder: DesignAgentFolder, content: DesignAgentFol
     if (!themes.includes(theme)) throw new DesignAgentToolError("invalid", folder.address, designUnknownThemeMessage(theme, themes));
   }
   const findings: Finding[] = [];
-  const frame = address.endsWith(".html") ? address.slice(folder.address.length) : undefined;
+  const frame = isFrameFile(address.slice(folder.address.length)) ? address.slice(folder.address.length) : undefined;
   const pages = frame === undefined ? designAgentPages(folder, content, address) : [];
   if (frame === undefined) {
     const items = await designCanvasItemViolations(root, canvas, context.layout, address === folder.address ? undefined : pages[0]!.id);
