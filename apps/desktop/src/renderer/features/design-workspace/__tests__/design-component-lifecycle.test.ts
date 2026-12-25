@@ -117,7 +117,7 @@ describe("an instance whose component is gone", () => {
     expect(panels).not.toContain("peekSnapshot(workspaceId).data?.frames");
     // An instance row carries the component mark and a slot row its own; a
     // part or slot row is hidden like any layer, never renamed.
-    expect(panels).toContain('kind === "instance") return <Diamond className="text-violet-text" data-design-layer-instance=""');
+    expect(panels).toContain('kind === "instance") return <DesignComponentSign kind="instance" data-design-layer-instance=""');
     expect(panels).toContain('kind === "slot") return <SquareDashed data-design-layer-slot=""');
     expect(panels).not.toContain('{kind === "part" ? null : <IconButton');
     expect(panels).toContain('["part", "slot"].includes(designLayerRowKind(row.frame, row.layer.node.oid))) return;');

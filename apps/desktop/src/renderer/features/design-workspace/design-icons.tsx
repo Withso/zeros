@@ -47,6 +47,17 @@ const NoteDrawing = W.createWonderIcon("Note", {
   16: lines("M9.5 13.5H4.5A2 2 0 0 1 2.5 11.5V4.5A2 2 0 0 1 4.5 2.5H11.5A2 2 0 0 1 13.5 4.5V9.5L9.5 13.5ZM9.5 13.5V11A1.5 1.5 0 0 1 11 9.5H13.5"),
 });
 
+/** Signs that have to differ in grey too: the outline of the set's instance,
+ * filled for a variant, and four of them for the main component. */
+const filled = (d: string): W.IconNode => [["path", { fill: "currentColor", d }]];
+const MainComponentDrawing = W.createWonderIcon("MainComponent", {
+  16: filled(([[8, 4], [12, 8], [8, 12], [4, 8]] as const).map(([x, y]) =>
+    `M${x - 0.7} ${y - 2.3}A.99 .99 0 0 1 ${x + 0.7} ${y - 2.3}L${x + 2.3} ${y - 0.7}A.99 .99 0 0 1 ${x + 2.3} ${y + 0.7}L${x + 0.7} ${y + 2.3}A.99 .99 0 0 1 ${x - 0.7} ${y + 2.3}L${x - 2.3} ${y + 0.7}A.99 .99 0 0 1 ${x - 2.3} ${y - 0.7}Z`).join("")),
+});
+const ComponentVariantDrawing = W.createWonderIcon("ComponentVariant", {
+  16: filled("M6.59 2.34A2 2 0 0 1 9.41 2.34L13.66 6.59A2 2 0 0 1 13.66 9.41L9.41 13.66A2 2 0 0 1 6.59 13.66L2.34 9.41A2 2 0 0 1 2.34 6.59Z"),
+});
+
 /** The set draws its right sidebar with the panel at the left. */
 const PanelDrawing: W.WonderIcon = forwardRef(function PanelDrawing({ className, ...props }, ref) {
   return <W.SidebarRight {...props} ref={ref} className={cn("-scale-x-100", className)} />;
@@ -174,6 +185,7 @@ export const AlignTextBottom = designIcon(L.AlignVerticalJustifyEnd, W.TextAlign
 export const AlignTextMiddle = designIcon(L.AlignVerticalJustifyCenter, W.TextAlignMiddle);
 export const AlignTextTop = designIcon(L.AlignVerticalJustifyStart, W.TextAlignTop);
 export const Blur = designIcon(L.Sun, W.Blur);
+export const ComponentVariant = designIcon(L.Component, ComponentVariantDrawing);
 export const ComponentsSection = designIcon(L.Box, W.Component);
 export const ControlSizeSection = designIcon(L.RectangleHorizontal, W.FixedHeight);
 export const DesignSystemGlyph = designIcon(L.SwatchBook, W.Book);
@@ -190,6 +202,7 @@ export const FlowRow = designIcon(L.ArrowRight, W.FlexRow);
 export const HugHeight = designIcon(L.Minimize2, W.HeightHug);
 export const HugWidth = designIcon(L.Minimize2, W.WidthHug);
 export const InnerShadow = designIcon(L.Sun, W.InnerShadow);
+export const MainComponent = designIcon(L.Component, MainComponentDrawing);
 export const Overrides = designIcon(L.Layers, W.InfoCircle);
 export const RotateQuarter = designIcon(L.RotateCw, W.Rotate);
 export const SeveralLayers = designIcon(L.Layers, W.SelectSimilar);
