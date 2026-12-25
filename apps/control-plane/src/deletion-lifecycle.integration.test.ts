@@ -1115,6 +1115,7 @@ d("account, organization, and operator deletion lifecycle", () => {
     await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES($1,$2,$3)", [shared, owner.id, organizationId]);
     await pool.query("INSERT INTO remote_machine_wishes(id,machine_id,user_id,device_key) VALUES($1,$2,$3,$4)", [key(), own, customer.id, key()]);
     await pool.query("INSERT INTO remote_github_off(user_id) VALUES($1)", [customer.id]);
+    for (const user of [customer, owner]) await pool.query("INSERT INTO cloud_api_keys(org_id,owner_user_id,name,prefix,token_hash) VALUES($1,$2,'My script','zk_abcd',$3)", [organizationId, user.id, randomBytes(32)]);
     await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
       VALUES($1,$2,$3,'Shared','acme/example','topic','main','stopped')`, [workspace, organizationId, owner.id]);
     const handover = `INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline)
@@ -1168,6 +1169,7 @@ d("account, organization, and operator deletion lifecycle", () => {
     const commands = await pool.query("SELECT target_name,default_mac_name,result_summary FROM local_command_requests WHERE workspace_id=$1 ORDER BY outcome", [workspace]);
     expect(commands.rows).toEqual(["completed", "completed", "no_target"].map(outcome => ({ target_name: null, default_mac_name: null, result_summary: { outcome } })));
     expect(await kept(owner)).toMatchObject({ remote_machine_people: 1, agent_handovers: 1 });
+    expect((await pool.query("SELECT owner_user_id FROM cloud_api_keys")).rows).toEqual([{ owner_user_id: owner.id }]);
 
     // What an account deleted before this left behind goes with the clean-up.
     await registerApp();
