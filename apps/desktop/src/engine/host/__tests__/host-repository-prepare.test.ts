@@ -504,11 +504,13 @@ describe("preparing a repository over HTTP", () => {
     const { running, repositories } = await serve();
     expect(left()).toEqual(["mine"]);
     expect(repositories.list()).toEqual([]);
-    const transfers = server.requests.filter(line => line.startsWith("POST")).length;
+    // The killed host's own Git may still finish its transfer. Only a new clone asks for the references.
+    const clones = () => server.requests.filter(line => line.startsWith("GET")).length, begun = clones();
     const again = await admit(running.services.transport.socketPath!, identity, issued);
     expect(await again.client.call("operate", sent)).toEqual({ ok: false, reason: "outcome-unknown" });
-    expect(server.requests.filter(line => line.startsWith("POST"))).toHaveLength(transfers);
+    expect(clones()).toBe(begun);
     expect(await prepare(again, `${server.url}/org/web`)).toMatchObject({ ok: true, result: { origin: "cloned" } });
+    expect(clones()).toBeGreaterThan(begun);
     expect(left()).toHaveLength(2);
   }, 60_000);
 });
