@@ -135,6 +135,12 @@ function nearestAcross(
     .reduce<DesignRuntimeNodeDetails | undefined>((best, other) => best && away(best) <= away(other) ? best : other, undefined);
 }
 
+/** Where the moved layers go to end up in this order, the last one first, so
+ * that each finds the layer after it in its place. */
+export function designPlaces(order: readonly string[], moved: ReadonlySet<string>): { nodeId: string; beforeId: string | null }[] {
+  return order.map((nodeId, index) => ({ nodeId, beforeId: order[index + 1] ?? null })).filter(({ nodeId }) => moved.has(nodeId)).reverse();
+}
+
 export interface DesignOrderKeys {
   /** A held key waits for the step before it, so that nothing moves on once
    * it is let go. */
@@ -159,6 +165,7 @@ export function startDesignOrderKeys(input: {
   const keys: DesignOrderKey[] = [];
   let frame = input.frame, runtime = designFrameRuntime(workspaceId, frame.file);
   let targets: DesignRuntimeNodeDetails[] = [], first = "";
+  const moved = new Set<string>();
   let ended = false, stopped = false, shown = false;
   const measure = async () => { targets = await runtime!.getLayoutTargets(undefined, nodeIds[0]); };
   const order = () => {
@@ -188,10 +195,18 @@ export function startDesignOrderKeys(input: {
       const moves = designOrderMoves(nodeIds, targets, keys.shift()!);
       if (!moves.length) continue;
       shown = true;
+      for (const { nodeId } of moves) moved.add(nodeId);
       for (const move of moves) if (Object.keys(move.styles).length) styles.set(move.nodeId, { ...styles.get(move.nodeId), ...move.styles });
+      const ids = order();
+      for (const { nodeId, beforeId } of moves) {
+        ids.splice(ids.indexOf(nodeId), 1);
+        ids.splice(beforeId ? ids.indexOf(beforeId) : ids.length, 0, nodeId);
+      }
+      // Each step starts from the saved order again. The frame notes one place
+      // per layer to go back to, and that has to be the saved one.
       const geometries = await runtime!.previewLayout({
         updates: moves.flatMap(({ nodeId }) => styles.has(nodeId) ? [{ nodeId, styles: styles.get(nodeId)! }] : []),
-        moves: moves.map(({ nodeId, parentId, beforeId }) => ({ nodeId, parentId, beforeId })),
+        cancelMoves: true, moves: designPlaces(ids, moved).map((place) => ({ ...place, parentId: moves[0]!.parentId })),
         nodeIds: [...nodeIds], children: false,
       });
       if (stopped) return;
@@ -201,7 +216,9 @@ export function startDesignOrderKeys(input: {
   })().finally(() => { running = null; });
   const restore = async () => {
     await running?.catch(() => {});
-    if (!shown || !runtime || designFrameRuntime(workspaceId, frame.file) !== runtime || runtime.sourceVersion !== frame.sourceVersion) return;
+    // Also after another edit was saved first: the document lives on with
+    // what the keys showed.
+    if (!shown || !runtime || designFrameRuntime(workspaceId, frame.file) !== runtime) return;
     await runtime.previewLayout({ updates: [], cancelMoves: true, nodeIds: [] });
     await Promise.all([...styles.keys()].map((nodeId) => runtime!.clearPreviewStyles(nodeId)));
     if (isCurrentDesignPageOwner(owner)) input.paint(await runtime.previewLayout({ updates: [], nodeIds: [...nodeIds], children: false }));
@@ -224,9 +241,8 @@ export function startDesignOrderKeys(input: {
       assertCurrent();
       const ids = order(), parentId = targets.find(({ oid }) => oid === nodeIds[0])?.layout?.parentId;
       if (!parentId || (ids.join() === first && !styles.size)) return null;
-      // The last one first, so that each finds the layer after it in place.
-      const operations = ids.filter((id) => nodeIds.includes(id)).reverse().flatMap((nodeId): DesignOperation[] => [
-        { operationId: crypto.randomUUID(), type: "node.move", nodeId, parentId, beforeId: ids[ids.indexOf(nodeId) + 1] ?? null },
+      const operations = designPlaces(ids, moved).flatMap(({ nodeId, beforeId }): DesignOperation[] => [
+        { operationId: crypto.randomUUID(), type: "node.move", nodeId, parentId, beforeId },
         ...(styles.has(nodeId) ? [{ operationId: crypto.randomUUID(), type: "node.set-styles" as const, nodeId, styles: styles.get(nodeId)!,
           scope: "auto" as const, responsiveContext: "base" as const, stateContext: "default" as const }] : []),
       ]);
