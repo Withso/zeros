@@ -150,5 +150,25 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await shoot(`over-narrow-${theme}`);
     await page.setViewportSize(size);
     check(`Work that is over is a row of its own and nobody's message in ${theme}`, true);
+
+    const said = (await told("calls")).length, stop = card.getByRole("button", { name: /^Stop here/ });
+    await box.click();
+    await drive("goOn", "on");
+    await expect(card).toContainText("Agents passed work on 50 times without you. Continue?");
+    await expect(card.getByRole("button")).toHaveText([/^Continue/, /^Stop here/]);
+    await expect(stop).toBeFocused();
+    await expect(state).toHaveText("approval");
+    await shoot(`go-on-${theme}`);
+    await armed();
+    await page.keyboard.press("Enter");
+    await expect(card).toHaveCount(0);
+    await drive("goOn", null);
+    await drive("goOn", "again");
+    await card.getByRole("button", { name: /^Continue/ }).click();
+    await expect(card).toHaveCount(0);
+    await drive("goOn", null);
+    await expect(state).not.toHaveText("approval");
+    await expect(box).toBeFocused();
+    check(`A chat that has gone on often asks the person, with Stop here first in ${theme}`, (await told("calls")).slice(said).join() === "on:false,again:true");
   }
 }
