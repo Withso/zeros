@@ -19,6 +19,7 @@ import {
 import { DesignColorField, requestDesignPaintPicker } from "./design-color-picker";
 import { useDesignStyleToken } from "./design-style-provenance";
 import {
+  DesignCardRow,
   InspectorIconButton,
   InspectorSection,
   InspectorSegmented,
@@ -26,6 +27,7 @@ import {
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
 import {
   DESIGN_MIXED_VALUE,
@@ -48,6 +50,8 @@ interface DesignStrokeSectionProps {
   selection?: readonly DesignRuntimeNodeDetails[];
   selectionCount?: number;
   disabled?: boolean;
+  /** One row of the small card per stroke, and none without one. */
+  card?: boolean;
   renderField: (
     label: string,
     property: string,
@@ -160,6 +164,7 @@ export function DesignStrokeSection({
   selection = [details],
   selectionCount = 1,
   disabled,
+  card = false,
   renderField,
   onPreview,
   onCancelPreview,
@@ -241,6 +246,12 @@ export function DesignStrokeSection({
     }
   };
 
+  if (card) {
+    return strokes.map((kind) => (
+      <StrokeCardRow key={kind} kind={kind} details={shown} selection={selection} selectionCount={selectionCount} disabled={disabled}
+        renderField={renderField} onPreview={onPreview} onCancelPreview={onCancelPreview} onCommit={onCommit} />
+    ));
+  }
   return (
     <InspectorSection
       title="Stroke"
@@ -277,6 +288,34 @@ export function DesignStrokeSection({
   );
 }
 
+function StrokeCardRow({
+  kind, details, selection, selectionCount, disabled, renderField, onPreview, onCancelPreview, onCommit,
+}: Omit<DesignStrokeSectionProps, "card" | "selection" | "selectionCount"> & {
+  kind: StrokeKind;
+  selection: readonly DesignRuntimeNodeDetails[];
+  selectionCount: number;
+}) {
+  const name = kind === "border" ? "Stroke" : "Outline", color = `${kind}-color`;
+  return (
+    <DesignCardRow label={name}>
+      <DesignColorField
+        value={style(details, color) || DEFAULT_STROKE_COLOR}
+        label={name}
+        property={color}
+        disabled={disabled}
+        {...useDesignStyleToken(details, color)}
+        mixed={designStyleMixed(selection, selectionCount, color)}
+        onPreview={(value) => onPreview?.({ [color]: value })}
+        onCancelPreview={onCancelPreview}
+        onCommit={async (value) => {
+          await onCommit({ [color]: value }, `${name} color`);
+        }}
+      />
+      {renderField(`${name} weight`, `${kind}-width`, firstToken(style(details, `${kind}-width`)) || "0px", { compact: true, shortLabel: "" })}
+    </DesignCardRow>
+  );
+}
+
 function StrokeRows({
   kind,
   details,
@@ -304,6 +343,7 @@ function StrokeRows({
   onMove: () => void;
   onRemove: () => void;
 }) {
+  const popoverSide = useDesignPopoverSide();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const name = kind === "border" ? "Stroke" : "Outline";
   const colorProperty = `${kind}-color`;
@@ -397,7 +437,7 @@ function StrokeRows({
       <PopoverContent
         data-design-popover=""
         onOpenAutoFocus={focusDesignPopoverSurface}
-        side="left"
+        side={popoverSide}
         align="start"
         sideOffset={8}
         padding="none"

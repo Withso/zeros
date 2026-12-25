@@ -1,6 +1,7 @@
-/** `aside` while the camera, the selection or a value moves, `quiet` while
- * something else has the canvas: a drawing tool, typing, playback. */
-export type DesignSelectionRest = "rest" | "aside" | "quiet";
+/** `moving` while the camera moves, `changing` while the selection or a value
+ * of it does, `quiet` while something else has the canvas: a drawing tool,
+ * typing, playback. */
+export type DesignSelectionRest = "rest" | "moving" | "changing" | "quiet";
 
 const published = new WeakMap<Element, { state: DesignSelectionRest; listeners: Set<(state: DesignSelectionRest) => void> }>();
 

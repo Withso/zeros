@@ -1,0 +1,95 @@
+import { create } from "zustand";
+
+import { revealDesignLayerPath } from "./design-layer-disclosure";
+import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
+
+export type DesignCardKind = "layers" | "style";
+
+/** An open card of a workspace. It belongs to the frame it was opened on:
+ * another selection hides it, and that frame brings it back. Layers stays when
+ * what is selected is deleted; opened with nothing selected, it lists every
+ * frame of the page. */
+export interface DesignCardState { readonly frame: string | null }
+
+type OpenCards = Partial<Record<DesignCardKind, DesignCardState>>;
+
+const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>> }>(() => ({ byWorkspace: {} }));
+
+/** Open cards that are out of view together with their frame. */
+const outOfView = new WeakSet<DesignCardState>();
+export const setDesignCardOutOfView = (card: DesignCardState, out: boolean): void => { outOfView[out ? "add" : "delete"](card); };
+
+/** The frame Layers belongs to, also after what was selected in it is deleted. */
+const frameAtHand = (view: DesignWorkspaceViewState): string | null =>
+  hasDesignSelection(view) || view.selectionRemoved ? view.selectedFrame : null;
+
+const shows = (kind: DesignCardKind, card: DesignCardState | null | undefined, view: DesignWorkspaceViewState | undefined): boolean => {
+  if (!card) return false;
+  // The full panel has everything of the style card, so only one is there.
+  if (kind === "style" && view?.propertiesOpen) return false;
+  return card.frame === null || (!!view && card.frame === (kind === "layers" ? frameAtHand(view) : view.selectedFrame) &&
+    (kind === "layers" || hasDesignSelection(view)));
+};
+
+/** The card that is open, also while another selection hides it. */
+export function useOpenDesignCard(workspaceId: string | null, kind: DesignCardKind): DesignCardState | null {
+  return useDesignCardStore((state) => workspaceId ? state.byWorkspace[workspaceId]?.[kind] : undefined) ?? null;
+}
+
+/** The card while it shows, or null. */
+export function useDesignCard(workspaceId: string | null, kind: DesignCardKind): DesignCardState | null {
+  const card = useOpenDesignCard(workspaceId, kind);
+  const shown = useDesignWorkspaceUiStore((state) => !!workspaceId && shows(kind, card, state.byWorkspace[workspaceId]));
+  return shown ? card : null;
+}
+
+/** The same outside of React. */
+export function shownDesignCard(workspaceId: string, kind: DesignCardKind): DesignCardState | null {
+  const card = useDesignCardStore.getState().byWorkspace[workspaceId]?.[kind];
+  return card && shows(kind, card, designWorkspaceView(workspaceId)) ? card : null;
+}
+
+/** Whether a person sees the card: not while its frame took it out of view. */
+const seen = (workspaceId: string, kind: DesignCardKind): boolean => {
+  const card = shownDesignCard(workspaceId, kind);
+  return card !== null && !outOfView.has(card);
+};
+
+const setCard = (workspaceId: string, kind: DesignCardKind, card: DesignCardState | undefined) =>
+  useDesignCardStore.setState(({ byWorkspace }) => ({ byWorkspace: { ...byWorkspace, [workspaceId]: { ...byWorkspace[workspaceId], [kind]: card } } }));
+
+export function closeDesignCard(workspaceId: string, kind: DesignCardKind): void {
+  if (useDesignCardStore.getState().byWorkspace[workspaceId]?.[kind]) setCard(workspaceId, kind, undefined);
+}
+
+export function forgetDesignCards(workspaceId: string): void {
+  useDesignCardStore.setState(({ byWorkspace: { [workspaceId]: closed, ...byWorkspace } }) => closed ? { byWorkspace } : {});
+}
+
+/** Closes the card a person sees, else opens one for the frame at hand. */
+export function toggleDesignLayersCard(workspaceId: string): void {
+  if (seen(workspaceId, "layers")) {
+    closeDesignCard(workspaceId, "layers");
+    return;
+  }
+  const frame = frameAtHand(designWorkspaceView(workspaceId));
+  // A frame's own card would otherwise open as one folded row.
+  if (frame) revealDesignLayerPath(workspaceId, frame, []);
+  setCard(workspaceId, "layers", { frame });
+}
+
+/** The style card has no list of its own to show for a page, so with nothing
+ * selected the full panel opens. Where that panel is open, the card replaces it. */
+export function toggleDesignStyleCard(workspaceId: string): void {
+  if (seen(workspaceId, "style")) {
+    closeDesignCard(workspaceId, "style");
+    return;
+  }
+  const view = designWorkspaceView(workspaceId), { setPanels } = useDesignWorkspaceUiStore.getState();
+  if (!hasDesignSelection(view) || !view.selectedFrame) {
+    setPanels(workspaceId, { propertiesOpen: !view.propertiesOpen });
+    return;
+  }
+  setCard(workspaceId, "style", { frame: view.selectedFrame });
+  setPanels(workspaceId, { propertiesOpen: false });
+}

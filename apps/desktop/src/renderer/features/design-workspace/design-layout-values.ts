@@ -111,6 +111,9 @@ export interface DesignLayoutFieldOptions {
   /** In-field glyph shown instead of a text label (also the scrub handle). */
   icon?: InspectorGlyphName;
   shortLabel?: string;
+  /** One whole row of the style card: the name at the left, which scrubs, and
+   * the value in its box at the right. */
+  row?: boolean;
   /** Static trailing text for unit-less presentations. */
   suffix?: string;
   placeholder?: string;

@@ -64,6 +64,8 @@ import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
+import { DesignStyleCardPlace } from "./design-style-card-place";
+import { useDesignCard } from "./state/design-cards";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
@@ -132,6 +134,7 @@ export function DesignWorkspaceColumn({
   );
   // The new Design tab shows Layers in a card at the selected frame.
   const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const styleCardShown = useDesignCard(newDesignTab && !designSystemOpen ? workspaceId : null, "style") !== null;
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
     workspaceId && !newDesignTab
       ? (state.byWorkspace[workspaceId]?.layersDrawerOpen ?? false)
@@ -511,6 +514,10 @@ export function DesignWorkspaceColumn({
     [workspaceId],
   );
 
+  const cardSurface = newDesignTab && workspaceId && !designSystemOpen ? {
+    workspaceId, active: surfaceActive, zoomActionsRef,
+    frameBounds: (file: string) => designFrameViews(pageSnapshot).find((frame) => frame.file === file),
+  } : null;
 
   // --- RENDER ---
 
@@ -589,6 +596,7 @@ export function DesignWorkspaceColumn({
           ) : null,
       } : null}
       panel={{
+        card: styleCardShown,
         layersExpanded,
         info: (
           workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelShown ? (
@@ -635,22 +643,25 @@ export function DesignWorkspaceColumn({
             onCanvasBackgroundChange={commitCanvasBackground}
             zoomActionsRef={zoomActionsRef}
             onAskAgent={askAgent}
-            panelVisible={panelShown}
+            panelVisible={panelShown || styleCardShown}
+            card={styleCardShown}
             layersShown={layersExpanded}
             onLayersShownChange={newDesignTab ? undefined : setLayersExpanded}
           />
           </div>
         ),
       }}
-      cards={newDesignTab && workspaceId && !designSystemOpen ? (
-        <DesignLayersCard workspaceId={workspaceId} active={surfaceActive} zoomActionsRef={zoomActionsRef}
-          frameBounds={(file) => designFrameViews(pageSnapshot).find((frame) => frame.file === file)}>
-          {(frame) => (
-            <DesignWorkspaceSidebarPanels surfaceActive={surfaceActive} workspace={workspace} folder={folder}
-              panelId={`design-layers-panel-${workspaceId}`} only={frame} />
-          )}
-        </DesignLayersCard>
-      ) : null}
+      cards={cardSurface && (
+        <>
+          <DesignLayersCard {...cardSurface}>
+            {(frame) => (
+              <DesignWorkspaceSidebarPanels surfaceActive={surfaceActive} workspace={workspace} folder={folder}
+                panelId={`design-layers-panel-${cardSurface.workspaceId}`} only={frame} />
+            )}
+          </DesignLayersCard>
+          <DesignStyleCardPlace {...cardSurface} />
+        </>
+      )}
       overlay={designSystemOpen ? (
         <DesignSystemView
           workspaceId={workspaceId}

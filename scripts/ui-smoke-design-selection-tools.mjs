@@ -71,6 +71,7 @@ async function crowded({ page, check, tools, panel, back, shot }) {
   await page.mouse.up();
   await back();
 
+  await page.keyboard.press("Shift+S");
   await page.locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Code$/ }).first().click();
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("s");
@@ -236,6 +237,10 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await page.keyboard.press("s");
     await expect(panel).toBeHidden();
     await page.keyboard.press("Shift+S");
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Shift+S");
+    await expect(panel).toBeHidden();
+    await tools.getByRole("button", { name: "Style", exact: true }).click();
     await expect(panel).toBeVisible();
     await tools.getByRole("button", { name: "Style", exact: true }).click();
     await expect(panel).toBeHidden();

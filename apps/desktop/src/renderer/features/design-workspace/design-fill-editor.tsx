@@ -22,6 +22,7 @@ import {
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
 import { parseDesignColor } from "./design-color-values";
 import {
@@ -247,6 +248,7 @@ function DesignFillPopover({
   onCancelPreview,
   onCommit,
 }: DesignFillPopoverProps) {
+  const popoverSide = useDesignPopoverSide();
   const [open, setOpen] = useState(false);
   const [type, setType] = useState<DesignFillType>(() =>
     classifyDesignFill(image),
@@ -432,7 +434,7 @@ function DesignFillPopover({
       <PopoverContent
         data-design-popover=""
         onOpenAutoFocus={focusDesignPopoverSurface}
-        side="left"
+        side={popoverSide}
         align="start"
         sideOffset={8}
         padding="none"

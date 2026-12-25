@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
   SeveralLayers,
   Spline,
+  StylePanel,
   Type,
 } from "./design-icons";
 import React, {
@@ -54,6 +55,9 @@ import {
   IconButton,
   Input,
   Label,
+  PanelHeader,
+  PanelHeaderActions,
+  PanelHeaderTitle,
   ScrollArea,
   Select,
   SelectContent,
@@ -140,6 +144,8 @@ import {
   type DesignStyleOriginLabel,
 } from "./design-style-provenance";
 import {
+  DesignCardContext,
+  DesignCardRow,
   InspectorGlyph,
   InspectorSection,
   InspectorSelect,
@@ -260,7 +266,6 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { registerDesignInspectorStyle } from "./design-inspector-style";
 import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
@@ -298,6 +303,7 @@ interface InspectorEditFieldProps {
   numericValue?: string;
   icon?: DesignLayoutFieldOptions["icon"];
   shortLabel?: string;
+  row?: boolean;
   /** Static trailing unit text for unit-less presentations ("°", "%", "ms"). */
   suffix?: string;
   percentage?: boolean;
@@ -423,10 +429,15 @@ function focusInspectorCanvasViewport(from: Element): void {
   inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
 
+/** In a row of the style card the value has the box, not the whole field. */
+const FieldValue = ({ row, children }: { row: boolean; children: React.ReactNode }) =>
+  row ? <span className="zd-card-value">{children}</span> : <>{children}</>;
+
 export function InspectorEditField({
   numericValue,
   icon,
   shortLabel,
+  row = false,
   suffix: fieldSuffix,
   percentage,
   label,
@@ -477,6 +488,7 @@ export function InspectorEditField({
   const focusValueRef = useRef(String(value));
   const skipCommitRef = useRef(false);
   const historyStep = useDesignHistoryStep();
+  const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
   const commitIntentRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
@@ -777,7 +789,7 @@ export function InspectorEditField({
     }
   }, [disabled, revalidating, setPresentedDraft]);
 
-  const glyph =
+  const glyph = row ? null :
     icon ?? (compact && label === "Rotation" ? ("rotation" as const) : null);
   const labelText = glyph ? null : (shortLabel ?? label);
   // Letters and glyphs sit in one square slot so values start on one line;
@@ -815,7 +827,7 @@ export function InspectorEditField({
         data-design-theme-mark={origin.themed ? "" : undefined}
         aria-readonly={origin.lock ? true : undefined}
         data-design-layout-field={compact ? "" : undefined}
-        className="zd-field zd-inspector-field relative overflow-hidden"
+        className={cn("zd-field zd-inspector-field relative", row ? "zd-card-field" : "overflow-hidden")}
       >
         <button
           type="button"
@@ -823,7 +835,7 @@ export function InspectorEditField({
           tabIndex={-1}
           className={cn(
             "zd-field-label zd-field-scrub cursor-ew-resize focus-visible:outline-none disabled:cursor-default",
-            letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
+            row ? "zd-card-name" : letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
           )}
           aria-label={`Scrub ${label}`}
           onPointerDown={(event) => {
@@ -949,6 +961,7 @@ export function InspectorEditField({
             {glyph ? <InspectorGlyph name={glyph} /> : labelText}
           </Label>
         </button>
+        <FieldValue row={row}>
         {tokenShown && token ? (
           <span className="flex min-w-0 flex-1 items-center pr-1">
             <DesignTokenPill
@@ -988,8 +1001,10 @@ export function InspectorEditField({
             applied ? "text-fg1" : "text-fg2",
             (suffix && !tokenShown) || showUnit ? "pr-1" : "pr-2",
           )}
-          onFocus={() => {
+          onFocus={(event) => {
             setFocused(true);
+            // A small box: a click on it is there to replace the value.
+            if (inCard) event.currentTarget.select();
             historyStep.drop();
             baselineRef.current = String(value);
             focusValueRef.current = String(value);
@@ -1206,6 +1221,7 @@ export function InspectorEditField({
             </SelectContent>
           </Select>
         ) : null}
+        </FieldValue>
       </div>
     </div>
   );
@@ -1438,6 +1454,7 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       value={displayedValue}
       icon={options?.icon}
       shortLabel={options?.shortLabel}
+      row={options?.row}
       suffix={options?.suffix}
       percentage={options?.percentage}
       range={options?.percentage ? DESIGN_PERCENTAGE_RANGE : undefined}
@@ -1673,6 +1690,9 @@ export function rememberDesignInspectorTab(
   }
 }
 
+/** How long the small card shows the layer before while the next reads back. */
+const DESIGN_CARD_HANDOFF_MS = 150;
+
 /** What stands in for the Style editor while details are pending: the
  * frame's own geometry only when the frame itself is selected, otherwise a
  * disabled Size until the layers' details arrive. */
@@ -1783,6 +1803,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   zoomActionsRef,
   onAskAgent,
   panelVisible = true,
+  card = false,
   layersShown = false,
   onLayersShownChange,
   selectionSettlingRef,
@@ -2192,8 +2213,19 @@ export const DesignInspector = React.memo(function DesignInspector({
   const selectionSubject: DesignSelectionSubject | null = frame && selectedNodeIds.length <= 1 && (frameSelected || selectedNodeId)
     ? { frame: frame.file, nodeId: frameSelected && !selectedNodeId ? null : selectedNodeId }
     : null;
+  // The small card is as high as its rows, so it keeps those of the layer
+  // before for the moment the next one takes to read back.
+  const [cardWaited, setCardWaited] = useState<string | null>(null);
+  const cardWaits = card && !!selectionSubject && !elementDetails && !confirmedStyleDetailsRef.current && cardWaited !== styleOwnerKey;
+  useEffect(() => {
+    if (!cardWaits) return;
+    const timer = setTimeout(() => setCardWaited(styleOwnerKey), DESIGN_CARD_HANDOFF_MS);
+    return () => clearTimeout(timer);
+  }, [cardWaits, styleOwnerKey]);
+  useEffect(() => () => setCardWaited(null), [styleOwnerKey]);
   const handed = !elementDetails && !confirmedStyleDetailsRef.current
-    ? designHandedSelectionPresentation(shownSubjectRef.current, selectionHandoff, selectionSubject)
+    ? designHandedSelectionPresentation(shownSubjectRef.current, selectionHandoff, selectionSubject) ??
+      (cardWaits && shownSubjectRef.current?.frame === selectionSubject.frame ? shownSubjectRef.current : null)
     : null;
   const presentedElementDetails = elementDetails ?? confirmedStyleDetailsRef.current?.details ?? handed?.details ?? null;
   // A handed-over panel already looks as it will once its target reads back:
@@ -3406,6 +3438,8 @@ export const DesignInspector = React.memo(function DesignInspector({
               : DESIGN_FRAME_POSITION_RANGE
           }
           compact={options?.compact}
+          shortLabel={options?.shortLabel}
+          row={options?.row}
           disabled={styleEditsDisabled || !styleActive}
           revalidating={!elementDetails && !editsDisabled && styleActive}
           applied
@@ -3703,21 +3737,14 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? tabPreference.value
     : designInspectorTabForSelection(tabPreferencesRef.current, inspectorTabKey, similarTabKey);
   const inspectorTabs = designInspectorTabs(selectionKind);
-  const activeTab = designInspectorActiveTab(selectionKind, storedTab) ?? "style";
+  // The small card shows what a selection of this kind opens with.
+  const activeTab = designInspectorActiveTab(selectionKind, card ? null : storedTab) ?? "style";
   // Under the Layers tab no inspector panel is shown, so none of them edits.
   const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
   // live while whichever panel holds them is shown.
   const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
   const cssActive = shownTab === "css";
-  const turnsToStyle = inspectorTabs.includes("style") && activeTab !== "style";
-  useEffect(() => {
-    if (!workspaceId) return;
-    return registerDesignInspectorStyle(workspaceId, () => {
-      if (turnsToStyle) selectInspectorTab("style");
-      return turnsToStyle;
-    });
-  }, [selectInspectorTab, turnsToStyle, workspaceId]);
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1
@@ -3929,8 +3956,24 @@ export const DesignInspector = React.memo(function DesignInspector({
       ) : null}
     </section>
   );
+  const cardTitle = headerInner ? selectionTitle ?? selectionName
+    : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
+      ?? selectionTitle ?? selectionName;
+  const cardHead = (
+    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+      <PanelHeaderTitle data-design-inspector-title=""
+        className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
+      <PanelHeaderActions>
+        <Tooltip label="All properties" shortcut="⇧S">
+          <IconButton label="All properties" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true })}>
+            <StylePanel />
+          </IconButton>
+        </Tooltip>
+      </PanelHeaderActions>
+    </PanelHeader>
+  );
   const exportSection =
-    frame && folder && (frameSelected || selectedNodeId) ? (
+    !card && frame && folder && (frameSelected || selectedNodeId) ? (
       <InspectorSection title="Export" data-design-export-section="">
         <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active || !previewAllowed} onClick={() => void openPreview()}>
           <ExternalLink /> Open preview
@@ -3991,6 +4034,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 <DesignStyleEditor
                   key={styleOwner.key}
                   only={only}
+                  card={card}
                   boundSize={boundSize}
                   details={shownDetails ?? details}
                   livePreviewOwner={
@@ -4118,13 +4162,15 @@ export const DesignInspector = React.memo(function DesignInspector({
   // Width, placement, and the popover boundary belong to the floating panel
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
+    <DesignCardContext.Provider value={card}>
     <aside
       ref={inspectorRef}
       id={inspectorId}
       data-design-inspector=""
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
-      data-design-inspector-view={layersShown ? "layers" : undefined}
+      data-design-inspector-view={layersShown ? "layers" : card ? "card" : undefined}
+      data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       <Tabs
@@ -4141,10 +4187,10 @@ export const DesignInspector = React.memo(function DesignInspector({
       >
         {/* S4: the selection's header first, then the tabs. Under Layers the
             tree starts right under the tabs, with no header above them. */}
-        {layersShown ? null : inspectorSelectionHeader}
+        {layersShown ? null : card ? cardHead : inspectorSelectionHeader}
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
-        {onLayersShownChange || inspectorTabs.length > 1 ? (
+        {!card && (onLayersShownChange || inspectorTabs.length > 1) ? (
           <DesignInspectorTabs
             workspaceId={workspaceId}
             options={inspectorTabs.includes("options")}
@@ -4173,7 +4219,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           <InertTabsContent value="options" forceMount inert={optionsPanel.inert ? "" : undefined} aria-hidden={optionsPanel.ariaHidden}
             data-design-options-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
             <ScrollArea className="min-h-0 flex-1">
-              <div className="flex flex-col pb-6">
+              <div className={card ? "zd-card-rows" : "flex flex-col pb-6"}>
               {selectionKind === "instance" ? styleEditor("size", instanceBoundSize) : null}
               {optionsFrame && controlsTarget ? (
                 <DesignTokenCatalogContext.Provider value={tokenCatalog}>
@@ -4206,7 +4252,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         <InertTabsContent value="style" forceMount inert={stylePanel.inert ? "" : undefined} aria-hidden={stylePanel.ariaHidden}
           data-design-style-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col pb-6" {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
+            <div className={card ? "zd-card-rows" : "flex flex-col pb-6"} {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
               {textLock?.kind === "option" ? (
               <p data-design-text-set-by="" className="border-border1 text-fg2 border-b px-3 py-2 text-3xxs leading-4">{textLock.message}</p>
             ) : null}
@@ -4232,7 +4278,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 </React.Suspense>
               </DesignTokenCatalogContext.Provider>
             ) : null}
-            {styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
+            {!card && styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
               <DesignStyledByLine
                 key={styleOwnerKey}
                 styledBy={defaultOrigins.styledBy}
@@ -4265,7 +4311,13 @@ export const DesignInspector = React.memo(function DesignInspector({
                 onCancelPreview={cancelCanvasBackgroundPreview}
                 onCommit={commitCanvasBackground}
               />
-            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? (
+            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? card ? (
+              <DesignCardRow label="Size">
+                {(["W", "H"] as const).map((label) => (
+                  <Input key={label} className="zd-field" aria-label={label} placeholder={label} disabled />
+                ))}
+              </DesignCardRow>
+            ) : (
               <InspectorSection title="Size" data-design-size-section="" data-design-size-pending="">
                 <div className="grid grid-cols-2 gap-2">
                   {(["W", "H"] as const).map((label) => (
@@ -4368,5 +4420,6 @@ export const DesignInspector = React.memo(function DesignInspector({
         ) : null}
       </Tabs>
     </aside>
+    </DesignCardContext.Provider>
   );
 });

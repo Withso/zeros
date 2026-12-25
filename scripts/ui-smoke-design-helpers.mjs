@@ -168,12 +168,12 @@ export async function openLayersDrawer(page) {
 async function openLayersCard(page) {
   if (await page.locator('[data-design-card="layers"][data-design-card-page]').count()) return;
   await page.evaluate(async () => {
-    const { closeDesignLayersCard, toggleDesignLayersCard } =
-      await import("/apps/desktop/src/renderer/features/design-workspace/state/design-layers-card.ts");
+    const { closeDesignCard, toggleDesignLayersCard } =
+      await import("/apps/desktop/src/renderer/features/design-workspace/state/design-cards.ts");
     const { useDesignWorkspaceUiStore: ui } =
       await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     const id = document.querySelector("[data-design-workspace-surface]:not([inert])").dataset.designWorkspaceId;
-    closeDesignLayersCard(id);
+    closeDesignCard(id, "layers");
     const { byWorkspace } = ui.getState(), view = byWorkspace[id];
     ui.setState({ byWorkspace: { ...byWorkspace, [id]: { ...view, frameSelected: false, selectedNodeIds: [] } } });
     toggleDesignLayersCard(id);

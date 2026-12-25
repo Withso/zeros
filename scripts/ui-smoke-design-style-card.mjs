@@ -1,0 +1,239 @@
+/* global document, window */
+import { expect } from "@playwright/test";
+
+// The style card of the new Design tab (a staff switch, off by default): what
+// the selected layer has, at the right side of its frame.
+// DESIGN_STYLE_CARD_SHOTS=<dir> saves pictures for review.
+const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
+const WORKSPACE = "ws_design_harness";
+const HOME = "home.html", HEADING = { frame: HOME, layer: "home-heading" };
+
+const surface = (page, act, value) => page.evaluate(([name, id, argument]) => {
+  const { ui } = window.__zerosHarnessDesignSurface, state = ui.getState();
+  if (name === "view") state.setViewport(id, argument);
+  else if (name === "select") state.setSelection(id, argument.frame, argument.layer ?? null, undefined, { frameSelected: !argument.layer });
+  const { zoom, panX, panY, propertiesOpen, selectedNodeId } = ui.getState().byWorkspace[id];
+  return { zoom, panX, panY, propertiesOpen, selectedNodeId };
+}, [act, WORKSPACE, value]);
+
+export async function runDesignStyleCardSmoke({ page, check }) {
+  const origin = new URL(page.url()).origin;
+  const card = page.locator('[data-design-card="style"]');
+  const panel = page.locator("[data-design-floating-panel]:not([data-design-card])");
+  const layers = page.locator('[data-design-card="layers"]');
+  const tools = page.locator("[data-design-selection-tools]");
+  const canvas = page.locator("[data-design-canvas-viewport]");
+  const names = () => card.locator(".zd-card-name").allInnerTexts();
+  const shown = async () => { await expect(card).toBeVisible(); await expect(card).not.toHaveAttribute("data-aside", ""); };
+  const settled = async () => { await shown(); await page.waitForTimeout(400); };
+  const box = async (locator) => { const at = await locator.boundingBox(); return { ...at, right: at.x + at.width, bottom: at.y + at.height }; };
+  const frame = (file = HOME) => box(page.locator(`[data-design-frame="${file}"]`));
+  const outline = () => box(page.locator('[data-design-frame="home.html"] [data-design-layout-owner="home-heading"]').first());
+  const near = (a, b) => Math.abs(a - b) <= 1;
+  const beside = async () => near((await box(card)).x, (await frame()).right + 12);
+  const shot = async (name) => {
+    if (process.env.DESIGN_STYLE_CARD_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_STYLE_CARD_SHOTS}/${name}.png` });
+  };
+  const open = async (query) => {
+    await page.goto(`${origin}/${HARNESS}?${query}`, { waitUntil: "networkidle" });
+    await page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').first().waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(400);
+  };
+
+  /** A click that reaches the layer itself, not the one around it. */
+  const pick = async (at) => {
+    await page.keyboard.down("Control");
+    await page.mouse.click(at.x + 8, at.y + 8);
+    await page.keyboard.up("Control");
+    await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe(HEADING.layer);
+  };
+  /** Every different picture of the card while something happens. */
+  const looksOf = async (action) => {
+    await page.evaluate(() => {
+      const looks = window.__cardLooks = [];
+      const watch = () => {
+        const card = document.querySelector('[data-design-card="style"]'), { y, height } = card.getBoundingClientRect();
+        const look = `${card.querySelector("[data-design-inspector-title]").textContent} ${Math.round(y)} ${Math.round(height)}`;
+        if (looks.at(-1) !== look) looks.push(look);
+        if (window.__cardLooks) requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    await action();
+    await settled();
+    return page.evaluate(() => { const seen = window.__cardLooks; window.__cardLooks = null; return seen; });
+  };
+
+  await open("newDesignTab&panelClosed");
+  await surface(page, "view", { zoom: 0.45, panX: 640, panY: 90 });
+  await surface(page, "select", { frame: HOME });
+  await canvas.focus();
+  const before = await surface(page, "read");
+  await page.keyboard.press("s");
+  await settled();
+  const made = await surface(page, "read");
+  check("S opens the style of the selected frame at its right side, level with it",
+    await beside() && near((await box(card)).y, (await frame()).y), JSON.stringify([await box(card), await frame()]));
+  check("the canvas made room at the same zoom", made.panX < before.panX && made.zoom === before.zoom && made.panY === before.panY, JSON.stringify([before, made]));
+  check("a frame has its size and layout, and nothing it doesn't use",
+    (await names()).join() === "Size,Layout,Gap,Padding", JSON.stringify(await names()));
+  check("without tabs", await card.getByRole("tab").count() === 0);
+  await expect(tools.getByRole("button", { name: "Style", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await shot("1-frame");
+
+  await surface(page, "select", HEADING);
+  await settled();
+  const text = await names();
+  check("a text has its type, width and color", ["Font", "Size", "Spacing", "Align", "Width", "Color"].every((name) => text.includes(name)), JSON.stringify(text));
+  check("level with the layer", await beside() && near((await box(card)).y, (await outline()).y), JSON.stringify([await box(card), await outline()]));
+  await shot("2-text");
+
+  const heading = await outline();
+  await surface(page, "select", { frame: HOME });
+  await settled();
+  const looks = await looksOf(() => pick(heading));
+  check("a click on a layer moves the card and changes its rows in one picture", looks.length === 2, JSON.stringify(looks));
+
+  const stands = await box(card);
+  const size = card.locator('input[aria-label="Size"]');
+  await size.click();
+  await page.keyboard.type("96");
+  check("a value typed in it keeps its keys", await size.inputValue() === "96" && await layers.count() === 0);
+  await page.keyboard.press("Enter");
+  await expect(size).toHaveValue("96");
+  await expect.poll(async () => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]')
+    .locator('[data-oid="home-heading"]').evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).fontSize)).toBe("96px");
+  check("and changes the layer", true);
+
+  const name = card.locator("button.zd-card-name", { hasText: "Width" }), at = await box(name);
+  const width = card.locator('input[aria-label="W"]'), start = Number(await width.inputValue());
+  await page.mouse.move(at.x + 8, at.y + at.height / 2);
+  await page.mouse.down();
+  const steady = [];
+  for (let step = 1; step <= 4; step += 1) {
+    await page.mouse.move(at.x + 8 + step * 10, at.y + at.height / 2);
+    await page.waitForTimeout(80);
+    const now = await box(card);
+    steady.push(await card.getAttribute("data-aside") === null && now.x === stands.x && now.y === stands.y && await tools.getAttribute("data-aside") === "");
+  }
+  await page.mouse.up();
+  check("pulling a name changes its value, and the card stands still while the tools step aside",
+    steady.every(Boolean) && Number(await width.inputValue()) === start + 40, JSON.stringify([steady, start, await width.inputValue()]));
+  await page.mouse.move(at.x + 8, stands.y - 40);
+
+  await card.getByRole("combobox", { name: "Weight" }).click();
+  const menu = await box(page.getByRole("listbox"));
+  check("a menu is as high as it needs, past the card", menu.bottom > (await box(card)).bottom || menu.height > 250, JSON.stringify([menu, await box(card)]));
+  await page.keyboard.press("Escape");
+  await card.getByRole("button", { name: "Edit fill" }).click();
+  const colors = await box(page.locator("[data-design-popover]").first());
+  const has = await box(card);
+  check("a color opens beside the card, which stays", (colors.x >= has.right || colors.right <= has.x) && await card.getAttribute("data-aside") === null, JSON.stringify([colors, has]));
+  await shot("3-color");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-design-popover]")).toHaveCount(0);
+
+  const still = await surface(page, "read");
+  await page.mouse.move(has.x + 60, has.y + 80);
+  for (let turn = 0; turn < 6; turn += 1) await page.mouse.wheel(0, 300);
+  await page.mouse.wheel(200, 0);
+  await page.waitForTimeout(300);
+  const after = await surface(page, "read");
+  check("scrolling over it never moves the canvas", after.panX === still.panX && after.panY === still.panY, JSON.stringify([still, after]));
+
+  const free = await frame();
+  await page.mouse.move(free.x + 40, free.bottom + 40);
+  await page.mouse.wheel(30, 0);
+  await expect(card).toHaveAttribute("data-aside", "");
+  await shown();
+  check("moving the canvas puts it away until it rests", await beside());
+  const inView = await surface(page, "read");
+  await surface(page, "view", { ...inView, panX: inView.panX + 3000 });
+  await page.waitForTimeout(400);
+  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await settled();
+  check("and S brings it to the edge, all of it in the window", (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
+  await surface(page, "view", inView);
+  await settled();
+
+  await surface(page, "select", { frame: "pricing.html" });
+  await expect(card).toHaveCount(0);
+  await expect(panel).toBeHidden();
+  check("another frame puts it away", true);
+  await surface(page, "select", HEADING);
+  await shown();
+  check("and it is back on its own", await beside());
+
+  await card.getByRole("button", { name: "All properties" }).click();
+  await expect(panel).toBeVisible();
+  await expect(card).toHaveCount(0);
+  check("its button opens the full panel instead", await panel.getByRole("tab").count() > 0);
+  await canvas.focus();
+  await page.keyboard.press("Shift+S");
+  await shown();
+  await expect(panel).toHaveCount(0);
+  check("and closing that brings the card back", await beside());
+  await page.keyboard.press("Shift+S");
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("s");
+  await shown();
+  check("S turns the panel into the card", await panel.count() === 0 && !(await surface(page, "read")).propertiesOpen);
+
+  await page.keyboard.press("l");
+  await expect(layers).toBeVisible();
+  await settled();
+  const both = [await box(layers), await frame(), await box(card)];
+  check("Layers and the style stand at both sides of the frame", both[0].right < both[1].x && both[1].right < both[2].x, JSON.stringify(both));
+  await shot("4-both");
+  await page.keyboard.press("l");
+  await expect(layers).toHaveCount(0);
+
+  await size.focus();
+  await page.keyboard.press("Escape");
+  await expect(canvas).toBeFocused();
+  await page.keyboard.press("s");
+  await expect(card).toHaveCount(0);
+  check("the same key closes it, and the canvas has the keys", await canvas.evaluate((element) => element === document.activeElement));
+
+  await surface(page, "view", { zoom: 0.8, panX: 40, panY: 60 });
+  await page.waitForTimeout(400);
+  const wide = await surface(page, "read");
+  await page.keyboard.press("s");
+  await settled();
+  const over = await box(card), chosen = await outline(), view = await box(canvas);
+  check("a wide frame has it in the window, and the selected layer stays free",
+    over.right <= view.right && (over.x >= chosen.right || over.right <= chosen.x || over.y >= chosen.bottom || over.bottom <= chosen.y), JSON.stringify([over, chosen, view, wide]));
+  await shot("5-wide");
+  await page.keyboard.press("s");
+
+  await surface(page, "select", { frame: null });
+  await page.keyboard.press("s");
+  await expect(panel).toBeVisible();
+  check("with nothing selected S opens the panel of the page", await card.count() === 0);
+  await page.keyboard.press("s");
+  await expect(panel).toBeHidden();
+
+  await page.setViewportSize({ width: 580, height: 760 });
+  await surface(page, "view", { zoom: 0.2, panX: 64, panY: 96 });
+  await surface(page, "select", HEADING);
+  await canvas.focus();
+  await page.keyboard.press("l");
+  await expect(layers).toBeVisible();
+  await page.keyboard.press("s");
+  await shown();
+  await expect(layers).toHaveCount(0);
+  await page.keyboard.press("l");
+  await expect(layers).toBeVisible();
+  await expect(card).toHaveCount(0);
+  check("in a narrow tab they take turns", true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await open("panelClosed");
+  await surface(page, "select", HEADING);
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await page.waitForTimeout(300);
+  check("without the switch there is no card and no key", await card.count() === 0 && !(await surface(page, "read")).propertiesOpen);
+}
