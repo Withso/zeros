@@ -9,13 +9,15 @@ import { createReachableDirectory } from "../env/private-directory";
 import { pathFrontCommand, withZshFolder, writeZshFolder } from "../env/shell-path-front";
 import { GitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
+import { HostGithubCli } from "./github-cli";
 import type { HostGithubStanding } from "./github-standing";
 
 const QuestionSchema = z.union([
   z.strictObject({ list: z.literal(true) }),
+  z.strictObject({ program: z.literal(true) }),
   z.strictObject({ project: RemoteGithubProjectSchema, rejected: z.string().regex(/^[0-9a-f]{64}$/).optional() }),
 ]);
-const SETTINGS = "github.gitconfig", SOCKET = "s", PROGRAM = "program.cjs", BASH = "bash-env", PERSON_BASH_ENV = "ZEROS_GIT_AUTH_USER_BASH_ENV";
+const SETTINGS = "github.gitconfig", SOCKET = "s", PROGRAM = "program.cjs", OWN = "own", BASH = "bash-env", PERSON_BASH_ENV = "ZEROS_GIT_AUTH_USER_BASH_ENV";
 const shell = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 const fish = (word: string) => "'" + word.replace(/[\\']/g, "\\$&") + "'";
 const quoted = (value: string) => '"' + value.replace(/["\\]/g, "\\$&") + '"';
@@ -82,19 +84,21 @@ type Standing = Pick<HostGithubStanding, "access" | "projects" | "checkouts" | "
 
 /**
  * GitHub for the `git` and `gh` that agents and terminals run on a person's own computer. They find Git's settings and Zeros'
- * `gh` in one folder and ask over the socket in it, so a chat or terminal that is already open sees each change. An agent's
- * sandbox lets its commands read that folder, not write it. No access ever lies there.
+ * `gh` in one folder and ask over the socket in it, so a chat or terminal that is already open sees each change. GitHub's own
+ * `gh`, which Zeros' starts, lies there too. An agent's sandbox lets its commands read that folder, not write it. No access ever
+ * lies there.
  */
 export class HostGithubCommands {
   private readonly server: Server;
   private readonly sockets = new Set<Socket>();
 
-  private constructor(private readonly folder: string, private readonly standing: Standing, private readonly node: string) {
+  private constructor(private readonly folder: string, private readonly standing: Standing, private readonly node: string, private readonly cli?: Pick<HostGithubCli, "start" | "bring" | "stop">) {
     this.server = createServer(socket => this.answer(socket)).on("error", () => undefined);
   }
 
-  static async start(standing: Standing, node = process.execPath): Promise<HostGithubCommands> {
-    const commands = new HostGithubCommands(createReachableDirectory("git-", SOCKET), standing, node);
+  /** `cli`: what brings GitHub's own `gh` into the folder it is given. */
+  static async start(standing: Standing, node = process.execPath, cli?: (folder: string) => Pick<HostGithubCli, "start" | "bring" | "stop">): Promise<HostGithubCommands> {
+    const folder = createReachableDirectory("git-", SOCKET), commands = new HostGithubCommands(folder, standing, node, cli?.(join(folder, OWN)));
     try {
       await commands.open();
     } catch (error) {
@@ -127,6 +131,7 @@ ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}
       this.server.once("error", reject).listen(this.socket, () => { this.server.off("error", reject); resolve(); });
     });
     if (process.platform !== "win32") chmodSync(this.socket, 0o600);
+    this.cli?.start();
   }
 
   private command(...args: string[]): string { return [this.node, join(this.folder, PROGRAM), this.socket, ...args].map(shell).join(" "); }
@@ -190,7 +195,8 @@ ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}
       socket.off("data", listen).setTimeout(0);
       let question;
       try { question = QuestionSchema.parse(JSON.parse(text)); } catch { return void socket.destroy(); }
-      const answer = "list" in question ? Promise.resolve({ projects: this.standing.projects(), away: this.standing.away() }) : this.standing.access(question.project, question.rejected);
+      const answer: Promise<object> = "list" in question ? Promise.resolve({ projects: this.standing.projects(), away: this.standing.away() })
+        : "program" in question ? Promise.resolve(this.cli?.bring() ?? null).then(failed => ({ failed })) : this.standing.access(question.project, question.rejected);
       answer.then(value => socket.end(JSON.stringify(value)), () => socket.destroy());
     };
     socket.on("data", listen);
@@ -199,6 +205,7 @@ ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}
   async stop(): Promise<void> {
     this.standing.onChange = () => undefined;
     for (const socket of this.sockets) socket.destroy();
+    await this.cli?.stop();
     await new Promise<void>(resolve => this.server.close(() => resolve()));
     rmSync(this.folder, { recursive: true, force: true });
     // Another host of this account may still have its own in there.
@@ -228,7 +235,7 @@ export class HostGithub {
   }
 
   private async start(): Promise<HostGithubCommands | null> {
-    const commands = await HostGithubCommands.start(this.standing);
+    const commands = await HostGithubCommands.start(this.standing, undefined, folder => new HostGithubCli(folder, () => this.standing.projects().length > 0, { home: homedir() }));
     if (this.stopped) { await commands.stop(); return null; }
     this.deps.use(commands);
     return commands;
