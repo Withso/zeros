@@ -86,6 +86,7 @@ import type {
   DesignWorkspaceSnapshotWire,
 } from "../../../platform/git";
 import {
+  designFrameVersionSince,
   applyDesignWorkspaceRefreshVersion,
   appendDesignNodeHtmlCached,
   applyDesignHistoryCached,
@@ -2320,6 +2321,15 @@ describe("design workspace cache", () => {
       designWorkspaceSnapshotCache.getSnapshot(workspaceId).data?.frames[0]
         ?.sourceVersion,
     ).toBe("b".repeat(24));
+    // The first save lives on in the second one, and in what others make of it.
+    const since = (saved: string) => designFrameVersionSince(workspaceId, frame.file, saved);
+    const show = (sourceVersion: string) => designWorkspaceSnapshotCache.setData(workspaceId, { ...current, frames: [{ ...current.frames[0]!, sourceVersion }] });
+    expect(since("a".repeat(24))).toBe("b".repeat(24));
+    show("c".repeat(24));
+    expect(since("b".repeat(24))).toBe("c".repeat(24));
+    // A view from before the save doesn't hold it yet.
+    show("a".repeat(24));
+    expect(since("b".repeat(24))).toBe("b".repeat(24));
   });
 
   it("starts a replacement directory's Layers folded, without the old directory's pending reveal", () => {

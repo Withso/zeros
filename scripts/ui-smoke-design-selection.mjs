@@ -90,6 +90,15 @@ export async function runDesignDoubleClickSelectionSmoke({ page, check }) {
     "double-click descends through auto-layout containers before editing the selected text layer",
     true,
   );
+  await showPropertiesTab(page);
+  await doubleClick();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" Now");
+  await page.getByLabel("Align text right").click();
+  await expect(editor).toHaveCount(0);
+  await expect(heading).toHaveCSS("text-align", "end");
+  check("a value changed right after typing saves both, and the text is shown by its frame again", (await heading.innerText()).endsWith(" Now"), await heading.innerText());
 
   await open("?layoutGestures");
   await page
