@@ -8,7 +8,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { inventory } from "../internal-release/sign.mjs";
 import { bundledFolders, bundledPackages, licenseTexts } from "../packages/licenses.mjs";
 import { checkNative, sqliteForArm64Linux } from "../packages/native.mjs";
-import { formOf, listName, publicKeys, readList, SYSTEMS } from "../packages/packages.mjs";
+import { formOf, listName, keysIn, publicKeys, readList, SYSTEMS } from "../packages/packages.mjs";
 import { githubRelease, publishPackages } from "../packages/publish.mjs";
 import { signPackages } from "../packages/sign.mjs";
 
@@ -32,7 +32,7 @@ function builds(version = 7, change: (facts: Record<string, unknown>, system: st
 const key = () => generateKeyPairSync("ed25519").privateKey;
 function signed(signer: KeyObject, version = 7) {
   const to = join(folder(), "signed");
-  signPackages(builds(version), to, [signer], { commit, run, trusted: trustedOf(signer) });
+  signPackages(builds(version), to, [signer], { commit, run, channel: "alpha", trusted: trustedOf(signer) });
   return to;
 }
 /** GitHub's release, in memory. */
@@ -50,7 +50,7 @@ function release(assets = new Map<string, string>()) {
 }
 
 it("signs only what this run built from this commit, unchanged, with the key that belongs to install.sh", () => {
-  const signer = key(), into = () => join(folder(), "signed"), sign = (from: string, by = signer, change = {}) => signPackages(from, into(), [by], { commit, run, trusted: trustedOf(signer), ...change });
+  const signer = key(), into = () => join(folder(), "signed"), sign = (from: string, by = signer, change = {}) => signPackages(from, into(), [by], { commit, run, channel: "alpha", trusted: trustedOf(signer), ...change });
   expect(sign(builds())).toEqual({ version: 7, name: "0.4.1-alpha.7" });
   expect(() => sign(builds(), key())).toThrow("Put the first key back.");
   expect(() => sign(builds(), generateKeyPairSync("ed448").privateKey as never)).toThrow("isn't an Ed25519 key");
@@ -63,7 +63,7 @@ it("signs only what this run built from this commit, unchanged, with the key tha
     expect(() => sign(from)).toThrow("changed on its way");
   }
   expect(() => sign(builds(7, (facts, system) => { if (system === "linux-arm64") facts.place = "production"; }))).toThrow("different versions");
-  expect(() => sign(builds(7, facts => { delete facts.place; }))).toThrow("for which place");
+  expect(() => sign(builds(7, facts => { delete facts.place; }))).toThrow("aren't for alpha");
   const missing = builds();
   rmSync(join(missing, "darwin-arm64"), { recursive: true });
   expect(() => sign(missing)).toThrow();
@@ -84,7 +84,7 @@ it("names every file by its checksum and leads to it by one signed list for each
 
 it("signs a release with two keys while one takes over from the other, and with none that the place doesn't have", () => {
   const [first, spare] = [key(), key()], trusted = trustedOf(first, spare), into = join(folder(), "signed");
-  const sign = (keys: KeyObject[], to = join(folder(), "signed")) => signPackages(builds(7, () => {}, "production"), to, keys, { commit, run, trusted });
+  const sign = (keys: KeyObject[], to = join(folder(), "signed")) => signPackages(builds(7, () => {}, "production"), to, keys, { commit, run, channel: "production", trusted });
   sign([spare, first], into);
   for (const system of SYSTEMS) {
     const { files } = readList(readFileSync(join(into, listName(system)), "utf8"), trusted), read = (name: string) => JSON.parse(readFileSync(join(into, files.find(file => file.name === name)!.digest), "utf8")) as { payload: string; signatures: { key: string; signature: string }[] };
@@ -154,7 +154,7 @@ it("publishes nothing that isn't signed or that changed", () => {
 
 it("speaks to GitHub as its release needs it", () => {
   const calls: string[][] = [], answers: Record<string, string> = { "repos/o/r/releases/tags/zeros-alpha": '{"id":5}' };
-  const api = githubRelease("o/r", (...args: string[]) => { calls.push(args); return answers[args[1]!] ?? (args.includes("--slurp") ? '[[{"id":1,"name":"a","size":2,"state":"uploaded","extra":1}],[]]' : ""); });
+  const api = githubRelease("o/r", "alpha", (...args: string[]) => { calls.push(args); return answers[args[1]!] ?? (args.includes("--slurp") ? '[[{"id":1,"name":"a","size":2,"state":"uploaded","extra":1}],[]]' : ""); });
   expect(api.list()).toEqual([{ id: 1, name: "a", size: 2, state: "uploaded" }]);
   api.rename(9, "zeros-linux-x64");
   api.remove(9);
@@ -183,14 +183,13 @@ it.runIf(process.platform === "linux")("installs with one command only what the 
   const signer = key(), dir = signed(signer), home = folder(), bin = folder(), served = folder();
   cpSync(dir, served, { recursive: true });
   const sshOf = (one: KeyObject) => Buffer.concat([Buffer.from("\0\0\0\x0bssh-ed25519\0\0\0 ", "latin1"), Buffer.from(trustedOf(one)[0]!.x, "base64url")]).toString("base64"), ssh = sshOf(signer);
-  // A curl that serves the folder, and says from where the file came in the end.
-  const curl = (from: string, extra = "") => { writeFileSync(join(bin, "curl"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; --max-filesize) max=$2; shift ;; -w|--proto|--max-redirs|--max-time) shift ;; -*) ;; *) url=$1 ;; esac; shift; done\nname=\${url##*/}\n${extra}\n[ -f "${served}/$name" ] || exit 22\ncp "${served}/$name" "$out"\nprintf '%s' "${from}$name"\n`); chmodSync(join(bin, "curl"), 0o700); };
+  // A curl that serves the folder. Wherever it is sent on to, the real one goes there only with HTTPS.
+  const curl = (extra = "") => { writeFileSync(join(bin, "curl"), `#!/bin/sh\ncase " $* " in *" --proto =https --max-redirs 5 "*) ;; *) exit 1 ;; esac\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; --max-filesize) max=$2; shift ;; --proto|--max-redirs|--max-time) shift ;; -*) ;; *) url=$1 ;; esac; shift; done\nname=\${url##*/}\n${extra}\n[ -f "${served}/$name" ] || exit 22\ncp "${served}/$name" "$out"\n`); chmodSync(join(bin, "curl"), 0o700); };
   const script = readFileSync("install.sh", "utf8"), install = (text = script.replace(/^ {2}key=.*$/m, `  key=${ssh}`)) => {
     const done = spawnSync("/bin/sh", [], { input: text, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: home }, timeout: 60_000 });
     return { status: done.status, said: (done.stderr + done.stdout).trim().split("\n").at(-1), home: readdirSync(home) };
   };
-  const github = "https://release-assets.githubusercontent.com/x/";
-  curl(github);
+  curl();
   expect(install()).toEqual({ status: 0, said: expect.stringMatching(/^ran install-user with .*manager\.cjs$/), home: [] });
   // The spare counts as well, a third one doesn't.
   const other = sshOf(key()), both = (first: string, spare: string) => script.replace(/^ {2}key=.*$/m, `  key=${first}`).replace(/^ {2}spare=.*$/m, `  spare=${spare}`);
@@ -200,8 +199,7 @@ it.runIf(process.platform === "linux")("installs with one command only what the 
   expect(install(script.replace(/zeros_install\n$/, ""))).toMatchObject({ status: 0, said: "", home: [] });
   expect(install(script.replace(/^ {2}key=.*$/m, "  key="))).toMatchObject({ status: 1, said: "Zeros wasn't installed. There is no package yet." });
   const refused = (because: RegExp) => expect(install()).toEqual({ status: 1, said: expect.stringMatching(because), home: [] });
-  for (const from of ["https://github.com.example/", "https://githubusercontent.com.example/", "http://github.com/", "https://example.com/githubusercontent.com/"]) { curl(from); refused(/could not be loaded/); }
-  curl(github);
+  expect(install(script.replace(/^ {2}key=.*$/m, `  key=${ssh}`).replace("--proto =https ", ""))).toMatchObject({ status: 1, said: expect.stringMatching(/could not be loaded/), home: [] });
   const system = `linux-${process.arch}`, list = readFileSync(join(served, listName(system)), "utf8"), host = readList(list, trustedOf(signer)).files.find(file => file.name === "host.cjs")!;
   writeFileSync(join(served, host.digest), "x".repeat(host.bytes));
   refused(/damaged on the way/);
@@ -222,7 +220,7 @@ it.runIf(process.platform === "linux")("installs with one command only what the 
       writeFileSync(join(files, "node"), node);
       writeFileSync(facts, JSON.stringify({ ...JSON.parse(readFileSync(facts, "utf8")), inventory: inventory(files, readdirSync(files).sort()) }));
     }
-    signPackages(unfit, into, [signer], { commit, run, trusted: trustedOf(signer) });
+    signPackages(unfit, into, [signer], { commit, run, channel: "alpha", trusted: trustedOf(signer) });
     cpSync(into, served, { recursive: true });
     refused(/^Zeros wasn't installed\. Its program does not start on this system\. .* glibc 2\.34 such as Ubuntu 22\.04/);
   }
@@ -252,24 +250,24 @@ it("has one address for the packages in install.sh and in the program", async ()
   expect(/^ {2}from=(.*)$/m.exec(readFileSync("install.sh", "utf8"))![1] + "/").toBe(PACKAGES.alpha);
   expect(existsSync("install.sh") && execFileSync("sh", ["-n", "install.sh"], { encoding: "utf8" })).toBe("");
   const own = /^ {2}key=\S/m.test(readFileSync("install.sh", "utf8"));
-  if (own) expect(publicKeys().map(({ x }) => x.length)).toEqual([43]); else expect(() => publicKeys()).toThrow("no public key");
+  if (own) expect(publicKeys("alpha").map(({ x }) => x.length)).toEqual([43]); else expect(() => publicKeys("alpha")).toThrow("no public key");
   const line = /^ {2}key=(\S+)/m.exec(readFileSync("install.sh", "utf8"))![1]!;
-  expect(publicKeys(`  key=${line} # gitleaks:allow\n  spare=${line}\n`)).toHaveLength(2);
-  for (const text of ["", "  key=\n", "  key=AAAA\n", `  key=${line}\n  spare=AAAA\n`]) expect(() => publicKeys(text)).toThrow("no public key");
+  expect(keysIn(`  key=${line} # gitleaks:allow\n  spare=${line}\n`)).toHaveLength(2);
+  for (const text of ["", "  key=\n", "  key=AAAA\n", `  key=${line}\n  spare=AAAA\n`]) expect(() => keysIn(text)).toThrow("no public key");
 });
 
-it("is only on once install.sh has the key and the Relay has its address", () => {
-  const json = (file: string) => JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>, { enabled, ...rest } = json("scripts/packages/alpha.json");
+it.each([["alpha", "install.sh", "https:\\/\\/zeros-relay-alpha\\.[a-z0-9-]+\\.workers\\.dev"], ["production", "apps/web/public/install.sh", "https:\\/\\/relay\\.zeros\\.build"]])("is only on in %s once its install.sh has the key and its Relay has an address", (channel, script, relay) => {
+  const json = (file: string) => JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>, { enabled, ...rest } = json(`scripts/packages/${channel}.json`);
   expect([typeof enabled, rest]).toEqual(["boolean", {}]);
-  const { origin } = json("apps/relay/deploy/alpha.json");
-  expect(origin).toMatch(enabled ? /^https:\/\/zeros-relay-alpha\.[a-z0-9-]+\.workers\.dev$/ : /^(?:https:\/\/zeros-relay-alpha\.[a-z0-9-]+\.workers\.dev)?$/);
-  expect(readFileSync("install.sh", "utf8")).toMatch(enabled ? /^ {2}key=AAAAC3NzaC1lZDI1NTE5\S+ # gitleaks:allow$/m : /^ {2}key=/m);
+  const { origin } = json(`apps/relay/deploy/${channel}.json`);
+  expect(origin).toMatch(new RegExp(enabled ? `^${relay}$` : `^(?:${relay})?$`));
+  expect(readFileSync(script, "utf8")).toMatch(enabled ? /^ {2}key=AAAAC3NzaC1lZDI1NTE5\S+ # gitleaks:allow$/m : /^ {2}key=/m);
 });
 
 it("puts no other letter right behind a variable: a Mac's own shell would take its first byte as part of the name", () => {
   const trap = /\$[A-Za-z_][A-Za-z0-9_]*[^\t -~]/;
   expect(['for $os $arch…', 'for $os ${arch}…'].map(line => trap.test(line))).toEqual([true, false]);
   const files = execFileSync("git", ["ls-files", "*.sh", ".github/workflows/*.yml", ".github/actions/**/*.yml"], { encoding: "utf8" }).split("\n").filter(file => file && existsSync(file));
-  expect(files).toEqual(expect.arrayContaining(["install.sh", "scripts/packages/try.sh", ".github/workflows/alpha-packages.yml"]));
+  expect(files).toEqual(expect.arrayContaining(["install.sh", "scripts/packages/try.sh", ".github/workflows/packages.yml", "apps/web/public/install.sh"]));
   expect(files.flatMap(file => readFileSync(file, "utf8").split("\n").flatMap((line, at) => trap.test(line) && !/^\s*#/.test(line) ? [`${file}:${at + 1}`] : []))).toEqual([]);
 });

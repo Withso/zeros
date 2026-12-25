@@ -55,7 +55,7 @@ const signer = (): string | null => signerIn(spawnSync("/usr/bin/codesign", ["-d
 const SIGNED_IN = "This computer is connected while you are signed in to Windows. Locking the screen is fine.";
 const ALONE = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
 /** The same line brings a newer version, through the update that knows about running services. */
-const INSTALL = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh";
+const INSTALL = `curl -fsSL ${builtPlace?.place === "production" ? "https://zeros.build" : "https://raw.githubusercontent.com/Withso/zeros/main"}/install.sh | sh`;
 const GET_GIT: Partial<Record<NodeJS.Platform, string>> = { darwin: "Run xcode-select --install", win32: "Run winget install --id Git.Git --exact" };
 const GIT_NAME = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
 const ONCE = "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.";

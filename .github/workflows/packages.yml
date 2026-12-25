@@ -1,32 +1,41 @@
-name: Alpha packages
+name: Packages
 
-# `zeros` for other computers (install.sh, install.ps1), from the commit whose Alpha app was just published. On and off
-# in scripts/packages/alpha.json. Nobody who builds has the key, whoever signs installs nothing and can't publish,
-# and whoever publishes doesn't have the key.
+# `zeros` for other computers (install.sh, install.ps1). Alpha's come from the commit whose app was just published, Production's
+# from a release branch, after somebody approved it (packages-production.yml). On and off in scripts/packages/<channel>.json.
+# Nobody who builds has the key, whoever signs installs nothing and can't publish, and whoever publishes doesn't have the key.
+# By hand it only prints the public half of a channel's key.
 on:
   workflow_call:
     inputs:
-      name:
-        description: The Alpha version people read
+      channel:
+        description: alpha or production
         required: true
         type: string
+      name:
+        description: The version people read
+        required: true
+        type: string
+      publish:
+        required: true
+        type: boolean
   workflow_dispatch:
     inputs:
-      show_key:
-        description: Print the public half of the signing key, for install.sh
-        type: boolean
+      channel:
+        description: Whose public key to print, for its install.sh
+        type: choice
+        options: [alpha, production]
         required: true
-        default: true
+        default: alpha
 permissions:
   contents: read
 
 jobs:
   key:
     name: Show the public key
-    if: github.event_name == 'workflow_dispatch' && inputs.show_key && github.ref == 'refs/heads/main'
+    if: ${{ !inputs.publish && ((inputs.channel == 'alpha' && github.ref == 'refs/heads/main') || (inputs.channel == 'production' && startsWith(github.ref, 'refs/heads/release/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: alpha
+    environment: ${{ inputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,10 +50,10 @@ jobs:
 
   gate:
     name: Look whether packages are on
-    if: github.event_name != 'workflow_dispatch' && github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    if: ${{ inputs.publish && github.event.repository.fork == false && ((inputs.channel == 'alpha' && github.ref == 'refs/heads/main') || (inputs.channel == 'production' && startsWith(github.ref, 'refs/heads/release/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: alpha
+    environment: ${{ inputs.channel }}
     outputs:
       enabled: ${{ steps.look.outputs.enabled }}
       api: ${{ vars.VITE_CONTROL_PLANE_URL }}
@@ -57,7 +66,9 @@ jobs:
         with:
           persist-credentials: false
       - id: look
-        run: jq -r '"enabled=\(.enabled == true)"' scripts/packages/alpha.json | tee -a "$GITHUB_OUTPUT"
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: jq -r '"enabled=\(.enabled == true)"' "scripts/packages/$CHANNEL.json" | tee -a "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.system }}
@@ -85,7 +96,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build without the key
         env:
-          ZEROS_PACKAGE_CHANNEL: alpha
+          ZEROS_PACKAGE_CHANNEL: ${{ inputs.channel }}
           ZEROS_BUILD_NAME: ${{ inputs.name }}
           VITE_CONTROL_PLANE_URL: ${{ needs.gate.outputs.api }}
           AUTH_DESKTOP_CLIENT_ID: ${{ needs.gate.outputs.client }}
@@ -111,8 +122,8 @@ jobs:
     name: Sign the Mac's programs
     needs: build
     runs-on: macos-15
-    timeout-minutes: 15
-    environment: alpha
+    timeout-minutes: 60
+    environment: ${{ inputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +136,9 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # Only Production's programs go to Apple for its check, as only its app does.
+          APPLE_ID: ${{ inputs.channel == 'production' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.channel == 'production' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
         run: node scripts/packages/sign-mac.mjs "$RUNNER_TEMP/darwin-arm64"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -141,7 +155,7 @@ jobs:
     needs: [build, mac]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: alpha
+    environment: ${{ inputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,6 +170,7 @@ jobs:
       - name: Sign what this run built from this commit
         env:
           KEY: ${{ secrets.ZEROS_PACKAGES_SIGNING_KEY }}
+          ZEROS_PACKAGE_CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/builds"
@@ -190,9 +205,13 @@ jobs:
           path: ${{ runner.temp }}/signed
       - name: Install, start and remove it as a person would
         if: runner.os != 'Windows'
+        env:
+          ZEROS_PACKAGE_CHANNEL: ${{ inputs.channel }}
         run: sh scripts/packages/try.sh "$RUNNER_TEMP/signed"
       - name: Install, start and remove it as a person would
         if: runner.os == 'Windows'
+        env:
+          ZEROS_PACKAGE_CHANNEL: ${{ inputs.channel }}
         shell: powershell
         run: .\scripts\packages\try.ps1 "$env:RUNNER_TEMP\signed"
 
@@ -217,4 +236,5 @@ jobs:
       - name: Upload what is new, then the lists
         env:
           GH_TOKEN: ${{ github.token }}
+          ZEROS_PACKAGE_CHANNEL: ${{ inputs.channel }}
         run: node scripts/packages/publish.mjs "$RUNNER_TEMP/signed"

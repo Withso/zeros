@@ -5,10 +5,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inventory, signRelease, signStandalone } from "../internal-release/sign.mjs";
-import { formOf, listName, publicKeys, SYSTEMS } from "./packages.mjs";
+import { channelOf, formOf, listName, publicKeys, SYSTEMS } from "./packages.mjs";
 
 /** `keys`: one, or two while one takes over from the other. `commit`, `run`: this run's own. A build from any other isn't signed. */
-export function signPackages(from, to, keys, { commit, run, trusted = publicKeys() }) {
+export function signPackages(from, to, keys, { commit, run, channel = channelOf(), trusted = publicKeys(channel) }) {
   if (!keys.length || keys.some(key => key.asymmetricKeyType !== "ed25519")) throw Error("ZEROS_PACKAGES_SIGNING_KEY isn't an Ed25519 key.");
   if (!keys.every(key => trusted.some(({ x }) => createPublicKey(key).export({ format: "jwk" }).x === x)))
     throw Error("ZEROS_PACKAGES_SIGNING_KEY doesn't belong to a public key in install.sh. Nothing was signed, and packages that are out stay valid. Put the first key back.");
@@ -20,7 +20,7 @@ export function signPackages(from, to, keys, { commit, run, trusted = publicKeys
     return { system, dir, facts };
   });
   if (new Set(builds.map(({ facts }) => JSON.stringify([facts.version, facts.name, facts.place]))).size !== 1) throw Error("The builds have different versions.");
-  if (!builds[0].facts.place) throw Error("The builds don't say for which place they are.");
+  if (builds[0].facts.place !== channel) throw Error(`These builds aren't for ${channel}.`);
   mkdirSync(to, { mode: 0o700 });
   for (const { system, dir, facts } of builds) {
     const { platform, arch, version, name, compatibility, files, start, standalone } = facts, form = formOf(facts.place, system);

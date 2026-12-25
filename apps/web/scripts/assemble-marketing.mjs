@@ -146,6 +146,8 @@ function assemble() {
     "account-deletion.js",
     "ops.css",
     "ops.js",
+    "install.sh",
+    "install.ps1",
   ]) {
     const src = path.join(PUBLIC_SRC, name);
     if (existsSync(src)) {

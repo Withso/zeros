@@ -12,13 +12,14 @@ import { Textarea } from "../../shared/ui/primitives/textarea";
 import { nativeInvoke } from "../../platform/runtime";
 import { machineName, OTHER as other } from "./machine-text";
 import { dropMachine, machineAdded, useOwnMachines } from "./machine-people-store";
-import { isAlphaChannel } from "../../config/release-channel";
+import { CHANNEL } from "../../config/release-channel";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 
-/** Alpha's line also installs Zeros there, or updates it. Without `install.sh` nobody has the command yet. */
-const alphaCommand = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup";
-const command = isAlphaChannel ? alphaCommand : "zeros host invite", setupCommand = isAlphaChannel ? alphaCommand : "zeros setup";
+/** A released app's line also installs Zeros there, or updates it. Without `install.sh` nobody has the command yet. */
+const released = { alpha: "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup",
+  stable: "curl -fsSL https://zeros.build/install.sh | sh && ~/.local-zeros/install/zeros setup", dev: null }[CHANNEL];
+const command = released ?? "zeros host invite", setupCommand = released ?? "zeros setup";
 const damaged = "This invitation isn’t valid. Copy it again from the other computer.";
 const expired = "This invitation has expired. Run the command there again.";
 const unavailable = "Couldn’t reach the other computer. Check that it’s online and try again.";

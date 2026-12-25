@@ -389,7 +389,9 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
-    uses: ./.github/workflows/alpha-packages.yml
+    uses: ./.github/workflows/packages.yml
     with:
+      channel: alpha
       name: ${{ needs.metadata.outputs.version }}
+      publish: true
     secrets: inherit
