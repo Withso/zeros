@@ -808,7 +808,7 @@ describe("pending history with isolated runtime presentation", () => {
       return { result: null, snapshot: (await f.engineEdit({ sourceVersion: version(3), styles: { width: "104px" } })).snapshot };
     });
     const edit = track(applyDesignTransactionCached(PERSONAL, "home.html", {
-      schemaVersion: 1, transactionId: "order", actor: { kind: "human", id: "desktop" }, intent: "Change the order", createdAt: 1, baseRevision: "revision",
+      schemaVersion: 1, transactionId: "order", documentId: "home", actor: { kind: "human", id: "desktop" }, intent: "Change the order", createdAt: 1, baseRevision: "revision",
       operations: ["a", "b"].slice(0, count).map((nodeId) => ({ operationId: nodeId, type: "node.move", nodeId, parentId: "hero", beforeId: null })),
     }));
     await heldEdit.entered;
