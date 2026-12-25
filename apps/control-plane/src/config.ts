@@ -384,7 +384,8 @@ export type CloudV2Config = {
   accountStreamTopics?: boolean;
   /** SIGTERM ends account-stream sockets and device streams one by one over a jittered window inside
    * CONTROL_PLANE_DRAIN_SECONDS (cloud/deploy-drain.ts), keeping the process lease until they have ended.
-   * CLOUD_V2_DEPLOY_DRAIN_ENABLED=true; default off. */
+   * CLOUD_V2_DEPLOY_DRAIN_ENABLED=true; default off. Railway's documents name 0 s between SIGTERM and SIGKILL, but a
+   * replaced server lives at least 19 s without any setting, and RAILWAY_DEPLOYMENT_DRAINING_SECONDS changes nothing. */
   deployDrain?: boolean;
   /** The device topic on topics-v1 (cloud/local-commands/device-topic.ts): a Mac's device events on its account-stream
    * socket, with no reopen at each token renewal. Needs CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED.

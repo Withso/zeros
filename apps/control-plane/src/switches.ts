@@ -1,5 +1,5 @@
 /** The words a switch takes (config.ts). No other value is ever repeated, so no address or key can appear. */
-const WORDS = new Set(["true", "false", "on", "off", "shadow", "observe", "staff", "everyone", "0", "1"]);
+const WORDS = new Set(["true", "false", "on", "off", "shadow", "observe", "staff", "everyone", "default", "conductor", "0", "1"]);
 /** Of these the log also says that one is set to something else, without what. The names are in this repository. */
 const OURS = /^(?:CLOUD_V2|REMOTE|ZEROS_CLOUD)_[A-Z0-9_]+$/;
 
