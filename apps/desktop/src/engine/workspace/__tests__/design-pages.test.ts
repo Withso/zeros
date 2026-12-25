@@ -239,6 +239,34 @@ describe("page operations through WorkspaceService", () => {
     await expect(readFile(path.join(root, initial.directory, source.file))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("undoes and redoes the edits from before and after a frame got a new title", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const { frame } = await call("design.frame.create", { title: "Home" }) as { frame: { file: string } };
+    const file = path.join(root, initial.directory, frame.file);
+    await writeFile(file, '<!doctype html><html><head><title>Home</title></head><body><main data-oid="root"><p data-oid="text">Hello</p></main></body></html>');
+    const style = async (color: string) => {
+      const { summary } = await call("design.foundation.open", { frame: frame.file }) as { summary: { documentId: string; revision: string } };
+      await call("design.transaction.apply", { frame: frame.file, transaction: { schemaVersion: 1, transactionId: `style-${color}`, documentId: summary.documentId, baseRevision: summary.revision,
+        actor: { kind: "human", id: "person" }, intent: "Style", createdAt: Date.now(), operations: [{ operationId: `color-${color}`, type: "node.set-styles", nodeId: "text", styles: { color }, scope: "auto", responsiveContext: "base", stateContext: "default" }] } });
+    };
+    const steps = [await readFile(file, "utf8")];
+    for (const edit of [() => style("red"), () => call("design.frame.rename", { frame: frame.file, title: "Start" }), () => style("blue")]) {
+      await edit();
+      steps.push(await readFile(file, "utf8"));
+    }
+    expect(new Set(steps).size).toBe(4);
+    for (const round of [1, 2]) {
+      for (const before of steps.slice(0, -1).reverse()) {
+        await call("design.history.undo");
+        expect(await readFile(file, "utf8"), `undo, round ${round}`).toBe(before);
+      }
+      for (const after of steps.slice(1)) {
+        await call("design.history.redo");
+        expect(await readFile(file, "utf8"), `redo, round ${round}`).toBe(after);
+      }
+    }
+  });
+
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
     await call("design.frame.create", { title: "First", pageId: initial.pages[0]!.id });
