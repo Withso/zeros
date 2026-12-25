@@ -130,7 +130,7 @@ describe("Codex managed requirements", () => {
     expect(native.startThread).not.toHaveBeenCalled();
   });
 
-  it.each(["ask", "auto-edit", "full-access", "read-only"])(
+  it.each(["ask", "full-access", "read-only"])(
     "routes approval requests to the person on thread and turn in %s mode",
     async (mode) => {
       const codex = adapter();
@@ -155,14 +155,14 @@ describe("Codex managed requirements", () => {
   it("requests automatic review only for the models managed policy requires it on", async () => {
     native.requirements = managed(null, null, null, ["gpt-6.1-sol"]);
     const codex = adapter();
-    const { session } = await codex.newSession({ cwd: "/tmp/proj", env: env("auto-edit") });
+    const { session } = await codex.newSession({ cwd: "/tmp/proj", env: env("ask") });
     await codex.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
     expect(threadStart()).toMatchObject({ approvalsReviewer: "auto_review" });
     expect(turnStart()).toMatchObject({ approvalsReviewer: "auto_review" });
 
     native.requirements = managed(null, null, null, ["gpt-6.2-astra"]);
     const other = adapter();
-    const { session: second } = await other.newSession({ cwd: "/tmp/proj", env: env("auto-edit") });
+    const { session: second } = await other.newSession({ cwd: "/tmp/proj", env: env("ask") });
     await other.prompt({ sessionId: second.sessionId, prompt: [{ type: "text", text: "Work" }] });
     expect(threadStart()).toMatchObject({ approvalsReviewer: "user" });
     expect(turnStart()).toMatchObject({ approvalsReviewer: "user" });

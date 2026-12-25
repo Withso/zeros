@@ -43,6 +43,7 @@ import { choicesFor, covered, keepable, onlyReads, type Keepable, type TurnAppro
 import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
+import { CODEX_REVIEW_NOTICES } from "../agents/adapters/codex/safety-review";
 import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
 import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
@@ -83,17 +84,18 @@ const OPENCODE_HOST_ENV = {
  * picker: `until-listed`, where the provider's own list says what the account
  * may use, or `always`, where it names only the newest of each kind.
  * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
- * error ends the turn, and nothing else says why. `swaps`: it takes another
- * model by itself for one it doesn't have. `shells`: it starts the person's
- * shell for each command outside of any sandbox, and lets go of what that
- * leaves running.
+ * error ends the turn, and nothing else says why. `notices`: which of its
+ * other notes the chat shows, at once or as the reason of a turn it ended by
+ * itself. `swaps`: it takes another model by itself for one it doesn't have.
+ * `shells`: it starts the person's shell for each command outside of any
+ * sandbox, and lets go of what that leaves running.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; swaps?: true; shells?: true;
+  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; notices?: Readonly<Record<string, "now" | "refusal">>; swaps?: true; shells?: true;
   env?: Readonly<Record<string, string>>;
 }> = {
   claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
-  codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed" },
+  codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed", notices: CODEX_REVIEW_NOTICES },
   opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },
   cursor: { model: { env: "CURSOR_MODEL" }, swaps: true, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
@@ -363,6 +365,8 @@ interface Turn {
   overflowed: boolean;
   /** Why the provider ended the turn, in its adapter's words. */
   notice?: string;
+  /** The same for a turn it may yet end as a refusal. */
+  refusal?: string;
   /** Whether the agent has replied, and how its process ended when it did so during the turn. */
   replied?: boolean;
   exit?: { sessionId?: string; code: number | null };
@@ -916,7 +920,8 @@ export class HostAgentSessions {
       prompt.catch(() => undefined);
       const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
       complete = response?.stopReason === "end_turn" && allowed();
-      if (response && !["end_turn", "cancelled"].includes(response.stopReason) && allowed()) turn.notice ??= ENDED_EARLY_TEXT[response.stopReason] ?? HOST_FAILED_TURN_TEXT;
+      if (response && !["end_turn", "cancelled"].includes(response.stopReason) && allowed())
+        turn.notice ??= (response.stopReason === "refusal" ? turn.refusal : undefined) ?? ENDED_EARLY_TEXT[response.stopReason] ?? HOST_FAILED_TURN_TEXT;
     } catch (error) {
       failed = !signal.aborted;
       if (failed) reason = await this.failureText(turn, error);
@@ -1723,10 +1728,19 @@ export class HostAgentSessions {
         update.parentToolId ?? undefined);
       return;
     }
-    if (update.sessionUpdate === "error_notice" && update.severity === "error" && PROVIDER_SESSIONS[turn.provider].errorsEnd) {
+    if (update.sessionUpdate === "error_notice") {
+      const { errorsEnd, notices } = PROVIDER_SESSIONS[turn.provider];
+      const ends = errorsEnd && update.severity === "error", shown = notices?.[update.code ?? ""];
+      if (!ends && !shown) return;
       const match = this.matches([update.message]);
       if (match) this.trip(turn, match);
-      else turn.notice ??= update.message;
+      else if (ends) turn.notice ??= update.message;
+      else if (shown === "refusal") turn.refusal = update.message;
+      else {
+        this.releaseHeld(turn);
+        this.flushAll(turn);
+        this.publish(turn, { kind: "text", turnId: turn.turnId, text: update.message });
+      }
       return;
     }
     // A tool still running shows less of its output: its completion shows it all.

@@ -378,6 +378,25 @@ describe("host agent sessions", () => {
     expect([await said("antigravity"), await said("claude")]).toEqual([["failed", ["It stopped here."]], ["end_turn", []]]);
   });
 
+  it("says in the chat what became of Codex's own check, and doesn't take a turn that Codex ended for a Stop", async () => {
+    const h = harness(), { turnId } = h.start({ provider: "codex" }), sessionId = await h.session();
+    const notice = (code: string, message: string) => h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: code, severity: "warning", code, message } as SessionUpdate);
+    h.gateway.text(sessionId, "I'll try.");
+    notice("review_unavailable", "It asks you instead.");
+    notice("rate_limit", "Something else.");
+    h.gateway.text(sessionId, "Again.");
+    notice("command_folder_hidden", "An earlier reason.");
+    notice("review_refusals", "It stopped itself.");
+    h.gateway.finish(sessionId, "refusal");
+    expect([(await h.done(turnId)).stopReason, h.texts(turnId)]).toEqual(["failed", ["I'll try.", "It asks you instead.", "Again.", "It stopped itself."]]);
+
+    const next = h.start({ provider: "codex" });
+    await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.startsWith("prompt:"))).toHaveLength(2));
+    notice("review_refusals", "Not this time.");
+    h.gateway.finish(sessionId);
+    expect([(await h.done(next.turnId)).stopReason, h.texts(next.turnId)]).toEqual(["end_turn", []]);
+  });
+
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
     // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
     type Decided = "newSession" | "prompt" | "steer" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
