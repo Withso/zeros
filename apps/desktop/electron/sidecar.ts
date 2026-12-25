@@ -126,15 +126,18 @@ let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
 let handoverRequest: ((message: unknown) => void) | undefined;
 let handoverWrite: ((line: string) => boolean) | undefined;
-let otherComputers = false;
+let otherComputers = false, resultsCome = false;
 
-const tellOtherComputers = () => handoverWrite?.(`${JSON.stringify({ type: "host.handover.computers", any: otherComputers })}\n`);
-/** Work that agents hand to another computer (remote-hosts/agent-handover-control.ts). `any`: whether the person has one, also for the next engine. */
+const tellOtherComputers = () => handoverWrite?.(`${JSON.stringify({ type: "host.handover.computers", any: otherComputers, results: resultsCome })}\n`);
+/** Work that agents hand to another computer (remote-hosts/agent-handover-control.ts). `any`: whether the person has one, and `results`: whether a chat goes on by
+ * itself when its work there is over, both also for the next engine. */
 export function attachHandovers(receive: (message: unknown) => void) {
   handoverRequest = receive;
   return {
     write: (line: string) => handoverWrite?.(line) ?? false,
-    any: (any: boolean) => { if (any !== otherComputers) { otherComputers = any; tellOtherComputers(); } },
+    ended: (sessionId: string) => { if (resultsCome) handoverWrite?.(`${JSON.stringify({ type: "host.handover.ended", sessionId })}\n`); },
+    back: (hostId: string) => { if (resultsCome) handoverWrite?.(`${JSON.stringify({ type: "host.handover.back", hostId })}\n`); },
+    any: (any: boolean, results: boolean) => { if (any !== otherComputers || results !== resultsCome) { otherComputers = any; resultsCome = results; tellOtherComputers(); } },
   };
 }
 
