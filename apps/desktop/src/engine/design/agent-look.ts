@@ -2,15 +2,10 @@ import { designFrameLayers, designFrameLookRows, type DesignFrameLayer } from "@
 import { designMeasuredBoxes } from "@zeros/design-runtime/agent-measure";
 import { DESIGN_TOOL_LIMITS, formatDesignAddress, formatDesignLook, type DesignAddress, type DesignLookRow, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { DESIGN_CANVAS_LINK_HEIGHT, DESIGN_CANVAS_SECTION_HEIGHT, type DesignCanvasItem } from "@zeros/protocol/design-canvas-items";
-import type { DesignPageSummary } from "@zeros/protocol/design-pages";
-import { drawDesignAgentFrame, readDesignAgentFrame } from "./agent-frame";
+import { designAgentPages, drawDesignAgentFrame, inDesignAgentFolder, readDesignAgentFrame, type DesignAgentFolderContent } from "./agent-frame";
 import { designAgentFolders, DesignAgentToolError, designAgentTarget, readDesignAgentAddress, type DesignAgentFolder, type DesignAgentPlace } from "./agent-target";
-import { withDesignCanvasItems } from "./canvas-items";
-import { designComponentRegistry } from "./component-registry";
-import { withDesignDirectoryNameLease } from "./directory-registry";
 import type { CanvasDocument } from "./document-model";
-import { discoverFrameFiles, readBoundedDesignFrameSource, readSharedCanvasContext } from "./document-storage";
-import { designCanvasPageCatalog } from "./pages";
+import { readBoundedDesignFrameSource } from "./document-storage";
 import { getDesignSelection } from "./selection";
 
 type Look = DesignToolInput<"design_look">;
@@ -51,35 +46,11 @@ function rowsAfter(rows: DesignLookRow[], base: string, after: DesignAddress | u
   return rows.slice(read + 1);
 }
 
-interface Folder {
-  canvas: CanvasDocument;
-  pages: DesignPageSummary[];
-  /** Whether its pages are folders. An older one keeps every frame at its top. */
-  paged: boolean;
-  /** Each component's file, as its address and as the canvas has it. */
-  components: ReadonlyMap<string, string>;
-  mains: ReadonlyMap<string, string>;
-}
-
-const inFolder = <T>({ checkout: { root }, directory, address }: DesignAgentFolder, read: (folder: Folder) => Promise<T>) =>
-  withDesignDirectoryNameLease(root, directory, async () => {
-    const context = await readSharedCanvasContext(root);
-    const { canvas } = context;
-    const paged = context.layout?.canvasVersion === 2;
-    const files = [...designComponentRegistry(canvas).files];
-    return read({
-      canvas, paged,
-      pages: withDesignCanvasItems(canvas, designCanvasPageCatalog(canvas, await discoverFrameFiles(root, context), paged)),
-      components: new Map(files.map(([name, file]) => [name, `${address}${file}`])),
-      mains: new Map(files.map(([name, file]) => [file, `zd-${name}`])),
-    });
-  });
-
 /** Pages with their notes and frames, below the Design folder or page `top`.
  * Labels leave out `base`, which the answer's first line has. */
 async function folderRows(folder: DesignAgentFolder, top: string, base: string, { depth, find }: Pick<Look, "depth" | "find">, signal?: AbortSignal): Promise<DesignLookRow[]> {
   try {
-    return await inFolder(folder, async read => {
+    return await inDesignAgentFolder(folder, async read => {
       const entries = folderEntries(folder, read, top, base);
       if (!find) return folded(entries, depth, base ? 1 : 0);
       const words = find.replace(/\s+/g, " ").trim().toLowerCase();
@@ -101,12 +72,10 @@ async function folderRows(folder: DesignAgentFolder, top: string, base: string, 
 }
 
 /** Everything a folder lists in order, with the level it stands on. */
-function folderEntries(folder: DesignAgentFolder, { canvas, pages, paged, mains }: Folder, top: string, base: string): { level: number; row: Row; file?: string }[] {
+function folderEntries(folder: DesignAgentFolder, { canvas, pages, paged, mains }: DesignAgentFolderContent, top: string, base: string): { level: number; row: Row; file?: string }[] {
   const entries: { level: number; row: Row; file?: string }[] = base ? [] : [{ level: 1, row: { label: folder.address } }];
   const whole = top === folder.address;
-  const listed = pages.filter(page => whole || (paged && top === `${folder.address}${page.folder}/`));
-  if (!whole && !listed.length) throw new DesignAgentToolError("not_found", top);
-  for (const page of listed) {
+  for (const page of designAgentPages(folder, { pages, paged }, top)) {
     const address = `${folder.address}${page.folder ? `${page.folder}/` : ""}`;
     let level = base ? 1 : 2;
     if (whole && paged) entries.push({ level: level++, row: { label: address.slice(base.length), name: page.title } });
@@ -158,7 +127,7 @@ const itemRow = (item: DesignCanvasItem, folder: string): Row => ({
 });
 
 /** Something on the canvas that is not a frame, with all of its text. */
-const itemLook = (folder: DesignAgentFolder, page: string, id: string, label: string) => inFolder(folder, async ({ pages }) => {
+const itemLook = (folder: DesignAgentFolder, page: string, id: string, label: string) => inDesignAgentFolder(folder, async ({ pages }) => {
   const item = pages.find(({ folder }) => (folder ? `${folder}/` : "") === page)?.items?.find(item => item.id === id);
   if (!item) throw new DesignAgentToolError("not_found", label);
   const row = itemRow(item, "");
@@ -166,7 +135,7 @@ const itemLook = (folder: DesignAgentFolder, page: string, id: string, label: st
 });
 
 async function frameRows(folder: DesignAgentFolder, file: string, options: Pick<Look, "depth" | "find" | "styles"> & { target?: string; after?: string }, signal?: AbortSignal): Promise<{ rows: DesignLookRow[] | null; note?: string }> {
-  return inFolder(folder, async ({ canvas, components }) => {
+  return inDesignAgentFolder(folder, async ({ canvas, components }) => {
     const source = await readDesignAgentFrame(folder, file);
     const layers = designFrameLayers(source);
     // One layer around everything else has the frame's own looks.
@@ -186,7 +155,7 @@ async function selectedRows(folder: DesignAgentFolder, signal?: AbortSignal): Pr
   const { frame, nodeIds } = selection;
   const label = `${folder.address}${frame}`;
   try {
-    return await inFolder(folder, async ({ canvas, components }) => {
+    return await inDesignAgentFolder(folder, async ({ canvas, components }) => {
       const source = await readDesignAgentFrame(folder, frame);
       if (!nodeIds.length) return [{ depth: 0, label, selected: true }];
       const layers = designFrameLayers(source);

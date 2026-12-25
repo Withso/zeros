@@ -94,6 +94,15 @@ it("pictures a frame on white, and a layer at twice its size with only what can 
   for (const layer of ["low", "empty", "off", "gone"]) expect(await picture({ layer, maxSize: 1280 })).toBeUndefined();
 });
 
+it("gives the canvas's own warnings, from the same load as the sizes and the picture", async () => {
+  const html = page('<main data-oid="root" style="height:30px;padding-left:7px"><p data-oid="faint">Faint</p><p data-oid="tall" style="height:60px">Tall</p></main>', "[data-oid=faint]{color:gainsboro}");
+  const { layers, picture, audit } = await measure(html, { picture: { layer: "faint", maxSize: 1280 }, audit: true });
+  expect(layers).toHaveLength(3);
+  expect(picture).toMatchObject({ height: 40 });
+  expect(audit!.map(({ oid, ruleId }) => `${oid} ${ruleId}`).sort()).toEqual(["::zeros-document-body overflow", "faint contrast", "root overflow", "root spacing-scale"]);
+  expect((await measure(html)).audit).toBeUndefined();
+});
+
 it("makes a picture smaller until its file fits", async () => {
   const noise = `<svg data-oid="noise" width="1200" height="1200"><filter id="n"><feTurbulence baseFrequency="0.9"/></filter><rect width="1200" height="1200" filter="url(#n)"/></svg>`;
   const { picture } = await measure(page(noise), { width: 1200, height: 1200, picture: { maxSize: 2048 } });

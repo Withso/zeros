@@ -1,4 +1,5 @@
 import { DESIGN_CAPTURE_PNG_BYTES } from "@zeros/protocol/design-capture";
+import { DESIGN_RUNTIME_PROTOCOL, DESIGN_RUNTIME_SOURCE, DESIGN_RUNTIME_VERSION } from "@zeros/protocol/design-runtime";
 import { designMeasureScript, type DesignMeasurement, type DesignMeasureRequest } from "./agent-measure";
 
 /** A frame's page in a browser host. Its own scripts are off, and it goes away
@@ -12,8 +13,28 @@ export interface DesignHostPage {
 export async function readDesignPage(input: DesignMeasureRequest, page: DesignHostPage): Promise<DesignMeasurement> {
   const measurement = await page.evaluate(designMeasureScript(input.styles)) as DesignMeasurement;
   const area = input.picture && pictureArea(input, measurement);
-  return area ? { ...measurement, picture: await takePicture(input, area, page) } : measurement;
+  return {
+    ...measurement,
+    ...(area ? { picture: await takePicture(input, area, page) } : {}),
+    // Last, because it leaves the canvas's own runtime in the page.
+    ...(input.audit ? { audit: await page.evaluate(AUDIT_SCRIPT) as DesignMeasurement["audit"] } : {}),
+  };
 }
+
+/** Starts the canvas's runtime in the page and takes the warnings of its first
+ * snapshot, so an agent reads what the canvas shows. A page whose scripts are
+ * off calls no listener: the script hands the runtime its handshake itself. */
+const AUDIT_SCRIPT = `(async () => {
+  const sourceVersion = window.__zerosDesignSourceVersion = "0".repeat(24);
+  const listen = window.addEventListener;
+  let shakeHands;
+  window.addEventListener = (type, listener) => { if (type === "message") shakeHands = listener; };
+  try { ${DESIGN_RUNTIME_SOURCE} } finally { window.addEventListener = listen; }
+  return new Promise(resolve => {
+    const port = { start() {}, close() {}, postMessage(message) { if (message.event === "ready") resolve(message.payload.snapshot.warnings); } };
+    shakeHands({ source: parent, origin: location.origin, ports: [port], data: { protocol: "${DESIGN_RUNTIME_PROTOCOL}", version: ${DESIGN_RUNTIME_VERSION}, type: "handshake", sourceVersion } });
+  });
+})()`;
 
 /** Up to this side a frame is pictured at twice its size, as a layer is. */
 const SMALL_FRAME = 640;

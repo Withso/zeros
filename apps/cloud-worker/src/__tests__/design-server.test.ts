@@ -191,6 +191,23 @@ describe("the desktop Design engine on a VM checkout", () => {
       expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400, picture: { layer: "title", maxSize: 1280 } }), expect.anything());
     });
 
+    it("lets an agent check a frame with this VM's browser, and its file alone without one", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const target = `${directory}/${request.frames[0]!.file}`;
+      await writeFile(join(root, target), '<!doctype html><html><body><h1 data-oid="title" onclick="go()">One</h1></body></html>');
+      const check = async () => {
+        const { errors, warnings, findings, note } = await engine.check(DESIGN_TOOL_INPUTS.design_check.parse({ target }), root);
+        return { errors, warnings, rules: findings.map(({ target, rule }) => `${target} ${rule}`), note };
+      };
+      expect(await check()).toEqual({ errors: 1, warnings: 0, rules: [`${target}#title no-event-handlers`], note: expect.stringContaining("no browser") });
+
+      host.measure.mockResolvedValue({ layers: [], audit: [{ ruleId: "contrast", oid: "title", message: "Too faint.", fix: "Use a darker color." }] });
+      await start(host);
+      expect(await check()).toEqual({ errors: 1, warnings: 1, rules: [`${target}#title no-event-handlers`, `${target}#title contrast`], note: undefined });
+      expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400, audit: true }), expect.anything());
+    });
+
     it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
       const host = browser(), request = await page();
       const filler = Buffer.alloc(600_000);

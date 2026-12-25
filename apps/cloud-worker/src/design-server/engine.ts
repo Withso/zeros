@@ -3,6 +3,7 @@ import nodePath from "node:path";
 import type { DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { DESIGN_PREVIEW_JOB_TIMEOUT_MS } from "@zeros/protocol/design-capture";
 import type { DesignCatalogOwner, DesignCatalogRead } from "@zeros/protocol/design-catalog";
+import { checkDesign } from "@zeros/design-engine/agent-check";
 import { lookAtDesign } from "@zeros/design-engine/agent-look";
 import { pictureOfDesign } from "@zeros/design-engine/agent-picture";
 import { designAgentPlace } from "@zeros/design-engine/agent-target";
@@ -163,6 +164,13 @@ export class DesignEngine {
     // The tool itself says that there is no browser.
     await this.pictures?.prepare("design.picture").catch(() => {});
     return pictureOfDesign(input, designAgentPlace(workingFolder, designCheckouts()), signal);
+  }
+
+  /** `design_check` for an agent of this workspace. */
+  async check(input: DesignToolInput<"design_check">, workingFolder: string, signal?: AbortSignal): ReturnType<typeof checkDesign> {
+    // Without a browser the sources are still checked.
+    await this.pictures?.prepare("design.check").catch(() => {});
+    return checkDesign(input, designAgentPlace(workingFolder, designCheckouts()), signal);
   }
 
   /** The directory menu's switch. A Local checkout's personal pointer is a settings.write; this VM keeps that pointer

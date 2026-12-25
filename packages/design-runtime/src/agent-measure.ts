@@ -1,4 +1,5 @@
 import { DESIGN_CAPTURE_HTML_BYTES, DESIGN_CAPTURE_PNG_BYTES, DESIGN_STATIC_RENDER_SCRIPT } from "@zeros/protocol/design-capture";
+import { DESIGN_RUNTIME_AUDIT_WARNING_LIMIT } from "@zeros/protocol/design-runtime";
 import { z } from "zod";
 import { DESIGN_TOOL_LIMITS, type DesignLookRow } from "./agent-tools";
 
@@ -22,6 +23,8 @@ export const designMeasureRequestSchema = z.object({
   styles: renderId.optional(),
   /** A picture of the frame, or of one layer in it, from the same page. */
   picture: z.object({ layer: renderId.optional(), maxSize: z.number().int().min(1).max(DESIGN_TOOL_LIMITS.maxPictureSize) }).strict().optional(),
+  /** What the canvas warns about in a drawn frame: contrast, overflow, spacing. */
+  audit: z.literal(true).optional(),
 }).strict();
 export type DesignMeasureRequest = z.infer<typeof designMeasureRequestSchema>;
 
@@ -41,6 +44,12 @@ export const designMeasurementSchema = z.object({
     /** Picture pixels per design pixel. */
     scale: z.number().positive(),
   }).strict().optional(),
+  audit: z.array(z.object({
+    ruleId: z.string().min(1).max(64),
+    oid: renderId,
+    message: z.string().max(1_000),
+    fix: z.string().max(1_000),
+  }).strict()).max(DESIGN_RUNTIME_AUDIT_WARNING_LIMIT).optional(),
 }).strict();
 export type DesignMeasurement = z.infer<typeof designMeasurementSchema>;
 

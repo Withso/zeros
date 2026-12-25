@@ -95,5 +95,7 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("measures a frame's lay
     const { picture } = await host.measure({ ...input, html: html.replace("main{", "main{background:rgb(1,2,3);width:200px;"), picture: { layer: "root", maxSize: 300 } }, signal);
     expect(picture).toMatchObject({ width: 300, height: 75, scale: 1.5 });
     expect(color(Buffer.from(picture!.data, "base64"))).toEqual([1, 2, 3, 255]);
+    const { audit } = await host.measure({ ...input, html: html.replace("<main data-oid=\"root\">", "$&Text").replace("main{", "main{color:white;"), audit: true }, signal);
+    expect(audit).toMatchObject([{ ruleId: "contrast", oid: "root", message: expect.stringContaining("1.00:1") }]);
   } finally { await host.dispose(); }
 });
