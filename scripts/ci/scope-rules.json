@@ -427,7 +427,7 @@
     },
     {
       "id": "packages-for-other-computers",
-      "include": ["install.sh", "scripts/packages/**", "scripts/internal-release/**"],
+      "include": ["install.sh", "install.ps1", "apps/web/public/install.sh", "apps/web/public/install.ps1", "scripts/packages/**", "scripts/internal-release/**"],
       "lanes": ["desktop-engine", "packaging", "repository-contracts"]
     },
     {

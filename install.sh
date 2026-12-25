@@ -30,16 +30,13 @@ zeros_install() {
   tmp=$(mktemp -d "$HOME/.install-zeros.XXXXXXXX") || fail 'Your home folder is full or not writable.'
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 1' HUP INT TERM
-  # GitHub sends each download on to its own file server, once.
+  # Each download may be sent on: what comes is checked against the key, whoever it comes from.
   load() {
     for wait in 1 4 0; do
-      at=$(curl -q -fsSL --proto =https --max-redirs 1 --max-time 600 --max-filesize "$3" -w '%{url_effective}' -o "$tmp/$2" "$from/$1" 2>/dev/null) && break
+      curl -q -fsSL --proto =https --max-redirs 5 --max-time 600 --max-filesize "$3" -o "$tmp/$2" "$from/$1" 2>/dev/null && break
       [ "$wait" != 0 ] || return 1
       sleep "$wait"
     done
-    case $at in https://*/*) ;; *) return 1 ;; esac
-    at=${at#https://}
-    case ${at%%/*} in github.com|*.githubusercontent.com) ;; *) return 1 ;; esac
     [ "$(wc -c < "$tmp/$2")" -le "$3" ]
   }
   printf '%s\n' "Loading Zeros Alpha for $os ${arch}…" >&2

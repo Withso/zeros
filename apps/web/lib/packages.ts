@@ -10,3 +10,6 @@ export function packageLocation(pathname: string): string | null {
   const name = /^\/packages\/([a-z0-9-]{1,80})$/.exec(pathname)?.[1];
   return name ? RELEASE + name : null;
 }
+
+/** Production's install lines, `curl -fsSL https://zeros.build/install.sh | sh` and the one for PowerShell (scripts/packages/installers.mjs). */
+export const INSTALLERS: ReadonlySet<string> = new Set(["/install.sh", "/install.ps1"]);

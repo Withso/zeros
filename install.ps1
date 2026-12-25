@@ -14,6 +14,8 @@ function Install-Zeros {
   $global:LASTEXITCODE = 1
   try {
     if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { $because = "This computer's administrator only allows signed programs in PowerShell."; throw 'language' }
+    $because = 'There is no package yet.'
+    if (!$key) { throw 'key' }
     # Named, so that PowerShell doesn't search all its modules for each command: that can take half a minute.
     Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management
     $because = 'It runs on Windows 10 (version 1809), Windows 11 and Windows Server 2019, or newer.'
@@ -49,9 +51,9 @@ function Install-Zeros {
     if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($folder), $acl) } else { $null = [IO.Directory]::CreateDirectory($folder, $acl) }
     $work = $folder
 
-    # GitHub sends each download on to its own file server, once.
+    # Each download may be sent on: what comes is checked against the key, whoever it comes from.
     function Open-ZerosFile([Uri]$address, [int]$hops) {
-      if ($address.Scheme -cne 'https' -or ($address.Host -cne 'github.com' -and $address.Host -cnotlike '*.githubusercontent.com')) { throw 'address' }
+      if ($address.Scheme -cne 'https') { throw 'address' }
       $request = [Net.WebRequest]::Create($address)
       $request.AllowAutoRedirect = $false
       $request.UserAgent = 'zeros-install'
@@ -68,7 +70,7 @@ function Install-Zeros {
         $response = $null
         $file = $null
         try {
-          $response = Open-ZerosFile "$from/$name" 1
+          $response = Open-ZerosFile "$from/$name" 5
           $stream = $response.GetResponseStream()
           $file = [IO.File]::Open([IO.Path]::Combine($work, $to), 'Create', 'Write', 'None')
           $buffer = New-Object byte[] 65536

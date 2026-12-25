@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { startFile } from "../internal-release/standalone.mjs";
 import { digest, inventory } from "../internal-release/sign.mjs";
-import { again, identityIn, programsIn, renewed } from "../packages/sign-mac.mjs";
+import { accepted, again, appleAccount, identityIn, programsIn, renewed } from "../packages/sign-mac.mjs";
 
 const program = (text: string) => Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from(text)]);
 function build() {
@@ -72,4 +72,15 @@ it("takes no file that the build didn't make", () => {
 it("leaves out the rights by which another program could get into it", () => {
   const rights = [...readFileSync("scripts/packages/mac-entitlements.plist", "utf8").matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map(([, name]) => name);
   expect(rights).toEqual(["com.apple.security.cs.allow-jit", "com.apple.security.cs.allow-unsigned-executable-memory", "com.apple.security.cs.disable-library-validation"]);
+});
+
+it("believes Apple's check only where it says so at its end", () => {
+  const said = (status: string) => `Successfully uploaded file\r\n  id: 1\r\nCurrent status: In Progress...\r\nProcessing complete\r\n  id: 1\r\n  status: ${status}\r\n`;
+  expect([said("Accepted"), said("Invalid"), "Error: HTTP status code: 401. Invalid credentials.\r\n", said("Accepted").split("Processing")[0]!].map(accepted)).toEqual([true, false, false, false]);
+});
+
+it("lets no Production package out without Apple's account, and sends none of Alpha's there", () => {
+  const env = { APPLE_ID: "one@example.com", APPLE_APP_SPECIFIC_PASSWORD: "x" };
+  expect([appleAccount("production", env), appleAccount("alpha", env)]).toEqual([{ id: "one@example.com", password: "x" }, null]);
+  for (const missing of Object.keys(env)) expect(() => appleAccount("production", { ...env, [missing]: "" })).toThrow("The account for Apple's check is missing");
 });

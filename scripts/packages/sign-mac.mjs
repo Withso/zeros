@@ -1,6 +1,7 @@
 // Puts Zeros' own signature on the programs in a Mac package: `node scripts/packages/sign-mac.mjs <build>`, in a job of its own
 // between build.mjs and sign.mjs. The certificate comes as CSC_LINK and its password as CSC_KEY_PASSWORD. It imports Node's own
-// modules only, loads nothing and starts nothing of the build. `--ad-hoc` takes no certificate: for a try of the rights alone.
+// modules only, loads nothing and starts nothing of the build. Production's programs are checked by Apple as well, with APPLE_ID and
+// APPLE_APP_SPECIFIC_PASSWORD, and it ends red if Apple refuses them. `--ad-hoc` takes no certificate: for a try of the rights alone.
 // `--try <build>` starts the signed Node with the parts that others wrote, in a step that has no secret.
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
@@ -76,13 +77,46 @@ function certificate(folder, { CSC_LINK: link, CSC_KEY_PASSWORD: password }) {
   return { ...identityIn(run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning", keychain])), keychain };
 }
 
+/** What Apple's program says at its end, once for each step before. */
+export const accepted = said => [...said.matchAll(/^\s*status: (.+?)\s*$/gm)].at(-1)?.[1] === "Accepted";
+const ASK = `set timeout 2700
+spawn -noecho /usr/bin/xcrun notarytool submit $env(PACK) --apple-id $env(APPLE) --team-id $env(TEAM) --wait
+expect {
+  -re {[Pp]assword[^:]*:} { send -- "$env(PASSWORD)\\r" }
+  eof { exit 3 }
+  timeout { exec kill -9 [exp_pid]; exit 4 }
+}
+expect { eof {} timeout { exec kill -9 [exp_pid]; exit 4 } }
+exit [lindex [wait] 3]`;
+
+/** Only Production's programs go to Apple, as only its app does. Without the account none of them goes out. */
+export function appleAccount(place, { APPLE_ID: id, APPLE_APP_SPECIFIC_PASSWORD: password }) {
+  if (place !== "production") return null;
+  if (!id || !password) throw Error("The account for Apple's check is missing: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD.");
+  return { id, password };
+}
+
+/**
+ * Apple keeps the answer for exactly these programs. A Mac asks for it when it starts one that came from the internet, or where
+ * its company allows nothing else. notarytool asks for the password by itself, so it isn't in any program's arguments.
+ */
+function checkedByApple(folder, dir, names, team, { id, password }) {
+  const pack = join(folder, "programs.zip");
+  run("/usr/bin/zip", ["-q", "-X", "-j", pack, ...names.map(name => join(dir, name))]);
+  let said;
+  try { said = run("/usr/bin/expect", ["-c", ASK], { env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME, PACK: pack, APPLE: id, TEAM: team, PASSWORD: password } }); }
+  // Only its last word: the rest names the account.
+  catch (error) { throw Error(`Apple's check couldn't be made. ${/^Error: .*$/m.exec(error.stdout ?? "")?.[0].trim() ?? "No answer."}`); }
+  if (!accepted(said)) throw Error("Apple didn't accept the programs.");
+}
+
 function sign(root, adHoc) {
   const dir = join(root, "files"), facts = JSON.parse(readFileSync(join(root, "facts.json"), "utf8")), node = join(dir, "node");
   if (facts.platform !== "darwin") throw Error("Only a Mac package has this signature.");
   if (JSON.stringify(inventory(dir, readdirSync(dir).sort())) !== JSON.stringify(facts.inventory)) throw Error("The build changed on its way.");
   run("/usr/bin/codesign", ["--verify", "--strict", node]);
   if (signedBy(node) !== NODE_TEAM) throw Error("This Node isn't the one of its makers.");
-  const folder = mkdtempSync(join(tmpdir(), "zeros-sign-"));
+  const apple = adHoc ? null : appleAccount(facts.place, process.env), folder = mkdtempSync(join(tmpdir(), "zeros-sign-"));
   let own;
   try {
     own = adHoc ? { identity: "-" } : certificate(folder, process.env);
@@ -93,11 +127,12 @@ function sign(root, adHoc) {
       run("/usr/bin/codesign", ["--verify", "--strict", file]);
       if (own.team && signedBy(file) !== own.team) throw Error(`${name} doesn't have our signature.`);
     }
+    if (apple) checkedByApple(folder, dir, programsIn(dir), own.team, apple);
   } finally {
     try { if (own?.keychain) run("/usr/bin/security", ["delete-keychain", own.keychain]); } finally { rmSync(folder, { recursive: true, force: true }); }
   }
   renewed(root);
-  console.log(`Signed ${programsIn(dir).join(", ")}${own.team ? ` for team ${own.team}` : " without a certificate"}`);
+  console.log(`Signed ${programsIn(dir).join(", ")}${own.team ? ` for team ${own.team}` : " without a certificate"}${apple ? ", checked by Apple" : ""}`);
 }
 
 /** With the new rights it still starts, makes code while it runs and loads both native parts. */

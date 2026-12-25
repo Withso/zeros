@@ -19,7 +19,7 @@ if (!SYSTEMS.includes(system)) throw Error(`There is no package for ${system}.`)
 if (!place) throw Error("Name the channel in ZEROS_PACKAGE_CHANNEL.");
 if (!/^[0-9A-Za-z][0-9A-Za-z .+-]{0,31}$/.test(name)) throw Error("ZEROS_BUILD_NAME is the version people read, such as 0.4.1-alpha.7.");
 if (Object.keys(process.env).some(key => /^ZEROS_INTERNAL_/.test(key))) throw Error("A public package takes no internal setting.");
-const issuer = issuerList(publicKeys().map(key => createPublicKey({ key, format: "jwk" })));
+const issuer = issuerList(publicKeys(place.place).map(key => createPublicKey({ key, format: "jwk" })));
 
 const out = resolve(folder), dir = join(out, "files"), inputs = join(out, "inputs.json");
 mkdirSync(out, { mode: 0o700 });
