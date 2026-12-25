@@ -229,7 +229,7 @@ describe("background chat title requests", () => {
     ["a null title", () => vi.mocked(fetch).mockResolvedValue(Response.json({ title: null }))],
     ["an unusable title", () => vi.mocked(fetch).mockResolvedValue(Response.json({ title: "Two words" }))],
   ];
-  it.each(failures)("retries %s twice, spaced, then titles the chat from its prompt", async (_label, fail) => {
+  it.each(failures)("asks once more after %s, then titles the chat from its prompt, all within seconds", async (_label, fail) => {
     vi.useFakeTimers();
     try {
       fail();
@@ -238,19 +238,20 @@ describe("background chat title requests", () => {
       requestAiChatTitle(input);
       await vi.advanceTimersByTimeAsync(0);
       expect(fetch).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(10_000);
+      expect(input.dispatch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(fetch).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(fetch).toHaveBeenCalledTimes(3);
-      // Each retry asks again rather than reading a cached failure.
+      // It asks again rather than reading a cached failure.
       const ids = vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(init!.body as string).messageId);
-      expect(new Set(ids).size).toBe(3);
+      expect(new Set(ids).size).toBe(2);
       expect(input.dispatch).toHaveBeenCalledExactlyOnceWith({
         type: "UPDATE_CHAT_TITLE_IF",
         id: "chat-1",
         title: "Fix the login redirect bug",
         expectedTitle: "Untitled",
       });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(fetch).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
@@ -275,7 +276,7 @@ describe("background chat title requests", () => {
       const { requestAiChatTitle } = await import("../chat-title");
       const input = args();
       requestAiChatTitle(input);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(input.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: "Fix login redirect bug" }));
     } finally {
       vi.useRealTimers();

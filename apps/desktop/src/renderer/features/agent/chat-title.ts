@@ -112,10 +112,11 @@ export function fallbackChatTitle(prompt: string): string | null {
   return null;
 }
 
-/** Spacing before the second and third request. A transient failure (busy,
- * unreachable, a timeout, a reply too short to be a title) gets two more tries;
- * then the prompt names the chat. A 401 waits for a fresh sign-in. */
-const RETRY_DELAYS_MS = [10_000, 60_000] as const;
+/** Before the second request. A transient failure (busy, unreachable, a timeout,
+ * a reply too short to be a title) gets one more try; then the prompt names the
+ * chat. Soon, as the chat says "Untitled" until then, and only once, as its
+ * workspace keeps the first name it gets. A 401 waits for a fresh sign-in. */
+const RETRY_DELAYS_MS = [2_000] as const;
 
 type TitleTry = "titled" | "retry" | "give-up" | "unauthorized" | "quiet";
 
