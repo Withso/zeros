@@ -3,6 +3,7 @@ import {
   sameProviderMetadata,
 } from "@zeros/protocol/identities";
 
+import { isNamedChatTitle } from "../shared/lib/workspace-name";
 import type { ChatThread } from "./store";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { isRemoteChatRow } from "./remote-destination";
@@ -182,7 +183,13 @@ export function reconcileChatSnapshot(
     } else {
       // The durable engine row wins older values and timestamp ties. A tie can
       // happen with legacy rows whose settings changed without touching time.
-      chats.push(remoteChat);
+      // Only a name stays: a cloud computer makes the chat's row when it takes
+      // the first message, and by then the chat can have got its name here.
+      if (isCloudWorkspace(localChat.folder) && isNamedChatTitle(localChat.title) && !isNamedChatTitle(remoteChat.title)) {
+        const named = { ...remoteChat, title: localChat.title };
+        chats.push(samePersistedChat(localChat, named) ? localChat : named);
+        rowsToPush.push(named);
+      } else chats.push(remoteChat);
     }
   }
 

@@ -41,7 +41,7 @@ describe("operation catalogue", () => {
     const known = new Set([...REMOTE_BASE_OPERATIONS, ...REMOTE_EXCLUDED_OPERATIONS, ...Object.keys(REMOTE_GIT_CHANGE_PARAMS)]);
     expect(Object.keys(REMOTE_OPERATIONS).filter(name => !known.has(name)).sort()).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_COMPACT", "AGENT_RESUME_QUEUE", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "agent.handover", "agent.handoverApart",
-      "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.queue", "chats.rename", "git.setTarget", "git.target", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.archive", "workspace.createFromBranch",
+      "chats.agent", "chats.attach", "chats.attachment", "chats.attachments", "chats.createChild", "chats.detach", "chats.history", "chats.historyChanges", "chats.queue", "chats.rename", "chats.rewind", "chats.undoRewind", "git.setTarget", "git.target", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.archive", "workspace.createFromBranch",
       "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.restore", "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share",
       "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);

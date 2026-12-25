@@ -88,7 +88,8 @@ describe("updating with host services", () => {
     const m = machine();
     const cli = m.deps.cli!;
     m.deps.cli = args => args.includes("--if-idle") ? { status: 1, output: "host busy" } : cli(args);
-    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/did not stop/);
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/did not stop, so nothing was updated\. Try again once no chat, terminal or sign-in runs there\.$/);
+    expect(m.log.at(-1)).toMatch(/did not stop:\n {2}host busy$/);
     expect(m.version()).toBe(1);
     expect(m.running.has("/srv/a")).toBe(true);
   });

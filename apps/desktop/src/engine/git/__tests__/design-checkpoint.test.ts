@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DESIGN_DIRECTORY_NAME } from "../../design/document";
 import { serializeDesignRegistration } from "../../design/manifest";
+import { rememberRecognizedDesignDirectories } from "../../design/recognition-store";
 import { assertDesignCommitMetadata } from "../design-checkpoint";
 import { runGit } from "../git-exec";
 
@@ -134,4 +135,17 @@ it("does not accept rules beside the v3 manifest instead of at the Design root",
   await writeFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/rules.md"), "Wrong location");
   await runGit(root, ["add", "-A", DESIGN_DIRECTORY_NAME]);
   await expect(assertDesignCommitMetadata(root, {}, [`${DESIGN_DIRECTORY_NAME}/Checkout/home.html`])).rejects.toThrow(/rules.md/);
+});
+
+it("needs no registration for a hidden Design folder, and still one for a folder that lost it", async () => {
+  await stagePages();
+  await runGit(root, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "designs"]);
+  await rememberRecognizedDesignDirectories(root, [DESIGN_DIRECTORY_NAME]);
+  const meta = path.join(root, DESIGN_DIRECTORY_NAME, "meta");
+  const changed = [`${DESIGN_DIRECTORY_NAME}/meta/design.toml`];
+  await rename(path.join(meta, "design.toml"), path.join(meta, "design.unregistered.toml"));
+  await runGit(root, ["add", "-u", DESIGN_DIRECTORY_NAME]);
+  await expect(assertDesignCommitMetadata(root, {}, changed)).rejects.toThrow(/Stage the Design registration/);
+  await runGit(root, ["add", DESIGN_DIRECTORY_NAME]);
+  await expect(assertDesignCommitMetadata(root, {}, changed)).resolves.toBeUndefined();
 });

@@ -3,7 +3,7 @@ import ZerosCore
 
 /// What Home shows besides its list.
 @Observable final class HomeState {
-    /// Counts the taps on Home in the bottom bar while it shows, each of which goes to its top.
+    /// Counts the taps on Home in its own bottom bar, each of which goes to its top.
     var toTop = 0
     var settingsOpen = false
     /// Home's sections stand in the list's place to be put in order, from the View menu.
@@ -18,8 +18,7 @@ struct WorkspaceHome: View {
     let session: SessionStore
     let scope: OrganizationStores
     @Bindable var state: HomeState
-    /// It is in front, not behind Search.
-    let shown: Bool
+    @Binding var place: HomePlace
     /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
     /// Opens the same sheet listening, from the composer's mic.
@@ -34,12 +33,7 @@ struct WorkspaceHome: View {
     /// From the touch that moves the list until it rests.
     @State private var moving = false
     @State private var kept = Kept()
-    /// The list's width and the safe area under it.
-    private nonisolated struct Room: Equatable { var width: CGFloat = 0, bottom: CGFloat = 0 }
-    @State private var room = Room()
-    /// The safe area with the bottom bar. The composer keeps its place while the bar leaves and comes back with a workspace
-    /// over Home.
-    @State private var bottomWithBar: CGFloat = 0
+    @State private var safeBottom: CGFloat = 0
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
     /// The notice VoiceOver last spoke.
@@ -121,7 +115,7 @@ struct WorkspaceHome: View {
         // Only where the server lets you start a workspace, and never under a list that couldn't be read.
         let composes = cloud && !viewOnly && content != .unavailable
         // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
-        let quiet = pulled || retrying != nil || !shown && notice != .offline
+        let quiet = pulled || retrying != nil || place != .home && notice != .offline
         return List {
             if let top {
                 Group {
@@ -205,17 +199,20 @@ struct WorkspaceHome: View {
         }
         // iOS 27 draws a lighter band with a line under the bar otherwise.
         .scrollEdgeEffectStyle(.soft, for: .top)
+        // The bar brings its own fade; Apple's draws a lighter band with a hard upper edge behind the composer.
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            if composes {
-                HomeComposer(action: newWorkspace, dictate: dictate).padding(.bottom, 10 + max(0, bottomWithBar - room.bottom))
+            VStack(spacing: 10) {
+                // Over the fade behind the bar.
+                if composes { HomeComposer(action: newWorkspace, dictate: dictate).zIndex(1) }
+                PlaceBar(place: place, here: .home, covers: composes ? 40 : 0) { next in
+                    if next == .home { state.toTop += 1 }
+                    place = next
+                }
             }
+            .padding(.bottom, BottomGap.of(safeBottom))
         }
-        .onGeometryChange(for: Room.self) {
-            Room(width: $0.size.width.rounded(), bottom: $0.safeAreaInsets.bottom.rounded())
-        } action: {
-            bottomWithBar = max($0.width == room.width ? bottomWithBar : 0, $0.bottom)
-            room = $0
-        }
+        .readsBottomInset(into: $safeBottom)
         // Home has no field of its own: Search's keyboard moves nothing here.
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }

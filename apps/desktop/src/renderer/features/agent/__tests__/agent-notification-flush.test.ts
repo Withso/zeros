@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
 import { BLANK, canBatchLocalTranscriptUpdate, useSessionsStore } from "../sessions-store";
+import { createRunningChatAdoption } from "../adopt-running-chats";
 import { permissionPolicyOption } from "../policies";
 import {
   agentUpdateFlushMode,
@@ -104,7 +105,7 @@ function harness() {
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
     markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided, trackAgentPromptFinished: vi.fn(),
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
-    notifyAgentCapabilityNotice: vi.fn(), useWorkspaceStore: { getState: () => ({ chats: [] }) },
+    notifyAgentCapabilityNotice: vi.fn(), useWorkspaceStore: { getState: () => ({ chats: [] }), subscribe: () => () => {} }, createRunningChatAdoption,
     startTransition: (callback: () => void) => callback(),
     promptActivityRef: { current: activity }, releaseQueueRef: { current: release },
     sendingChatsRef: { current: new Set() }, prebindDirtySessionsRef: { current: new Map() },

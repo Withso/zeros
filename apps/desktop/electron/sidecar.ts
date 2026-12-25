@@ -1,3 +1,4 @@
+import { DATA_PROBLEM_MESSAGE, parseDataProblem, type DataProblem } from "../shared/data-problem";
 import { isMacMessage } from "../shared/mac-access";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -121,6 +122,13 @@ const state: SidecarStateShape = {
   healthActivity: null,
   watchdogTimer: null,
 };
+/** The last engine ended because it couldn't open the data. None is started by itself then: the window shows why, and somebody tries again. */
+let dataProblem: DataProblem | null = null;
+export const currentDataProblem = () => dataProblem;
+export async function tryDataAgain(): Promise<void> {
+  if (!dataProblem) return;
+  await spawnEngine(currentRoot() ?? defaultProjectRoot());
+}
 let mcpControlClient: McpControlClient | null = null;
 let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
@@ -1119,6 +1127,7 @@ export function ensureEngineRunning(): Promise<number> {
   const port = currentPort();
   if (port !== null) return Promise.resolve(port);
   if (pendingSpawn) return pendingSpawn;
+  if (dataProblem) return Promise.reject(new Error("This Mac's data can't be opened."));
   return spawnEngine(currentRoot() ?? defaultProjectRoot());
 }
 
@@ -1494,6 +1503,11 @@ async function doSpawnEngine(
           return;
         }
       }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === DATA_PROBLEM_MESSAGE) {
+        dataProblem = parseDataProblem(controlValue);
+        emitEvent("data-problem", dataProblem);
+        return;
+      }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "mcp.request") {
         void mcpControl.receive(controlValue);
         return;
@@ -1643,7 +1657,7 @@ async function doSpawnEngine(
       !!signal &&
       ["SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL", "SIGFPE"].includes(signal);
     if (
-      !state.shuttingDown &&
+      !state.shuttingDown && !dataProblem &&
       ((typeof code === "number" && code !== 0) || hardSignal)
     ) {
       emitEvent("engine-crash", { code: code ?? null, signal: signal ?? null });
@@ -1715,6 +1729,7 @@ async function doSpawnEngine(
       // can never expose a manifest-only listener to the renderer.
       state.instance = manifest.instance;
       state.port = port;
+      if (dataProblem) emitEvent("data-problem", dataProblem = null);
       console.log(
         `[Zeros] engine ready and externally verified on port ${manifest.port}`,
       );

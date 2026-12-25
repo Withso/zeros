@@ -164,14 +164,36 @@ every connection. Rooms and passes stay, so after `on` nobody has to connect a
 computer again. Nothing else deploys it.
 
 The workflow's one secret, `RELAY_ALPHA_API_TOKEN` in the environment `alpha`,
-may change that one Worker and create none. `deploy/alpha.ts` first checks that
+may change that one Worker and create none. `deploy/relay.ts` first checks that
 the token belongs to one account and that the Worker is empty or Alpha's Relay,
 and then asks it until its answers agree.
 
 On Cloudflare's Free plan a day's limits hold for the whole account. Once one
 is used up, connections fail until 00:00 UTC; nothing is billed. The address is
-public, so anybody's requests count too. Production needs the paid plan and a
-domain of our own with Cloudflare's protection in front.
+public, so anybody's requests count too.
+
+## Production
+
+`zeros-relay` is the same for Production. The workflow **Production Relay**
+deploys it, only from a release branch and only after an approval. Until
+`deploy/production.json` has both public keys and the address, it deploys
+nothing. Its secret is `RELAY_PRODUCTION_API_TOKEN` in the environment
+`production`.
+
+To change the issuer's secret, put both public halves of the new one under
+`next` in that place's file and deploy, then let the server sign with it. Ten
+minutes after the last older server has ended, as long as a ticket lives, they
+may take the place of the first two. Until then the Relay takes both.
+
+It needs the paid plan and a domain of our own. Whoever sets it up makes an
+empty Worker of that name and gives it the domain by hand, since the token may
+change no domain. A deployment leaves the domain with the Worker. The app and the
+packages have the address built in, so it has to stay the same.
+
+Against a flood, one rule in Cloudflare in front of that address may let only
+`/host`, `/stream`, `/certificate`, `/register`, `/issuer/reserve` and
+`/issuer/remove` through. Whatever it turns away never reaches the Worker and
+costs nothing.
 
 ## Local recovery checks
 

@@ -40,6 +40,8 @@ const subscribe = (listener: () => void) => {
   };
 };
 
+export const designFramePlayback = (workspaceId: string): DesignFramePlaybackControl | null => controls.get(workspaceId) ?? null;
+
 export function useDesignFramePlayback(workspaceId: string | null | undefined): DesignFramePlaybackControl | null {
   const read = () => (workspaceId ? controls.get(workspaceId) ?? null : null);
   return useSyncExternalStore(subscribe, read, read);

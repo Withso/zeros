@@ -25,11 +25,12 @@ const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-
 it("asks this Mac for nothing while somebody writes to another computer, and keeps the draft out of the settings", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.assign(Element.prototype, { scrollIntoView() {} });
   const target = { hostId: HOST, workspaceId: WORKSPACE }, id = remoteScopedId(target, CHAT), kept: [string, RemoteDraftAction][] = [];
   const drafts = new RemoteChatDrafts(async (chatKey, action) => { kept.push([chatKey, action]); return { text: null }; });
   h.bridge = {
     host: () => ({ name: "studio", grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
-    queues: { drafts, subscribe: () => () => {}, view: () => undefined, choice: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
+    queues: { drafts, subscribe: () => () => {}, view: () => undefined, choice: () => undefined }, chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
   };
   const before = JSON.stringify(useWorkspaceStore.getState().chatComposerDrafts), saved = vi.spyOn(Storage.prototype, "setItem");
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
@@ -54,7 +55,7 @@ it("shows what was left in the box when the app was quit, in front of what was t
   const drafts = new RemoteChatDrafts((_chatKey, action) => action.do === "draft" ? new Promise(resolve => { answer = text => resolve({ text }); }) : Promise.resolve({ text: null }));
   h.bridge = {
     host: () => ({ name: "studio", grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
-    queues: { drafts, subscribe: () => () => {}, view: () => undefined, choice: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
+    queues: { drafts, subscribe: () => () => {}, view: () => undefined, choice: () => undefined }, chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
@@ -62,5 +63,5 @@ it("shows what was left in the box when the app was quit, in front of what was t
   const box = () => parent.querySelector("[role=textbox]") as unknown as { editor: Editor }, shown = () => box().editor.getText({ blockSeparator: "\n" });
   await act(async () => { box().editor.commands.insertContent({ type: "text", text: "And the tests" }); });
   await act(async () => answer("Fix the menu"));
-  expect([shown(), drafts.get(id)]).toEqual(["Fix the menu\n\nAnd the tests", "Fix the menu\n\nAnd the tests"]);
+  expect([shown(), drafts.get(id)?.text]).toEqual(["Fix the menu\n\nAnd the tests", "Fix the menu\n\nAnd the tests"]);
 });

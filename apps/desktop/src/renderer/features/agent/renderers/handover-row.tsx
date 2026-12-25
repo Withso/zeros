@@ -47,5 +47,5 @@ function ChatThere({ chatId, computer, name, agentId, className }: { chatId: str
   const id = elsewhere(chatId)!.id, label = known?.title || (name && name !== "Untitled" ? name : "Chat"), agent = known?.agentId ?? agentId ?? null;
   const there = useMemo(() => ({ ...links, enabled: true, navigate: () => { const cloud = parseCloudSessionId(chatId); openLocalLink(cloud ? { scheme: links.scheme, kind: "cloud-workspace", ...cloud } : chatId); },
     index: { chats: new Map([[id, { label, agentId: agent, available: true }]]), workspaces: new Map(), allowsFolder: () => false } }), [links, chatId, id, label, agent]);
-  return <LocalLinksContext.Provider value={there}><LocalLinkPill href={`${links.scheme}://chat/${id}`} hint={`${label} ${computer === "Cloud" ? "in" : "on"} ${computer}`} className={className} /></LocalLinksContext.Provider>;
+  return <LocalLinksContext.Provider value={there}><LocalLinkPill href={`${links.scheme}://chat/${id}`} hint={`${label} ${computer === "Cloud" ? "in" : "on"} ${computer}`} chatId={chatId} className={className} /></LocalLinksContext.Provider>;
 }

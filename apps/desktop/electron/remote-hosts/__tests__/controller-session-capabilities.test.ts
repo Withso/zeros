@@ -130,11 +130,11 @@ describe("a controller's session capabilities", () => {
   });
 
   it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
-    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options"]);
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options", "chat-rewinds"]);
     const { h, sent, connect } = await setup();
     const session = await connect({ announce: APP_SESSION_CAPABILITIES });
     expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
-      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options"]]);
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options", "chat-rewinds"]]);
     expect(session.agentSessions).toBe(true);
     expect(h.transport.showsQuestions(() => true)).toBe(true);
     session.close();

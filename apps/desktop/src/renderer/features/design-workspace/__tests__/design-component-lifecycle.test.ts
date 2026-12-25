@@ -167,7 +167,7 @@ describe("deleting a main component frame", () => {
       const root = createRoot(host);
       await act(async () => {
         root.render(createElement(DesignFrameDeleteDialog, {
-          usage: { component: "chip", title: "Chip", instances: 3, frames: 2 }, onCancel: () => {}, onDelete,
+          usage: [{ component: "chip", title: "Chip", instances: 3, frames: 2 }], onCancel: () => {}, onDelete,
         }));
       });
       const dialog = document.body.querySelector('[role="dialog"]')!;
@@ -176,6 +176,13 @@ describe("deleting a main component frame", () => {
       const button = [...dialog.querySelectorAll("button")].find((candidate) => candidate.textContent === "Delete")!;
       await act(async () => button.click());
       expect(onDelete).toHaveBeenCalledOnce();
+      await act(async () => {
+        root.render(createElement(DesignFrameDeleteDialog, { onCancel: () => {}, onDelete, usage: [
+          { component: "chip", title: "Chip", instances: 3, frames: 2 }, { component: "card", title: "Card", instances: 1, frames: 1 },
+        ] }));
+      });
+      expect(dialog.textContent).toContain("Delete 2 components?");
+      expect(dialog.textContent).toContain("3 instances in 2 frames use zd-chip, 1 instance in 1 frame uses zd-card; they show nothing without them.");
       await act(async () => root.unmount());
     });
   });

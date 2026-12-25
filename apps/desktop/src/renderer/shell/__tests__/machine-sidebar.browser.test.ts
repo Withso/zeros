@@ -35,9 +35,9 @@ afterAll(async () => {
   if (cache) await rm(cache, { recursive: true, force: true });
 });
 
-type Options = { paired?: boolean; feature?: boolean; project?: boolean };
+type Options = { paired?: boolean; allowed?: boolean; project?: boolean };
 /** The whole app over a synthetic main process and control plane: one Local and one Cloud workspace, and one paired computer. */
-async function app({ paired = true, feature = true, project = true }: Options = {}): Promise<Page> {
+async function app({ paired = true, allowed = true, project = true }: Options = {}): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultNavigationTimeout(120_000);
   const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
@@ -45,11 +45,11 @@ async function app({ paired = true, feature = true, project = true }: Options = 
   await page.route("https://api.example.test/**", route => {
     const { pathname } = new URL(route.request().url());
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
-    if (pathname === "/v1/me") return json({ user: { id: ME, email: "me@example.test", displayName: "Me", staffRole: "developer" }, organizations: [], teams: [] });
+    if (pathname === "/v1/me") return json({ user: { id: ME, email: "me@example.test", displayName: "Me", staffRole: null }, organizations: [], teams: [],
+      capabilities: { createOrganization: false, ...(allowed && { remoteMachines: true }) } });
     return json({ error: { code: "not_found", message: "Not found" } }, 404);
   });
-  await page.addInitScript(({ HOST, ME, ids, paired, feature }) => {
-    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: feature }));
+  await page.addInitScript(({ HOST, ME, ids, paired }) => {
     const calls: { op: string; params?: Record<string, unknown> }[] = [];
     const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId },
       access: { accessRevision: "r1", owner: { accountId: ME, name: "Me" }, visibility: null } });
@@ -122,7 +122,7 @@ async function app({ paired = true, feature = true, project = true }: Options = 
       on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
       invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return structuredClone(answers[op](params)); throw new Error(`${op} is unavailable`); },
     } });
-  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired, feature });
+  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired });
   await page.goto(`${origin}/app.html`);
   await page.getByText("My workspaces").first().waitFor({ timeout: 60_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
   if (project) await page.evaluate(`(async () => {
@@ -276,6 +276,76 @@ it("archives one from its menu after the question that its computer asks, and br
   } finally { await page.close(); }
 }, 90_000);
 
+it("archives one from the Dashboard, lists it as archived there, and brings it back", async () => {
+  const page = await app();
+  const picture = async (name: string) => {
+    if (!process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) return;
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(theme => document.documentElement.setAttribute("data-theme", theme), theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, `${name}-${theme}.png`) });
+    }
+  };
+  const asked = () => page.evaluate(() => (window as unknown as { calls: { op: string; params: { operation?: string } }[] }).calls.filter(call => call.op === "remote_hosts_operate").map(call => call.params.operation));
+  const falls = (silent: boolean) => page.evaluate(silent => (window as unknown as { falls(silent: boolean): void }).falls(silent), silent);
+  const card = (name: string) => page.locator("[data-dashboard-workspace]").filter({ hasText: name });
+  const item = page.getByRole("menuitem", { name: "Archive" }), view = (name: string) => page.getByRole("button", { name: `${name} view`, exact: true }).click();
+  const question = page.getByText("Priya’s agent is working here. Archive anyway?"), yes = page.getByRole("button", { name: "Archive", exact: true });
+  const archived = page.getByRole("button", { name: "boston, archived, studio-linux" });
+  try {
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await card("boston").waitFor({ timeout: 10_000 });
+    // This person may only read in the other one's repository: neither its menu nor its row offers it.
+    await card("lisbon").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy link" }).waitFor({ timeout: 10_000 });
+    expect(await item.count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await card("boston").click({ button: "right" });
+    await picture("dashboard-remote-menu");
+    await item.press("Enter");
+    await question.waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await question.waitFor({ state: "detached", timeout: 10_000 });
+    expect(await archived.count()).toBe(0);
+    await view("List");
+    const button = page.getByRole("button", { name: "Archive boston" });
+    await button.waitFor({ timeout: 10_000 });
+    expect(await page.getByRole("button", { name: "Archive atlanta" }).count()).toBe(1);
+    expect(await page.getByRole("button", { name: "Archive lisbon" }).count()).toBe(0);
+    // Nothing can be archived there while it is away. The menu says why.
+    await falls(true);
+    await button.waitFor({ state: "detached", timeout: 10_000 });
+    await card("boston").click({ button: "right" });
+    expect(await item.getAttribute("aria-disabled")).toBe("true");
+    await page.keyboard.press("Escape");
+    await falls(false);
+    await button.click({ timeout: 10_000 });
+    await yes.click({ timeout: 10_000 });
+    await archived.waitFor({ timeout: 10_000 });
+    expect(await card("boston").count()).toBe(1);
+    expect(await card("boston").innerText()).toContain("Archived");
+    await picture("dashboard-remote-archived-list");
+    await view("Board");
+    await archived.waitFor({ timeout: 10_000 });
+    expect(await card("boston").count()).toBe(1);
+    await picture("dashboard-remote-archived-board");
+
+    // Only its computer can bring it back.
+    await falls(true);
+    const before = await asked();
+    await archived.click();
+    await page.getByText("Connect to that computer first.").waitFor({ timeout: 10_000 });
+    expect(await asked()).toEqual(before);
+    await falls(false);
+    await archived.click();
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+    expect((await asked()).at(-1)).toBe("workspace.restore");
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await card("boston").waitFor({ timeout: 10_000 });
+    expect(await archived.count()).toBe(0);
+  } finally { await page.close(); }
+}, 90_000);
+
 it("closes the peeked sidebar once one is opened from it, as every other row does", async () => {
   const page = await app();
   try {
@@ -325,8 +395,8 @@ it("shows an agent at work there in the row and the tab, and that its computer w
   } finally { await page.close(); }
 }, 60_000);
 
-it("asks no computer anything while the feature is off", async () => {
-  const page = await app({ feature: false });
+it("asks no computer anything for an account that may not use other computers", async () => {
+  const page = await app({ allowed: false });
   try {
     expect((await lines(page)).join(" ")).not.toContain("studio-linux");
     expect((await remoteCalls(page)).filter(call => call !== "remote_hosts_feature")).toEqual([]);

@@ -301,3 +301,21 @@ export function contextAttachmentLocations(
     ),
   ];
 }
+
+/** A plain-text file reference works across every harness, just like a composer
+ * file mention. JSON quoting keeps names and paths with whitespace or markup
+ * unambiguous without changing the path the agent must open. */
+export function attachmentReferenceBlock(input: {
+  name: string;
+  mimeType: string;
+  path: string;
+}): string {
+  const instruction = input.mimeType.startsWith("image/")
+    ? "Open this image with an image-reading tool before using it."
+    : "Read this file with the appropriate tools; inspect the portions needed for the request.";
+  return [
+    `Attached file: ${JSON.stringify(input.name)} (${input.mimeType})`,
+    `Path: ${JSON.stringify(input.path)}`,
+    instruction,
+  ].join("\n");
+}

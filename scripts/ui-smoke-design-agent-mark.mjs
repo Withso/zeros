@@ -72,6 +72,8 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await expect(inFrame("pricing.html", "working")).toBeVisible();
   check("a question waits at the frame of its agent, not at the page's name too", await atPage.count() === 0);
   await shot("3-waits");
+  const whole = await page.locator('[data-design-frame="home.html"] [data-design-frame-name]').evaluate((label) => [label.scrollWidth, label.clientWidth]);
+  check("a name with room beside the words stays whole", whole[0] <= whole[1], JSON.stringify(whole));
 
   await view({ zoom: 0.35, panX: 3000, panY: 120 });
   await expect(atPage).toHaveText("Waiting for you");
@@ -136,6 +138,14 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   });
   check("on a frame as narrow as its name the words give way whole, never cut", narrow.frame === 39 && narrow.sign && narrow.words && narrow.clipped === "hidden", JSON.stringify(narrow));
   await shot("8-narrow");
+  await send({ file: "card.html", revision: 2, operation: "write", preview: { srcDoc: "<!doctype html><body><h1>Card</h1></body>", width: 390, height: 844, title: "A card whose name is longer than its frame is wide on the screen" } });
+  await view({ zoom: 0.45, panX: -900, panY: 120 });
+  const long = await ghost.locator('[data-design-agent-mark="waiting"]').evaluate((mark) => {
+    const words = mark.children[1].getBoundingClientRect(), own = mark.getBoundingClientRect(), frame = mark.closest("article").getBoundingClientRect();
+    return { frame: Math.round(frame.width), over: Math.round(own.right - frame.right), words: words.top < own.bottom - 1 && words.right <= own.right + 0.5, spare: Math.round(own.right - words.right) };
+  });
+  check("a long name is cut before the words are", long.words && Math.abs(long.over) <= 1 && long.spare < 12, JSON.stringify(long));
+  await shot("9-long");
   await ask();
 
   const command = async (words) => {
@@ -149,13 +159,16 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await expect.poll(async () => (await ghost.boundingBox()).x).toBeGreaterThan(0);
   await command("Stop following the agent");
   check("the view follows the agent only when asked to in ⌘K", true);
+  const keys = () => page.locator("[data-design-canvas-viewport]").evaluate((canvas) => document.activeElement === canvas);
+  await expect.poll(keys).toBe(true);
 
   for (const file of ["home.html", "pricing.html"]) await send({ file, revision: 9, phase: "saved" });
   await view({ zoom: 0.35, panX: 60, panY: 120 });
   await expect(page.locator('[data-design-agent-mark="changed"]')).not.toHaveCount(0);
   await command("Mark the agent's changes as seen");
   await expect(page.locator('[data-design-agent-mark="changed"]')).toHaveCount(0);
-  check("one line in ⌘K takes every Changed away", true);
+  await expect.poll(keys).toBe(true);
+  check("one line in ⌘K takes every Changed away, and the canvas has the keys again", true);
 
   await open("?newDesignTab&panelClosed");
   await send({ file: "home.html", chatId: undefined });

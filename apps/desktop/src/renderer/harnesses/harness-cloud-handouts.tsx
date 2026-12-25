@@ -24,7 +24,6 @@ import { onLocalNavigation, resolveLocalLinkScheme } from "../platform/local-lin
 import { cloudScopedId, cloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
-import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { cloudV2Document, CloudV2WorkspaceSchema } from "../platform/cloud-v2";
 import { TooltipProvider } from "../shared/ui/primitives";
 import { Toaster } from "../shared/ui/primitives/elements/toast";
@@ -50,8 +49,7 @@ restoreCloudWorkspaceCatalog([cloudV2Document(CloudV2WorkspaceSchema.parse({ id:
   capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude"] } }))]);
 /** The app's own start, so that the page knows its computers as the app does. */
 const hosts = [{ hostId: TOWER, name: "tower", hostKeyFingerprint: "SHA256:tower", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: true, state: null, grant: { repositories: {} }, pairing: "a".repeat(32), savesHistory: true }];
-acceptOrganizationSnapshot({ user: { id: "33333333-3333-4333-8333-333333333333", email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
-setInternalFeatureEnabled("remoteWorkspaces", true);
+acceptOrganizationSnapshot({ user: { id: "33333333-3333-4333-8333-333333333333", email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) },
   // What this device kept of tower: one workspace and a chat in it.
   commands: { list: async () => ({ enabled: true, hosts }), operations: async () => ({ ok: false }), history: async (action: { do: string }) => action.do === "list" ? { ok: true, result: { chats: [{ hostId: TOWER, workspaceId: target.workspaceId, chatId: THERE,
@@ -122,6 +120,15 @@ Object.assign(window, { cloudHandouts: {
     useSessionsStore.getState().patchSession(chatId, { status: "ready", foregroundTurnId: null, messages: [...messages, { id: "links", kind: "text", role: "agent", messageId: "links", createdAt: now,
       text: `The change is in ${workspace}, and the numbers are in ${chat}. I can't see ${foreign}.` }] as never });
     return [workspace, chat];
+  },
+  /** The work went to a chat on tower, which waits for the person there. */
+  handed: (waits: "permission" | "question" | null) => {
+    const { messages } = useSessionsStore.getState().sessions[chatId]!, sessionId = remoteScopedId({ hostId: TOWER, workspaceId: target.workspaceId }, THERE);
+    const prompts = waits ? { p: { chatId: THERE, workspaceId: target.workspaceId, kind: waits, title: "Bash: pnpm bench", prompt: "Which suite?" } } : {};
+    bridge.content = hostId => hostId === TOWER ? { workspaces: {}, transcripts: {}, live: {}, prompts } as never : null;
+    bridge.apply({ kind: "handouts", cards: [], elsewhere: [] }); bridge.apply({ kind: "hosts", enabled: true, hosts: [...hosts] as never });
+    useSessionsStore.getState().patchSession(chatId, { status: "ready", foregroundTurnId: null, messages: messages.map(message => message.id !== "call" ? message : { ...message, status: "completed",
+      rawOutput: { structuredContent: { version: 1, placement: "local", ok: true, data: { sessionId, workspaceId: target.workspaceId, name: "Benchmarks of the new build", agent: "codex", link: null } } } }) as never });
   },
   question: (on: boolean) => useSessionsStore.getState().patchSession(chatId, { pendingQuestions: on ? [{ agentId: "claude", questionId: "q", request: { sessionId: "session", questionId: "q", nativeRequestId: "n", source: "native_dialog", blocking: false,
     questions: [{ id: "one", prompt: "Which suite?", options: [{ id: "fast", label: "Fast" }, { id: "full", label: "Full" }] }] } }] as never : [] }),

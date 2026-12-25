@@ -1,5 +1,6 @@
 import type { RemoteAgentSpeed } from "@zeros/protocol/remote-agents";
 import type { DevicePrompt } from "@zeros/protocol/workspace-client";
+import type { MessageFile } from "../../shared/remote-attachment-contract";
 import type { RemoteCallResult, RemoteHostEventView, RemoteScope } from "./controller";
 import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
 
@@ -7,21 +8,25 @@ export interface DevicePromptChat { hostId: string; workspaceId: string; chatId:
 export type DevicePromptAction =
   | { do: "list" }
   /** A new prompt, or another text for one not sent yet. */
-  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed }
+  | { do: "save"; operationId: string; text: string; files?: readonly MessageFile[]; modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed }
   /** Takes back one not sent yet, or one that waits on the host. */
   | { do: "cancel"; operationId: string }
   /** Sends one again that the host says it never got. */
   | { do: "retry"; operationId: string }
   /** Lets go of one that may have run, or that came back. */
-  | { do: "dismiss"; operationId: string };
+  | { do: "dismiss"; operationId: string }
+  /** Other words for one that waits on the host. They take its place, under a name of their own. `files`: those that are left; without it, all stay. */
+  | { do: "change"; operationId: string; text: string; files?: readonly MessageFile[] }
+  /** Gives one that waits on the host to the turn that runs there. */
+  | { do: "steer"; operationId: string; turnId: string };
 
-/** What is written in the chat's message box and not sent. An empty text removes it. */
-export type DeviceDraftAction = { do: "draft" } | { do: "keep-draft"; text: string };
+/** What is written in the chat's message box and not sent. Without a text and a file it is removed. */
+export type DeviceDraftAction = { do: "draft" } | { do: "keep-draft"; text: string; files?: readonly MessageFile[] };
 
 export interface DevicePromptsView {
   prompts: DevicePrompt[];
-  /** Refused or dropped by the host. Only the text is left. */
-  failed: { operationId: string; text: string }[];
+  /** Refused or dropped by the host. Only the text and the names of its files are left. */
+  failed: { operationId: string; text: string; files?: readonly MessageFile[] }[];
   /** Why what is left was not sent, when something was tried. */
   problem?: string;
   /** Names this device where the host names a sender's device. */
@@ -36,6 +41,8 @@ interface ChatState {
   problem?: string;
   /** Taken back by the person, so the host's word that it was dropped is no news. */
   removing: Set<string>;
+  /** Being changed or given to a turn here: the answer says what becomes of it. */
+  handing: Set<string>;
   running?: Promise<void>;
   again: boolean;
 }
@@ -51,6 +58,9 @@ export interface DevicePromptsDeps {
   connected(hostId: string): boolean;
   attach(chat: DevicePromptChat): Promise<{ follow(): Promise<RemoteCallResult>; deliver(retryId?: string): Promise<RemoteCallResult> } | null>;
   unqueue(chat: DevicePromptChat, operationId: string): Promise<RemoteCallResult>;
+  /** Answers with the name of the message it sent. */
+  change(chat: DevicePromptChat, replaces: string, text: string, files?: readonly MessageFile[]): Promise<RemoteCallResult & { operationId?: string }>;
+  steer(chat: DevicePromptChat, replaces: string, turnId: string): Promise<RemoteCallResult>;
   changed(chat: DevicePromptChat, view: DevicePromptsView): void;
 }
 
@@ -79,6 +89,7 @@ export class DevicePrompts {
         const { do: _, ...prompt } = action;
         await queue.putUnsent(scope, prompt, live);
       } else if (action.do === "cancel") done = await this.cancel(state, scope, queue, action.operationId, live);
+      else if (action.do === "change" || action.do === "steer") done = await this.handOver(state, scope, queue, action);
       else if (action.do === "dismiss") done = await queue.removeUncertain(scope, action.operationId, live) || await queue.dismissFailedDraft(scope, action.operationId, live);
       else if (action.do === "retry") state.retry = action.operationId;
       if (!live()) return refuse("host-changed");
@@ -121,6 +132,7 @@ export class DevicePrompts {
     if (state?.problem === "queue-full") void this.send(state);
     if (!state || !scope || !queue || event.sender.controllerId !== scope.deviceId) return;
     const { operationId } = event;
+    if (state.handing.has(operationId)) return;
     try {
       await queue.noteReceipt(scope, operationId);
       if (event.state === "running" || state.removing.has(operationId)) await queue.settle(scope, operationId);
@@ -134,7 +146,7 @@ export class DevicePrompts {
 
   private stateOf(chat: DevicePromptChat): ChatState {
     const key = keyOf(chat);
-    const state = this.chats.get(key) ?? { chat: { ...chat }, follow: true, removing: new Set<string>(), again: false };
+    const state = this.chats.get(key) ?? { chat: { ...chat }, follow: true, removing: new Set<string>(), handing: new Set<string>(), again: false };
     this.chats.set(key, state);
     return state;
   }
@@ -155,6 +167,27 @@ export class DevicePrompts {
       await queue.settle(scope, operationId);
       return true;
     } finally { state.removing.delete(operationId); }
+  }
+
+  /** The host lets go of the message itself, for the new words or for the turn. Its word that it dropped it is no news then. */
+  private async handOver(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue, action: Extract<DevicePromptAction, { do: "change" | "steer" }>): Promise<true | string> {
+    const { chat } = state, { operationId } = action;
+    state.handing.add(operationId);
+    try {
+      const reply = action.do === "change" ? await this.deps.change(chat, operationId, action.text, action.files) : await this.deps.steer(chat, operationId, action.turnId);
+      if (!reply.ok) return reply.reason === "failed" ? reply.error?.code ?? "failed" : reply.reason ?? "failed";
+      const { state: became } = reply.result as { state: string }, next = "operationId" in reply ? reply.operationId as string : undefined;
+      if (became === "gone") return "superseded";
+      if (became === "turn-ended") return became;
+      if (action.do === "change" && next) await queue.changeWaiting(scope, { operationId: next, text: action.text, ...(action.files && { files: action.files }), replaces: operationId });
+      else await queue.settle(scope, operationId);
+      return true;
+    } finally {
+      state.handing.delete(operationId);
+      // It can have started before it was noted here.
+      state.follow = true;
+      void this.send(state);
+    }
   }
 
   private send(state: ChatState): Promise<void> {

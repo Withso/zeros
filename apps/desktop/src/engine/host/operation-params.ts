@@ -1,13 +1,16 @@
+import { RemoteRewindRequestSchema } from "@zeros/protocol/remote-rewinds";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
-import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
+import { RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, RemoteContinuedBranchSchema } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
+import { ATTACHMENT_CHANGES, ATTACHMENT_READS, AttachmentIdsSchema, saysSomething } from "../../../shared/remote-attachment-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { HOST_MODE_IDS } from "./session-modes";
@@ -70,10 +73,13 @@ const handoverParams = z.strictObject({ handover: AgentHandoverSchema, agreed: z
 /** What a model runs with: an effort and a speed it lists. Null: as its provider starts it. Left out: what the chat has, as far as it fits the model. */
 const modelSettings = { effort: RemoteAgentEffortSchema.nullable().optional(), speed: RemoteAgentSpeedSchema.optional() };
 const promptParams = z.strictObject({
-  chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
+  chatId: uuid, prompt: RemoteTranscriptTextSchema,
   modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(), ...modelSettings,
-  replaces: uuid.optional(),
+  replaces: uuid.optional(), rewinds: RemoteRewindRequestSchema.optional(),
+  /** Files that `chats.attach` brought before, in the order the person added them. Left out with `replaces` or `rewinds`: the ones that message has. */
+  attachments: AttachmentIdsSchema.optional(),
 });
+const hasContent = ({ prompt, attachments }: Pick<z.infer<typeof promptParams>, "prompt" | "attachments">) => saysSomething(prompt, attachments);
 const EmptyParams = z.object({}).strict();
 
 const turn = z.strictObject({ chatId: uuid, turnId: uuid });
@@ -102,24 +108,32 @@ export const HOST_OPERATION_PARAMS = {
   "workspace.archive": RemoteWorkspaceArchiveParamsSchema,
   "workspace.restore": RemoteWorkspaceRestoreParamsSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
+  "chats.rewind": z.strictObject({ chatId: uuid, at: RemoteRewindRequestSchema }),
+  "chats.undoRewind": z.strictObject({ chatId: uuid, rewindId: uuid }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
   "workspace.create": z.object({
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),
     agentId: HostAgentSchema.optional(),
-  }).strict(),
+    continues: RemoteContinuedBranchSchema.optional(),
+    /** Beside what was asked for, and in no receipt. */
+    github: z.strictObject({ project: RemoteGithubProjectSchema, intent: RemoteSignedIntentSchema }).optional(),
+  }).strict().refine(input => !input.continues || input.baseBranch === undefined),
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
-  AGENT_PROMPT: promptParams,
+  AGENT_PROMPT: promptParams.refine(({ replaces, rewinds }) => !replaces || !rewinds, "A message takes one place").refine(hasContent),
+  "chats.attach": ATTACHMENT_CHANGES["chats.attach"].params,
+  "chats.detach": ATTACHMENT_CHANGES["chats.detach"].params,
   /** Work from an agent elsewhere (agent-handover.ts). `agreed`: the person's yes to this exact document.
    * `carried`: an agent on another computer sent it, and the app says so. */
   "agent.handover": handoverParams,
   "agent.handoverApart": handoverParams,
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
-  AGENT_STEER: promptParams.extend({ turnId: uuid }),
+  /** A waiting message is given to the turn as it is, whatever is said of it here. */
+  AGENT_STEER: promptParams.omit({ rewinds: true }).extend({ turnId: uuid }).refine(message => !!message.replaces || hasContent(message)),
   AGENT_CANCEL: turn.extend({ before: z.array(uuid).min(1).max(32).optional() }),
   AGENT_COMPACT: turn,
   AGENT_STOP_BACKGROUND_TASK: task,
@@ -176,6 +190,7 @@ export const HOST_READ_PARAMS = {
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].params,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].params,
+  "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].params,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].params,
   "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
@@ -191,6 +206,8 @@ export const HOST_READ_PARAMS = {
   "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional(), includeEffort: z.literal(true).optional(), includeReason: z.literal(true).optional(), whole: uuid.optional() }),
   /** What a chat's message box shows of its agent: its commands, its context, and whether it can compact now. */
   "chats.agent": RemoteChatAgentParamsSchema,
+  "chats.attachments": ATTACHMENT_READS["chats.attachments"].params,
+  "chats.attachment": ATTACHMENT_READS["chats.attachment"].params,
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
   "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,

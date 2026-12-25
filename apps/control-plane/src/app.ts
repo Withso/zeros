@@ -8,14 +8,14 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessPaused } from "./db-context.js";
+import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
-import { githubRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import { githubRoute, githubSourcesRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import type { AgentHandoverDelivery } from "./remote-hosts/handover-delivery.js";
 import { createHandoverAppRoutes } from "./remote-hosts/handover-routes.js";
 import type { RemoteMachineAdding } from "./remote-hosts/adding.js";
@@ -142,6 +142,7 @@ export function createApp(
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
+  configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
   const app: ControlPlaneApp = new Hono();
   const databaseTimingReporter = createDatabaseTimingReporter({ wire: takeDatabaseWireCensus });
   // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
@@ -505,8 +506,9 @@ export function createApp(
     // from the router's HMAC answers, which accept only a hex challenge.
     if (config.previewRouterProof)
       app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
-  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecret)
-    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecret, "alpha") }));
+  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecrets)
+    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecrets.map(({ secret }) => secret),
+      config.deploymentChannel === "production" ? "production" : "alpha") }));
 
   if (dependencies.remoteMachines) {
     app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay, dependencies.remoteAdding));
@@ -514,6 +516,7 @@ export function createApp(
     if (dependencies.agentHandovers) app.route("/", createHandoverAppRoutes(dependencies.agentHandovers));
     if (dependencies.remoteGithub) {
       app.route("/", pullRequestRoute(dependencies.remoteGithub));
+      app.route("/", githubSourcesRoute(dependencies.remoteGithub));
       app.route("/", githubSwitchRoute(dependencies.remoteGithub));
     }
   }
@@ -556,6 +559,7 @@ export function createApp(
       workosEnabled: config.workos !== null,
       ...(workosProvider ? { workosProvider } : {}),
       inviteLinkBase: config.inviteLinkBase,
+      remoteMachines: !!dependencies.remoteMachines,
     }),
   );
   if (config.github) app.route("/", createGithubRoutes(pool, config.github, cloudGithub ? { cloudGithub } : {}));

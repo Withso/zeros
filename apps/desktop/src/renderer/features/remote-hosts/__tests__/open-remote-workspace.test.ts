@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const gate = vi.hoisted(() => ({ active: true, toast: vi.fn() }));
-vi.mock("../../settings/internal-features", async original => ({
-  ...await original<typeof import("../../settings/internal-features")>(), isInternalFeatureActive: () => gate.active,
-}));
+vi.mock("../computers-gate", () => ({ computersActive: () => gate.active }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({
   ...await original<typeof import("../../../shared/ui/primitives/elements")>(), toast: { info: gate.toast, error: gate.toast },
 }));
@@ -261,14 +259,14 @@ it("keeps what is written and not sent through signing out and a forgotten compu
   expect((await show()).get(chatKey(1))).toBeUndefined();
   deliver({ kind: "hosts", enabled: false, hosts: [] });
   person = "ada";
-  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  expect((await show()).get(chatKey(1))).toEqual({ text: "Half a thought" });
   // The computer is taken out, or the feature goes off.
   deliver({ kind: "hosts", enabled: true, hosts: [] });
-  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  expect((await show()).get(chatKey(1))).toEqual({ text: "Half a thought" });
   stop();
   expect(texts()).toMatchObject(mine);
   stop = start();
-  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  expect((await show()).get(chatKey(1))).toEqual({ text: "Half a thought" });
   // Closed by hand.
   useWorkspaceStore.getState().dispatch({ type: "DELETE_CHAT", id: chatKey(1) });
   await vi.waitFor(() => expect(texts()[`ada ${CHATS[1]}`]).toBeUndefined());

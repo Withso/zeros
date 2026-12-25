@@ -12,7 +12,7 @@ import {
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
-import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
+import { REMOTE_CHAT_AGENT_READ, RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import {
   remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema,
@@ -41,11 +41,14 @@ import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteHostAgents } from "./remote-host-agents";
 import type { RemoteDraftAction } from "./remote-chat-drafts";
+import { RemoteChatAgents, withCompaction } from "./remote-chat-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
-import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
+import { RemoteTranscripts, transcriptPrefix, type RemoteChatEvent } from "./remote-transcripts";
+import { rewindRemoteChat, type RewindRights } from "./remote-rewinds";
+import { RemoteRewoundSchema } from "@zeros/protocol/remote-rewinds";
 import { RemoteWorkspaceRows, type NamedWorkspace, type RemoteRepositorySource } from "./remote-workspace-rows";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
 import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
@@ -294,7 +297,7 @@ const READ_RESULTS = {
   }).strict(),
   "messages.search": RemoteMessageSearchResultSchema,
   "messages.window": z.object({
-    chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
+    chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(), rewound: RemoteRewoundSchema.optional(),
   }).strict(),
 } as const;
 type RemoteRead = keyof typeof READ_RESULTS;
@@ -511,6 +514,8 @@ export class RemoteHostBridge implements RemoteRouter {
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
   private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
+  /** What was taken back here, by the number that undoes it. */
+  private readonly rewound = new Map<string, { chatKey: string; messages: number }>();
   private readonly saved = new RemoteSavedChats(async (chatKey, page) => {
     const { target, chatId } = chatTarget(chatKey);
     const scope = await this.connection(target).scope();
@@ -536,8 +541,8 @@ export class RemoteHostBridge implements RemoteRouter {
   readonly agentLists = new RemoteAgentLists({
     connected: hostId => this.connectedHost(hostId),
     read: async hostId => {
-      const sets = takesRevision(await this.deps.commands.operations(hostId), "agents.list", 2);
-      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }) });
+      const operations = await this.deps.commands.operations(hostId), sets = takesRevision(operations, "agents.list", 2);
+      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }), ...(takesRevision(operations, "agents.list", 3) && { coming: true as const }) });
       return sets ? list : withoutSettings(list);
     },
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
@@ -556,11 +561,22 @@ export class RemoteHostBridge implements RemoteRouter {
     },
     waiting: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
-      const connection = this.connection(target), takes = async (revision: number) => { const asked = await connection.supports("chats.queue", revision); return "supported" in asked && asked.supported; };
-      const [choice, effort, reason] = await Promise.all([takes(2), takes(3), takes(4)]);
+      const connection = this.connection(target), takes = async (revision: number, operation = "chats.queue") => { const asked = await connection.supports(operation, revision); return "supported" in asked && asked.supported; };
+      const [choice, effort, reason, whole, change, hold, steer] = await Promise.all([takes(2), takes(3), takes(4), takes(5), takes(4, "AGENT_PROMPT"), takes(2, "AGENT_UNQUEUE"), takes(2, "AGENT_STEER")]);
       const queue = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target },
         { chatId, ...(choice && { includeChoice: true }), ...(effort && { includeEffort: true }), ...(reason && { includeReason: true }) }))();
-      return queue.chatId === chatId ? queue : null;
+      return queue.chatId === chatId ? { ...queue, can: [...(whole && change && hold ? ["change" as const] : []), ...(steer ? ["steer" as const] : [])] } : null;
+    },
+    whole: async (chatKey, operationId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const { whole } = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target }, { chatId, whole: operationId }))();
+      return whole?.operationId === operationId ? whole.text : null;
+    },
+    keepBack: async (chatKey, operationId, hold) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_UNQUEUE", { chatId, operationId, hold });
+      if (!answer.ok) throw refusedBy(answer);
+      return (answer.result as { held?: unknown }).held === true;
     },
     resume: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
@@ -589,16 +605,91 @@ export class RemoteHostBridge implements RemoteRouter {
     },
   });
 
+  readonly chatAgents = new RemoteChatAgents({
+    hostOf: chatKey => chatTarget(chatKey).target.hostId,
+    connected: hostId => this.connectedHost(hostId),
+    read: async chatKey => {
+      const { target, chatId } = chatTarget(chatKey), connection = this.connection(target);
+      const [asked, compacts] = await Promise.all([connection.supports(REMOTE_CHAT_AGENT_READ, 1), connection.supports(REMOTE_CHAT_AGENT_READ, 2)]);
+      if ("reason" in asked) throw new RemoteRefusedError(asked.reason);
+      if (!asked.supported) return null;
+      const includeCompaction = "supported" in compacts && compacts.supported;
+      try {
+        return (await this.prepareRead(REMOTE_CHAT_AGENT_READ, target.hostId, { kind: "workspace", ...target }, { chatId, ...(includeCompaction && { includeCompaction }) }))();
+      } catch (error) {
+        if (error instanceof RemoteRefusedError && (error.reason === "capability-not-granted" || error.reason === "not-available")) return null;
+        throw error;
+      }
+    },
+    compact: async (chatKey, turnId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_COMPACT", { chatId, turnId });
+      if (!answer.ok) throw refusedBy(answer);
+    },
+    compactionMoved: chatKey => { const { target, chatId } = chatTarget(chatKey); this.messagesMoved(target, chatId); },
+  });
+
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
-  /** Null also for a computer that can't be reached: nobody can say what it does. */
+  /** Null where its computer can't take anything back, or not for this person. */
+  async rewindRights(chatKey: string): Promise<RewindRights | null> {
+    const { target } = chatTarget(chatKey), host = this.panelHost(remoteWorkspaceKey(target));
+    if (!await host.supports("chats.rewind", 1) || !await host.supports("AGENT_PROMPT", 5)) return null;
+    const [scope, { may, sharing }] = await Promise.all([this.connection(target).scope(), host.access()]);
+    if ("reason" in scope || !may.agents) return null;
+    return { accountId: scope.accountId, deviceId: scope.deviceId, owner: sharing?.owner.accountId === scope.accountId };
+  }
+
+  /** Goes on from an earlier message of a chat there, once its agent has stopped. `prompt` is sent in that message's place. */
+  async rewind(chatKey: string, messageId: string, prompt?: string): Promise<string | null> {
+    const { target, chatId } = chatTarget(chatKey), host = this.panelHost(remoteWorkspaceKey(target)), destination = { kind: "workspace" as const, ...target };
+    const edit = prompt !== undefined, shown = this.transcripts.held(chatKey) ?? [];
+    if (!await host.supports("chats.rewind", 1) || (edit && !await host.supports("AGENT_PROMPT", 5))) throw remoteUnsupportedError("chats.rewind");
+    const rewindId = await rewindRemoteChat({
+      prefix: await transcriptPrefix(host, chatId), shown,
+      running: () => runningTurn(this.content(target.hostId), chatId) !== null,
+      stop: () => this.queues.stop(chatKey),
+      send: async (operation, at) => {
+        const answer = await this.operate(destination, operation, edit ? { chatId, prompt, rewinds: at } : { chatId, at });
+        if (answer.ok) return answer.result;
+        const lost = answer.operationId && (answer.reason === "uncertain" || answer.reason === "outcome-unknown");
+        const status = lost ? (await this.checkStatus(target.hostId, answer.operationId!).catch(() => undefined))?.result as { state?: string; result?: unknown } | undefined : undefined;
+        if (status?.state === "succeeded") return status.result;
+        if (edit && status?.state === "running") return { state: "started", turnId: (status as { turnId?: unknown }).turnId };
+        if (edit && status?.state === "queued") return { state: "queued", ahead: 0 };
+        throw new RemoteRefusedError((answer.error as { code?: string } | undefined)?.code ?? answer.reason ?? "refused");
+      },
+    }, messageId, edit).finally(() => { this.transcripts.receive(target.hostId, { workspaceId: target.workspaceId, chatId, kind: "rewound" }); this.messagesMoved(target, chatId); });
+    if (rewindId) {
+      this.rewound.set(rewindId, { chatKey, messages: shown.length - shown.findIndex(message => message.id === messageId) });
+      if (this.rewound.size > 16) this.rewound.delete(this.rewound.keys().next().value!);
+    }
+    return rewindId && remoteScopedId(target, rewindId);
+  }
+
+  /** How many messages came back. */
+  async undoRewind(resetId: string): Promise<number> {
+    const rewindId = parseRemoteScopedId(resetId)?.id ?? "", taken = this.rewound.get(rewindId);
+    if (!taken) throw remoteUnavailableError();
+    const { target, chatId } = chatTarget(taken.chatKey);
+    const { state } = await this.panelHost(remoteWorkspaceKey(target)).change("chats.undoRewind", { chatId, rewindId }) as { state: string };
+    if (state !== "undone") throw new Error(state === "working" ? "The agent is working again." : "This chat was continued since.");
+    return taken.messages;
+  }
+
+  /** Of a workspace, or of one chat by its id. Null also for a computer that can't be reached: nobody can say what it does. */
   activity(key: string): RemoteActivity {
-    let target: RemoteWorkspaceTarget;
-    try { target = workspaceTarget(key); } catch { return null; }
+    let target: RemoteWorkspaceTarget, chatId: string | undefined;
+    try {
+      const chat = parseRemoteScopedId(key);
+      target = chat ?? workspaceTarget(key);
+      chatId = chat?.id;
+    } catch { return null; }
     const content = this.content(target.hostId);
     if (!content || !this.connectedHost(target.hostId)) return null;
-    const activity = workspaceActivity(content, target.workspaceId);
-    return activity !== "input" && this.handouts.some(card => card.hostId === target.hostId && card.draft.from.workspaceId === target.workspaceId) ? "approval" : activity;
+    const activity = workspaceActivity(content, target.workspaceId, chatId);
+    const asks = [...this.handouts.map(({ hostId, draft: { from } }) => ({ hostId, workspaceId: from.workspaceId, chatId: from.chatId })), ...this.goingOn];
+    return activity !== "input" && asks.some(ask => ask.hostId === target.hostId && ask.workspaceId === target.workspaceId && (chatId === undefined || ask.chatId === chatId)) ? "approval" : activity;
   }
 
   /** What an agent in that chat asks to hand to another computer. */
@@ -614,16 +705,17 @@ export class RemoteHostBridge implements RemoteRouter {
     return at && this.handoutsElsewhere.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id)?.computer || null;
   }
 
-  /** That chat in Cloud has gone on often without the person, and asks whether it may again. `pressHandout` takes the answer. */
+  /** That chat has gone on often without the person, and asks whether it may again. `pressHandout` takes the answer. */
   goOn(chatKey: string): HandoutGoOn | null {
-    const at = parseCloudScopedId(chatKey);
-    return at && this.goingOn.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id) || null;
+    const remote = parseRemoteScopedId(chatKey), at = remote ?? parseCloudScopedId(chatKey);
+    if (!at || (remote && !this.connectedHost(remote.hostId))) return null;
+    return this.goingOn.find(({ hostId, workspaceId, chatId }) => hostId === remote?.hostId && workspaceId === at.workspaceId && chatId === at.id) ?? null;
   }
 
   /** Every chat in Cloud that waits for this person so. `askId`: null for one that another device answers. */
   cloudHandouts(): { workspaceId: string; chatId: string; askId: string | null }[] {
     return [...this.handouts.flatMap(({ hostId, askId, draft: { from: { workspaceId, chatId } } }) => hostId === null ? [{ workspaceId, chatId, askId }] : []),
-      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null })), ...this.goingOn.map(({ workspaceId, chatId, askId }) => ({ workspaceId, chatId, askId }))];
+      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null })), ...this.goingOn.flatMap(({ hostId, workspaceId, chatId, askId }) => hostId === undefined ? [{ workspaceId, chatId, askId }] : [])];
   }
 
   /** With what the person pressed on that card. */
@@ -708,6 +800,7 @@ export class RemoteHostBridge implements RemoteRouter {
         // Its cursors were the earlier connection's.
         this.stored.forget(hostId);
         this.queues.changed(hostId);
+        this.chatAgents.changed(hostId);
         this.reread(hostId);
         void this.rows.refresh(hostId);
       } else {
@@ -719,7 +812,9 @@ export class RemoteHostBridge implements RemoteRouter {
         }
         if (event.kind === "done" || event.kind === "message") this.rows.worked(hostId, event.workspaceId);
         this.transcripts.receive(hostId, event);
-        this.queues.event(remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId), event);
+        const chatKey = remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId);
+        this.queues.event(chatKey, event);
+        this.chatAgents.event(chatKey, event.kind);
         this.changed(hostId, event);
       }
     }
@@ -935,8 +1030,9 @@ export class RemoteHostBridge implements RemoteRouter {
     for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
     for (const hostId of changed) {
       this.queues.changed(hostId);
+      this.chatAgents.changed(hostId);
       if (next.has(hostId)) this.agentLists.changed(hostId);
-      else this.agentLists.forget(hostId);
+      else { this.agentLists.forget(hostId); this.chatAgents.forget(hostId); }
     }
     for (const hostId of back) this.reread(hostId);
     if (changed.length || rowsMoved) this.rows.hostsChanged(changed);
@@ -1101,6 +1197,8 @@ export class RemoteHostBridge implements RemoteRouter {
     });
     const panel: PanelActions = {
       target, ...state,
+      rewind: (chatKey, messageId) => this.rewind(chatKey, messageId),
+      undoRewind: resetId => this.undoRewind(resetId),
       access: async () => {
         current();
         const access = (await this.prepareRead("workspace.access", target.hostId, destination))();
@@ -1140,7 +1238,7 @@ export class RemoteHostBridge implements RemoteRouter {
       latest: async chatId => {
         const window = await storesHistory(panel) ? await this.stored.latest(panel, chatId) : { messages: await this.transcripts.latest(panel, chatId) };
         if (this.hosts.get(target.hostId)?.savesHistory) this.saved.keep(remoteScopedId(target, chatId), window.messages);
-        return window;
+        return { ...window, messages: withCompaction(window.messages, this.chatAgents.view(remoteScopedId(target, chatId))) };
       },
       supports: async (operation, revision) => {
         current();
