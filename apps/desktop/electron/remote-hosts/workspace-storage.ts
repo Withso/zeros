@@ -25,6 +25,9 @@ const NAMES = "workspace-names-";
 const namesName = /^workspace-names-(?:[a-f0-9]{12}-){2}[a-f0-9]{32}\.sealed$/;
 /** The most workspaces kept of one computer. */
 export const SAVED_WORKSPACE_LIMIT = 200;
+const draftName = /^workspace-draft-[a-f0-9]{64}\.sealed$/;
+/** The chats a half-written message is kept for, the newest ones. */
+const DRAFT_LIMIT = 200;
 const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
@@ -77,13 +80,13 @@ function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
   return item.target.bindingGeneration !== scope.bindingGeneration ? "workspace-changed" : undefined;
 }
 
+type ChatOwner = Pick<RemoteScope, "accountId" | "hostId" | "profileId" | "workspaceId" | "chatId">;
+
 /**
  * Names one chat's prompts. Access changes are left out, so they never hide a
  * prompt; delivery checks access itself, and `PromptHold` a changed target.
  */
-export function promptQueueKey(
-  { accountId, hostId, profileId, workspaceId, chatId }: Pick<RemoteScope, "accountId" | "hostId" | "profileId" | "workspaceId" | "chatId">,
-): string {
+export function promptQueueKey({ accountId, hostId, profileId, workspaceId, chatId }: ChatOwner): string {
   return JSON.stringify([accountId, hostId, profileId, workspaceId, chatId]);
 }
 
@@ -250,6 +253,10 @@ type StoredPrompt = DevicePrompt & { receiptHeld?: true };
 export interface StoredPromptQueue extends DevicePromptQueue {
   /** The chats an account has prompts for on one computer. One that can't be read is left out. */
   chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">): Promise<readonly { workspaceId: string; chatId: string }[]>;
+  /** What is written in a chat's message box and not sent. One that can't be read counts as none. */
+  draft(chat: ChatOwner): Promise<string | null>;
+  /** Null removes it. */
+  keepDraft(chat: ChatOwner, text: string | null, writable?: () => boolean): Promise<void>;
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
   putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -276,7 +283,7 @@ const UNSEALED: DeviceKeySealing = {
 
 /**
  * What an account saved in its folder `dir` of other computers' chats and workspace names, without the keychain. Its unsent
- * messages stay: they have no other copy. A folder that isn't there stays so.
+ * and half-written messages stay: they have no other copy. A folder that isn't there stays so.
  */
 export function forgetSaved(dir: string, accountId: string): void {
   if (!existsSync(dir)) return;
@@ -374,6 +381,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     return editList(scope, "queue", rows, edit, writable, room);
   }
 
+  const draftFile = (chat: ChatOwner) => {
+    const key = keyOf("draft", promptQueueKey(chat));
+    return { file: path.join(root, `workspace-draft-${key}.sealed`), ...sealed(key) };
+  };
+
   // Prompts leave in order. A durable uncertain one blocks later deliveries
   // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
@@ -391,6 +403,31 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
         }
       }
       return chats;
+    }),
+    draft: chat => protect(async () => {
+      verifyRoot();
+      const { file, decode } = draftFile(chat), value = readPrivateFile(file);
+      return value === null ? null : await readable(decode(value).then(({ data }) => z.string().parse(data)));
+    }),
+    keepDraft: (chat, text, writable) => protect(() => {
+      const { file, encode } = draftFile(chat);
+      return serialize(file, async () => {
+        verifyRoot();
+        const isNew = readPrivateFile(file) === null;
+        if (isNew && !text) return;
+        const value = text ? await encode(text) : null;
+        verifyRoot();
+        changeDirectory(root, () => {
+          if (writable && !writable()) throw unavailable();
+          if (value) return replace(file, value);
+          remove(file + ".tmp");
+          remove(file);
+        });
+        if (!value || !isNew) return;
+        const others = readdirSync(root).filter(name => draftName.test(name)).map(name => path.join(root, name)).filter(other => other !== file);
+        const age = new Map(others.map(other => [other, lstatSync(other).mtimeMs]));
+        for (const old of others.sort((a, b) => age.get(b)! - age.get(a)!).slice(DRAFT_LIMIT - 1)) remove(old);
+      });
     }),
     list: scope => protect(async () => {
       const entry = record(scope, "queue");
