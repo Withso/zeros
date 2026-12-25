@@ -148,13 +148,31 @@ export type RemoteGithubSwitch = z.infer<typeof RemoteGithubSwitchSchema>;
  * What a signed-in person asks Zeros about the pull request of one workspace's branch, on a computer they may use now.
  * Zeros looks on GitHub as them. The host takes no part and hears nothing.
  */
-export const RemotePullRequestLookSchema = z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, head: RemoteGithubBranchSchema });
+const which = { hostId: uuid, project: RemoteGithubProjectSchema, head: RemoteGithubBranchSchema };
+export const RemotePullRequestLookSchema = z.strictObject(which);
 export type RemotePullRequestLook = z.infer<typeof RemotePullRequestLookSchema>;
 /** The open one, or else the newest. Never its title or text. */
 export const RemotePullRequestStateSchema = z.strictObject({
   pullRequest: z.strictObject({ number: z.int().positive(), state: z.enum(['open', 'draft', 'merged', 'closed']) }).nullable(),
 });
 export type RemotePullRequestState = z.infer<typeof RemotePullRequestStateSchema>;
+
+const commit = z.string().regex(/^[0-9a-f]{40}$/), prNumber = z.int().positive().max(2_147_483_647);
+/** Both commits as the person saw them. Once GitHub has another one, nothing is changed. */
+const seen = { prNumber, headSha: commit, baseSha: commit };
+const mergeMethod = z.enum(['squash', 'merge', 'rebase']);
+/**
+ * The same person reads that pull request, or changes it, by the names and with the answers of `cloud-github-pr.ts`.
+ * GitHub decides what they may do there. Zeros asks first for what a push asks for: that they may publish on this computer.
+ */
+export const RemotePullRequestActionSchema = z.discriminatedUnion('op', [
+  z.strictObject({ ...which, op: z.literal('gh.prGet'), params: z.strictObject({ prNumber }) }),
+  z.strictObject({ ...which, op: z.literal('gh.prChecks'), params: z.strictObject({ prNumber }) }),
+  z.strictObject({ ...which, op: z.literal('gh.prMarkReady'), params: z.strictObject(seen) }),
+  z.strictObject({ ...which, op: z.literal('gh.prMerge'), params: z.strictObject({ ...seen, method: mergeMethod, deleteBranch: z.boolean().optional() }) }),
+  z.strictObject({ ...which, op: z.literal('gh.prAutoMerge'), params: z.strictObject({ ...seen, enable: z.boolean(), method: mergeMethod.optional() }) }),
+]);
+export type RemotePullRequestAction = z.infer<typeof RemotePullRequestActionSchema>;
 
 export const remoteGithubSigned = (context: keyof typeof REMOTE_GITHUB_CONTEXTS, payload: string) =>
   new TextEncoder().encode(`${REMOTE_GITHUB_CONTEXTS[context]}\0${payload}`);
