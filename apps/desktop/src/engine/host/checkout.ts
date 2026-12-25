@@ -1,6 +1,6 @@
 import type { HostDiffView } from "./adapter";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { runGitRead } from "../git/git-exec";
@@ -42,6 +42,20 @@ export function bufferContent(bytes: Buffer): CheckoutContent {
     size: bytes.length, digest: digest(bytes),
     writeTo: fd => { for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset); },
   };
+}
+
+/** Takes the room that `size` bytes need before anything in the file changes. Without that room it stays as it was. */
+export function takeRoom(fd: number, size: number): void {
+  const before = fstatSync(fd).size;
+  if (size <= before) return;
+  try {
+    const nothing = Buffer.alloc(Math.min(CHUNK, size - before));
+    for (let at = before; at < size;) at += writeSync(fd, nothing, 0, Math.min(nothing.length, size - at), at);
+    fsyncSync(fd);
+  } catch (error) {
+    ftruncateSync(fd, before);
+    throw error;
+  }
 }
 
 /** Copies `size` bytes from `source`, which must still hold exactly what was verified when the copy ends. */

@@ -1226,7 +1226,7 @@ export class RemoteHostBridge implements RemoteRouter {
           if (checked?.ok && status?.state === "failed") throw panelFailure("failed");
           throw pending(result.operationId);
         }
-        if (!result.ok) throw panelFailure(refusedBy(result).reason);
+        if (!result.ok) throw panelFailure(refusedBy(result).reason, this.hosts.get(target.hostId)?.name);
         current();
         return result.result;
       },
@@ -1266,7 +1266,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (action) {
       try { return await action(host); }
       catch (error) {
-        if (error instanceof RemoteRefusedError) throw panelFailure(error.reason);
+        if (error instanceof RemoteRefusedError) throw panelFailure(error.reason, this.hosts.get(target.hostId)?.name);
         throw error;
       }
     }
@@ -1321,7 +1321,7 @@ export class RemoteHostBridge implements RemoteRouter {
       : this.deps.commands.read(hostId, operation, destination, params), hostId, "read", destination?.kind === "workspace" ? destination.workspaceId : undefined);
     return () => {
       const result = deliver();
-      if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
+      if (!result.ok) throw result.error?.code === "no-space" ? refusedBy(result) : new RemoteRefusedError(result.reason ?? "refused");
       const parsed = READ_RESULTS[operation].safeParse(result.result);
       if (!parsed.success) throw new RemoteRefusedError("invalid-response");
       return parsed.data as z.infer<(typeof READ_RESULTS)[R]>;

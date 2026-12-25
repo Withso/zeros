@@ -74,6 +74,29 @@ it.each<[string | null, string]>([
   expect([send.getAttribute("data-reason"), send.getAttribute("aria-disabled")]).toEqual([reason, "true"]);
 });
 
+it("asks for the agents again when a new chat comes to the front and when somebody comes back to the window, and not for a chat that has its agent", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const target = { hostId: HOST, workspaceId: WORKSPACE }, fresh = newRemoteChat(remoteWorkspaceKey(target)), refresh = vi.fn(async () => {}), empty = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
+  h.bridge = {
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
+    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => empty, choice: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, answered: () => true, refresh },
+  };
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
+  const asked = async (chat: object, surfaceActive: boolean) => {
+    await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive, chat: chat as never })));
+    refresh.mockClear();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    return refresh.mock.calls;
+  };
+  expect(await asked(fresh, false)).toEqual([]);
+  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: fresh as never })));
+  expect(refresh.mock.calls).toEqual([[HOST]]);
+  expect(await asked(fresh, true)).toEqual([[HOST]]);
+  expect(await asked({ id: remoteScopedId(target, CHAT), folder: remoteWorkspaceKey(target), agentId: "claude", title: "Menu" }, true)).toEqual([]);
+});
+
 it("lets a person take back what they sent from another device, and nothing of somebody else", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });

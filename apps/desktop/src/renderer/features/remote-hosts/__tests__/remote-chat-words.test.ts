@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archiveRefusal, restoredOn, restoreRefusal, waitingHere, workingThere } from "../remote-chat-words";
+import { archiveRefusal, refusalText, restoredOn, restoreRefusal, waitingHere, workingThere } from "../remote-chat-words";
 
 const view = (state: string, change: object = {}) => ({ messages: [{ operationId: "a", text: "Go", state, ...change }], failed: [], problem: undefined }) as never;
 
@@ -21,6 +21,17 @@ describe("a message that waits on this device", () => {
     const behind = (state: string, change?: object) => ({ ...view(state, change) as object, waitsForOthers: true }) as never;
     expect(waitingHere(behind("waiting"), "studio-linux", true)).toBe("Starts when other agents on studio-linux are done.");
     expect(waitingHere(behind("unsent", { held: "workspace-changed" }), "studio-linux", true)).toBe("This workspace changed. Remove this message and send it again.");
+  });
+});
+
+describe("a message that computer had no room for", () => {
+  it("names the computer and what to do there", () => {
+    expect([refusalText("no-space", "studio-linux"), refusalText("no-space")]).toEqual(["There is no space left on studio-linux. Make some room there, then try again.", "There is no space left on that computer. Make some room there, then try again."]);
+    expect(refusalText("something-new", "studio-linux")).toBe("That didn’t work. Try again.");
+    const refused = { ...view("unsent") as object, problem: "no-space" };
+    expect(waitingHere(refused as never, "studio-linux", true)).toBe("There is no space left on studio-linux. Make some room there, then try again.");
+    // The message that came back says it already.
+    expect(waitingHere({ ...refused, failed: [{}] } as never, "studio-linux", true)).toBeUndefined();
   });
 });
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { GitError } from "../git/errors";
 import { runGit, runGitRead } from "../git/git-exec";
 import { checkoutPath, CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { noSpaceLeft } from "./file-problem";
 import { regularPath, digestAt, fileContent, trackedFiles, type CheckoutContent } from "./checkout";
 
 type FileChange = Extract<CheckoutWrite, { operation: "checkout.delete" | "checkout.rename" }>
@@ -18,7 +19,7 @@ function vacant(root: string, name: string): boolean {
 /**
  * Only tracked files may be removed. Use an exclusive destination for both create and move.
  * Intent-to-add makes a new path reviewable without staging its contents. Once the new
- * path exists, any failure is uncertain and must not cause an automatic retry.
+ * path exists, any failure but a full disk is uncertain and must not cause an automatic retry.
  */
 export async function changeFile(
   root: string, change: FileChange, current: () => boolean, indexIdentity: () => string | null,
@@ -83,8 +84,17 @@ export async function changeFile(
       const fd = destination = openSync(name, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
       changed = true;
       if (!opened(fd, name) || !current()) throw new CheckoutUncertain();
-      content.writeTo(fd);
-      fsyncSync(fd);
+      try {
+        content.writeTo(fd);
+        fsyncSync(fd);
+      } catch (error) {
+        // Only its beginning is there: nobody wants that, and it takes the room that is missing.
+        if (noSpaceLeft(error) && opened(fd, name)) {
+          unlinkSync(name);
+          changed = false;
+        }
+        throw error;
+      }
       const validCopy = () => opened(fd, name) && digestAt(fd) === content.digest;
       await runGit(root, ["add", "--intent-to-add", "--", ":(literal)" + to], {
         timeoutMs: 15_000,
@@ -104,8 +114,9 @@ export async function changeFile(
     if (!from || !validSource() || !current()) return null;
     await removeSource(() => true);
     return { path: from.path, digest: from.expectedDigest };
-  } catch {
+  } catch (error) {
     if (changed) throw new CheckoutUncertain();
+    if (noSpaceLeft(error)) throw error;
     return null;
   } finally {
     try {
