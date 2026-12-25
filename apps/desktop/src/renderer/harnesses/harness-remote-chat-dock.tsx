@@ -41,7 +41,7 @@ const there = {
 const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
 const hosts = (): RemoteHostView[] => [{
   hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
-  connected: there.connected, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32),
+  connected: there.connected, organizationId: null, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32),
 }];
 
 function act(action: RemotePromptAction) {
@@ -133,6 +133,11 @@ const fixture = {
   calls: there.calls,
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
   behind(behind: boolean) { there.behind = behind; bridge.queues.event(chatKey, { kind: "queue" }); },
+  /** Somebody signed the chat's agent out there, or in again. */
+  signed(signIn: "signed-in" | "signed-out") {
+    agents.agents = agents.agents.map(row => row.provider !== "claude" ? row : { ...row, signIn, unavailable: signIn === "signed-in" ? [] : ["signed-out"] });
+    void bridge.agentLists.refresh(HOST);
+  },
   /** The computer has no program of the chat's agent yet: how bringing it goes. Null: it is there. */
   program(coming: RemoteAgentsList["agents"][number]["coming"] | null, tell = true) {
     const { coming: _, ...row } = agents.agents.find(({ provider }) => provider === "claude")!;
