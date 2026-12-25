@@ -62,11 +62,14 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `publish-requests`: a permission request may carry the pull request it is about (`RemotePublishRequestSchema` in
  * remote-github.ts), and Allow then carries what the device signed for it.
  * `questions`: a question may carry its choices, and several may be asked at once (remote-questions.ts).
+ * `agent-modes`: an agent's row names every mode this person may choose, and the one their next chat with it starts in.
+ * Every other session knows only the ones that ask.
+ * `permission-options`: a permission request may carry the choices it takes, and an answer then names one of them.
  *
  * One announcement names at most eight. A session may send a second one before it resumes; a host from before
  * `questions` refuses that one alone, so what such a host needs stands in the first.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -75,8 +78,6 @@ export const REMOTE_SESSION_CAPABILITY_ROUNDS = 2;
 export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
 export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
 export type RemoteSessionCapabilitiesResult = z.infer<typeof RemoteSessionCapabilitiesResultSchema>;
-/** How long a controller waits for the answer before it carries on with nothing accepted. */
-export const REMOTE_SESSION_CAPABILITIES_WAIT_MS = 2_000;
 
 /** What a host accepts: each name both announced and implemented, once, in the host's order. */
 export function acceptedSessionCapabilities(announced: readonly string[], implemented: readonly RemoteSessionCapability[]): RemoteSessionCapability[] {
@@ -269,6 +270,8 @@ export const RemoteAgentRowSchema = z.object({
     .max(128).refine(models => distinct(models.map(model => model.id)), 'Each model once').optional(),
   permissionModes: z.array(z.object({ id: RemoteAgentModeIdSchema, name: label }).strict())
     .max(16).refine(modes => distinct(modes.map(mode => mode.id)), 'Each mode once').optional(),
+  /** The one a new chat of this person starts in, when that isn't the first. Only to a session that announced `agent-modes`. */
+  startModeId: RemoteAgentModeIdSchema.optional(),
   /** The last sign-in to this provider from any controller since the host started. */
   lastSignIn: z.object({ outcome: RemoteAgentSignInOutcomeSchema, at: time }).strict().optional(),
 }).strict().refine(row => row.actsWithoutAsking === undefined || row.provider === 'cursor', 'Only Cursor acts without asking');

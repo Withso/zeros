@@ -100,6 +100,16 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,'mine','{\"id\":\"mine\",\"agentId\":\"claude\"}')", [f.workspace.id]);
       for (const path of [at("mine"), at("nowhere"), at(id, "", f.own.id), at(id, "", randomUUID())]) expect([path, await get(path), await get(`${path}/messages`)]).toEqual([path, missing, missing]);
       expect(await get(at(id), f.viewer)).toEqual(missing);
+      // A computer of one organization asks: others may read along there.
+      for (const rest of ["", "/messages"]) {
+        expect((await get(`${at(id, rest)}?organization=${f.organizationId}`))[0]).toBe(200);
+        expect(await get(`${at(id, rest)}?organization=${randomUUID()}`)).toEqual(missing);
+        expect((await get(`${at(id, rest)}?organization=all`))[0]).toBe(400);
+        // Another of the person's own computers sent nothing here.
+        expect((await get(`${at(id, rest)}?computer=${MAC}`))[0]).toBe(200);
+        expect(await get(`${at(id, rest)}?computer=${randomUUID()}`)).toEqual(missing);
+        expect((await get(`${at(id, rest)}?computer=mine`))[0]).toBe(400);
+      }
       await pool.query("UPDATE cloud_v2_workspaces SET state='deleted' WHERE id=$1", [f.workspace.id]);
       expect(await get(at(id))).toEqual(missing);
     });
@@ -125,11 +135,11 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       const mine = await project(f.organizationId, "Mine", f.creator), theirs = await project(f.organizationId, "Theirs", f.viewer);
       await pool.query("UPDATE organizations SET cloud_personal_projects_allowed=true WHERE id=$1", [f.organizationId]);
       await f.login();
-      const [status, reply] = await get("/places"), here = { projectId: `${f.organizationId}/${web}`, name: "Web" };
+      const [status, reply] = await get("/places"), here = { projectId: `${f.organizationId}/${web}`, name: "Web", always: false };
       expect(status).toBe(200);
       expect(reply).toEqual({ organizations: [
-        { id: other, name: "Acme", personal: false, agents: [], projects: [{ projectId: `${other}/${api}`, name: "Api" }] },
-        { id: f.organizationId, name: "Fixture", personal: false, agents: ["claude"], projects: [{ projectId: `${f.organizationId}/${mine}`, name: "Mine" }, here] },
+        { id: other, name: "Acme", personal: false, agents: [], projects: [{ projectId: `${other}/${api}`, name: "Api", always: false }] },
+        { id: f.organizationId, name: "Fixture", personal: false, agents: ["claude"], projects: [{ projectId: `${f.organizationId}/${mine}`, name: "Mine", always: false }, here] },
       ] });
       expect(JSON.stringify(reply)).not.toMatch(new RegExp([hidden, theirs].join("|")));
       // Personal projects off again: not in the list, and refused before the person is asked.

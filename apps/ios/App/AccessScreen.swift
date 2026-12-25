@@ -43,7 +43,7 @@ struct WelcomeScreen: View {
     @ViewBuilder private var action: some View {
         switch account.phase {
         case .retry:
-            Button("Try again") { Task { await account.restore() } }.buttonStyle(AccessButton(busy: account.working))
+            Button("Try again") { Task { await account.restore() } }.modifier(AccessAction(busy: account.working))
         case .unavailable, .serverDisabled: EmptyView()
         default:
             Button { Task { await account.login(using: browser) } } label: {
@@ -56,7 +56,7 @@ struct WelcomeScreen: View {
                     Text("Continue")
                 }
             }
-            .buttonStyle(AccessButton(busy: since != nil))
+            .modifier(AccessAction(busy: since != nil))
             .accessibilityIdentifier("continue")
         }
     }
@@ -76,20 +76,19 @@ struct WelcomeScreen: View {
     }
 }
 
-/// The one light button of the first screen, grey while it works.
-private struct AccessButton: ButtonStyle {
+/// The one light button of the first screen, Apple's own, grey while it works.
+private struct AccessAction: ViewModifier {
     let busy: Bool
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+    func body(content: Content) -> some View {
+        content
             .font(.body.weight(.semibold))
             .foregroundStyle(busy ? ZerosColor.secondary : ZerosColor.canvas)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(busy ? ZerosColor.ink.opacity(0.107) : ZerosColor.ink, in: .capsule)
-            .opacity(configuration.isPressed ? 0.8 : 1)
-            .contentShape(.capsule)
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .buttonSizing(.flexible)
+            .controlSize(.extraLarge)
+            .tint(busy ? ZerosColor.ink.opacity(0.107) : ZerosColor.ink)
     }
 }
 
@@ -141,36 +140,33 @@ struct AccountScreen: View {
     var busy = false
     /// What the button came to.
     var notice: LocalizedStringResource?
-    /// What the button does; without it, it opens the avatar's menu.
+    /// What the button does; without it, it opens the avatar's menu in its own place.
     var action: (() -> Void)?
-    @State private var avatar = CGRect.zero
-    @State private var menu: CGRect?
     @State private var settingsOpen = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
-            QuietScreen(line: line, button: button, busy: busy) { if let action { action() } else { menu = avatar } }
-                .background(ZerosColor.canvas)
-                .safeAreaInset(edge: .top, spacing: 0) { TopNotice(words: notice).padding(.top, 4) }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        AccountButton(name: session.accountName, open: menu != nil, place: { avatar = $0 }) { menu = avatar }
+            Group {
+                if let action {
+                    QuietScreen(line: line, button: button, busy: busy, action: action)
+                } else {
+                    QuietScreen(line: line) {
+                        Menu {
+                            OrganizationChoices(session: session) { settingsOpen = true }
+                        } label: {
+                            QuietButtonWords(title: button)
+                        }
+                        .menuOrder(.fixed)
                     }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-                .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
-        }
-        .accessibilityHidden(menu != nil)
-        .overlay {
-            ZStack {
-                if let menu {
-                    OrganizationMenu(session: session, button: menu, close: { self.menu = nil }) { settingsOpen = true }
-                        .transition(MenuTransition(button: menu, still: reduceMotion))
                 }
             }
-            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.12), value: menu)
+            .background(ZerosColor.canvas)
+            .safeAreaInset(edge: .top, spacing: 0) { TopNotice(words: notice).padding(.top, 4) }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { AccountMenu(session: session) { settingsOpen = true } }
+            }
+            .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
         }
     }
 }

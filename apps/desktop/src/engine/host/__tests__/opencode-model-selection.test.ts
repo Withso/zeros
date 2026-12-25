@@ -122,10 +122,10 @@ describe("an OpenCode chat's model on a host", () => {
     const host = () => hostOn(checkout, runtime, stores);
 
     const first = host();
-    // Nothing has listed OpenCode's models since this host started, so none can be chosen yet; no mode is choosable.
+    // Nothing has listed OpenCode's models since this host started, so none can be chosen yet. Its modes are known, and Full access is only for who may use it.
     expect(await first.sessions.models("opencode")).toBeNull();
     expect(await first.sessions.chooseModel("chat-1", "opencode", "opencode/hy4-flash-free")).toBe("not-available");
-    expect(first.sessions.chooseMode("chat-1", "opencode", "plan")).toBe("not-available");
+    expect(await first.sessions.chooseMode("chat-1", "opencode", "bypass")).toBe("full-terminal");
 
     expect(await first.turn("hello")).toBe("Answered by opencode/big-pickle");
     expect(await first.sessions.models("opencode")).toEqual([

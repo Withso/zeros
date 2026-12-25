@@ -121,6 +121,16 @@ it("sends the first message with the mode shown, and keeps it for the chat", asy
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan" }]);
 });
 
+it("starts in the mode it shows where nobody picked another", async () => {
+  Object.assign(c.agents[1]!, { startModeId: "plan" });
+  await show();
+  expect([...document.querySelectorAll("button")].some(element => element.getAttribute("aria-label") === "Permission mode: Plan")).toBe(true);
+  await write("Plan it");
+  await click("Create");
+  expect(c.calls.at(-1)).toMatchObject({ operation: "AGENT_SET_MODE", params: { modeId: "plan" } });
+  expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan" }]);
+});
+
 it("follows a lost answer up by its own id, never makes a second workspace, and keeps the text", async () => {
   c.answers["workspace.create"] = () => ({ ok: false, reason: "uncertain", operationId: "op-1" });
   await show();

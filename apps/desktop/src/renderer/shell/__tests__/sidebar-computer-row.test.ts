@@ -4,12 +4,24 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { SidebarWorkspaceRow, type SidebarWorkspaceRowProps } from "../sidebar-workspace-row";
 import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines";
 
 const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
 const openInNewTab = vi.hoisted(() => vi.fn());
+const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), status: vi.fn(async (_key: string, _status: string) => {}), toast: vi.fn() }));
+vi.mock("../../state/use-remote-change", async original => ({
+  ...await original<typeof import("../../state/use-remote-change")>(), useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null,
+}));
+vi.mock("../../platform/bridge/remote-host-bridge", async original => ({
+  ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ renameWorkspace: names.rename, setWorkspaceStatus: names.status, activity: () => null }),
+}));
+vi.mock("../../shared/ui/primitives/elements", async original => {
+  const real = await original<typeof import("../../shared/ui/primitives/elements")>();
+  return { ...real, toast: Object.assign(() => {}, real.toast, { error: names.toast }) };
+});
 vi.mock("../../platform/git", async original => ({ ...await original<typeof import("../../platform/git")>(), ...git }));
 vi.mock("../../platform/runtime", async original => ({ ...await original<typeof import("../../platform/runtime")>(), useNativeRuntime: () => ({ ready: true }) }));
 vi.mock("../shell-tabs-store", async original => ({ ...await original<typeof import("../shell-tabs-store")>(), openWorkspaceInNewShellTab: openInNewTab }));
@@ -31,9 +43,11 @@ const NONE: string[] = [];
 
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  names.may = null;
   vi.useFakeTimers();
   // jsdom has neither.
   Element.prototype.getAnimations ??= () => [];
+  Element.prototype.checkVisibility ??= () => true;
   window.matchMedia ??= (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
@@ -71,7 +85,7 @@ it("shows a computer's workspace in the shared row, with its name, its computer 
   expect(button().getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,web,web,3,1");
   expect(git.gitChangeLineCounts.mock.calls).toEqual([[key]]);
-  expect(await menu()).toEqual([]);
+  expect((await menu()).map(item => item.textContent)).toEqual(["Copy link"]);
   act(() => button().click());
   act(() => { button().dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
   expect(onSelect).toHaveBeenCalledTimes(2);
@@ -106,25 +120,73 @@ it("keeps all of it for a workspace of this computer", async () => {
 });
 
 it("offers Share… to the one who may, once its computer can answer", async () => {
-  show();
-  await menu();
-  expect(document.querySelector("[role=menu]")).toBeNull();
   show({ mayShare: true, machine: { ...machine, connected: false } });
-  const [greyed, ...more] = await menu();
-  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Share…", "true", []]);
+  const [link, greyed, ...more] = await menu();
+  expect([link?.textContent, greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Copy link", "Share…", "true", []]);
   act(() => greyed!.click());
   await wait(10);
   expect(document.querySelector("[data-share]")).toBeNull();
   show({ mayShare: true });
   await wait(0);
-  const share = document.querySelector<HTMLElement>("[role=menuitem]")!;
+  const share = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(item => item.textContent === "Share…")!;
   expect(share.getAttribute("aria-disabled")).not.toBe("true");
   act(() => share.click());
   await wait(10);
   expect(document.querySelector("[data-share]")?.getAttribute("data-share")).toBe(`${key} boston studio`);
 });
 
+it("takes a new name for a computer's workspace in the row, from whoever may, and says why it isn't there", async () => {
+  names.may = "not-connected";
+  show({ machine: { ...machine, connected: false } });
+  const [greyed, ...more] = await menu();
+  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled")]).toEqual(["Rename…", "true"]);
+  expect(more.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["Set status", "true"], ["Copy link", null]]);
+  act(() => greyed!.click());
+  await wait(10);
+  expect(row().querySelector("input")).toBeNull();
+
+  names.may = "yes";
+  show();
+  await wait(0);
+  const type = async (title: string) => {
+    if (!document.querySelector("[role=menuitem]")) await menu();
+    act(() => document.querySelector<HTMLElement>("[role=menuitem]")!.click());
+    await wait(10);
+    const field = row().querySelector<HTMLInputElement>('input[aria-label="Workspace name"]')!;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, title); field.dispatchEvent(new Event("input", { bubbles: true })); });
+    act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await wait(0);
+  };
+  await type("Login");
+  expect(names.rename).toHaveBeenCalledExactlyOnceWith(key, "Login");
+  expect(row().querySelector("input")).toBeNull();
+  names.rename.mockRejectedValueOnce(new RemoteRefusedError("capability-not-granted"));
+  await type("Sign-in");
+  expect(names.toast).toHaveBeenCalledExactlyOnceWith("Couldn't rename workspace", { description: "You may not change names there now." });
+});
+
 it("says nothing of when, for a computer that doesn't say", () => {
   show();
   expect(row().querySelector("[data-sidebar-row-time]")?.textContent).toBe("");
+});
+
+it("sets the status of a computer's workspace on that computer, and says why when it doesn't take it", async () => {
+  names.may = "yes";
+  const choose = async (status: string) => {
+    show({ workspace: { ...there, status: "in-progress" } });
+    const item = (await menu()).find(entry => entry.textContent === "Set status")!;
+    act(() => { item.focus(); item.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+    await wait(300);
+    const choices = [...document.querySelectorAll<HTMLElement>("[role=menu]")].at(-1)!.querySelectorAll<HTMLElement>("[role=menuitem]");
+    act(() => [...choices].find(entry => entry.textContent === status)!.click());
+    await wait(300);
+  };
+  await choose("In review");
+  expect(names.status).toHaveBeenCalledExactlyOnceWith(key, "in-review");
+  // The one it has already asks nobody.
+  await choose("In progress");
+  expect(names.status).toHaveBeenCalledOnce();
+  names.status.mockRejectedValueOnce(new RemoteRefusedError("capability-not-granted"));
+  await choose("Done");
+  expect(names.toast).toHaveBeenLastCalledWith("You may not change the status there now.");
 });

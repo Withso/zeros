@@ -253,6 +253,27 @@ describe("what Claude asks on a host without a sandbox", () => {
   });
 });
 
+describe("a plan that Claude writes on a host without a sandbox", () => {
+  it("is left to Claude's own rule only where it lands directly in the folder of its plans", () => {
+    const home = path.join(root, "home", ".claude"), plans = path.join(home, "plans");
+    mkdirSync(path.join(plans, "older"), { recursive: true });
+    symlinkSync(profile, path.join(plans, "to-profile"), "junction");
+    const asks = (tool: string, input: Record<string, unknown>, folder: string | null = plans) => claudeHostAsksUnsandboxed(tool, input, checkout, folder);
+    for (const tool of ["Write", "Edit", "MultiEdit"]) expect(asks(tool, { file_path: path.join(plans, "a-plan.md") }), tool).toBe(false);
+    const elsewhere = [path.join(plans, "..", "settings.json"), path.join(plans, "..", "note.md"), path.join(plans, "a.txt"), path.join(plans, "older", "a.md"), path.join(plans, "to-profile", "a.md"), "plans/a.md", "~/.claude/plans/a.md", 7];
+    for (const file_path of elsewhere) expect(asks("Write", { file_path }), String(file_path)).toBe(true);
+    for (const [tool, input] of [["Bash", { command: "ls" }], ["NotebookEdit", { notebook_path: path.join(plans, "a.md") }], ["Read", { file_path: path.join(plans, "a.md") }]] as const) expect(asks(tool, input), tool).toBe(true);
+    expect(asks("Write", { file_path: path.join(plans, "a-plan.md") }, null)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("asks about a link there, also to another plan", () => {
+    const plans = path.join(root, "plans");
+    mkdirSync(plans); writeFileSync(path.join(plans, "c-real.md"), "# Somebody else's");
+    symlinkSync(path.join(profile, "unlock-key"), path.join(plans, "a.md")); symlinkSync(path.join(root, "missing"), path.join(plans, "b.md")); symlinkSync(path.join(plans, "c-real.md"), path.join(plans, "c.md"));
+    for (const name of ["a.md", "b.md", "c.md"]) expect(claudeHostAsksUnsandboxed("Write", { file_path: path.join(plans, name) }, checkout, plans), name).toBe(true);
+  });
+});
+
 describe("whether Claude's sandbox works on a host", () => {
   it("reads macOS's status by support and its own reason, not the Windows install field", () => {
     expect(claudeSandboxStatusFromJson(MAC_STATUS, "darwin")).toEqual({ available: true });

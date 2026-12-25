@@ -263,7 +263,7 @@ export async function waitingOnly<T>(session: RemoteHostSession, timeoutMs: numb
 }
 
 /** Pairs, with the owner approving these repositories on the host once the controller confirmed the code. */
-export async function pairWithHarness(h: Harness, c: TestController, repositories: RemoteGrant["repositories"], expiresAt?: number, localProfile?: string) {
+export async function pairWithHarness(h: Harness, c: TestController, repositories: RemoteGrant["repositories"], expiresAt?: number, localProfile?: string, organizationMachine?: string) {
   let shown: string | null = null;
   const pairing = c.controller.pair({
     ...(localProfile ? { carrier: "local", profileId: localProfile } : { ssh: SSH, sshPin: SSH_PIN }), controllerName: "Studio Mac",
@@ -276,7 +276,7 @@ export async function pairWithHarness(h: Harness, c: TestController, repositorie
     const pending = h.pairings!.pending()[0];
     if (pending?.state === "confirmed") {
       if (pending.comparisonCode !== shown) throw new Error("The codes differ.");
-      const approved = h.pairings!.approve(pending.pairingId, { repositories, ...(expiresAt === undefined ? {} : { expiresAt }) });
+      const approved = h.pairings!.approve(pending.pairingId, { repositories, ...(expiresAt === undefined ? {} : { expiresAt }), ...(organizationMachine && { organizationMachine }) });
       if (!approved.ok) throw new Error(approved.reason);
       break;
     }

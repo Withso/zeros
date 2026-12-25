@@ -89,6 +89,9 @@ export class AlphaPublicationPendingError extends PromotionError {
   }
 }
 
+/** Tag and ledger name two accepted sources, and neither is this candidate. */
+class AlphaDestinationsApartError extends AlphaAdmissionRejectedError {}
+
 function requireDestination(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new AlphaAdmissionRejectedError(reason);
 }
@@ -176,7 +179,24 @@ async function liveReleaseLedger(repository: string, token: string | undefined, 
   }
 }
 
-export async function assertAlphaDestinations(candidate: { repository: string; sourceSha: string }, env: NodeJS.ProcessEnv,
+// GitHub can answer with the earlier tag or ledger for a minute after another
+// release was published. Only the checkpoint inside the lock, before the first
+// mutation, reads the destinations again, and what stays apart still refuses.
+// The first admission has its own wait, and later callers refuse at once.
+const SETTLE_READS = 12, SETTLE_MS = 10_000;
+
+export async function assertAlphaDestinations(...input: Parameters<typeof alphaDestinationsNow>) {
+  const [, env, , , , sleep = defaultSleep] = input;
+  for (let left = env.GITHUB_JOB === "entry" ? SETTLE_READS : 0; ; left--) {
+    try { return await alphaDestinationsNow(...input); }
+    catch (error) {
+      if (!(error instanceof AlphaDestinationsApartError) || left === 0) throw error;
+      await sleep(SETTLE_MS);
+    }
+  }
+}
+
+async function alphaDestinationsNow(candidate: { repository: string; sourceSha: string }, env: NodeJS.ProcessEnv,
   read: Read, ancestor: ReturnType<typeof alphaAncestry>, fetcher: typeof fetch = fetch,
   sleep: (milliseconds: number) => Promise<void> = defaultSleep) {
   // Load the existing bounded, schema-aware Pages reader at use time. Its
@@ -210,7 +230,7 @@ export async function assertAlphaDestinations(candidate: { repository: string; s
   // must still be <= X and at least one must identify this admitted X.
   const aligned = tag === entry.sourceSha || env.GITHUB_JOB !== "ci" && (tag === candidate.sourceSha || entry.sourceSha === candidate.sourceSha);
   if (!aligned && env.GITHUB_JOB === "ci") throw new AlphaPublicationPendingError(tag, entry.sourceSha);
-  requireDestination(aligned,
-    "Alpha rolling tag and release ledger disagree; reconcile publication before admission");
+  if (!aligned) throw new AlphaDestinationsApartError(
+    `Alpha rolling tag and release ledger disagree (tag=${tag}, ledger=${entry.sourceSha}); reconcile publication before admission`);
   return parsed.data;
 }

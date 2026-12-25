@@ -104,6 +104,7 @@ import {
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { RemoteShareDialog } from "../features/remote-hosts/remote-share-dialog";
 import { NOT_CONNECTED } from "../features/remote-hosts/remote-chat-words";
+import { useRemoteChange } from "../state/use-remote-change";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
 import { openWorkspaceInNewShellTab } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
@@ -362,6 +363,7 @@ export function SidebarWorkspaceRow({
   const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
   const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
   const rename = useWorkspaceRename(workspace);
+  const renameOffline = useRemoteChange(workspace.path, "workspace.rename") === "not-connected";
   const [renaming, setRenaming] = useState(false);
   const [sharing, setSharing] = useState(false);
   const editingName = renaming && !!rename && !archiving;
@@ -625,6 +627,7 @@ export function SidebarWorkspaceRow({
         // A stopped cloud machine runs no Git until it is opened.
         continueDisabled={working || modeSwitching || cloudAsleep}
         onRename={rename && !archiving && !modeSwitching ? () => { preview.close(); setRenaming(true); } : undefined}
+        renameDisabledReason={renameOffline ? NOT_CONNECTED : null}
         openInTab={machine ? undefined : {
           label: "Open in new tab",
           onSelect: () => openWorkspaceInNewShellTab(workspace.path),

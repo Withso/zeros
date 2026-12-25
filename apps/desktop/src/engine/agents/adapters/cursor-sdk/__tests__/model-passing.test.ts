@@ -2054,7 +2054,7 @@ describe("CursorSdkAdapter — registry model denial recovery", () => {
       const { session } = await adapter.newSession({ cwd: "/tmp/proj", env });
       sendSpy.mockRejectedValueOnce(REJECTION);
       await expect(adapter.prompt({ sessionId: session.sessionId, prompt: TEXT })).rejects.toBeDefined();
-      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: TEXT })).rejects.toThrow(/substitution is disabled/);
+      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: TEXT })).rejects.toThrow(/"[^"]+" is unavailable; model substitution is disabled/);
       await expect(adapter.newSession({ cwd: "/tmp/proj", env })).rejects.toThrow(/substitution is disabled/);
       await expect(adapter.loadSession({ sessionId: "saved", cwd: "/tmp/proj", env })).rejects.toThrow(/substitution is disabled/);
       expect(sendSpy).toHaveBeenCalledOnce();

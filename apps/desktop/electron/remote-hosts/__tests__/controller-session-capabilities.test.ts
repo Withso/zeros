@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { REMOTE_SESSION_CAPABILITIES_AT_ONCE, REMOTE_SESSION_CAPABILITIES_WAIT_MS } from "@zeros/protocol/remote-agents";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { REMOTE_SESSION_CAPABILITIES_AT_ONCE } from "@zeros/protocol/remote-agents";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -44,17 +44,20 @@ async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbou
   let shortened: number | undefined;
   const limits = c.controller as unknown as { timeoutMs: number }, normal = limits.timeoutMs;
   await pairWithHarness(h, c, { web: AGENT });
-  /** `capabilitiesMs`: how long this one waits for the capabilities' answer, once the host has let it in. */
-  const connect = async (connectOptions: ConnectOptions = {}, capabilitiesMs?: number) => {
+  /** `answerMs`: how long this one waits for each answer, once the host has let it in. */
+  const attempt = (connectOptions: ConnectOptions, answerMs?: number) => {
     recording = true;
-    shortened = capabilitiesMs;
-    const outcome = await c.controller.connect(HOST, connectOptions).finally(() => { shortened = undefined; limits.timeoutMs = normal; });
+    shortened = answerMs;
+    return c.controller.connect(HOST, connectOptions).finally(() => { shortened = undefined; limits.timeoutMs = normal; });
+  };
+  const connect = async (connectOptions: ConnectOptions = {}, answerMs?: number) => {
+    const outcome = await attempt(connectOptions, answerMs);
     if (!outcome.ok) throw new Error(`connect failed: ${JSON.stringify(outcome.reading)}`);
     sessions.push(outcome.session);
     (outcome.session as unknown as { options: { timeoutMs: number } }).options.timeoutMs = normal;
     return outcome.session;
   };
-  return { h, c, sent, connect, gate };
+  return { h, c, sent, attempt, connect, gate, open };
 }
 
 const capabilityReads = (sent: Frame[]) =>
@@ -127,11 +130,11 @@ describe("a controller's session capabilities", () => {
   });
 
   it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
-    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions"]);
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options"]);
     const { h, sent, connect } = await setup();
     const session = await connect({ announce: APP_SESSION_CAPABILITIES });
     expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
-      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions"]]);
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options"]]);
     expect(session.agentSessions).toBe(true);
     expect(h.transport.showsQuestions(() => true)).toBe(true);
     session.close();
@@ -163,36 +166,92 @@ describe("a controller's session capabilities", () => {
     expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { answers: [{ choices: [1] }, { choices: [0, 1] }] } }]);
   });
 
-  it("carries on with nothing accepted when the host never answers, without asking again", async () => {
-    // Every answer to the announcement is lost; the host itself accepted it.
-    const { h, sent, connect } = await setup({
-      inbound: frame => frame.type === "result" && frame.id === "c1" ? [] : "pass",
-    });
-    expect(REMOTE_SESSION_CAPABILITIES_WAIT_MS).toBeGreaterThan(400);
+  it("sends only a choice that the request has, and shows choices only where the person may take them", async () => {
+    const { h, sent, connect } = await setup();
     const events: RemoteHostEventView[] = [];
-    const started = Date.now();
-    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) }, 400);
-    expect(Date.now() - started).toBeLessThan(REMOTE_SESSION_CAPABILITIES_WAIT_MS);
-    expect(session.agentSessions).toBe(false);
-    expect(capabilityReads(sent)).toHaveLength(1);
-    expect(sent.at(-1)).toMatchObject({ type: "snapshot" });
-    // What the host sends an agent session is still understood, and nothing only agent sessions may send leaves.
-    const { workspaceId, turnId } = await failedTurn(h, session);
-    await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
-    expect(session.closed).toBe(false);
-    expect(await session.operate("AGENT_SIGN_IN", workspaceDestination(workspaceId), { provider: "codex", cols: 80, rows: 24 }))
-      .toEqual({ ok: false, reason: "not-available" });
-    const signInId = crypto.randomUUID();
-    expect(await session.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" }))
-      .toEqual({ ok: false, reason: "not-available" });
-    expect(await session.operate("AGENT_SIGN_IN_CANCEL", workspaceDestination(workspaceId), { signInId }))
-      .toEqual({ ok: false, reason: "not-available" });
-    expect(await session.read("agents.signIn", workspaceDestination(workspaceId), { signInId })).toEqual({ ok: false, reason: "not-available" });
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES, onEvent: event => events.push(event) });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
     const chatId = crypto.randomUUID();
-    expect(await session.operate("AGENT_SET_MODE", workspaceDestination(workspaceId), { chatId, modeId: "plan" }))
-      .toEqual({ ok: false, reason: "not-available" });
-    expect(await session.operate("AGENT_SET_MODEL", workspaceDestination(workspaceId), { chatId, modelId: null }))
-      .toEqual({ ok: false, reason: "not-available" });
+    await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+    const { turnId } = (await session.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).result as { turnId: string };
+    const options = [{ optionId: "once", name: "Yes", kind: "allow_once" as const }, { optionId: "no", name: "No", kind: "reject_once" as const }];
+    const may = vi.spyOn(h.adapter, "keepsApprovals").mockReturnValue(false);
+    const ask = async () => {
+      h.port.open.set("ask", { turnId, kind: "permission" });
+      h.port.emit({ kind: "permission", turnId, providerRequestId: "ask", title: "Run command: npm test", options });
+      await expect.poll(() => events.at(-1)?.kind).toBe("permission");
+      const { requestId, resolverEpoch, options: shown } = events.at(-1) as Extract<RemoteHostEventView, { kind: "permission" }>;
+      return { target: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" }, shown };
+    };
+    const plain = await ask(), before = sent.length;
+    expect(plain.shown).toBeUndefined();
+    expect(await session.answer(plain.target, { optionId: "once" })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(sent).toHaveLength(before);
+    expect(await session.answer(plain.target, { decision: "allow" })).toEqual({ ok: true, result: { answered: true } });
+    may.mockReturnValue(true); events.length = 0;
+    const { target, shown } = await ask();
+    expect(shown).toEqual(options);
+    expect(await session.answer(target, { optionId: "chat" })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.answer(target, { optionId: "once" })).toEqual({ ok: true, result: { answered: true } });
+    expect(h.port.answers.at(-1)).toMatchObject({ response: { optionId: "once" } });
+  });
+
+  it.each(["c1", "c2"])("ends the attempt when no answer to an announcement (%s) comes, and accepts everything at the next", async lost => {
+    let losing = true;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => { warn.mockRestore(); });
+    const { c, sent, attempt, connect } = await setup({
+      inbound: frame => losing && frame.type === "result" && frame.id === lost ? [] : "pass",
+    });
+    expect(await attempt({ announce: APP_SESSION_CAPABILITIES }, 400)).toEqual({ ok: false, reading: { state: "unreachable", cause: "no-answer" } });
+    expect(c.controller.status(HOST).connected).toBe(false);
+    expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=start detail=no-answer`]);
+    expect(capabilityReads(sent)).toHaveLength(2);
+    expect(sent.map(frame => frame.type)).not.toContain("snapshot");
+    losing = false;
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES });
+    expect(session.agentSessions).toBe(true);
+    expect(await session.read("session.operations")).toMatchObject({ ok: true });
+  });
+
+  it("ends the attempt when the host pauses for an update at the announcement, even if it is awake for the next question", async () => {
+    let answered: unknown, wake = () => {};
+    const { h, sent, attempt, connect } = await setup({
+      inbound: frame => {
+        if (frame.type === "result" && frame.id === "c1") {
+          answered ??= frame.result;
+          wake();
+        }
+        return "pass";
+      },
+    });
+    wake = () => { (h.transport as unknown as { pausedUntil: number }).pausedUntil = 0; };
+    expect(h.transport.prepareUpdate(() => true)).toBe(true);
+    expect(await attempt({ announce: ["agent-sessions"] })).toEqual({ ok: false, reading: { state: "unreachable", cause: "no-answer" } });
+    expect(answered).toEqual({ ok: false, reason: "not-available" });
+    expect(sent.map(frame => frame.type)).not.toContain("snapshot");
+    expect((await connect({ announce: ["agent-sessions"] })).agentSessions).toBe(true);
+  });
+
+  it("waits five seconds for an answer over a slow line, as for any other", async () => {
+    let held = false;
+    const { sent, connect, open } = await setup({
+      inbound: frame => {
+        if (held || frame.type !== "result") return "pass";
+        held = true;
+        return "hold";
+      },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const connecting = connect({ announce: APP_SESSION_CAPABILITIES }, 20_000);
+    while (!held) await new Promise(resolve => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent.map(frame => frame.type)).toEqual(["introduce", "hello", "read", "read"]);
+    open.release();
+    const session = await connecting;
+    expect(session.agentSessions).toBe(true);
+    expect(await session.read("session.operations")).toMatchObject({ ok: true });
   });
 
   it("saves a chat's mode and model once agent sessions are accepted, checking both before anything is sent", async () => {
@@ -212,11 +271,11 @@ describe("a controller's session capabilities", () => {
     expect(await session.operate("AGENT_SET_MODEL", destination, { chatId, modelId: "claude-opus" }))
       .toMatchObject({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
     expect(calls).toEqual([
-      ["mode", chatId, "plan", expect.any(Function)],
+      ["mode", chatId, "plan", { authorize: expect.any(Function), mayActFreely: expect.any(Function), turnId: undefined }],
       ["model", chatId, "claude-opus", expect.any(Function)],
     ]);
     // A mode that acts without asking, refused before it is sent.
-    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "dontAsk" })).toEqual({ ok: false, reason: "invalid-params" });
     expect(calls).toHaveLength(2);
   });
 
@@ -251,7 +310,7 @@ describe("a controller's session capabilities", () => {
 
   it("takes any refusal, and an answer naming what it didn't announce, as nothing accepted", async () => {
     for (const answer of [
-      { ok: false, reason: "invalid-request" }, { ok: false, reason: "not-available" }, { ok: true, result: { accepted: ["later-thing"] } },
+      { ok: false, reason: "invalid-request" }, { ok: false, reason: "unknown-operation" }, { ok: true, result: { accepted: ["later-thing"] } },
     ]) {
       const { sent, connect } = await setup({
         inbound: frame => frame.type === "result" && frame.id === "c1" ? [{ ...frame, result: answer }] : "pass",
@@ -266,7 +325,7 @@ describe("a controller's session capabilities", () => {
 
   it("works with a host from before negotiation, which answers that it doesn't know the read", async () => {
     let answered: unknown;
-    const { h, connect } = await setup({
+    const { h, sent, connect } = await setup({
       host: { sessionCapabilities: null },
       inbound: frame => {
         if (frame.type === "result" && frame.id === "c1") answered = frame.result;
@@ -277,9 +336,17 @@ describe("a controller's session capabilities", () => {
     const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
     expect(answered).toEqual({ ok: false, reason: "unknown-operation" });
     expect(session.agentSessions).toBe(false);
-    const { turnId } = await failedTurn(h, session);
+    const { workspaceId, turnId } = await failedTurn(h, session);
     await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
     expect(events.at(-1)).toMatchObject({ stopReason: "cancelled" });
+    // Nothing that only agent sessions may send leaves.
+    const before = sent.length, there = workspaceDestination(workspaceId), chatId = crypto.randomUUID(), signInId = crypto.randomUUID();
+    for (const [operation, params] of [
+      ["AGENT_SIGN_IN", { provider: "codex", cols: 80, rows: 24 }], ["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId }],
+      ["AGENT_SET_MODE", { chatId, modeId: "plan" }], ["AGENT_SET_MODEL", { chatId, modelId: null }],
+    ] as const) expect(await session.operate(operation, there, params), operation).toEqual({ ok: false, reason: "not-available" });
+    expect(await session.read("agents.signIn", there, { signInId })).toEqual({ ok: false, reason: "not-available" });
+    expect(sent).toHaveLength(before);
   });
 
   it.each([
@@ -288,10 +355,10 @@ describe("a controller's session capabilities", () => {
     ["AGENT_SIGN_IN_CANCEL", { signInId: crypto.randomUUID() }],
     ["AGENT_SET_MODE", { chatId: crypto.randomUUID(), modeId: "plan" }],
     ["AGENT_SET_MODEL", { chatId: crypto.randomUUID(), modelId: null }],
-  ] as const)("keeps an unconfirmed %s local when the next capability reply is lost", async (operation, params) => {
-    let dropAcceptance = false;
+  ] as const)("keeps an unconfirmed %s local while the host refuses agent sessions", async (operation, params) => {
+    let refusing = false;
     const { h, c, sent, connect, gate } = await setup({
-      inbound: frame => dropAcceptance && frame.type === "result" && frame.id === "c1" ? [] : "pass",
+      inbound: frame => refusing && frame.type === "result" && frame.id === "c1" ? [{ ...frame, result: { ok: false, reason: "unknown-operation" } }] : "pass",
     });
     Object.assign(h.port, {
       signIn: async () => ({ terminalId: crypto.randomUUID() }),
@@ -312,9 +379,9 @@ describe("a controller's session capabilities", () => {
     first.close();
     await first.ended;
 
-    // The host accepted the capability, but this connection did not receive that decision.
-    dropAcceptance = true;
-    const fallback = await connect({ announce: ["agent-sessions"] }, 400);
+    // As after the host went back to an earlier Zeros.
+    refusing = true;
+    const fallback = await connect({ announce: ["agent-sessions"] });
     expect(fallback.agentSessions).toBe(false);
     const before = sent.length;
     expect(await fallback.retry(id)).toEqual({ ok: false, reason: "not-available" });
@@ -324,7 +391,7 @@ describe("a controller's session capabilities", () => {
     fallback.close();
     await fallback.ended;
 
-    dropAcceptance = false;
+    refusing = false;
     const restored = await connect({ announce: ["agent-sessions"] });
     expect(await restored.retry(id)).toMatchObject({ ok: true, operationId: id });
     expect(sent.at(-1)).toMatchObject({ type: "operate", request: original.request, params: original.params });

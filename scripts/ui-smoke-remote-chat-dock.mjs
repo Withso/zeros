@@ -12,9 +12,16 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   const card = page.locator("[data-queued-messages]"), box = page.getByRole("textbox", { name: "Message" });
   const button = name => page.getByRole("button", { name, exact: true });
   const calls = () => page.evaluate(() => globalThis.remoteDock.calls.filter(call => call !== "list"));
+  // For 200 ms after it got the focus, the editor takes a caret at the very start for a browser's mistake.
+  const toRows = async () => {
+    await page.waitForTimeout(250);
+    await box.press("Home");
+    await page.waitForTimeout(50);
+    await box.press("ArrowUp");
+  };
   const drive = (name, ...args) => page.evaluate(([to, values]) => globalThis.remoteDock[to](...values), [name, args]);
 
-  await expect(box).toHaveAttribute("placeholder", "Send follow up");
+  await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "Send follow up");
   await expect(card).toContainText("2 queued messages · Paused by Priya");
   const senders = card.locator("[data-queued-sender]");
   await expect(senders).toHaveText(["Priya", "You"]);
@@ -26,6 +33,39 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(card.locator("[data-queued-id]").first().getByRole("button")).toHaveCount(1);
   await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(2);
   check("Another person's message can only be copied", true);
+
+  // A browser may keep its clipboard from the page, as CI's does. This one only notes what is copied.
+  await page.evaluate(() => {
+    window.copiedHere = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.copiedHere.push(text); } } });
+  });
+  // With the mouse, in the middle of each button, whatever lies there: the sender's name fades out over them, and took the click.
+  const press = async (row, name) => {
+    await row.hover();
+    const at = await row.getByRole("button", { name, exact: true }).boundingBox();
+    await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  };
+  const copied = row => row.getByRole("button", { name: "Copied", exact: true }).waitFor({ timeout: 2_000 }).then(() => true, () => false);
+  const [theirs, own] = [card.locator("[data-queued-id]").first(), card.locator("[data-queued-id]").nth(1)], pressed = [];
+  for (const row of [theirs, own]) { await press(row, "Copy"); pressed.push(await copied(row)); }
+  pressed.push(await page.evaluate(() => window.copiedHere.join()) === "Add tests for the retry,Then update the changelog");
+  await press(own, "Delete");
+  // The computer reports its changed list.
+  await drive("away");
+  pressed.push(await expect(card.locator("[data-queued-id]")).toHaveCount(1, { timeout: 2_000 }).then(() => true, () => false));
+  check("Each button of a waiting message takes the mouse, also under its sender's name", pressed.every(Boolean) && (await calls()).join() === "cancel", [...pressed, ...await calls()].join());
+  const unsent = page.locator("[data-turn-failure-card] [data-queued-id]"), did = [];
+  for (const name of ["Copy", "Remove", "Edit", "Retry"]) {
+    await drive("drop");
+    await expect(unsent).toHaveCount(1);
+    await press(unsent, name);
+    if (name === "Copy") did.push(await copied(unsent));
+    else await expect(unsent).toHaveCount(0);
+  }
+  check("So does each button of a message without a sender", did.every(Boolean) &&
+    (await calls()).slice(1).join() === "dismiss,dismiss,save: Refused by the computer (null, opus),dismiss", (await calls()).slice(1).join());
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await expect(card).toContainText("2 queued messages · Paused by Priya");
 
   await button("Resume").click();
   await expect(card).not.toContainText("Paused");
@@ -40,32 +80,43 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(button("Stop agent")).toHaveCount(0);
   check("Stop ends the turn and pauses what waits", (await calls()).at(-1) === "AGENT_CANCEL");
 
+  const drawn = async work => {
+    await page.evaluate(() => { globalThis.streamRenderCounts = {}; });
+    await work();
+    await page.waitForTimeout(150);
+    const counts = await page.evaluate(() => globalThis.streamRenderCounts);
+    return ["ChatBox", "QueuedMessagesCard", "RemoteApprovals", "RemoteChatControls"].map(name => counts[name] ?? 0).join();
+  };
+  await box.click();
+  const typed = [await drawn(() => page.keyboard.press("a")), await drawn(() => page.keyboard.type("bcdefghijk")), await drawn(() => drive("connect", true))];
+  await box.fill("");
+  // Send turns on with the first letter. The cards and pills have nothing new to say, then or when the computer reports again.
+  check("Typing and news without change draw no card and no pill again", typed.join(" | ") === "1,0,0,0 | 0,0,0,0 | 1,0,0,0", typed.join(" | "));
+
   await drive("connect", false);
   await expect(button("Resume")).toHaveCount(0);
   await expect(button("Model: Opus 5.6")).toBeDisabled();
   await box.fill("Written offline");
   await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveText("");
   await expect(card).toContainText("Sends by itself when studio-linux is back");
   await box.fill("half a thought");
-  await box.press("Home");
-  await box.press("ArrowUp");
+  await toRows();
   await box.press("Enter");
   await expect(page.getByText("Editing queued message")).toBeVisible();
-  await expect(box).toHaveValue("Written offline");
+  await expect(box).toHaveText("Written offline");
   await shot("editing");
   await box.fill("Written offline, edited");
   await box.press("Enter");
-  await expect(box).toHaveValue("half a thought");
+  await expect(box).toHaveText("half a thought");
   await expect(card).toContainText("Written offline, edited");
   check("A message is written and changed offline, and the draft comes back", (await calls()).at(-1) === "save: Written offline, edited");
 
-  await box.press("Home");
-  await box.press("ArrowUp");
+  await toRows();
   await box.press("Enter");
   await drive("sent");
   await expect(page.getByText("That message was already sent.")).toBeVisible();
-  await expect(box).toHaveValue("half a thought");
+  await expect(box).toHaveText("half a thought");
   check("A message sent while it is edited is not sent again", !(await calls()).slice(-1)[0].startsWith("save: half"));
 
   await drive("connect", true);
@@ -119,18 +170,70 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(refusal.first()).toBeVisible();
   check("A pasted or dropped file is refused in words", taken.every(Boolean));
 
-  await box.fill("Keep going");
-  await drive("ask");
+  const sent = async () => { await box.press("Enter"); await expect(box).toHaveText(""); return (await calls()).at(-1); };
+  const typedText = "  /fix @src #12 $skill";
+  await box.fill("");
+  await page.keyboard.type(typedText);
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  const asTyped = await sent();
+  const code = "\tif (ready) {\n\t\treturn [\"/a\", \"@b\"];\n\t}\n\n  // see https://github.com/acme/web/pull/12 and /Users/priya/notes.md";
+  await box.evaluate((element, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    data.setData("text/html", `<pre><b>${text}</b></pre>`);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, code);
+  const asPasted = await sent();
+  const long = Array.from({ length: 80 }, (_, line) => `line ${line}`).join("\n");
+  await box.evaluate((element, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, long);
+  const asLong = await sent();
+  check("What is typed or pasted goes letter by letter", [[asTyped, typedText], [asPasted, code], [asLong, long]].every(([call, text]) => call === `save: ${text} (plan, null)`),
+    JSON.stringify([asTyped, asPasted, asLong.slice(0, 40)]));
+
+  // Somebody writes while the approval comes, and only then looks up.
   const approval = page.locator("[data-permission-card]");
+  await box.click();
+  await page.keyboard.type("Keep");
+  const quiet = (await calls()).length;
+  await drive("ask");
   await expect(approval).toContainText("pnpm test");
+  await page.keyboard.type(" on it", { delay: 90 });
+  await page.keyboard.press("Enter");
+  await expect(approval).toBeVisible();
+  await expect(box).toHaveText("Keep");
+  await expect(box).not.toBeFocused();
+  check("An approval takes the keyboard from a message that is half written, and what is typed on answers nothing", (await calls()).length === quiet, (await calls()).slice(quiet).join());
   await shot("approval");
-  await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await box.click();
+  await page.keyboard.type(" going");
+  await page.keyboard.press("Enter");
+  await expect(box).toHaveText("");
   await expect(approval).toBeVisible();
   check("Sending a message never answers the approval above it", (await calls()).at(-1) === "save: Keep going (plan, null)");
-  await approval.getByRole("button", { name: /Approve once/ }).click();
+  await box.fill("Not yet");
+  const before = (await calls()).length;
+  // For a moment after somebody typed on over it, a card takes no key.
+  await page.waitForTimeout(1_200);
+  await approval.getByRole("button", { name: /Approve once/ }).focus();
+  await page.keyboard.press("Enter");
   await expect(approval).toHaveCount(0);
-  check("The approval is answered by its own button", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
+  await expect(box).toHaveText("Not yet");
+  check("Enter on the approval answers it, and leaves the draft where it is", (await calls()).slice(before).join() === 'answer: {"decision":"allow"}', (await calls()).slice(before).join());
+
+  await drive("ask", "ExitPlanMode: # Plan␊␊Add a line");
+  await expect(page.getByText("# Plan␊␊Add a line")).toBeVisible();
+  await expect(page.getByText("Plan ready for review")).toHaveCount(0);
+  await drive("plan", "# Plan\n\nAdd a line");
+  await expect(page.getByText("Plan ready for review")).toBeVisible();
+  await expect(box).toBeVisible();
+  await shot("plan-ready");
+  await button("Approve").click();
+  await expect(page.getByText("Plan ready for review")).toHaveCount(0);
+  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
 
   for (const theme of ["", "&light"]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);
@@ -148,15 +251,15 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
     await drive("lose", true);
     await box.press("Enter");
     await expect(page.getByText("No answer came back. The message may have been sent.")).toBeVisible();
-    await expect(box).toHaveValue("Fix the build");
+    await expect(box).toHaveText("Fix the build");
     await drive("lose", false);
     await box.press("Enter");
-    await expect(box).toHaveValue("");
+    await expect(box).toHaveText("");
     await expect(agent("Codex")).toHaveCount(0);
     const [lost, made, ...rest] = await calls();
     check("Its first message makes the chat once, with its agent and mode", made === lost && made.startsWith("chats.upsert: codex ") &&
       rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},save: Fix the build (full, null)', [lost, made, ...rest].join());
-    await expect(box).toHaveAttribute("placeholder", "Send follow up");
+    await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "Send follow up");
   }
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new&signed-out`);
   await box.fill("Fix the build");
@@ -171,7 +274,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(button("Model: Opus 5.6")).toBeVisible();
   await shot("light");
   await drive("empty");
-  await expect(box).toHaveAttribute("placeholder", "What do you want to work on?");
+  await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "What do you want to work on?");
   check("The message box invites a first message, then a follow-up", true);
   check("The dock runs without page errors", errors.length === 0, errors.join("; "));
 }

@@ -251,6 +251,13 @@ function openedBy(messages: AgentMessage[], turnId: string): string | undefined 
   return prompt?.kind === "text" ? prompt.steeredTurnId ?? prompt.id : undefined;
 }
 
+/** The plan that a tool shows for approval. Its computer sends it as the tool's text, under this name. */
+function finishedPlan({ title, status, content }: Extract<RemoteAgentUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>): string | null {
+  const [plan] = content ?? [];
+  const shows = title === "ExitPlanMode" ? status !== "completed" && status !== "failed" : title === "Creating plan";
+  return shows && plan?.type === "text" ? plan.text : null;
+}
+
 function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
   switch (update.sessionUpdate) {
     case "agent_message_chunk":
@@ -261,9 +268,10 @@ function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
     case "tool_call":
     case "tool_call_update": {
       const { todos, content, ...rest } = update;
+      const [file, another] = rest.kind === "read" ? rest.locations ?? [] : [], plan = finishedPlan(update);
       return {
-        ...rest, at, ...(todos && { rawInput: { todos } }),
-        ...(content && { content: toolContent(content) }),
+        ...rest, at, ...(plan !== null ? { rawInput: { plan } } : todos ? { rawInput: { todos } } : file && !another && { rawInput: { file_path: file.path } }),
+        ...(content && plan === null && { content: toolContent(content) }),
       };
     }
     default: return update;

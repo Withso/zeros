@@ -24,6 +24,7 @@ import { backgroundBlocksPrompt } from "../background-task-state";
 import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import { getFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
+import { QUEUED_EDIT_HANDLERS } from "./helpers/queued-edit-handlers";
 import { hasDesignFrameAttachmentSelection } from "../design-frame-selection";
 import { providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
@@ -49,7 +50,7 @@ function callbacks(sourceFile: ts.SourceFile, names: readonly string[]) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
 }
-const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "runSend", "handleSend", "saveQueuedEdit", "drainParkedTurns"]);
+const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "runSend", "handleSend", "drainParkedTurns"]);
 let pendingSubmissionEffect: ts.Expression | undefined;
 ast.forEachChild(function findPendingSubmissionEffect(node) {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" &&
@@ -505,12 +506,14 @@ describe("cloud composer readiness queue", () => {
     h.composer.session.editQueued = vi.fn();
     const prepareAdditional = vi.fn(async () => h.draft.attachments);
     h.composer.session.getQueuedDraft = () => ({ prepareAdditional });
-    expect(await h.composer.actions.saveQueuedEdit()).toBe(true);
+    Object.assign(h.composer, { queueSelectedRef: { current: null }, setQueueSelectedId: vi.fn(), dockQueue: [], queuedMessages: [] });
+    const saveQueuedEdit = vm.runInNewContext(`${QUEUED_EDIT_HANDLERS}; saveQueuedEdit`, h.composer) as () => Promise<boolean>;
+    expect(await saveQueuedEdit()).toBe(true);
     expect(h.composer.session.editQueued).toHaveBeenCalledWith("queued", expect.objectContaining({ cloudQueue: expect.objectContaining({ draft: expect.objectContaining({ prepareAdditional }) }) }));
     expect(prepareAdditional).not.toHaveBeenCalled();
     h.composer.session.editQueued.mockClear();
     h.composer.session.getQueuedDraft = () => undefined;
-    expect(await h.composer.actions.saveQueuedEdit()).toBe(false);
+    expect(await saveQueuedEdit()).toBe(false);
     expect(h.composer.session.editQueued).not.toHaveBeenCalled();
   });
 

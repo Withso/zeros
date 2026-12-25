@@ -57,8 +57,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `carried`: the app only carries it for another computer. */
   'agent.handover': 2,
   'agent.handoverApart': 2,
-  /** The app can say how that work stands, and stop it. */
-  'handout.open': 2,
+  /** 2: the app can say how that work stands, and stop it. 3: Cloud is a place for it too. */
+  'handout.open': 3,
   /** `before`: the messages this device sent the chat before Stop that may still be on their way. */
   AGENT_CANCEL: 2,
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */
@@ -69,6 +69,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,
+  /** `published`: the branch's own name on GitHub. From then on a fetch, a push and a merge take it as `branch`. */
+  'git.target': 2,
   /** `path`: one file's change, so a large file never hides another. */
   'git.diff': 2,
   /** `offset` and `limit`; `includeUntracked`, only for a device its owner allowed them. */

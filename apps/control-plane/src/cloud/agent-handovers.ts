@@ -10,7 +10,9 @@ import { AgentHandoverSchema, agentHandoverMessage, type AgentChatPlace, type Ag
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { AGENT_CHAIN_LIMITS, agentHandOnsAllowed, AGENT_MESSAGES_PER_HOUR, chainWorking, type AgentChain } from "./agent-hand-ons.js";
+import { askerOf, AskerSchema, type Asker } from "./agent-handover-reads.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
+import { apiInput } from "./api/contract.js";
 import type { CloudApiPrompt, CloudV2PromptOutbox } from "./prompt-outbox.js";
 import type { CloudV2RouteDeps } from "./routes.js";
 import type { CloudV2Store } from "./store.js";
@@ -33,14 +35,24 @@ function repositoryOf(value: string): Pick<CloudWorkspaceCreateInput, "organizat
 }
 
 export type CloudHandoverReply =
-  /** The person has to agree. `organization`: whose a new workspace will be. */
-  | { state: "ask"; organization: { id: string; name: string; personal: boolean } }
+  /** The person has to agree. `organization`: whose a new workspace will be. `always`: the name of the project for which they can
+   * let work begin without a question from now on. */
+  | { state: "ask"; organization: { id: string; name: string; personal: boolean }; always?: string }
   | { state: "refused"; reason: AgentHandoverRefusal }
   /** `dropped`: it never started, and won't. */
   | { state: "queued" | "running" | "started" | "dropped"; organizationId: string; workspaceId: string; chatId: string };
 class Refused extends Error { constructor(readonly reason: AgentHandoverRefusal) { super(reason); } }
 /** Everything was checked and written; nothing of it stays. */
 class Rehearsed extends Error {}
+/** The person's "Always" doesn't cover it after all: it was taken back, or agents have made enough workspaces for this hour. */
+class AsksAgain extends Error {}
+/** New workspaces that a person's agents make within an hour, asked for or not, until each further one is asked for. */
+const NEW_WORKSPACES_PER_HOUR = 10;
+interface Project { id: string; organizationId: string; name: string }
+/** `within`: work from an organization's computer. It stays in that organization, whoever's computer brings it, and always asks.
+ * `begin`: the app knows that work may begin without a question, and looks it up when no answer came. `always`: with their yes
+ * the person also lets later work in this project begin without one. */
+export interface HandoverTerms { within?: string | null | undefined; begin?: boolean; always?: boolean }
 /** Why a stop did nothing: a person has taken over there, or the work had ended before. */
 class LeftAlone extends Error { constructor(readonly result: "person-since" | "over") { super(result); } }
 
@@ -59,17 +71,25 @@ export class CloudAgentHandovers {
   private readonly operations;
   constructor(private readonly deps: Deps) { this.operations = createCloudWorkspaceOperations(deps.routes); }
 
-  async take(user: AuthedUser, handover: AgentHandover, agreed: boolean): Promise<CloudHandoverReply> {
+  async take(user: AuthedUser, handover: AgentHandover, agreed: boolean, { within = null, begin = false, always = false }: HandoverTerms = {}): Promise<CloudHandoverReply> {
     const digest = createHash("sha256").update(agentHandoverMessage(handover)).digest("hex"), { handoverId, to, from, startedBy } = handover;
     if (from.chat.at !== "computer" || (to.kind === "chat" ? to.chat : to.at).at !== "cloud") return { state: "refused", reason: "elsewhere" };
     if (startedBy.accountId !== user.id) return { state: "refused", reason: "other-person" };
     const before = await this.begun(user, handoverId, digest);
-    if (before) return before;
+    if (before) return within && "organizationId" in before && before.organizationId !== within ? { state: "refused", reason: "no-access" } : before;
     try {
-      const organizationId = await this.begin(user, handover, digest, agreed);
-      if (agreed) return (await this.begun(user, handoverId, digest))!;
-      const { id, name, personal } = await this.organization(organizationId);
-      return { state: "ask", organization: { id, name, personal } };
+      // A chat that only plans asks each time: what it would start may do more than plan.
+      const project = within || from.mode === "plan" || (to.kind === "new-chat" && to.mode === "plan") ? null : await this.projectOf(user, to);
+      const free = !agreed && begin && !!project && await this.chosen(user, project);
+      if (agreed || free) {
+        const began = await this.begin(user, handover, digest, { stays: true, within, ...(free && { free: project }), ...(agreed && always && project && { always: project }) })
+          .catch(error => { if (error instanceof AsksAgain) return null; throw error; });
+        if (began) return (await this.begun(user, handoverId, digest))!;
+      }
+      const { id, name, personal } = await this.organization(await this.begin(user, handover, digest, { stays: false, within }));
+      // Where the person has chosen it already and this still asks, as after ten new workspaces, choosing it again changes nothing.
+      const offered = project && !await this.chosen(user, project) ? project.name : null;
+      return { state: "ask", organization: { id, name, personal }, ...(offered !== null && { always: offered }) };
     } catch (error) {
       if (error instanceof Refused) return { state: "refused", reason: error.reason };
       if (error instanceof HttpError && error.code === "stopped_by_person") return { state: "refused", reason: "stopped-by-person" };
@@ -91,26 +111,73 @@ export class CloudAgentHandovers {
       : row.state === "cancelled" ? "dropped" : "started", organizationId: row.org_id, workspaceId: row.workspace_id, chatId: row.chat_id };
   }
 
-  /** All of it in one transaction. Without the person's yes it is undone at its end. */
-  private async begin(user: AuthedUser, handover: AgentHandover, digest: string, stays: boolean): Promise<string> {
+  /** The project that this work belongs to, by what Zeros knows: a computer's word for it doesn't count where a workspace is named. */
+  private async projectOf(user: AuthedUser, to: AgentHandover["to"]): Promise<Project | null> {
+    const workspaceId = to.kind === "chat" ? (to.chat as { workspaceId: string }).workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
+    const goal = workspaceId === null && to.kind === "new-chat" ? repositoryOf(to.projectId) : null, { projects } = this.deps.routes;
+    if (goal && projects) {
+      const found = goal.projectId ? await projects.get(goal.organizationId, user.id, goal.projectId) : await projects.forRepository(goal.organizationId, user.id, goal.repository!);
+      return found && { id: found.id, organizationId: goal.organizationId, name: found.name };
+    }
+    if (!projects || !uuid.safeParse(workspaceId).success) return null;
+    return (await this.read<Project & pg.QueryResultRow>(`SELECT p.id,p.org_id AS "organizationId",p.name FROM cloud_v2_workspaces w JOIN cloud_projects p ON p.id=w.project_id
+      WHERE w.id=$1 AND w.creator_user_id=$2`, [workspaceId, user.id])).rows[0] ?? null;
+  }
+  private async chosen(user: AuthedUser, project: Project): Promise<boolean> {
+    return !!(await this.read("SELECT 1 FROM cloud_agent_always WHERE user_id=$1 AND project_id=$2", [user.id, project.id])).rowCount;
+  }
+  /** Once more in the transaction that begins it. Taking the choice back waits for this one, and ends all later ones. */
+  private async unasked(tx: Tx, user: AuthedUser, project: Project, makesWorkspace: boolean): Promise<void> {
+    if (!(await tx.query("SELECT 1 FROM cloud_agent_always WHERE user_id=$1 AND project_id=$2 FOR SHARE", [user.id, project.id])).rowCount) throw new AsksAgain();
+    if (!makesWorkspace) return;
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0)) /* lock_purpose='cloud-agent-always' */", [`cloud-agent-always:${user.id}`]);
+    // Not by a range of keys: which of two signs comes first depends on the database's language.
+    const { made } = (await tx.query<{ made: number }>(`SELECT count(*)::int AS made FROM cloud_v2_create_requests r JOIN cloud_v2_workspaces w ON w.id=r.workspace_id
+      WHERE r.creator_user_id=$1 AND starts_with(r.request_key,'agent-handover:') AND w.created_at>statement_timestamp()-interval '1 hour'`, [user.id])).rows[0]!;
+    if (made >= NEW_WORKSPACES_PER_HOUR) throw new AsksAgain();
+  }
+
+  /** The projects in which this person's agents start work without a question from now on. Others that they can't use now stay as chosen. */
+  async choose(user: AuthedUser, projects: readonly string[]): Promise<void> {
+    const wanted = new Set(projects.map(value => repositoryOf(value)?.projectId));
+    await withSystemTx(this.deps.pool, async tx => {
+      if (user.authentication && !await securityStreamAuthority(tx, user)) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
+      await requireMayConnect(tx, user.id);
+      const { rows } = await tx.query<{ id: string; org_id: string }>(`SELECT p.id,p.org_id FROM cloud_projects p JOIN organizations o ON o.id=p.org_id AND o.deleted_at IS NULL
+        JOIN organization_members m ON m.org_id=o.id AND m.user_id=$1 WHERE p.level='organization' OR p.owner_user_id=$1 AND o.cloud_personal_projects_allowed`, [user.id]);
+      const chosen = rows.filter(row => wanted.has(row.id));
+      if (chosen.length !== wanted.size) throw new HttpError(409, "project_unavailable", "One of these projects is no longer available to you.");
+      await tx.query("DELETE FROM cloud_agent_always WHERE user_id=$1 AND project_id=ANY($2::uuid[]) AND NOT project_id=ANY($3::uuid[])", [user.id, rows.map(row => row.id), chosen.map(row => row.id)]);
+      await tx.query("INSERT INTO cloud_agent_always(user_id,project_id,org_id) SELECT $1,p.id,p.org_id FROM unnest($2::uuid[],$3::uuid[]) p(id,org_id) ON CONFLICT DO NOTHING",
+        [user.id, chosen.map(row => row.id), chosen.map(row => row.org_id)]);
+    });
+  }
+
+  /** All of it in one transaction. Without the person's yes, now or as "Always", it is undone at its end. */
+  private async begin(user: AuthedUser, handover: AgentHandover, digest: string, { stays, within, free, always }: { stays: boolean; within: string | null; free?: Project; always?: Project }): Promise<string> {
     const { handoverId, to, from } = handover, chain = agentChainOf(handover.startedBy.chat, user.id), fresh = to.kind === "new-chat";
     if (fresh && from.depth >= AGENT_CHAIN_LIMITS.depth) throw new Refused("too-deep");
     const workspaceId = to.kind === "chat" ? (to.chat as { workspaceId: string }).workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
     const chatId = to.kind === "chat" ? to.chat.chatId : handoverId;
     const place = workspaceId === null ? null : await this.own(workspaceId, user.id, fresh);
+    if (within && (place ? place.organizationId : fresh && repositoryOf(to.projectId)?.organizationId) !== within) throw new Refused(fresh ? "no-access" : "no-chat");
     const agent = fresh ? to : await this.agentOf(workspaceId!, chatId), agentId = CloudV2AgentSchema.safeParse(agent.provider);
     if (!agentId.success) throw new Refused("not-possible");
     const prompt: CloudApiPrompt = { chatId, userMessageId: handoverId, agentId: agentId.data, message: agentHandoverPrompt(handover.text),
       ...(agent.model && { model: agent.model }), ...(agent.effort && { effort: agent.effort }), ...(fresh && to.name && { sessionName: to.name }),
-      handedOver: { id: handoverId, digest, planOnly: fresh && to.mode === "plan",
+      handedOver: { id: handoverId, digest, computerId: (from.chat as { computerId: string }).computerId, planOnly: fresh && to.mode === "plan",
         handOn: { count: handover.handOns, personAt: new Date(Math.min(handover.personAt, Date.now())).toISOString(), chain, from: null, depth: fresh ? from.depth + 1 : 0 } } };
-    const admit = (tx: Tx) => this.admit(tx, user, handover, chain, workspaceId, chatId);
-    const last = async () => { if (!stays) throw new Rehearsed(); };
+    const admit = async (tx: Tx) => { await this.admit(tx, user, handover, chain, workspaceId, chatId); if (free) await this.unasked(tx, user, free, workspaceId === null); };
+    // The choice stands exactly when the work it came with has begun.
+    const last = async (tx: Tx) => {
+      if (!stays) throw new Rehearsed();
+      if (always) await tx.query("INSERT INTO cloud_agent_always(user_id,project_id,org_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [user.id, always.id, always.organizationId]);
+    };
     try {
       if (place) {
         let asked = false;
         // Called under the workspace's lock before anything is written, and once more at the end.
-        await this.deps.prompts.enqueueApi(place.id, user.id, prompt, undefined, async tx => { if (!asked) { asked = true; await admit(tx); } else await last(); });
+        await this.deps.prompts.enqueueApi(place.id, user.id, prompt, undefined, async tx => { if (!asked) { asked = true; await admit(tx); } else await last(tx); });
         return place.organizationId;
       }
       const goal = fresh ? repositoryOf(to.projectId) : null, wanted = fresh && to.workspace.kind === "new" ? to.workspace : null;
@@ -187,10 +254,10 @@ export class CloudAgentHandovers {
    * Ends the chat's work for the agent that handed it over, unless a person has written there since, or their own message still
    * waits or runs: then it is theirs. Where nothing works any more nothing changes, as on a computer (HostAdapter.stopHandover).
    */
-  async stop(user: AuthedUser, id: string): Promise<{ result: "ended" | "person-since" | "over" }> {
+  async stop(user: AuthedUser, id: string, { within = null, computer = null }: Asker = {}): Promise<{ result: "ended" | "person-since" | "over" }> {
     const row = (await this.read<{ workspace_id: string; chat_id: string; sequence: string; epoch: string }>(
-      `SELECT p.workspace_id,p.chat_id,p.sequence::text,c.epoch::text FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
-        WHERE p.sender_credential_kind='agent_handover' AND p.sender_credential_id=$1 AND p.creator_user_id=$2`, [id, user.id])).rows[0];
+      `SELECT p.workspace_id,p.chat_id,p.sequence::text,c.epoch::text FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id) JOIN cloud_v2_workspaces w ON w.id=p.workspace_id
+        WHERE p.sender_credential_kind='agent_handover' AND p.sender_credential_id=$1 AND p.creator_user_id=$2 AND ($3::uuid IS NULL OR w.org_id=$3) AND ($4::uuid IS NULL OR p.sender_computer_id=$4)`, [id, user.id, within, computer])).rows[0];
     if (!row) throw new HttpError(404, "not_found", "That work isn't here.");
     try {
       await this.deps.prompts.stop(row.workspace_id, user.id, row.chat_id, row.epoch, user, "agent", async tx => {
@@ -212,7 +279,7 @@ export class CloudAgentHandovers {
 /** As the outbox keeps it for a message that carries work handed over. */
 export const handoverHash = (digest: string) => createHash("sha256").update(JSON.stringify(["agent-handover-v1", digest])).digest("hex");
 
-const TakeSchema = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean() });
+const TakeSchema = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean(), organization: uuid.optional() });
 export function createCloudAgentHandoverRoutes(handovers: CloudAgentHandovers): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/agent-handovers";
   app.use(`${path}/*`, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
@@ -220,12 +287,18 @@ export function createCloudAgentHandoverRoutes(handovers: CloudAgentHandovers): 
     const parsed = TakeSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid agent handover");
     c.header("Cache-Control", "no-store");
-    return c.json(await handovers.take(c.get("user"), parsed.data.handover, parsed.data.agreed));
+    return c.json(await handovers.take(c.get("user"), parsed.data.handover, parsed.data.agreed, { within: parsed.data.organization, begin: c.req.query("begin") === "1", always: c.req.query("always") === "1" }));
+  });
+  app.put(`${path}/always`, bodyLimit({ maxSize: 32 * 1024 }), async c => {
+    const parsed = z.strictObject({ projects: z.array(z.string().min(1).max(256)).max(200) }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid projects");
+    await handovers.choose(c.get("user"), parsed.data.projects);
+    return c.json({ saved: true });
   });
   app.post(`${path}/:id/stop`, async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "That work isn't here.");
-    return c.json(await handovers.stop(c.get("user"), id.data));
+    return c.json(await handovers.stop(c.get("user"), id.data, askerOf(apiInput(AskerSchema, c.req.query()))));
   });
   return app;
 }

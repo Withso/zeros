@@ -1,36 +1,11 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { isSubmittedComposerDocument } from "../composer-submission";
 import { replaceAutomaticDesignFrameAttachments } from "../refresh-prompt-attachments";
+import { QUEUED_EDIT_HANDLERS } from "./helpers/queued-edit-handlers";
 
 // Exercise the actual handlers with a failing transport, without mounting the
-// provider/session tree. The save result and its Send now caller are one contract.
-const source = readFileSync(
-  new URL("../agent-chat.tsx", import.meta.url),
-  "utf8",
-);
-const ast = ts.createSourceFile(
-  "agent-chat.tsx",
-  source,
-  ts.ScriptTarget.Latest,
-  true,
-  ts.ScriptKind.TSX,
-);
-const handlers = new Map<string, string>();
-function visit(node: ts.Node): void {
-  if (
-    ts.isVariableDeclaration(node) &&
-    ["saveQueuedEdit", "sendNowQueued", "deleteQueued"].includes(node.name.getText(ast))
-  ) {
-    handlers.set(node.name.getText(ast), `const ${node.getText(ast)};`);
-  }
-  ts.forEachChild(node, visit);
-}
-visit(ast);
-const code = ts.transpileModule([...handlers.values()].join("\n"), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
+// provider/session tree. The save result and its Send now caller are one contract:
+// the box's half, and what a Local or Cloud chat answers it with.
 
 function fixture() {
   const draft = {
@@ -90,10 +65,14 @@ function fixture() {
     dockQueue: [{ id: "parked:a" }, { id: "parked:b" }, { id: "queued-1" }],
     chatId: "chat",
     dispatch: vi.fn(),
+    readOnly: false,
+    editParkedTurn: vi.fn(),
   };
   const bind = new Function(
     "environment",
-    `const { ${Object.keys(environment).join(", ")} } = environment;\n${code}\nreturn { saveQueuedEdit, sendNowQueued, deleteQueued };`,
+    `const { ${Object.keys(environment).join(", ")} } = environment;
+    ${QUEUED_EDIT_HANDLERS}
+    return { saveQueuedEdit, sendNowQueued, deleteQueued };`,
   );
   const actions = bind(environment) as {
     saveQueuedEdit: () => Promise<boolean>;

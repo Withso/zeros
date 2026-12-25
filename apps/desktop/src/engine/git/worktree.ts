@@ -7,7 +7,7 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -26,7 +26,6 @@ import { submodulesWithOwnCommits } from "./submodule-commits";
 import { unseenSubmodules } from "./submodules";
 import { writeGitTemporaryFile } from "./git-temporary";
 
-import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { GitError, isGitError } from "./errors";
 import { localWorkspaceCreationError } from "./local-workspace-policy";
 import {
@@ -40,6 +39,7 @@ import {
   type RunGitOptions,
 } from "./git-exec";
 import {
+  readWorktreeGitMetadata,
   runWorktreeRegistryMutation,
   withWorktreeRegistryLock,
 } from "./worktree-registry";
@@ -1339,6 +1339,7 @@ export async function allocateWorkspaceBranch(
    *  colour name, for a row that predates numbering. */
   number: number | null,
   githubLogin: string | null = cachedGithubLogin(),
+  ending?: string,
 ): Promise<string> {
   const { used, branches } = await collectUsedWorkspaceNames(
     repoRoot,
@@ -1347,7 +1348,7 @@ export async function allocateWorkspaceBranch(
   const name =
     number === null
       ? pickFreeColourName(used)
-      : pickFreeWorkspaceNumberName(number, used);
+      : pickFreeWorkspaceNumberName(number, used, ending);
   if (!name) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
@@ -1812,7 +1813,8 @@ async function createWorkspaceInner(
   const number = reserveWorkspaceNumber(workspaceId, organizationId);
   const branch =
     input.preparedBranch ??
-    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number));
+    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number, undefined,
+      input.uniqueBranch && workspaceId.slice("ws_".length, "ws_".length + 6)));
   const workspacePath = managedWorkspacePath(input.repoRoot, repoSlug, branch);
 
   // Sanity: branch should be unique. The 4-char hex suffix means a
@@ -2645,21 +2647,6 @@ export interface ListWorkspacesOptions {
   /** true → archived only (History); false → non-archived (sidebar + Dashboard);
    *  undefined → all. Archived is identified by `archivedAt`, not `status`. */
   archived?: boolean;
-}
-
-/** Inspect and read the same metadata file, refusing symlinks and bounding
- * growth during the read. A directory is valid only for a checkout's .git. */
-function readWorktreeGitMetadata(file: string): string | null {
-  const fd = openSync(
-    file,
-    constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
-  );
-  try {
-    if (fstatSync(fd).isDirectory()) return null;
-    return readBoundedUtf8DescriptorSync(fd, 65536).trim();
-  } finally {
-    closeSync(fd);
-  }
 }
 
 /** Presence includes usable Git metadata. A returned folder with a dangling

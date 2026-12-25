@@ -2,7 +2,7 @@
 // use boot argv and second-instance. Web-triggered opens register a project
 // without creating its first worktree.
 
-import { app, shell } from "electron";
+import { app, powerMonitor, shell } from "electron";
 import {
   CREATE_LINK_ACTION,
   formatCreateLink,
@@ -16,6 +16,7 @@ import {
   formatCloudWorkspaceLink,
   parseCloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
+import { COMPUTER_LINK_ACTION, formatComputerLink, parseComputerLink } from "@zeros/protocol/computer-link";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { holdSingleInstanceLock } from "./single-instance-lock";
@@ -101,10 +102,27 @@ export async function handleUrl(rawUrl: string): Promise<void> {
     return;
   }
 
-  // No remote host is reachable from a link yet. Never let one open as a Local
-  // chat, a project path or a renderer-handled action.
+  // The one link that names another computer. Never let any other open as a
+  // Local chat, a project path or a renderer-handled action.
   if (action === "remote") {
     console.warn("[Zeros] deep-link: remote workspace links are not supported");
+    return;
+  }
+  if (action === COMPUTER_LINK_ACTION) {
+    const link = parseComputerLink(rawUrl);
+    if (!link || link.scheme !== scheme()) {
+      console.warn("[Zeros] deep-link: invalid computer link");
+      return;
+    }
+    await app.whenReady();
+    const { getSessionUserForMain } = await import("./ipc/commands/auth-session");
+    // Signed out or at a locked screen nothing comes of it, and nothing is kept for later. A keychain that can't be read is no sign-in either.
+    const session = () => {
+      try { return powerMonitor.getSystemIdleState(1) === "locked" ? null : (getSessionUserForMain()?.sessionId ?? null); }
+      catch { return null; }
+    };
+    const now = session();
+    if (now) emitLocalNavigation(formatComputerLink(link.scheme, link.destination), () => session() === now);
     return;
   }
 

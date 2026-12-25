@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { openZerosDb } from "../db";
 import { getChat, listChatsForFolder, type ChatRow } from "../db/chats";
 import { canonicalRepoRoot, projectForRoot } from "../db/projects";
+import { workspaceNames } from "../db/workspace-names";
 import { getWorkspaceById, getWorkspaceByPath } from "../git/state";
 import type { Workspace } from "../git/types";
 import type { HostEnginePort } from "./adapter";
@@ -86,12 +87,8 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     });
   }
 
-  /** Each workspace with its own name and those of its chats, only to tell that one changed. */
   names() {
-    const rows = openZerosDb().prepare(`SELECT w.canonical_id AS id, w.title AS title, (SELECT group_concat(c.id || ' ' || coalesce(c.title, ''), char(10))
-      FROM chats c WHERE c.folder = w.path AND c.archived = 0 AND c.kind IS NOT 'terminal') AS chats ${personalWorkspaces}`)
-      .all() as { id: string; title: string | null; chats: string | null }[];
-    return new Map(rows.map(({ id, title, chats }) => [id, JSON.stringify([title, chats])]));
+    return workspaceNames("canonical_id", personalWorkspaces);
   }
 
   async getWorkspace(native: string, repository?: string) {

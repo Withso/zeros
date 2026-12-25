@@ -11,7 +11,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
 export function requests(at: { head: string; chatId: string; terminalId: string }) {
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
-  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | HandoutRead | HandedWorkRead>, unknown> = {
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | "hostGithub.show" | "hostApprovals.list" | HandoutRead | HandedWorkRead>, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },
@@ -30,7 +30,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
   const history = { expectedHead: head, expectedTarget: head, ...index };
   const stash = { expectedStash: head, expectedHead: head, ...index };
   const ref = { name: "topic", expectedTarget: head };
-  const operations: Record<Exclude<HostOperationName, "workspace.create" | "agent.handoverApart" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange | "hostAutomation.set">, unknown> = {
+  const operations: Record<Exclude<HostOperationName, "workspace.create" | "agent.handoverApart" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange | "hostAutomation.set" | "hostGithub.allow" | "hostGithub.end" | "hostApprovals.remove">, unknown> = {
     "workspace.rerunSetup": {}, "workspace.startRun": { actionId: "run" },
     "workspace.stopRun": { actionId: "run", operationId: randomUUID() }, "workspace.stopSetup": { operationId: randomUUID() },
     "workspace.share": { visibility: "private", accounts: [], expectedRevision: 1 },
@@ -51,6 +51,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
     "git.fetch": {}, "git.push": { expectedHead: head, expectedRemote: null, project: "zeros/web" },
     "chats.createChild": { chatId: randomUUID(), parentChatId: chatId },
     AGENT_COMPACT: { chatId, turnId }, AGENT_STOP_BACKGROUND_TASK: { chatId, turnId, taskId: "task" },
+    "workspace.rename": { title: "Renamed" }, "workspace.setStatus": { status: "done" }, "chats.rename": { chatId, title: "Renamed" },
     "chats.upsert": { chat: { chatId } }, "agent.handover": { agreed: false, handover: {
       version: 1, handoverId: randomUUID(), sentBy: "agent", handOns: 1, personAt: 0, text: "go",
       startedBy: { accountId: randomUUID(), name: null, chat: { at: "computer", computerId: randomUUID(), workspaceId: "ws", chatId: "lead" } },
