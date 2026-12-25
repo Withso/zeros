@@ -6,6 +6,7 @@ import { z } from "zod";
 import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { RemoteDeviceNameSchema, REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
+import { enrolledName } from "./enrolled-name";
 import { askFullTerminal } from "./full-terminal";
 import { callHostAdmin } from "./admin-channel";
 import { normalizeCode } from "./cli";
@@ -21,8 +22,9 @@ type IO = {
   out(line: string): void; err(line: string): void; prompt?: Prompt;
   /** For one's own device on one's own computer: every repository, now and later, with every permission. Nothing of that is asked. */
   everything?: boolean;
-  /** What its owner calls this computer; the system's name otherwise. */
+  /** What its owner calls this computer. Otherwise its name in Zeros, or the system's. */
   name?: string;
+  called?: typeof enrolledName;
 };
 export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
 const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
@@ -149,7 +151,7 @@ async function allPersonalProjects(root: string, controllerId: string, signal: A
   return false;
 }
 
-export async function inviteMachine(args: readonly string[], { out, err, prompt, everything, name }: IO): Promise<number> {
+export async function inviteMachine(args: readonly string[], { out, err, prompt, everything, name, called = enrolledName }: IO): Promise<number> {
   const appOnly = args.length === 1 && args[0] === "--app";
   const requested = args.length === 2 && args[0] === "--profile" && args[1] && isAbsolute(args[1]) ? args[1] : undefined;
   if ((args.length && !requested && !appOnly) || (!prompt && (!process.stdin.isTTY || !process.stdout.isTTY))) {
@@ -190,13 +192,14 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
     const before = app ? null : await enrollment(root, stop.signal, waiting);
     if (before === undefined) return fail("This computer needs to reach Zeros before you can invite a device.");
     if (before?.directoryExpired) return fail(directoryExpired);
+    const shown = name ?? (before ? await called(root) : undefined) ?? hostname();
     const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });
     if (!issued.ok || !("invitation" in issued)) return fail("The host could not issue an invitation.");
     const invitation = RelayInvitationSchema.parse(issued.invitation);
     if (invitation.mode !== "pair" || invitation.profileId !== profileId || invitation.hostId !== hostId) return fail(chooseProfile);
     invitationId = invitation.invitationId;
     stop.signal.throwIfAborted();
-    out(JSON.stringify({ name: RemoteDeviceNameSchema.parse((name ?? hostname()).slice(0, 64)), expiresAt, invitation }));
+    out(JSON.stringify({ name: RemoteDeviceNameSchema.parse(shown.slice(0, 64)), expiresAt, invitation }));
     while (!stop.signal.aborted) {
       const review = await callHostAdmin(root, { op: "relay.review", invitationId });
       if (!review.ok || !("offer" in review)) break;

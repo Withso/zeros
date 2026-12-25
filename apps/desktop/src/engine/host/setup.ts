@@ -19,8 +19,8 @@ import { agentsFound } from "./agent-cli";
 import { linuxBubblewrap } from "./bubblewrap-setting";
 import { ClaudeLibraryError, claudeFromNpm, fetchClaudeLibrary } from "./claude-library";
 import { runHostCli } from "./cli";
+import { enrolledName } from "./enrolled-name";
 import { enrollmentOf, runEnrollment } from "./enrollment-cli";
-import { MachineAdministration } from "./enrollment";
 import { fileProblem } from "./file-problem";
 import { readHostIdentity } from "./host-db";
 import { runInternalHost } from "./internal-launch";
@@ -367,15 +367,9 @@ class Setup {
     throw new Said();
   }
 
-  /** The name it has in Zeros, where it may have been changed since. */
-  private async called(): Promise<string | undefined> {
-    const { home, store } = this.at, machineId = (await enrollmentOf(this.root))?.machineId;
-    let name: string | undefined;
-    await this.does.account(["whoami", ...this.place()], { home, out: () => {}, store }, async account => {
-      name = RemoteDeviceNameSchema.safeParse((await new MachineAdministration(account, machineId!).detail()).machine.name).data;
-      return 0;
-    }, { storedKeys: true }).catch(() => {});
-    return name;
+  private called(): Promise<string | undefined> {
+    const { home, store, lease } = this.at;
+    return enrolledName(this.root, { home, store, place: lease, account: this.does.account });
   }
   private async devices(): Promise<number> { return (await this.hosts())?.controllers.active ?? 0; }
   /** The Zeros app on this Mac adds a computer that it finds beside it, without a line. */
