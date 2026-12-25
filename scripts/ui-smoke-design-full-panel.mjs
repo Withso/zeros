@@ -110,6 +110,19 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   await select("home-heading");
   check("a row stands at the same place for a layer of the same kind", await place() === first);
 
+  const width = panel.getByRole("textbox", { name: "W", exact: true }), kept = await width.inputValue();
+  for (const words of ["auto", "calc(100% - 20px)"]) {
+    await width.fill(words);
+    await page.keyboard.press("Enter");
+    await expect(panel.getByText(`takes a number here. Kept ${kept}.`, { exact: false })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+  await page.locator('[data-design-frame="pricing.html"] [data-design-frame-label]').click();
+  await width.fill("1200px");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => page.locator('[data-design-frame="pricing.html"]').evaluate((node) => node.style.width)).toBe("1200px");
+  check("a size takes numbers, also with px behind, and says so to anything else", await width.inputValue() === "1200");
+
   await select("home-heading", "home-copy");
   await expect(panel.locator("[data-design-inspector-title]")).toHaveText("2 layers");
   check("several layers share the panel", (await parts()).endsWith("Look Text Motion More styles Export"));

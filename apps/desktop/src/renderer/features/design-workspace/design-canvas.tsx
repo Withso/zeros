@@ -2784,8 +2784,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const isWhole = (frame: DesignCanvasFrameWire) => frame.kind === "text" || selectedTargets.some((target) => target.frame === frame.file && !target.nodeId);
     const whole = frames.filter(isWhole), partly = frames.filter((frame) => !isWhole(frame));
     const runtime = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
+    const treeOf = (file: string) => runtime?.[file]?.snapshot?.tree;
+    // One of them is still being read. All go, or none.
+    if (partly.some((frame) => !treeOf(frame.file))) return true;
     if (partly.some((frame) => layersOf(frame.file).some(isDesignComponentPartNodeId) ||
-      designDeleteBoundControls(workspaceId, frame as never, runtime?.[frame.file]?.snapshot?.tree ?? [], layersOf(frame.file)).length)) return false;
+      designDeleteBoundControls(workspaceId, frame as never, treeOf(frame.file)!, layersOf(frame.file)).length)) return false;
     void selectDesignTargets({ workspaceId, folder, explicit: false,
       targets: whole.length ? whole.map(({ file }) => ({ frame: file })) : [{ frame: selectedFrame ?? partly[0]!.file }] }).catch(() => {});
     const save = (async () => {

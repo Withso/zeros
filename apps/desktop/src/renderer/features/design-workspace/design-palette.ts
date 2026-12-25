@@ -206,11 +206,12 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
   const playback = designFramePlayback(workspaceId), plays = playback?.playing?.file ?? (has.frame && targetFrame?.kind !== "text" ? target!.frame : null);
   if (plays && playback && !playback.disabled) entries.push({ id: "design:play", group: playback.playing ? "This page" : selected, label: playback.playing ? "Stop playing" : "Play the frame",
     icon: "command", first: false, keywords: ["preview", "run", "try", "scripts", "motion"], run: () => playback.toggle(plays) });
-  if (targets.length === 1 && targetFrame) {
+  if (targets.length === 1 && targetFrame?.sourceVersion) {
+    const picture = { file: targetFrame.file, sourceVersion: targetFrame.sourceVersion };
     // Its own root stands for the whole frame.
     const nodeId = target!.nodeId && target!.nodeId !== runtime?.[target!.frame]?.snapshot?.frame.oid ? target!.nodeId : null;
     entries.push({ id: "design:picture", group: selected, label: "Save as PNG", icon: "command", first: false, keywords: ["export", "picture", "image", "download", "share"],
-      run: () => void saveDesignPicture({ workspaceId, folder, frame: targetFrame, nodeId, scale: 2, name: nodeId ? `${targetFrame.title} ${selected}` : targetFrame.title }) });
+      run: () => void saveDesignPicture({ workspaceId, folder, frame: picture, nodeId, scale: 2, name: nodeId ? `${targetFrame.title} ${selected}` : targetFrame.title }) });
   }
   const candidate = askAgent && designComponentCandidate(workspaceId);
   if (candidate) entries.push({ id: "design:component", group: selected, label: "Make component", icon: "command", first: false,
