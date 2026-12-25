@@ -26,11 +26,14 @@ const TOUCH_MS = 60 * 60 * 1000;
 const SWEEP_DELAY_MS = 60_000;
 const SWEEP_AFTER_BYTES = 32 * 1024 * 1024;
 const MAX_PIPELINES = 16;
+/** Other workspaces asked for a picture, the last one that had some first. */
+const MAX_SIBLINGS = 8;
 const FRAME_ID = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/;
 const SOURCE_VERSION = /^[a-f0-9]{24}$/;
 const PICTURE = /^(\d{2,4}-(?:light|dark)-(?:_|[a-z][a-z0-9_-]{0,63}))~([a-f0-9]{24})~([a-f0-9]{16})\.png$/;
 const TEMPORARY = /^\.[a-f0-9-]{36}\.tmp$/;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
+const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
 
 export interface DesignThumbnailVariant {
   readonly theme: string | null;
@@ -193,6 +196,17 @@ export async function readStoredDesignThumbnail(
   }
   if (!best) return null;
   const file = path.join(folder, best.name);
+  const picture = await readPicture(file);
+  if (!picture) return null;
+  if (Date.now() - best.modified > TOUCH_MS) {
+    const now = new Date();
+    await utimes(file, now, now).catch(() => {});
+  }
+  const registry = await loadRegistry();
+  return { sourceVersion: best.match[2]!, pipeline: registry.pipelines[best.match[3]!] ?? null, ...picture };
+}
+
+async function readPicture(file: string): Promise<{ width: number; height: number; bytes: Buffer } | null> {
   let bytes: Buffer;
   try {
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -207,13 +221,47 @@ export async function readStoredDesignThumbnail(
     return null;
   }
   const size = pngSize(bytes);
-  if (!size || bytes.length > DESIGN_CAPTURE_PNG_BYTES) return null;
-  if (Date.now() - best.modified > TOUCH_MS) {
-    const now = new Date();
-    await utimes(file, now, now).catch(() => {});
+  // Without its end a picture was cut short, as a power loss can leave it.
+  return size && bytes.length <= DESIGN_CAPTURE_PNG_BYTES && bytes.subarray(-PNG_END.length).equals(PNG_END) ? { ...size, bytes } : null;
+}
+
+/** The picture folders other workspaces keep for the same Design directory:
+ * each worktree of a repository has its own. */
+export async function designThumbnailSiblings(workspace: string, directoryId: string): Promise<string[]> {
+  if (!DESIGN_DIRECTORY_ID_PATTERN.test(directoryId)) return [];
+  const own = path.basename(designPrivateStorageDirectory(workspace));
+  const siblings = await Promise.all((await entries(storageRoot())).filter((name) => name !== own).map(async (name) => {
+    const folder = path.join(storageRoot(), name, "thumbnails", directoryId);
+    const info = await lstat(folder).catch(() => null);
+    return info?.isDirectory() ? { folder, used: info.mtimeMs } : null;
+  }));
+  return siblings.filter((sibling) => sibling !== null).sort((left, right) => right.used - left.used)
+    .slice(0, MAX_SIBLINGS).map((sibling) => sibling.folder);
+}
+
+/** The picture of exactly this version. A version covers everything a picture
+ * shows, so one from a sibling is the same picture; it is kept here too. */
+export async function readDesignThumbnailVersion(
+  workspace: string,
+  directoryId: string,
+  frameId: string,
+  variant: DesignThumbnailVariant,
+  wanted: { sourceVersion: string; pipeline: string },
+  siblings: string[],
+): Promise<StoredDesignThumbnail | null> {
+  const own = await readStoredDesignThumbnail(workspace, directoryId, frameId, variant);
+  if (own?.sourceVersion === wanted.sourceVersion && own.pipeline === wanted.pipeline) return own;
+  if (!FRAME_ID.test(frameId) || !SOURCE_VERSION.test(wanted.sourceVersion)) return null;
+  const name = `${variantName(variant)}~${wanted.sourceVersion}~${pipelineKey(wanted.pipeline)}.png`;
+  for (const [index, sibling] of siblings.entries()) {
+    const folder = path.join(sibling, frameId);
+    const picture = await contained(folder) ? await readPicture(path.join(folder, name)) : null;
+    if (!picture) continue;
+    siblings.unshift(...siblings.splice(index, 1));
+    await storeDesignThumbnail(workspace, directoryId, frameId, variant, { ...wanted, bytes: picture.bytes });
+    return { ...wanted, ...picture };
   }
-  const registry = await loadRegistry();
-  return { sourceVersion: best.match[2]!, pipeline: registry.pipelines[best.match[3]!] ?? null, ...size, bytes };
+  return null;
 }
 
 export async function storeDesignThumbnail(
@@ -247,8 +295,7 @@ export async function storeDesignThumbnail(
 }
 
 /** Keeps every workspace's pictures within its share and all of them within
- * the total, removing the least recently used first. A deleted workspace's
- * pictures are never read again, so they go first. */
+ * the total, removing the least recently used first. */
 export async function sweepDesignThumbnails(
   limits: { workspace: number; total: number } = { workspace: WORKSPACE_BYTES, total: TOTAL_BYTES },
 ): Promise<{ removed: number; bytes: number }> {

@@ -44,7 +44,9 @@ import {
   DESIGN_THUMBNAIL_COMPOSER,
   currentDesignThumbnailPipeline,
   designThumbnailPipeline,
+  designThumbnailSiblings,
   noteDesignThumbnailPipeline,
+  readDesignThumbnailVersion,
   readStoredDesignThumbnail,
   storeDesignThumbnail,
   type DesignThumbnailVariant,
@@ -256,15 +258,18 @@ export function composeDesignThumbnailBatches(
   root: string,
   input: DesignThumbnailsRender,
   signal?: AbortSignal,
+  /** Answers a frame sent without its version once that is known, so it needs no capture. */
+  takeStored?: (frame: Frame) => Promise<boolean>,
 ): Promise<{ batches: DesignThumbnailBatch[]; stale: Frame[]; failed: Array<{ file: string; error: string }>; prepared: PreparedFrame[] }> {
   // One read scope per call: its frames share stylesheet, font and package reads.
-  return withDesignReadScope(() => composeThumbnailBatchesInScope(root, input, signal));
+  return withDesignReadScope(() => composeThumbnailBatchesInScope(root, input, signal, takeStored));
 }
 
 async function composeThumbnailBatchesInScope(
   root: string,
   input: DesignThumbnailsRender,
   signal?: AbortSignal,
+  takeStored?: (frame: Frame) => Promise<boolean>,
 ): Promise<{ batches: DesignThumbnailBatch[]; stale: Frame[]; failed: Array<{ file: string; error: string }>; prepared: PreparedFrame[] }> {
   await assertThumbnailTarget(root, input);
   // Records are only as good as the catalog they came from: the caller's
@@ -303,6 +308,7 @@ async function composeThumbnailBatchesInScope(
         const parts = await prepareRegisteredDesignFrameParts(root, file, canvas, { deferTailwind: batchTailwind() });
         prepared?.push(parts.frame as PreparedFrame);
         render = parts.render;
+        if (await takeStored?.({ file, sourceVersion: render.sourceVersion })) continue;
       } else {
         render = pooled.get(file) ?? await composeFrameSource(root, file, { width: geometry.w, height: geometry.h }, canvas, batchTailwind(),
           requested.sourceVersion);
@@ -546,18 +552,23 @@ export async function renderDesignThumbnails(
   // A stored picture answers only when the host's pipeline is known exactly:
   // after an app update, the last pipeline seen is not the one drawing now.
   const current = await currentDesignThumbnailPipeline();
+  const named = current.exact ? current.pipeline : null;
+  const siblings = named === null ? [] : await designThumbnailSiblings(root, input.directoryId);
+  const takeStored = async (frame: Frame) => {
+    const id = named === null ? null : frameId(canvas, frame.file);
+    const stored = id && await readDesignThumbnailVersion(root, input.directoryId, id, variant,
+      { sourceVersion: frame.sourceVersion, pipeline: named! }, siblings);
+    if (!stored) return false;
+    take(frame, { width: stored.width, height: stored.height, data: stored.bytes.toString("base64") });
+    return true;
+  };
   const misses: Requested[] = [];
   for (const frame of input.frames) {
-    const id = frameId(canvas, frame.file);
-    const stored = current.exact && id && frame.sourceVersion !== undefined
-      ? await readStoredDesignThumbnail(root, input.directoryId, id, variant) : null;
-    if (stored && stored.sourceVersion === frame.sourceVersion && stored.pipeline === current.pipeline)
-      take({ file: frame.file, sourceVersion: stored.sourceVersion }, { width: stored.width, height: stored.height, data: stored.bytes.toString("base64") });
-    else misses.push(frame);
+    signal?.throwIfAborted();
+    if (frame.sourceVersion === undefined || !(await takeStored({ file: frame.file, sourceVersion: frame.sourceVersion }))) misses.push(frame);
   }
   const { batches, stale, failed, prepared } = misses.length === 0 ? { batches: [], stale: [], failed: [], prepared: [] }
-    : await composeDesignThumbnailBatches(root, { ...input, frames: misses }, signal);
-  const named = current.exact ? current.pipeline : null;
+    : await composeDesignThumbnailBatches(root, { ...input, frames: misses }, signal, takeStored);
   let pipeline: string | null = null;
   for (const batch of batches) {
     if (budget === 0) {
