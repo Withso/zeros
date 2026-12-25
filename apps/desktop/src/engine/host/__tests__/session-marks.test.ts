@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readProcesses } from "../../agents/adapters/shared/processes";
+import { fixedGitLogin, withoutOwnGitLogin } from "../../agents/git-login";
 import { HOST_IDLE_SESSION_MS, HostAgentSessions, type HostSessionGateway, type HostSessionOpen } from "../agent-sessions";
 import { hostProfileLayout } from "../profile";
 import { SESSION_MARK, sessionShellFiles, SessionMarks, type MarkSystem } from "../session-marks";
@@ -299,6 +300,30 @@ describe.runIf(here).each(shells)("where programs hide their variables, in %s", 
       expect(said(all.variables(all.create()), names, ...args)).toEqual(plain);
       if (zsh) expect(plain[0]).toBe("ZDOTDIR" in own ? "folder .zshenv" : "home .zshenv");
     }
+  });
+
+  it("starts an agent for another person without the account's start files", async () => {
+    let env: Record<string, string> | undefined, done = false;
+    const gateway = { async newSession(_: string, opened: HostSessionOpen) { env = opened.env; return { sessionId: "one" }; }, async prompt() { return { stopReason: "end_turn" }; }, async endSession() {}, async dispose() {} };
+    const sessions = new HostAgentSessions(() => gateway as unknown as HostSessionGateway, () => RUNTIME, event => { done ||= event.kind === "done"; }, () => {},
+      root, undefined, undefined, () => {}, undefined, undefined, under());
+    for (const file of [".zshenv", "env.sh"]) writeFileSync(join(root, file), "echo person\n");
+    vi.stubEnv("BASH_ENV", join(root, "env.sh"));
+    sessions.start({ chatId: randomUUID(), turnId: randomUUID(), provider: "claude", cwd: root, nativeWorkspaceId: "w", prompt: "go", authorize: () => true, gitActor: { name: "Mei", email: "mei@example.invalid" } as never });
+    await vi.waitFor(() => expect(done).toBe(true), 10_000);
+    expect(said(env!, "echo end")).toEqual(["end"]);
+    expect(fixedGitLogin(env)).not.toBeNull();
+    await sessions.stop();
+  });
+
+  it.each([["a command", []], ["a login shell", ["-l"]]])("keeps the person's start files away where the session does, and stays known as such a session: %s", (_, args) => {
+    const all = under(), kept = withoutOwnGitLogin();
+    for (const file of [".zshenv", "env.sh"]) writeFileSync(join(root, file), `echo "person ${file}"\n`);
+    vi.stubEnv("BASH_ENV", join(root, "env.sh"));
+    expect(said(all.variables(all.create()), "echo end", ...args)).toEqual([`person ${shell.endsWith("zsh") ? ".zshenv" : "env.sh"}`, "end"]);
+    const session = { ...kept, ...all.variables(all.create(), true, kept) };
+    expect(said(session, "echo end", ...args)).toEqual(["end"]);
+    expect(fixedGitLogin(session)).toEqual({ ...kept, ZDOTDIR: session.ZDOTDIR, BASH_ENV: session.BASH_ENV });
   });
 
   it("reads its files in a folder that an agent's sandbox may show on a Mac", () => {
