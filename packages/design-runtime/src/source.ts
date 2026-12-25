@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import { registerDesignTemplateContent } from "@zeros/design-web";
+import { designTemplateOfContent, registerDesignTemplateContent } from "@zeros/design-web";
 import { DESIGN_RUNTIME_SOURCE } from "@zeros/protocol/design-runtime";
 import { parseDesignSource } from "./shared-parse";
 
@@ -111,9 +111,32 @@ function activeUrl(value: string): boolean {
  * looks like a link, and no surface, played or not, can load its address. */
 const LINK_IN_FRAME = "#zeros-web-address";
 
-function leavesDesign(tagName: string, value: string): boolean {
-  return (tagName === "a" || tagName === "area") && /^(?:[/\\]{2}|[a-z][a-z0-9+.-]*:)/.test(urlText(value));
+function leavesDesign(value: string): boolean {
+  return /^(?:[/\\]{2}|[a-z][a-z0-9+.-]*:)/.test(urlText(value));
 }
+
+const isLink = ({ tagName }: DefaultTreeAdapterTypes.Element) => tagName === "a" || tagName === "area";
+
+/** The runtime hears no click in a closed shadow root. */
+function inClosedRoot(element: DefaultTreeAdapterTypes.Element): boolean {
+  for (let node: DefaultTreeAdapterTypes.ParentNode | null = element.parentNode; node; ) {
+    if ("parentNode" in node) {
+      node = node.parentNode;
+      continue;
+    }
+    const template = node.nodeName === "#document-fragment" ? designTemplateOfContent(node) : null;
+    if (template?.attrs.some(({ name, value }) => name === "shadowrootmode" && value.trim().toLowerCase() === "closed")) return true;
+    node = template;
+  }
+  return false;
+}
+
+/** An SVG can give a link its address later, by an animation. */
+const movesAddress = ({ tagName, attrs }: DefaultTreeAdapterTypes.Element) => (tagName === "set" || tagName === "animate") &&
+  attrs.some(({ name, value }) => name.toLowerCase() === "attributename" && /^(?:xlink:)?href$/i.test(value.trim()));
+
+/** The parser here drops links from a `select`, a browser may show them. */
+const TAGS = /<!--[^]*?-->|<\/?([a-z][^\s/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
 
 /** Remove active authored markup using parse5's decoded attribute values and
  * exact source locations. Regex sanitizers inspect encoded text rather than
@@ -142,6 +165,7 @@ export function sanitizeDesignFrameMarkup(source: string): string {
       element.tagName === "iframe" ||
       element.tagName === "object" ||
       element.tagName === "embed" ||
+      movesAddress(element) ||
       (element.tagName === "meta" &&
         (httpEquiv === "content-security-policy" || httpEquiv === "refresh"));
     if (removeElement) {
@@ -154,13 +178,21 @@ export function sanitizeDesignFrameMarkup(source: string): string {
       }
       continue;
     }
+    if (element.tagName === "select" && location) {
+      for (const tag of source.slice(location.startOffset, location.endOffset).matchAll(TAGS)) {
+        const start = location.startOffset + tag.index;
+        if (/^a(?:rea)?$/i.test(tag[1] ?? "")) edits.push({ start, end: start + tag[0].length, text: "" });
+      }
+    }
+    const heard = !isLink(element) || !inClosedRoot(element);
     for (const attribute of element.attrs) {
       const name = attribute.name.toLowerCase();
       const dangerous =
         name.startsWith("on") ||
         name === "srcdoc" ||
+        (name === "href" && !heard) ||
         (urlAttributes.has(name) && activeUrl(attribute.value));
-      const away = !dangerous && name === "href" && leavesDesign(element.tagName, attribute.value);
+      const away = !dangerous && name === "href" && isLink(element) && leavesDesign(attribute.value);
       if (!dangerous && !away) continue;
       // parse5 decodes namespace-qualified attributes (`xlink:href`) to
       // name="href", prefix="xlink", while its location map retains the raw
