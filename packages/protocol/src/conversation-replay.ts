@@ -17,7 +17,7 @@ export function isConversationReplayPreamble(text: string): boolean {
 
 const MAX_MESSAGES = 60;
 
-/** Only framed turns count toward this budget; the first over-budget turn and all later turns are dropped. */
+/** Only framed turns count toward this budget. The newest are kept; the first over-budget turn and all older ones are dropped. */
 const MAX_CHARS = 16_000;
 
 /** Clamp each turn so one large paste cannot consume the whole turn budget. */
@@ -66,7 +66,7 @@ export function synthesizeReplayPrompt(messages: AgentMessage[]): ReplayResult {
   const parts: string[] = [];
   let charCount = 0;
   let charBudgetExceeded = false;
-  for (const m of window) {
+  for (const m of [...window].reverse()) {
     const tag = m.role === "user" ? "user" : "assistant";
     const clamped =
       m.text.length > PER_MESSAGE_CHARS
@@ -77,7 +77,7 @@ export function synthesizeReplayPrompt(messages: AgentMessage[]): ReplayResult {
       charBudgetExceeded = true;
       break;
     }
-    parts.push(piece);
+    parts.unshift(piece);
     charCount += piece.length + 1; // +1 for the join newline
   }
 

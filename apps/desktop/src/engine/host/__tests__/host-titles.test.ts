@@ -89,6 +89,32 @@ describe("a workspace renamed from an app", () => {
   }, 60_000);
 });
 
+describe("the status of a workspace set from an app", () => {
+  itDirectHost("is taken from everybody who may edit there, and every app hears it, whoever changes it", async () => {
+    const w = await world(), set = (who: Who, status: string, id = w.shared) => w.operate(who, "workspace.setStatus", id, { status });
+    const status = async (id = w.shared) => (await w.must<{ workspaces: { workspaceId: string; status: string }[] }>(w.read("arun", "workspace.list"))).workspaces.find(row => row.workspaceId === id)?.status;
+    expect(await set("priya", "in-review")).toEqual({ ok: true, result: { workspaceId: w.shared, status: "in-review" } });
+    for (const app of [w.arun, w.priya]) await vi.waitFor(() => expect(app.told()).toEqual([w.shared]), { timeout: 3_000 });
+    expect(await status()).toBe("in-review");
+    // In that computer's own window, too.
+    openZerosDb().prepare("UPDATE workspaces SET status = 'done' WHERE id = ?").run(w.native(w.shared));
+    await vi.waitFor(() => expect(w.priya.told()).toHaveLength(2), { timeout: 3_000 });
+    expect(await status()).toBe("done");
+    // The same again tells nobody.
+    expect((await set("arun", "done")).ok).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 1_300));
+    expect(w.priya.told()).toHaveLength(2);
+
+    expect((await set("priya", "cancelled", w.own)).ok).toBe(false);
+    for (const wrong of ["", "archived", "Done", "paused"]) expect(await set("arun", wrong), wrong).toMatchObject({ ok: false, reason: "invalid-params" });
+    expect(w.services.port.setWorkspaceStatus!(randomUUID(), "done")).toBe(false);
+    w.plane.publish({ members: [w.member("arun"), w.member("priya"), w.member("sam", { projects: [{ projectId: w.projectId, revision: 2, capabilities: ["read", "run-agent"], otherWorkspaces: true, workspaceLimit: null }] })] });
+    await w.heard();
+    expect(await set("sam", "backlog")).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    expect([await status(), await status(w.own)]).toEqual(["done", "in-progress"]);
+  }, 60_000);
+});
+
 describe("a chat renamed from an app", () => {
   itDirectHost("keeps everything but its name, and never makes a chat", async () => {
     const w = await world(), chatId = await w.name("arun", w.shared, "First");

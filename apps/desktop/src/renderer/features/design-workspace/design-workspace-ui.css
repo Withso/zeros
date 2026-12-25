@@ -1123,6 +1123,25 @@
   will-change: auto;
 }
 
+/* A crowded overview shares one compositor layer (design-canvas-camera.ts).
+ * Chromium merges distant frames only into a layer that already spans them, so
+ * this empty box reaches past every coordinate a frame can have
+ * (SHARED_LAYER_REACH). Only its border paints, out where no frame can be. */
+[data-design-canvas-shared-layer]::before {
+  content: "";
+  position: absolute;
+  inset: -2097152px;
+  z-index: -1;
+  border: 1px solid var(--border2);
+  pointer-events: none;
+}
+/* A frame on the move or playing keeps a layer of its own, so its steps never
+ * repaint its neighbors. A 3D transform rasters at the camera's scale like the
+ * rest; will-change would raster at full size and shimmer in an overview. */
+[data-design-canvas-shared-layer] > :is([data-design-frame-gesture], [data-design-frame-playing]) {
+  transform: translateZ(0);
+}
+
 /* A screen-size control must not cover every tiny frame in an overview. Keep its
  * keyboard target and reveal it together with the label on hover or focus. */
 [data-design-frame-compact-controls]:not(:hover):not(:focus-within):not([data-design-frame-pointer]) > [data-design-frame-chrome] {
@@ -1197,6 +1216,19 @@
 .zd-design-stroke {
   box-shadow: 0 0 0
     calc(var(--design-stroke-width, 1) * 1px * var(--design-canvas-inverse-zoom))
+    var(--design-stroke-color, var(--design-selection-stroke));
+}
+
+/* A frame's own edge reads a value its contents do not inherit, so a zoom
+ * across a crowded overview restyles the frames and nothing inside them. */
+@property --design-frame-edge-scale {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.zd-design-frame.zd-design-stroke {
+  box-shadow: 0 0 0
+    calc(var(--design-stroke-width, 1) * 1px * var(--design-frame-edge-scale))
     var(--design-stroke-color, var(--design-selection-stroke));
 }
 
@@ -2249,6 +2281,167 @@
 
 [data-design-inspector] .zd-size-trigger {
   top: 2px;
+}
+
+/* The style card holds the inspector as rows: the name at the left, the value
+ * in a box as wide as it needs. It is as high as its rows and scrolls past the
+ * room there is. */
+.zd-design-card [data-design-inspector] [data-radix-scroll-area-viewport] {
+  max-height: calc(var(--design-card-room, 100vh) - 40px);
+}
+
+.zd-card-rows {
+  display: flex;
+  flex-direction: column;
+  padding: 0 4px 6px;
+}
+
+.zd-card-gap {
+  height: 8px;
+}
+
+.zd-card-row,
+[data-design-inspector] .zd-card-field {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 8px;
+  font-size: 13px;
+}
+
+.zd-card-name {
+  flex: 1 0 auto;
+  justify-content: flex-start;
+  color: var(--fg2);
+  font-size: 13px;
+  font-weight: var(--weight-regular);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.zd-card-values {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A single number: the whole row is the field, its value alone has the box. */
+[data-design-inspector] .zd-card-field,
+[data-design-inspector] .zd-card-field:hover,
+[data-design-inspector] .zd-card-field:focus-within {
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.zd-card-value {
+  display: inline-flex;
+  min-width: 48px;
+  height: 24px;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  border-radius: var(--radius-md);
+  background-color: var(--zd-field-fill);
+  transition:
+    background-color var(--duration-fast) ease-out,
+    box-shadow var(--duration-fast) ease-out;
+}
+
+.zd-card-field:has(input:not([readonly]):focus) .zd-card-value {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.zd-card-field:has([aria-invalid="true"]) .zd-card-value {
+  box-shadow: inset 0 0 0 1px var(--red-text);
+}
+
+[data-design-inspector] .zd-card-values :is(.zd-field, .zd-select) {
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 13px;
+}
+
+/* What stands in for a size until the layer has read back. */
+[data-design-inspector] .zd-card-values > input.zd-field {
+  width: 56px;
+  flex: none;
+}
+
+/* A value takes the width of its text, and a number ends at the row's end. */
+.zd-card-rows .zd-field input {
+  min-width: 24px;
+  max-width: 144px;
+  flex: 0 1 auto;
+  field-sizing: content;
+  font-size: 13px;
+}
+
+.zd-card-rows .zd-field > input:last-child {
+  padding-right: 8px;
+}
+
+.zd-card-rows .zd-inspector-field input {
+  margin-left: auto;
+  padding-inline: 0 8px;
+  text-align: right;
+}
+
+.zd-card-rows .zd-card-value input {
+  min-width: 48px;
+  padding-left: 8px;
+}
+
+.zd-card-word {
+  padding-inline: 8px;
+}
+
+/* The word for a sizing ends the box, after its number. */
+.zd-card-rows .zd-size-control:has(.zd-size-trigger) input {
+  padding-right: 40px;
+}
+
+.zd-card-rows .zd-size-trigger {
+  right: 4px;
+}
+
+.zd-card-rows :has(> .zd-card-field) ~ .zd-size-trigger {
+  top: 4px;
+  right: 8px;
+}
+
+/* A popover opens beside the card, level with its row. */
+.zd-card-rows .zd-popover-edge-anchor {
+  right: -8px;
+  left: auto;
+  width: 240px;
+}
+
+/* The layer around: the one line of the card, then its name and its rows. */
+.zd-card-around {
+  margin: 8px -4px 0;
+  padding: 4px 4px 0;
+  border-top: 1px solid var(--border1);
+}
+
+.zd-card-around-head {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 2px;
+}
+
+.zd-card-around-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  color: var(--fg2);
+  font-size: 13px;
+  font-weight: var(--weight-regular);
 }
 
 /* Design system Assets (frame DS-08): a quiet checkerboard under each asset,

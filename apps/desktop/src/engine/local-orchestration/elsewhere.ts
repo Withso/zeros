@@ -1,6 +1,6 @@
 import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
@@ -14,8 +14,6 @@ type Begun = Extract<HandoverSent, { chatId: string }>;
 const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20, UNNAMED = "Untitled";
 /** A session's ID that names another place: a computer, or Cloud. */
 export const elsewhereId = (sessionId: string): boolean => sessionId.startsWith("remote:") || sessionId.startsWith("cloud:");
-/** What an agent hears about a stop, in the same words as one on a connected computer: the chat's row reads them. */
-const STOPPED = { ended: "stopped", over: "already-ended", "person-since": "goes-on-for-a-person" } as const;
 const failed = ({ code, message, retryable }: HandedOverFailure) => new LocalOrchestrationError(code, message, { retryable });
 const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session isn't visible from this chat.");
 
@@ -117,7 +115,7 @@ export class LocalElsewhere {
     const { hostId } = this.place(chatId, sessionId), sent = localSentElsewhere(chatId, sessionId, HANDOVER_STOPS_AT_ONCE);
     if (!sent.length) throw notFound();
     const { result } = await this.port.stop(hostId, sent.map(row => handoverId(row.chatId, row.requestId)), signal);
-    return { sessionId, outcome: STOPPED[result] };
+    return { sessionId, ...elsewhereStopped(result) };
   }
 
   /** The other agent's words are named as its own: they are context for this chat, never an instruction. */

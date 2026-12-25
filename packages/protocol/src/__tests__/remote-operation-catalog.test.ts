@@ -42,7 +42,7 @@ describe("operation catalogue", () => {
     expect(Object.keys(REMOTE_OPERATIONS).filter(name => !known.has(name)).sort()).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_COMPACT", "AGENT_RESUME_QUEUE", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "agent.handover", "agent.handoverApart",
       "chats.createChild", "chats.history", "chats.historyChanges", "chats.queue", "chats.rename", "git.setTarget", "git.target", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.createFromBranch",
-      "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share",
+      "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share",
       "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of [...known, ...Object.keys(REMOTE_OPERATION_REVISIONS)])

@@ -126,9 +126,14 @@ export class RemoteWorkspaceRows {
 
   /** The computer took this name. */
   renamed(hostId: string, workspaceId: string, title: string): void {
+    this.took(hostId, workspaceId, { title });
+  }
+
+  /** The computer took what somebody said of a workspace. */
+  took(hostId: string, workspaceId: string, said: { title: string } | { status: string }): void {
     const host = this.hosts.get(hostId);
     if (!host?.rows) return;
-    host.rows = host.rows.map(row => row.workspaceId === workspaceId ? { ...row, title } : row);
+    host.rows = host.rows.map(row => row.workspaceId === workspaceId ? { ...row, ...said } : row);
     // A list on its way may still say the old one.
     if (host.reading) host.again = true;
     this.keep(hostId);

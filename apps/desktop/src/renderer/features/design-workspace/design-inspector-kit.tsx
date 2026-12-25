@@ -622,6 +622,23 @@ export function focusDesignPopoverSurface(event: Event): void {
  * renders it — the inspector's content edge, or a parent popover's — so
  * `side="left" align="start"` lands every popover 8px clear of the panel,
  * level with the row that opened it. */
+/** True inside the style card, whose popovers open at its other side, away
+ * from the frame it stands at. */
+export const DesignCardContext = React.createContext(false);
+
+export const useDesignPopoverSide = (): "left" | "right" => React.useContext(DesignCardContext) ? "right" : "left";
+
+/** A row of the style card: its name and one or more values. A single number
+ * is a field of its own with `row`, whose name scrubs. */
+export function DesignCardRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="zd-card-row" data-design-card-row={label}>
+      <span className="zd-card-name">{label}</span>
+      <div className="zd-card-values">{children}</div>
+    </div>
+  );
+}
+
 export function InspectorPopoverAnchor() {
   return (
     <PopoverAnchor asChild>

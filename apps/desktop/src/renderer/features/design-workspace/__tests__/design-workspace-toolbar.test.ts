@@ -123,7 +123,7 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain("cssMode");
     expect(source).toContain('data-design-inspector-header=""');
     // S4: the selection header comes first, above the tabs; Layers has none.
-    expect(inspector).toContain("{layersShown ? null : inspectorSelectionHeader}");
+    expect(inspector).toContain("{layersShown ? null : card ? cardHead : inspectorSelectionHeader}");
     expect(inspector!.indexOf("inspectorSelectionHeader}")).toBeLessThan(inspector!.indexOf("<DesignInspectorTabs"));
     const cssTrigger = inspector!.indexOf('<TabsTrigger value="css"');
     const scroller = inspector!.indexOf("<ScrollArea");

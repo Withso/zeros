@@ -9,6 +9,7 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
+import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
@@ -55,9 +56,8 @@ export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SES
  * still asks before edits and commands, or makes none: a mode that acts
  * without asking is never offered, since a person on another device answers
  * for this one. OpenCode's sessions ask through the permission defaults its
- * Local adapter installs, and offer no choice here. Codex's Read-Only is left
- * out: Codex 0.179.0 opens a folder inside the hidden profile again only for
- * writing, so its commands couldn't read the chat's own checkout.
+ * Local adapter installs, and offer no choice here. Codex's Read-Only isn't
+ * offered.
  */
 export const HOST_SESSION_MODES = {
   claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
@@ -110,6 +110,7 @@ export const HOST_OPERATION_PARAMS = {
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
     .refine(input => input.chatId !== input.parentChatId),
   "workspace.rename": z.strictObject({ title: workspaceTitle }),
+  "workspace.setStatus": z.strictObject({ status: z.enum(LOCAL_WORKSPACE_STATUSES) }),
   "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,

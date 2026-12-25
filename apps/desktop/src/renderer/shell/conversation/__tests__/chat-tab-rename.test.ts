@@ -8,7 +8,7 @@ import type { ChatThread } from "../../../state/store";
 import { ChatTabs } from "../chat-tabs";
 
 const names = vi.hoisted(() => ({ may: null as string | null }));
-vi.mock("../../../features/remote-hosts/use-remote-change", () => ({ useRemoteChange: (id: string) => id.startsWith("remote:") ? names.may : null }));
+vi.mock("../../../state/use-remote-change", () => ({ useRemoteChange: (id: string) => id.startsWith("remote:") ? names.may : null }));
 vi.mock("../../../state/use-active-workspace", () => ({ useActiveWorkspace: () => ({ workspace: null, folder: null }) }));
 vi.mock("../chat-history-menu", () => ({ ChatHistoryMenu: () => null }));
 vi.mock("../new-chat-menu", () => ({ NewChatMenu: () => null }));

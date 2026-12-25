@@ -4,7 +4,7 @@ import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // the caller's-turn rule, receipts, delivery, the user's Stop, waits, follows
 // and the card guard.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1799,6 +1799,19 @@ describe("work for another computer", () => {
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
   });
 
+  it("leaves one line in the engine's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    const broken = async (): Promise<never> => { throw new TypeError("words of a chat"); };
+    elsewhere.computers.mockImplementation(broken);
+    expect(why(await asAgent("computer.list"))).toEqual(["UNAVAILABLE", "The workspace request did not complete."]);
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=computer\.list fault=TypeError at=/)]]);
+    ports.getChat = () => { throw new RangeError("words of a chat"); };
+    expect((await call(scope("p"), "whoami")).ok).toBe(false);
+    expect(log.mock.calls.slice(1)).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=whoami fault=RangeError at=/)]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("words");
+  });
+
   it("asks the person in the sending chat, and sends the same work again with their yes", async () => {
     expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null });
     const [[first, before], [second, after]] = elsewhere.send.mock.calls as [[Parameters<LocalElsewherePort["send"]>[0], boolean], [unknown, boolean]];
@@ -1974,9 +1987,11 @@ describe("work for another computer", () => {
     await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
     const numbers = elsewhere.send.mock.calls.filter(([, agreed]) => agreed).map(([draft]) => draft.handoverId);
     expect(new Set(numbers).size).toBe(2);
-    for (const [result, outcome] of [["ended", "stopped"], ["person-since", "goes-on-for-a-person"], ["over", "already-ended"]] as const) {
+    for (const [result, answer] of [["ended", { outcome: "stopped" }],
+      ["person-since", { outcome: "goes-on-for-a-person", note: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." }],
+      ["over", { outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." }]] as const) {
       elsewhere.stop.mockResolvedValueOnce({ result });
-      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, outcome });
+      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, ...answer });
     }
     expect(elsewhere.stop.mock.calls.map(([hostId, sent]) => [hostId, sent])).toEqual(Array.from({ length: 3 }, () => [HOST, [...numbers].reverse()]));
   });

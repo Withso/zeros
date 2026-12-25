@@ -35,7 +35,7 @@ export const HOST_FEATURE_OPERATIONS = {
   terminals: { missing: absent, operations: ["PTY_CREATE"] },
   /** Also for a provider's sign-in terminal, on a host that opens no other. */
   terminalUse: { missing: absent, operations: ["PTY_WRITE", "PTY_RESIZE", "PTY_KILL", "PTY_LIST"] },
-  names: { missing: absent, operations: ["workspace.rename", "chats.rename"] },
+  names: { missing: absent, operations: ["workspace.rename", "chats.rename", "workspace.setStatus"] },
   agents: { missing: absent, operations: ["agents.list"] },
   choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },
   signIn: { missing: absent, operations: ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"] },

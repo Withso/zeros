@@ -161,19 +161,30 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   check("What is typed or pasted goes letter by letter", [[asTyped, typedText], [asPasted, code], [asLong, long]].every(([call, text]) => call === `save: ${text} (plan, null)`),
     JSON.stringify([asTyped, asPasted, asLong.slice(0, 40)]));
 
-  await box.fill("Keep going");
-  await drive("ask");
+  // Somebody writes while the approval comes, and only then looks up.
   const approval = page.locator("[data-permission-card]");
+  await box.click();
+  await page.keyboard.type("Keep");
+  const quiet = (await calls()).length;
+  await drive("ask");
   await expect(approval).toContainText("pnpm test");
+  await page.keyboard.type(" on it", { delay: 90 });
+  await page.keyboard.press("Enter");
+  await expect(approval).toBeVisible();
+  await expect(box).toHaveText("Keep");
+  await expect(box).not.toBeFocused();
+  check("An approval takes the keyboard from a message that is half written, and what is typed on answers nothing", (await calls()).length === quiet, (await calls()).slice(quiet).join());
   await shot("approval");
-  await box.press("Enter");
+  await box.click();
+  await page.keyboard.type(" going");
+  await page.keyboard.press("Enter");
   await expect(box).toHaveText("");
   await expect(approval).toBeVisible();
   check("Sending a message never answers the approval above it", (await calls()).at(-1) === "save: Keep going (plan, null)");
   await box.fill("Not yet");
   const before = (await calls()).length;
-  // A card that just appeared takes no key yet.
-  await page.waitForTimeout(500);
+  // For a moment after somebody typed on over it, a card takes no key.
+  await page.waitForTimeout(1_200);
   await approval.getByRole("button", { name: /Approve once/ }).focus();
   await page.keyboard.press("Enter");
   await expect(approval).toHaveCount(0);

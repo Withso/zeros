@@ -1,6 +1,7 @@
 import type { EventEmitter } from "node:events";
 import { LocalOrchestrationError, type LocalChatSummary, type LocalWorkspaceSummary } from "@zeros/protocol/local-orchestration";
 import { workspaceEventBatch, type WorkspaceAction, type WorkspaceMessages, type WorkspaceMessage, type WorkspaceStatus, executeWorkspaceTool, workspaceTextMessage, WorkspaceToolError, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
+import { logCallFault } from "../agents/call-fault";
 import { openZerosDb } from "../db/index";
 import { localMessageOrigin } from "../db/local-orchestration";
 import { flushStreamingChatMessages, listChatMessagesAfterOrd } from "../db/messages";
@@ -20,6 +21,7 @@ export function localTools(scope: { chatId: string; workspaceId: string; writabl
     placement: "local", sessionId: scope.chatId, workspaceId: scope.workspaceId, writable: scope.writable,
     run: (action, abort) => guard(() => run(action, abort)),
     ...(elsewhere && { elsewhere: (action, abort) => guard(() => elsewhere(action, abort)) }),
+    fault: logCallFault,
   }, raw, signal);
 }
 

@@ -18,6 +18,7 @@ import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { askPillAgentName } from "../agent/ask-pill-label";
 import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
 import { textToDoc, useComposerEditor } from "../agent/composer-editor";
+import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
 import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
 import { isSubmittedComposerDocument } from "../agent/composer-submission";
 import { composerSendButton, composerSubmitState } from "../agent/composer-submit-action";
@@ -30,7 +31,8 @@ import type { AgentTextMessage } from "../agent/use-agent-session";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startRemoteChat, readyAgents } from "./new-remote-chat";
-import { RemoteApprovals } from "./remote-approvals";
+import { useHandoutAsks } from "./handout-approval";
+import { RemoteApprovals, useRemoteAsk } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
@@ -244,8 +246,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const stop = useLatestCallback(() => void attempt(() => queues?.stop(chatId)));
 
   const activeChatId = useActiveChatId(), collapsed = usePaneComposerCollapsed(paneId) && surfaceActive;
+  const ask = useRemoteAsk(chatId), handoutAsks = useHandoutAsks(chatId);
+  const { concealed, cardHoldsKeyboard } = composerCardDock({
+    interactive: surfaceActive, permissionCardActive: ask.prompt?.kind === "permission" || handoutAsks, blockingQuestionActive: ask.prompt?.kind === "question",
+  });
   useComposerKeyboard({
-    chatId, activeChatId, surfaceActive, interactive: surfaceActive, composerConcealed: !surfaceActive, cardHoldsKeyboard: false, askCollapsed: collapsed, canvasComposerSlot: null,
+    chatId, activeChatId, surfaceActive, interactive: surfaceActive, composerConcealed: concealed, cardHoldsKeyboard, askCollapsed: collapsed, canvasComposerSlot: null,
     composerEditor: composer.editor, focusComposer: composer.focus, composerCardRef: cardRef, composerDockRef: dockRef, askLabelRef, askPillRef,
   });
   useStopTurnKeys({ chatId, live: surfaceActive && mayRun && !collapsed && turnId !== null, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
@@ -263,7 +269,9 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const onResume = useLatestCallback(() => void attempt(() => queues?.resume(chatId)));
   const onEditAgain = useLatestCallback(editAgain), onSendAgain = useLatestCallback(sendAgain), onCopyReturned = useLatestCallback(copyReturned);
   const onForget = useLatestCallback((id: string) => void attempt(() => queues?.act(chatId, { do: "dismiss", operationId: id })));
-  const onAgents = useLatestCallback(() => void bridge?.agentLists.refresh(hostId)), onCloseFocus = useLatestCallback(composer.focus);
+  const onAgents = useLatestCallback(() => void bridge?.agentLists.refresh(hostId)), onCloseFocus = useLatestCallback(() => {
+    if (composerOwnsFocus({ chatId, activeChatId, composerConcealed: concealed, cardHoldsKeyboard })) composer.focus();
+  });
   const onAgent = useLatestCallback((provider: string) => {
     dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: provider } });
     // Another agent has other modes and models.
@@ -287,7 +295,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       steeringSupported streaming={false} active={surfaceActive} agentName=""
     />
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
-  const asks = useMemo(() => <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} />, [chatId, surfaceActive]);
+  const asks = useMemo(() => <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, surfaceActive]);
   const held = !connected || starting;
   const pills = useMemo(() => agent && <>
     {isNew && <RemoteAgentPill agents={ready} agent={agent} disabled={held} onOpen={onAgents} onCloseFocus={onCloseFocus} onChoose={onAgent} />}
@@ -303,7 +311,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     <TooltipProvider>
       <div data-remote-chat-dock="" className="w-full min-w-0 shrink-0">
         <ChatBox
-          composerDockRef={dockRef} composerCardRef={cardRef} surfaceActive={surfaceActive} interactive={surfaceActive} composerConcealed={!surfaceActive}
+          composerDockRef={dockRef} composerCardRef={cardRef} surfaceActive={surfaceActive} interactive={surfaceActive} composerConcealed={concealed}
           ask={{ collapsed, agent: askPillAgentName(agent?.provider ?? agentId, null), onActivate: activate, buttonRef: askPillRef, labelRef: askLabelRef }}
           canvasComposerSlot={null} onBringBack={NOTHING} composerGuarded={guarded}
           composerEditorContent={composer.editorContent} composerSuggestionPopup={composer.suggestionPopup} dragActive={composer.dragActive} dragHandlers={composer.dragHandlers}

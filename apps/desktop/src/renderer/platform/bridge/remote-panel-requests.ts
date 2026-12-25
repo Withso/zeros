@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { answersRemoteSearch, RemoteMessageSearchParamsSchema, remoteTranscriptPrefix, type RemoteMessageSearchResult } from "@zeros/protocol/remote-agents";
 import { fileMediaType } from "@zeros/protocol/file-media";
+import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import { base64Bytes, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
 import { RemoteRefusedError, remoteTooLargeError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
@@ -100,11 +101,12 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
 type RemoteRow = { workspaceId: string; branch: string; title: string | null; status: string; repository: { repositoryId: string; name: string } };
 
 /** A row the shared panels read. Its folder is its key: nothing here is a path on this computer. */
-export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<RemoteRow, "branch" | "title">) {
+export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<RemoteRow, "branch" | "title"> & Partial<Pick<RemoteRow, "status">>) {
   const key = remoteWorkspaceKey(target);
   return {
     id: key, placement: "remote" as const, organizationId: null, title: row.title, repoSlug: key, repoRoot: key, path: key, branch: row.branch, baseBranch: "",
-    status: "in-progress" as const, createdAt: 0, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
+    // A newer computer may name one that this app doesn't know.
+    status: LOCAL_WORKSPACE_STATUSES.find(status => status === row.status) ?? "in-progress", createdAt: 0, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
   };
 }
 

@@ -1,4 +1,5 @@
 import type { DesignViewport } from "./design-canvas-math";
+import type { DesignCardKind } from "./state/design-cards";
 
 const GLIDE_MS = 200;
 const gliding = new WeakSet<Element>();
@@ -14,7 +15,9 @@ const sameCamera = (left: DesignViewport, right: DesignViewport) =>
  * same zoom, and back when it closes, unless a person moved it since. Any input
  * stops a glide where it is. */
 export class DesignCanvasRoom {
-  private lent: { from: number; to: DesignViewport } | null = null;
+  /** How far each open card moved the canvas, and where it all rests. */
+  private readonly lent = new Map<DesignCardKind, number>();
+  private rest: DesignViewport | null = null;
   private stopGlide: (() => void) | null = null;
 
   constructor(private readonly host: {
@@ -24,17 +27,27 @@ export class DesignCanvasRoom {
     paint(camera: DesignViewport, last: boolean): void;
   }) {}
 
-  make(distance: number, instant: boolean): void {
-    const { zoom, panX, panY } = this.host.camera();
-    this.lent = { from: panX, to: { zoom, panX: panX + distance, panY } };
-    this.glide(this.lent.to, instant);
+  make(card: DesignCardKind, distance: number, instant: boolean): void {
+    // Where a person moved the canvas, earlier room is no longer owed.
+    if (!this.untouched()) this.lent.clear();
+    this.lent.set(card, (this.lent.get(card) ?? 0) + distance);
+    this.move(distance, instant);
   }
 
-  giveBack(instant: boolean): void {
-    const { lent } = this, camera = this.host.camera();
-    this.lent = null;
-    if (!lent || !(this.stopGlide || sameCamera(camera, lent.to))) return;
-    this.glide({ ...lent.to, panX: lent.from }, instant);
+  giveBack(card: DesignCardKind, instant: boolean): void {
+    const distance = this.lent.get(card);
+    this.lent.delete(card);
+    if (distance && this.untouched()) this.move(-distance, instant);
+  }
+
+  private untouched(): boolean {
+    return this.rest !== null && (this.stopGlide !== null || sameCamera(this.host.camera(), this.rest));
+  }
+
+  private move(distance: number, instant: boolean): void {
+    const { zoom, panX, panY } = this.stopGlide && this.rest ? this.rest : this.host.camera();
+    this.rest = { zoom, panX: panX + distance, panY };
+    this.glide(this.rest, instant);
   }
 
   stop(): void { this.stopGlide?.(); }

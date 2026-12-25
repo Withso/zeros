@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { ELSEWHERE_QUEUED, executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
-import type { HandoutAsk, HandoutSent, HandoutStanding, HandoutStop } from "../../../../shared/agent-handout";
+import { HANDOUT_LIMITS, type HandoutAsk, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../../shared/agent-handout";
 import type { HandoverChat } from "../../../../shared/agent-handover";
 import { tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { HostElsewhere, type ElsewhereTurn } from "../elsewhere";
@@ -48,6 +48,19 @@ function setup() {
 }
 
 describe("an agent on a connected computer that hands work on", () => {
+  it("leaves one line in that computer's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
+    const s = setup(), log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    expect(await s.failure(s.call("computer.list"))).toMatch(/^UNAVAILABLE: Zeros has to be open/);
+    expect(log).not.toHaveBeenCalled();
+    s.online();
+    const places = vi.spyOn(s.handouts, "places").mockRejectedValue(new TypeError("words of a chat"));
+    expect(await s.failure(s.call("computer.list"))).toBe("UNAVAILABLE: The workspace request did not complete.");
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=computer\.list fault=TypeError at=/)]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("words");
+    places.mockRestore();
+  });
+
   it("names only what it can do there, and says how to get to another computer when no app is open", async () => {
     const s = setup(), listed = await s.call("catalog");
     expect(listed.ok && (listed.data as { operations: { name: string; available: boolean }[] }).operations.map(({ name, available }) => `${name} ${available}`)).toEqual(
@@ -59,6 +72,21 @@ describe("an agent on a connected computer that hands work on", () => {
     // A session here would be made without the person's app, and without its bounds.
     expect(await s.failure(s.call("session.create", { workspaceId: WORKSPACE, agent: "claude", text: "go" }, { requestId: "r" }))).toBe("USAGE: Invalid session.create input at computer.");
     s.online(); expect(await s.call("computer.list")).toMatchObject({ ok: true, data: { items: [{ computer: TOWER, name: "tower", takesWork: "asks" }], hasMore: false } });
+  });
+
+  it("says that the other places couldn't be read, or that Cloud can't be reached, instead of naming none", async () => {
+    vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+    const s = setup(), silent = { accountId: ME, follows: true, send() {} }, unread = "UNAVAILABLE: The other computers couldn't be read just now. Try again in a moment.";
+    s.handouts.open(silent);
+    const listed = s.call("computer.list"), started = s.failure(s.start("one")); await vi.advanceTimersByTimeAsync(HANDOUT_LIMITS.placesMs);
+    expect(await listed).toMatchObject({ ok: false, error: { retryable: true } }); expect([await s.failure(listed), await started]).toEqual([unread, unread]);
+    s.handouts.gone(silent);
+    const stranger: HandoutApp = { accountId: ME, follows: true, send: frame => { if ("ask" in frame) queueMicrotask(() => s.handouts.answer(stranger, frame.ask.askId, { unlisted: true })); } }; s.handouts.open(stranger);
+    const never = await s.call("computer.list"), words = "UNAVAILABLE: This computer isn't among this person's computers in Zeros, so its agents can't hand work on.";
+    expect([never.ok || !!never.error.retryable, await s.failure(Promise.resolve(never)), await s.failure(s.start("three"))]).toEqual([false, words, words]);
+    s.handouts.gone(stranger); s.online();
+    expect(await s.failure(s.start("two", { computer: "cloud" }))).toBe("UNAVAILABLE: Cloud can't be reached from here. Read computer.list again.");
+    expect([s.sends, s.cards]).toEqual([[], []]);
   });
 
   it("asks the person, and sends what they agreed to with its own numbers", async () => {
@@ -270,7 +298,9 @@ describe("following work on another computer", () => {
     const s = await begun(), two = await s.more("two");
     expect(await s.ask("session.cancel")).toEqual({ sessionId: s.sessionId, outcome: "stopped" });
     expect(s.asked).toEqual([{ kind: "stop", handoverId: two }, { kind: "stop", handoverId: s.one }]);
-    s.follow.stop = "person-since"; expect(await s.ask("session.cancel")).toMatchObject({ outcome: "goes-on-for-a-person" });
+    s.follow.stop = "person-since"; expect(await s.ask("session.cancel")).toEqual({ sessionId: s.sessionId, outcome: "goes-on-for-a-person",
+      note: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." });
+    s.follow.stop = "over"; expect(await s.ask("session.cancel")).toEqual({ sessionId: s.sessionId, outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." });
     expect(await s.ask("session.cancel", {}, { mode: "plan" })).toMatchObject({ code: "MODE_FORBIDS" });
   });
 

@@ -20,6 +20,7 @@ import {
 } from "./design-icons";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -34,16 +35,19 @@ import {
 } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
 import {
+  DesignCardRow,
   InspectorCheckboxRow,
   InspectorGlyph,
   InspectorGroup,
   InspectorIconButton,
   InspectorSelect,
   type InspectorGlyphName,
+  type InspectorOption,
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
   inspectorSegmentedArrowKeyDown,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
 import {
   type DesignLayoutAction,
@@ -59,6 +63,7 @@ import {
   designAutoLayoutFlow,
   designGridTrackCount,
   designSizingMode,
+  type DesignAutoLayoutFlow,
 } from "./design-auto-layout-values";
 import { designStylePropertyAffectsLayout, readDesignComputedStyle } from "./design-style-values";
 import { designLayerHasMargin } from "./design-style-advanced";
@@ -68,8 +73,8 @@ import { designRuntimeLayerLabel } from "./design-layer-label";
 
 interface Props {
   details: DesignRuntimeNodeDetails;
-  /** Only W, H, their sizing menus and limits. */
-  only?: "size";
+  /** Only W, H, their sizing menus and limits; or the rows of the small card. */
+  only?: "size" | "card" | "card-size";
   /** An axis a control drives shows that control instead of its raw field. */
   boundSize?: { x?: React.ReactNode; y?: React.ReactNode };
   livePreviewOwner?: { workspaceId: string; frame: string; nodeId: string };
@@ -119,6 +124,14 @@ function customSizingWord(value: string): string {
   const unit = /^-?\d*\.?\d+([a-z]+)$/i.exec(value)?.[1];
   return unit && unit.length <= 3 ? unit : "CSS";
 }
+
+/** The flows as the small card names them. */
+export const DESIGN_CARD_FLOWS: readonly InspectorOption<DesignAutoLayoutFlow>[] = [
+  { value: "none", label: "Free" },
+  { value: "column", label: "Column" },
+  { value: "row", label: "Row" },
+  { value: "grid", label: "Grid" },
+];
 
 const FLOWS = [
   ["none", "None", FlowNone],
@@ -193,6 +206,42 @@ function TrackCount({
   );
 }
 
+/** The gap of a layout as rows of the small card: one number, or one for the
+ * columns and one for the rows where a grid or a wrapped row has both. */
+export function DesignCardGap({ details, disabled, renderField, onCommit }: {
+  details: DesignRuntimeNodeDetails;
+  disabled: boolean;
+  renderField: Props["renderField"];
+  onCommit: Props["onCommit"];
+}) {
+  const value = (property: string) => {
+    const read = readDesignComputedStyle(details.styles, property);
+    return !read || read === "normal" ? "0px" : read;
+  };
+  const { auto, column, grid } = designAutoLayoutAlignment(details);
+  if (grid || !["", "nowrap"].includes(readDesignComputedStyle(details.styles, "flex-wrap")))
+    return (
+      <DesignCardRow label="Gap">
+        {([["Column gap", "column-gap", "gap"], ["Row gap", "row-gap", "gap-y"]] as const).map(([label, property, icon]) => (
+          <React.Fragment key={property}>
+            {renderField(label, property, value(property), { whole: true, compact: true, icon })}
+          </React.Fragment>
+        ))}
+      </DesignCardRow>
+    );
+  if (auto)
+    return (
+      <DesignCardRow label="Gap">
+        <Tooltip label="Use a fixed gap">
+          <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label="Gap: Auto"
+            onClick={() => onCommit({ "justify-content": "flex-start" })}>Auto</Button>
+        </Tooltip>
+      </DesignCardRow>
+    );
+  const main = column ? "row-gap" : "column-gap";
+  return renderField("Gap", main, value(main), { whole: true, compact: true, row: true });
+}
+
 export function DesignAutoLayoutControls({
   only,
   boundSize,
@@ -208,6 +257,8 @@ export function DesignAutoLayoutControls({
   disabled,
   active = true,
 }: Props) {
+  const popoverSide = useDesignPopoverSide();
+  const cardRows = only === "card" || only === "card-size";
   const liveStyles = useDesignLivePreviewStyles(
     livePreviewOwner?.workspaceId ?? "",
     livePreviewOwner?.frame ?? "",
@@ -317,7 +368,7 @@ export function DesignAutoLayoutControls({
   /** W or H, ending in the word for its sizing (px, %, Hug, Fill), which opens
    * that axis's sizing menu. The field shows the measured number in every
    * mode; typing one makes the size fixed. */
-  const resize = (axis: DesignLayoutAxis) => {
+  const resize = (axis: DesignLayoutAxis, name?: string) => {
     const dimension = axis === "x" ? "width" : "height";
     const measuredMode = designSizingMode(details, axis);
     // The canvas sizes a frame root, so a custom root size reads as px, and
@@ -336,16 +387,14 @@ export function DesignAutoLayoutControls({
     const label = axis === "x" ? "W" : "H";
     const relativeValue =
       (axis === "x" ? details.layout?.widthValue : details.layout?.heightValue) ?? "";
+    const presentation = { whole: true, compact: true, ...(name ? { row: true, shortLabel: name } : null) };
     return (
       <div className="zd-size-control relative min-w-0" data-design-size-axis={axis}>
         {mode === "relative"
-          ? renderField(label, dimension, relativeValue, { whole: true, compact: true })
-          : renderField(label, dimension, value(dimension), {
-              whole: true,
-              compact: true,
-              geometry: true,
-            })}
-        <DropdownMenu>
+          ? renderField(label, dimension, relativeValue, presentation)
+          : renderField(label, dimension, value(dimension), { ...presentation, geometry: true })}
+        {/* The card names a sizing only where it isn't a plain number. */}
+        {cardRows && !modeMixed && sizingWord(mode, axis) === SIZING_WORDS.fixed ? null : <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
@@ -423,7 +472,7 @@ export function DesignAutoLayoutControls({
               );
             })}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
     );
   };
@@ -465,7 +514,7 @@ export function DesignAutoLayoutControls({
     <PopoverContent
       data-design-popover=""
       onOpenAutoFocus={focusDesignPopoverSurface}
-      side="left"
+      side={popoverSide}
       align="start"
       sideOffset={8}
       padding="none"
@@ -588,6 +637,50 @@ export function DesignAutoLayoutControls({
       ) : null}
     </>
   );
+  if (cardRows) {
+    const paddings = ["padding-top", "padding-right", "padding-bottom", "padding-left"];
+    const paddingEven = paddings.every((property) => value(property, "0px") === value("padding-top", "0px"));
+    const inBox = (label: string, property: string, icon: InspectorGlyphName, linked?: string[], mixed = false) =>
+      <React.Fragment key={property}>{field(label, property, "0px", linked, icon, mixed)}</React.Fragment>;
+    const ownRow = (label: string, property: string, linked?: string[]) =>
+      renderField(label, property, value(property, "0px") === "normal" ? "0px" : value(property, "0px"),
+        { linkedProperties: linked, whole: true, compact: true, row: true });
+    return (
+      <>
+        {boundSize?.x}
+        {boundSize?.y}
+        {textLayer && only === "card" ? boundSize?.x ? null : resize("x", "Width") : boundSize?.x && boundSize?.y ? null : (
+          <DesignCardRow label="Size">
+            {boundSize?.x ? null : resize("x")}
+            {boundSize?.y ? null : resize("y")}
+          </DesignCardRow>
+        )}
+        {only === "card" && container ? (
+          <DesignCardRow label="Layout">
+            <InspectorSelect
+              label="Layout"
+              value={flowMixed ? "" : flow}
+              placeholder="Mixed"
+              disabled={disabled}
+              options={DESIGN_CARD_FLOWS}
+              onChange={(next) => onAction({ type: "auto-layout", flow: next })}
+            />
+          </DesignCardRow>
+        ) : null}
+        {only === "card" && autoLayout ? (
+          <>
+            <DesignCardGap details={details} disabled={disabled} renderField={renderField} onCommit={onCommit} />
+            {paddingEven ? ownRow("Padding", "padding-top", paddings.slice(1)) : (
+              <DesignCardRow label="Padding">
+                {inBox("Horizontal", "padding-left", "padding-x", ["padding-right"], horizontalMixed)}
+                {inBox("Vertical", "padding-top", "padding-y", ["padding-bottom"], verticalMixed)}
+              </DesignCardRow>
+            )}
+          </>
+        ) : null}
+      </>
+    );
+  }
   const sizeGroup = <InspectorGroup label="Size">{sizeFields}</InspectorGroup>;
   if (only === "size") return <div data-design-auto-layout className="flex flex-col gap-2">{sizeFields}</div>;
   return (
