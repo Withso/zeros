@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { DesignCaptureHost } from "../../src/engine/design/capture-service";
+import type { DesignCaptureHost, DesignMeasureHost } from "../../src/engine/design/capture-service";
 import { DESIGN_STATIC_RENDER_SCRIPT, designCaptureRequestSchema } from "@zeros/protocol/design-capture";
 import { startElectronDesignCapture } from "../design-capture";
 
@@ -31,6 +31,7 @@ const mocks = await vi.hoisted(async () => {
     options: vi.fn(),
     destroy: vi.fn(),
     render: undefined as DesignCaptureHost | undefined,
+    measure: undefined as DesignMeasureHost | undefined,
   };
 });
 vi.mock("electron", () => ({
@@ -53,8 +54,9 @@ vi.mock("../../src/engine/design/capture-service", async (original) => ({
   ...(await original<
     typeof import("../../src/engine/design/capture-service")
   >()),
-  startDesignCaptureService: async (render: DesignCaptureHost) => {
+  startDesignCaptureService: async (...[render, , , , measure]: Parameters<typeof import("../../src/engine/design/capture-service").startDesignCaptureService>) => {
     mocks.render = render;
+    mocks.measure = measure;
     return {};
   },
 }));
@@ -138,3 +140,17 @@ it("stills SMIL timelines, marquees and media before it waits for readiness and 
   expect(first).toBeLessThan(mocks.contents.debugger.sendCommand.mock.invocationCallOrder[capture]!);
 });
 
+
+it("measures a frame at its own size in a bounded hidden window that ends with the measuring", async () => {
+  await startElectronDesignCapture();
+  const measurement = { layers: [["root", 0, 0, 390, 3000]] };
+  mocks.contents.executeJavaScript.mockResolvedValueOnce(measurement);
+  expect(await mocks.measure!({ version: 1, revision: "revision", html: "<main>Phone</main>", width: 390, height: 3000, colorScheme: "dark" }, new AbortController().signal))
+    .toEqual(measurement);
+  expect(mocks.options).toHaveBeenCalledWith(expect.objectContaining({ show: false, width: 266, height: 2048 }));
+  expect(mocks.contents.debugger.sendCommand).toHaveBeenCalledWith("Emulation.setDeviceMetricsOverride", expect.objectContaining({ width: 390, height: 3000, deviceScaleFactor: 1 }));
+  expect(mocks.contents.debugger.sendCommand).toHaveBeenCalledWith("Emulation.setEmulatedMedia", expect.objectContaining({ features: expect.arrayContaining([{ name: "prefers-color-scheme", value: "dark" }]) }));
+  expect(mocks.contents.debugger.sendCommand).not.toHaveBeenCalledWith("Page.captureScreenshot", expect.anything());
+  expect(mocks.contents.capturePage).not.toHaveBeenCalled();
+  expect(mocks.destroy).toHaveBeenCalledTimes(1);
+});

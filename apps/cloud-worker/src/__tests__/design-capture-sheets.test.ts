@@ -82,3 +82,14 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("draws each frame of a 
     await host.dispose();
   }
 }, 30_000);
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("measures a frame's layers at its own size and scheme, with nothing from outside and no scripts", async () => {
+  const host = new ChromiumPreview();
+  const html = document("<style>body{margin:0}main{height:50px;animation:grow 1s infinite}@keyframes grow{to{height:90px}}@media(prefers-color-scheme:dark){main{height:70px}}</style>",
+    '<main data-oid="root"></main><img data-oid="outside" src="https://example.com/a.png" style="display:none"><script>document.body.textContent = ""</script>');
+  const input = { version: 1 as const, revision: "one", html, width: 3000, height: 200, colorScheme: "light" as const };
+  try {
+    expect(await host.measure({ ...input, styles: "root" }, signal)).toMatchObject({ layers: [["root", 0, 0, 3000, 50]], styles: { display: "block" } });
+    expect((await host.measure({ ...input, colorScheme: "dark" }, signal)).layers).toEqual([["root", 0, 0, 3000, 70]]);
+  } finally { await host.dispose(); }
+});

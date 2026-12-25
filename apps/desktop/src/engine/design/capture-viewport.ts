@@ -4,7 +4,9 @@ import {
 } from "@zeros/protocol/design-capture";
 import { assertDesignCapturePng } from "./capture-service";
 
-function scaledViewport(input: DesignCaptureRequest) {
+type Viewport = Pick<DesignCaptureRequest, "width" | "height" | "layoutViewport" | "maxDimension">;
+
+function scaledViewport(input: Viewport) {
   const viewport = input.layoutViewport ?? input;
   const { scale } = designCaptureRasterSize(viewport, input.maxDimension);
   return {
@@ -21,7 +23,7 @@ function scaledViewport(input: DesignCaptureRequest) {
 /** Both qualified hosts keep layout/media queries at the authored frame size.
  * The private debugger connection belongs to this disposable capture only. */
 export async function prepareDesignCaptureViewport(
-  input: DesignCaptureRequest,
+  input: Viewport,
   setMetrics: (params: {
     width: number;
     height: number;
@@ -43,7 +45,7 @@ export async function prepareDesignCaptureViewport(
 }
 
 export async function captureScaledDesignPng(
-  input: DesignCaptureRequest,
+  input: Viewport,
   capture: (params: {
     format: "png";
     fromSurface: true;

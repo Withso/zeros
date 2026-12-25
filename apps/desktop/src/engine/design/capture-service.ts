@@ -20,6 +20,7 @@ import {
   type DesignCaptureReply,
   type DesignCaptureRequest,
 } from "@zeros/protocol/design-capture";
+import { designMeasureReplySchema, designMeasureRequestSchema, type DesignMeasurement, type DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
 
 export interface DesignCaptureService {
   url: string;
@@ -41,6 +42,8 @@ export type DesignBatchRecordHost = (
   input: DesignBatchRecordRequest,
   signal: AbortSignal,
 ) => Promise<{ items: DesignBatchRecordReply["items"]; recorder: string }>;
+/** Says where each layer of a frame is drawn. */
+export type DesignMeasureHost = (input: DesignMeasureRequest, signal: AbortSignal) => Promise<DesignMeasurement>;
 
 /** JSON escapes can expand the bounded HTML and CSS strings. */
 const DESIGN_BATCH_CAPTURE_TRANSPORT_BYTES =
@@ -90,6 +93,7 @@ export async function startDesignCaptureService(
   admission = new DesignCaptureAdmission(),
   renderBatch?: DesignBatchCaptureHost,
   recordBatch?: DesignBatchRecordHost,
+  measureLayers?: DesignMeasureHost,
 ): Promise<DesignCaptureService> {
   const nativeOwner = {};
   const token = randomBytes(32).toString("hex");
@@ -102,45 +106,71 @@ export async function startDesignCaptureService(
   let flight: Promise<void> | null = null;
   let batchController: AbortController | null = null;
   let batchFlight: Promise<void> | null = null;
+  let measureController: AbortController | null = null;
+  let measureFlight: Promise<void> | null = null;
   let serviceUrl = "";
   const failResponse = (response: import("node:http").ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", Connection: "close" });
     response.end(JSON.stringify({ error }));
+  };
+  /** One bounded JSON request. It ends when its caller leaves or its time is up. */
+  const serve = (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse, job: {
+    name: string; bytes: number; ms: number;
+    run(input: unknown, signal: AbortSignal): Promise<unknown>;
+    done(controller: AbortController): void;
+  }): { controller: AbortController; flight: Promise<void> } => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(new Error(`Design ${job.name} timed out.`)), job.ms);
+    const disconnect = () => { if (!response.writableEnded) controller.abort(new Error(`Design ${job.name} disconnected.`)); };
+    response.once("close", disconnect);
+    const abort = () => { if (!request.complete) request.destroy(); };
+    controller.signal.addEventListener("abort", abort, { once: true });
+    const flight = (async () => {
+      try {
+        let size = 0;
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) {
+          size += chunk.length;
+          if (size > job.bytes) { failResponse(response, 413, `Design ${job.name} input is too large.`); return; }
+          chunks.push(Buffer.from(chunk));
+        }
+        controller.signal.throwIfAborted();
+        const value = await job.run(JSON.parse(Buffer.concat(chunks).toString("utf8")), controller.signal);
+        controller.signal.throwIfAborted();
+        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        response.end(JSON.stringify(value));
+      } catch {
+        if (!response.destroyed && !response.headersSent) failResponse(response, 422, `Design ${job.name} failed. The source was not changed.`);
+      } finally {
+        clearTimeout(timeout);
+        response.removeListener("close", disconnect);
+        controller.signal.removeEventListener("abort", abort);
+        job.done(controller);
+      }
+    })();
+    return { controller, flight };
+  };
+  const slot = (response: import("node:http").ServerResponse, explicit: boolean): string | null => {
+    const reservationId = randomUUID();
+    if (!stopped && admission.reserve(nativeOwner, reservationId, explicit)) return reservationId;
+    failResponse(response, 429, "Design capture capacity reached. Wait for the active capture.");
+    return null;
   };
   /** Thumbnails for many frames in one admitted reservation. Batches are
    * background work: an explicit capture gets first refusal at admission, and
    * a batch holds the one slot only for its bounded render. */
   const batch = (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse) => {
     if (!renderBatch) { failResponse(response, 404, "Unknown capture operation."); return; }
-    if (stopped) { failResponse(response, 429, "Design capture capacity reached. Wait for the active capture."); return; }
-    const reservationId = randomUUID();
-    if (!admission.reserve(nativeOwner, reservationId, false)) {
-      failResponse(response, 429, "Design capture capacity reached. Wait for the active capture.");
-      return;
-    }
-    const controller = new AbortController();
-    batchController = controller;
-    const timeout = setTimeout(() => controller.abort(new Error("Design batch capture timed out.")), DESIGN_BATCH_CAPTURE_TIMEOUT_MS);
-    const disconnect = () => { if (!response.writableEnded) controller.abort(new Error("Design batch capture disconnected.")); };
-    response.once("close", disconnect);
-    const abort = () => { if (!request.complete) request.destroy(); };
-    controller.signal.addEventListener("abort", abort, { once: true });
-    batchFlight = (async () => {
-      try {
-        let size = 0;
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          size += chunk.length;
-          if (size > DESIGN_BATCH_CAPTURE_TRANSPORT_BYTES) { failResponse(response, 413, "Batch capture input is too large."); return; }
-          chunks.push(Buffer.from(chunk));
-        }
-        controller.signal.throwIfAborted();
-        const input = designBatchCaptureRequestSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    const reservationId = slot(response, false);
+    if (!reservationId) return;
+    const job = serve(request, response, {
+      name: "batch capture", bytes: DESIGN_BATCH_CAPTURE_TRANSPORT_BYTES, ms: DESIGN_BATCH_CAPTURE_TIMEOUT_MS,
+      async run(value, signal): Promise<DesignBatchCaptureReply> {
+        const input = designBatchCaptureRequestSchema.parse(value);
         assertDesignBatchStylesheets(input);
-        const result = await renderBatch(input, controller.signal);
-        controller.signal.throwIfAborted();
+        const result = await renderBatch(input, signal);
         const rendered = new Map(result.items.map(item => [item.id, item]));
-        const value: DesignBatchCaptureReply = {
+        return {
           version: 1, revision: input.revision, renderer: result.renderer,
           items: input.items.map(item => {
             const picture = rendered.get(item.id);
@@ -152,19 +182,36 @@ export async function startDesignCaptureService(
             return { id: item.id, width: raster.width, height: raster.height, data: Buffer.from(picture.bytes).toString("base64") };
           }),
         };
-        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        response.end(JSON.stringify(value));
-      } catch {
-        if (!response.destroyed && !response.headersSent) failResponse(response, 422, "Design batch capture failed. The source was not changed.");
-      } finally {
-        clearTimeout(timeout);
-        response.removeListener("close", disconnect);
-        controller.signal.removeEventListener("abort", abort);
+      },
+      done(controller) {
         if (batchController === controller) batchController = null;
         batchFlight = null;
         admission.release(nativeOwner, reservationId);
-      }
-    })();
+      },
+    });
+    batchController = job.controller;
+    batchFlight = job.flight;
+  };
+  /** Where a frame's layers are drawn. A look an agent waits for, so it takes the slot like an explicit capture. */
+  const measure = (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse) => {
+    if (!measureLayers) { failResponse(response, 404, "Unknown capture operation."); return; }
+    const reservationId = slot(response, true);
+    if (!reservationId) return;
+    const job = serve(request, response, {
+      name: "measuring", bytes: DESIGN_CAPTURE_HTML_BYTES + 1024 * 1024, ms: DESIGN_CAPTURE_TIMEOUT_MS,
+      async run(value, signal) {
+        const input = designMeasureRequestSchema.parse(value);
+        if (Buffer.byteLength(input.html) > DESIGN_CAPTURE_HTML_BYTES) throw new Error("Frame is too large to measure.");
+        return designMeasureReplySchema.parse({ version: 1, revision: input.revision, ...await measureLayers(input, signal) });
+      },
+      done(controller) {
+        if (measureController === controller) measureController = null;
+        measureFlight = null;
+        admission.release(nativeOwner, reservationId);
+      },
+    });
+    measureController = job.controller;
+    measureFlight = job.flight;
   };
   /** Recordings of many frames. The recorder is its own process with its own
    * windows, so recordings don't take the capture reservation; a couple of
@@ -178,42 +225,20 @@ export async function startDesignCaptureService(
       return;
     }
     recordsActive++;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(new Error("Design batch record timed out.")), DESIGN_BATCH_CAPTURE_TIMEOUT_MS);
-    const disconnect = () => { if (!response.writableEnded) controller.abort(new Error("Design batch record disconnected.")); };
-    response.once("close", disconnect);
-    const abort = () => { if (!request.complete) request.destroy(); };
-    controller.signal.addEventListener("abort", abort, { once: true });
-    void (async () => {
-      try {
-        let size = 0;
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          size += chunk.length;
-          if (size > DESIGN_BATCH_CAPTURE_TRANSPORT_BYTES) { failResponse(response, 413, "Batch record input is too large."); return; }
-          chunks.push(Buffer.from(chunk));
-        }
-        controller.signal.throwIfAborted();
-        const input = designBatchRecordRequestSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    serve(request, response, {
+      name: "batch record", bytes: DESIGN_BATCH_CAPTURE_TRANSPORT_BYTES, ms: DESIGN_BATCH_CAPTURE_TIMEOUT_MS,
+      async run(value, signal): Promise<DesignBatchRecordReply> {
+        const input = designBatchRecordRequestSchema.parse(value);
         assertDesignBatchStylesheets(input);
-        const result = await recordBatch(input, controller.signal);
-        controller.signal.throwIfAborted();
+        const result = await recordBatch(input, signal);
         const recorded = new Map(result.items.map((item) => [item.id, item]));
-        const value: DesignBatchRecordReply = {
+        return {
           version: 1, revision: input.revision, recorder: result.recorder,
           items: input.items.map((item) => recorded.get(item.id) ?? { id: item.id, error: "Design batch record produced no recording." }),
         };
-        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        response.end(JSON.stringify(value));
-      } catch {
-        if (!response.destroyed && !response.headersSent) failResponse(response, 422, "Design batch record failed. The source was not changed.");
-      } finally {
-        clearTimeout(timeout);
-        response.removeListener("close", disconnect);
-        controller.signal.removeEventListener("abort", abort);
-        recordsActive--;
-      }
-    })();
+      },
+      done() { recordsActive--; },
+    });
   };
   const server: Server = createServer(
     { maxHeaderSize: 16 * 1024 },
@@ -262,6 +287,10 @@ export async function startDesignCaptureService(
       }
       if (request.method === "POST" && request.url === "/batch") {
         batch(request, response);
+        return;
+      }
+      if (request.method === "POST" && request.url === "/measure") {
+        measure(request, response);
         return;
       }
       if (request.method === "POST" && request.url === "/record") {
@@ -395,10 +424,12 @@ export async function startDesignCaptureService(
       stopped = true;
       active?.abort(new Error("Design capture host stopped."));
       batchController?.abort(new Error("Design capture host stopped."));
+      measureController?.abort(new Error("Design capture host stopped."));
       // A trusted renderer must stop on AbortSignal. Do not release capacity
       // for another render while cleanup is still owned by the prior request.
       await flight;
       await batchFlight;
+      await measureFlight;
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       cancelledJobs.clear();

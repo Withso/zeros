@@ -1,6 +1,6 @@
 import { DesignCaptureAdmission } from "@zeros/design-engine/capture-admission";
 import { setDesignCaptureConfig } from "@zeros/design-engine/capture-client";
-import { startDesignCaptureService, type DesignBatchCaptureHost, type DesignCaptureHost, type DesignCaptureService } from "@zeros/design-engine/capture-service";
+import { startDesignCaptureService, type DesignBatchCaptureHost, type DesignCaptureHost, type DesignCaptureService, type DesignMeasureHost } from "@zeros/design-engine/capture-service";
 import { designPreviewUnderPressure } from "../design-preview";
 
 /** This VM's browser, drawing saved frames for the Design engine. */
@@ -9,6 +9,7 @@ export interface DesignPictureHost {
   renderer(signal: AbortSignal): Promise<string>;
   draw: DesignCaptureHost;
   drawBatch: DesignBatchCaptureHost;
+  measure: DesignMeasureHost;
 }
 
 /** The requests that draw. Stored pictures are read without a browser. */
@@ -37,7 +38,7 @@ export class DesignPictures {
   private async start(): Promise<DesignCaptureService> {
     const renderer = await this.host.renderer(this.stopping.signal);
     const service = await startDesignCaptureService((input, signal) => this.host.draw(input, signal), new PictureAdmission(this.underPressure),
-      (input, signal) => this.host.drawBatch(input, signal));
+      (input, signal) => this.host.drawBatch(input, signal), undefined, (input, signal) => this.host.measure(input, signal));
     if (this.stopping.signal.aborted) {
       await service.stop();
       this.stopping.signal.throwIfAborted();

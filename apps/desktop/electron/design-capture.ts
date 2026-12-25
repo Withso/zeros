@@ -1,8 +1,9 @@
-import { BrowserWindow, protocol, session } from "electron";
+import { BrowserWindow, protocol, session, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { rendererProcessOwners } from "./renderer-process-owners";
 import { electronDesignCaptureAdmission } from "./design-capture-admission";
-import { DESIGN_CAPTURE_SHEET_SCHEME, DESIGN_STATIC_RENDER_CSS, DESIGN_STATIC_RENDER_SCRIPT } from "@zeros/protocol/design-capture";
+import { DESIGN_CAPTURE_SHEET_SCHEME, DESIGN_STATIC_RENDER_CSS, DESIGN_STATIC_RENDER_SCRIPT, designCaptureRasterSize, type DesignCaptureRequest } from "@zeros/protocol/design-capture";
+import { designMeasureScript, type DesignMeasurement } from "@zeros/design-runtime/agent-measure";
 import { createElectronDesignBatchCapture, DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import type { DesignRecorder } from "./design-recorder";
 import { prepareDesignCaptureViewport, captureScaledDesignPng } from "../src/engine/design/capture-viewport";
@@ -41,7 +42,9 @@ export async function startElectronDesignCapture(options: {
     });
   });
   const batch = createElectronDesignBatchCapture(partition);
-  const service = await startDesignCaptureService(async (input, signal) => {
+  /** Loads a frame in a hidden window of its own, reads it and destroys the window. */
+  const inWindow = async <T>(input: Pick<DesignCaptureRequest, "html" | "width" | "height" | "colorScheme" | "layoutViewport" | "maxDimension">, signal: AbortSignal,
+    read: (contents: WebContents, whileAlive: <V>(operation: Promise<V>) => Promise<V>) => Promise<T>): Promise<T> => {
     signal.throwIfAborted();
     const window = new BrowserWindow({
       show: false,
@@ -120,44 +123,52 @@ export async function startElectronDesignCapture(options: {
         { color: { r: 0, g: 0, b: 0, a: 0 } },
       ));
       signal.throwIfAborted();
-      // Evaluation is host-authored; CSP forbids authored scripts. SMIL,
-      // marquees and media hold their opening state, as the canvas shows them.
-      await whileAlive(window.webContents.executeJavaScript(DESIGN_STATIC_RENDER_SCRIPT));
-      // Decode data images/fonts before taking the exact viewport.
-      await whileAlive(window.webContents.executeJavaScript(
-        `Promise.all([document.fonts.ready,...Array.from(document.images, image => image.decode().catch(()=>{}))]).then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))`,
-      ));
-      signal.throwIfAborted();
-      if (input.layoutViewport) {
-        const bytes = await captureScaledDesignPng(input, params => whileAlive(window.webContents.debugger.sendCommand("Page.captureScreenshot", params)));
-        signal.throwIfAborted();
-        return { bytes, renderer: DESIGN_CAPTURE_RENDERER };
-      }
-      const captured = await whileAlive(window.webContents.capturePage(
-        { x: 0, y: 0, width: input.width, height: input.height },
-        { stayHidden: true, stayAwake: false },
-      ));
-      signal.throwIfAborted();
-      const size = captured.getSize();
-      const image =
-        size.width === input.width && size.height === input.height
-          ? captured
-          : captured.resize({
-              width: input.width,
-              height: input.height,
-              quality: "best",
-            });
-      return {
-        bytes: image.toPNG(),
-        renderer: DESIGN_CAPTURE_RENDERER,
-      };
+      return await read(window.webContents, whileAlive);
     } finally {
       signal.removeEventListener("abort", destroy);
       destroy();
       await retired;
       await partition.clearStorageData();
     }
-  }, electronDesignCaptureAdmission, batch, recorder?.record);
+  };
+  const service = await startDesignCaptureService((input, signal) => inWindow(input, signal, async (contents, whileAlive) => {
+    // Evaluation is host-authored; CSP forbids authored scripts. SMIL,
+    // marquees and media hold their opening state, as the canvas shows them.
+    await whileAlive(contents.executeJavaScript(DESIGN_STATIC_RENDER_SCRIPT));
+    // Decode data images/fonts before taking the exact viewport.
+    await whileAlive(contents.executeJavaScript(
+      `Promise.all([document.fonts.ready,...Array.from(document.images, image => image.decode().catch(()=>{}))]).then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))`,
+    ));
+    signal.throwIfAborted();
+    if (input.layoutViewport) {
+      const bytes = await captureScaledDesignPng(input, params => whileAlive(contents.debugger.sendCommand("Page.captureScreenshot", params)));
+      signal.throwIfAborted();
+      return { bytes, renderer: DESIGN_CAPTURE_RENDERER };
+    }
+    const captured = await whileAlive(contents.capturePage(
+      { x: 0, y: 0, width: input.width, height: input.height },
+      { stayHidden: true, stayAwake: false },
+    ));
+    signal.throwIfAborted();
+    const size = captured.getSize();
+    const image =
+      size.width === input.width && size.height === input.height
+        ? captured
+        : captured.resize({
+            width: input.width,
+            height: input.height,
+            quality: "best",
+          });
+    return {
+      bytes: image.toPNG(),
+      renderer: DESIGN_CAPTURE_RENDERER,
+    };
+  }), electronDesignCaptureAdmission, batch, recorder?.record, (input, signal) => {
+    const layoutViewport = { width: input.width, height: input.height };
+    const { width, height } = designCaptureRasterSize(layoutViewport);
+    return inWindow({ html: input.html, colorScheme: input.colorScheme, width, height, layoutViewport }, signal,
+      (contents, whileAlive) => whileAlive(contents.executeJavaScript(designMeasureScript(input.styles)) as Promise<DesignMeasurement>));
+  });
   return { ...service, renderer: DESIGN_CAPTURE_RENDERER, ...(recorder ? { recorder: recorder.identity } : {}),
     async stop() { await service.stop(); batch.retire(); await recorder?.stop(); } };
 }

@@ -117,6 +117,7 @@ describe("the desktop Design engine on a VM checkout", () => {
       renderer: vi.fn(async () => "cloud/chromium-1"),
       draw: vi.fn<DesignPictureHost["draw"]>(async () => { throw new Error("Not a group."); }),
       drawBatch: vi.fn<DesignPictureHost["drawBatch"]>(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(picture) })),
+      measure: vi.fn<DesignPictureHost["measure"]>(async () => { throw new Error("Not measured."); }),
     });
     /** Three frames, and the request the canvas sends for them. */
     const page = async () => {
