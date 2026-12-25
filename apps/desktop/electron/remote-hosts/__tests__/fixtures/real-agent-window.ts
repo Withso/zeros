@@ -78,7 +78,7 @@ export async function agentWindow(computer: RealAgentComputer, { agent, planted,
     await (listed ? wanted : standard).first().click();
     const from = ends().length;
     message();
-    await page.getByRole("textbox", { name: "Prompt" }).fill(prompt);
+    await page.locator("[data-remote-create]").getByRole("textbox").fill(prompt);
     await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
     await finish(from, null);
     return listed;
