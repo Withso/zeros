@@ -394,6 +394,8 @@ export type HostAgentEvent =
   | { kind: "update"; turnId: string; update: RemoteAgentUpdate }
   /** Its person lets it act without asking from here on, so what it asked before is allowed. */
   | { kind: "freed"; turnId: string }
+  /** The host itself saved another mode, model or setting for the turn's chat. */
+  | { kind: "choice"; turnId: string }
   | { kind: "done"; turnId: string; stopReason: RemoteStopReason };
 
 /** What a controller may see of agent activity: remote ids only. */
@@ -1624,6 +1626,9 @@ export class HostAdapter {
       }
       case "freed":
         void this.allowWaiting(turn.turnId);
+        return;
+      case "choice":
+        this.prompts?.announce({ workspaceId: turn.workspaceId, chatId: turn.chatId, target: { kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration } });
         return;
       case "done":
         publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
