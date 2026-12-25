@@ -192,7 +192,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
     const before = app ? null : await enrollment(root, stop.signal, waiting);
     if (before === undefined) return fail("This computer needs to reach Zeros before you can invite a device.");
     if (before?.directoryExpired) return fail(directoryExpired);
-    const shown = name ?? (before ? await called(root) : undefined) ?? hostname();
+    const shown = name ?? (before ? await called(before.machineId) : undefined) ?? hostname();
     const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });
     if (!issued.ok || !("invitation" in issued)) return fail("The host could not issue an invitation.");
     const invitation = RelayInvitationSchema.parse(issued.invitation);

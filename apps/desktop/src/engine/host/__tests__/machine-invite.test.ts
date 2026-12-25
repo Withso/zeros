@@ -29,7 +29,7 @@ function computer(offers: (look: number) => boolean | undefined | Error, called:
     return { ok: true, grants: [{ controllerId, repositories: {}, ...(offer !== undefined && { offersFullTerminal: offer }) }] };
   });
   return { said, asked, allowed, controllerId, looks: () => looks, line, run: (answers: string[]) =>
-    inviteMachine(["--profile", root], { out: text => { line.name = (JSON.parse(text) as { name: string }).name; }, called: async () => called ?? undefined, err: line => said.push(line), prompt: async question => { asked.push(question); return answers.shift() ?? ""; } }) };
+    inviteMachine(["--profile", root], { out: text => { line.name = (JSON.parse(text) as { name: string }).name; }, called: async id => id === machineId ? called ?? undefined : undefined, err: line => said.push(line), prompt: async question => { asked.push(question); return answers.shift() ?? ""; } }) };
 }
 
 it("asks for the full terminal once the list names the device, and only somebody whose level has one", async () => {

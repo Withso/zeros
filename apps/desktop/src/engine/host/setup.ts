@@ -367,9 +367,9 @@ class Setup {
     throw new Said();
   }
 
-  private called(): Promise<string | undefined> {
-    const { home, store, lease } = this.at;
-    return enrolledName(this.root, { home, store, place: lease, account: this.does.account });
+  private async called(): Promise<string | undefined> {
+    const { home, store, lease } = this.at, added = await enrollmentOf(this.root).catch(() => null);
+    return enrolledName(added?.machineId, { home, store, place: lease, account: this.does.account });
   }
   private async devices(): Promise<number> { return (await this.hosts())?.controllers.active ?? 0; }
   /** The Zeros app on this Mac adds a computer that it finds beside it, without a line. */
