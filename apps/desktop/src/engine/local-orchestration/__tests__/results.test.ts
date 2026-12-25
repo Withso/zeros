@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { cloudSessionId } from "../../../../shared/cloud-session-id";
 import type { HandoverChat } from "../../../../shared/agent-handover";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
@@ -32,14 +33,14 @@ function setup() {
       if (now === "silent") throw new Error("Nobody answers");
       return now;
     }),
-    ready: vi.fn(() => ready.is), on: vi.fn(async () => answers.on), tell: vi.fn(async (_chatId: string, _over: readonly { sessionId: string; status: string }[]) => answers.tell), held: vi.fn(),
+    ready: vi.fn(() => ready.is), on: vi.fn(async () => answers.on), tell: vi.fn(async (_chatId: string, _over: readonly AgentHandoverOver[]) => answers.tell), held: vi.fn(),
   };
   const make = () => { const made = new ElsewhereResults(deps); onTestFinished(() => made.close()); return made; };
   let results = make();
   const works = (sessionId: string) => there.set(sessionId, { state: "working", endedAt: null });
   const over = (sessionId: string, endedAt: number | null = Date.now(), state: HandoverChat["state"] = "idle") => there.set(sessionId, { state, endedAt });
   return { there, ready, answers, deps, works, over, get results() { return results; }, restart: () => { results.close(); results = make(); return results; },
-    told: () => deps.tell.mock.calls.map(([chatId, rows]) => [chatId, ...rows.map(row => `${row.sessionId === CLOUD ? "cloud" : row.sessionId === TOWER ? "tower" : "laptop"} ${row.status}`)]) };
+    told: () => deps.tell.mock.calls.map(([chatId, rows]) => [chatId, ...rows.map(row => `${row.sessionId === CLOUD ? "cloud" : row.sessionId === TOWER ? "tower" : "laptop"} ${row.ended}`)]) };
 }
 const minutes = (count: number) => vi.advanceTimersByTimeAsync(count * MIN);
 

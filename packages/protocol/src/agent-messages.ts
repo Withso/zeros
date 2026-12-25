@@ -3,6 +3,7 @@
 // even while no client is connected) run this same reducer, so they cannot
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
+import type { AgentHandoverOver } from "./agent-handover-result";
 import { moderationNotice } from "./codex-chat";
 import { parseProviderBinaryOverride } from "./provider-notice-policy";
 import type {
@@ -164,7 +165,7 @@ export interface LocalMessageNote extends LocalMessageChatRef {
   cardKind?: string;
   cardTitle?: string;
   /** `done`, of work in Cloud or on a computer: every chat there that is over. Their IDs alone go to the agent, never their titles. */
-  elsewhere?: { sessionId: string; title: string | null; status: string }[];
+  elsewhere?: (AgentHandoverOver & { title: string | null })[];
 }
 
 /** Local canvas destination saved alongside the ordinary provider file reference. */
