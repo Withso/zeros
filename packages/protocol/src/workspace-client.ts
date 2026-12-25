@@ -238,6 +238,8 @@ export type PromptHold = "pairing-changed" | "workspace-changed";
 /** `waiting`: the host has it in its own queue. The device keeps its copy until the turn starts or the host drops it. */
 export type DevicePrompt = QueuedPrompt & {
   modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed; state: "unsent" | "uncertain" | "waiting"; held?: PromptHold;
+  /** The waiting one whose place this took on its computer. */
+  replaces?: string;
 };
 
 /**

@@ -58,6 +58,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   AGENT_PROMPT: 6,
   /** `replaces`: the message was waiting, and leaves the queue once the turn has it. 3: `attachments`, as above. */
   AGENT_STEER: 3,
+  /** `hold`: nothing starts from that message on while its sender changes it. */
+  AGENT_UNQUEUE: 2,
   /** `effort` and `speed`. */
   AGENT_SET_MODEL: 2,
   /** `speeds`: how fast each model can answer, which an earlier app can't parse. 3: `coming`. */
@@ -91,6 +93,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.status': 3,
   /** `staged` removes a reviewed addition from the index and the worktree together. */
   'git.clean': 2,
+  /** `includeCompaction`: how long "Compact now" really takes there, and how it ended. */
+  'chats.agent': 2,
   /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. 3: `includeEffort`, its effort and speed with them. 4: `includeReason`. 5: `whole`. */
   'chats.queue': 5,
   /** `candidates`: who the workspace's owner could share it with. */

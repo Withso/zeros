@@ -39,7 +39,7 @@ In Windows PowerShell, under the machine's existing script execution policy, run
 & .\bootstrap.ps1 http://127.0.0.1:41000 .\issuer.pub
 ```
 
-The scripts check the OpenSSH signature over `index`, match the OS and architecture, then check each file size and SHA-256 digest in a private folder before running bundled Node. They reserve `.local-zeros` in the account home and place the verified installation in its `install` directory. Follow the printed command to initialize the separate `profile` directory and choose an unlock phrase. No service is enabled, shell files are untouched and no device is granted access. A repeat run verifies and reuses the same issuer's installation and leaves the profile intact. Use the update command to switch versions.
+The scripts check the OpenSSH signature over `index`, match the OS and architecture, then check each file size and SHA-256 digest in a private folder before running bundled Node. They reserve `.local-zeros-dev` in the account home and place the verified installation in its `install` directory. Follow the printed command to initialize the separate `profile` directory and choose an unlock phrase. No service is enabled, shell files are untouched and no device is granted access. A repeat run verifies and reuses the same issuer's installation and leaves the profile intact. Use the update command to switch versions.
 
 A distribution server would have to provide one consistent platform and architecture build per location, with `index`, `index.sig` and every asset named by the signed index at the same root. Only local files and loopback are supported here. A public channel would require an approved endpoint, authenticated transport and independent delivery of the bootstrap and trusted issuer key.
 

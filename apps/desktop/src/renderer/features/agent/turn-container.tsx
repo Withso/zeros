@@ -30,6 +30,7 @@ import {
 } from "./composer-shell";
 import {
   useComposerEditor,
+  type UseComposerEditorOpts,
   messageToEditorContent,
   textToDoc,
   type ComposerInitialContent,
@@ -203,8 +204,8 @@ export interface EditAgentContext {
   availableSubagents?: readonly AvailableSubagent[];
   cwd?: string | null;
   originUrl?: string | null;
-  /** As in the chat composer: what is typed goes as it is, without pickers and files. */
-  lettersOnly?: { onFiles: () => void };
+  /** As in the chat composer: what the chat's place doesn't take. */
+  without?: UseComposerEditorOpts["without"];
 }
 
 export const TurnPromptHeader = memo(function TurnPromptHeader({
@@ -523,7 +524,7 @@ function TurnPromptEditor({
     originUrl: agentContext?.originUrl ?? null,
     availableCommands: agentContext?.availableCommands ?? [],
     availableSubagents: agentContext?.availableSubagents,
-    lettersOnly: agentContext?.lettersOnly,
+    without: agentContext?.without,
     placeholder: "Edit your message…",
     suggestionPlacement: "caret",
     onSubmit: () => submitRef.current(),
@@ -707,7 +708,7 @@ function TurnPromptEditor({
             className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
           >
             <PromptInputTools className="min-w-0 flex-nowrap gap-1">
-              {!agentContext?.lettersOnly && <IconButton
+              {!agentContext?.without?.files && <IconButton
                 size="standard"
                 type="button"
                 onClick={() => fileInputRef.current?.click()}

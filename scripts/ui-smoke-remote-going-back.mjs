@@ -80,6 +80,33 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await shot("owner-light");
   check("The workspace's owner may take back everybody's", true);
 
+  // What the agent there can do, in the same places as in a chat here.
+  await open("");
+  const box = page.getByRole("textbox", { name: "Message" }), names = page.getByRole("option");
+  await box.click();
+  await page.keyboard.type("/");
+  await expect(names.filter({ hasText: "/deploy" })).toBeVisible();
+  await expect(names.filter({ hasText: "/house-style" })).toHaveCount(1);
+  await expect(names.filter({ hasText: "/mcp" })).toHaveCount(0);
+  await shot("commands");
+  await page.keyboard.type("dep");
+  await page.keyboard.press("Enter");
+  await expect(box).toHaveText("/deploy ");
+  await box.fill("");
+  await button("Context · 66% used").click();
+  await expect(page.getByText("131.0k / 200.0k").or(page.getByText("131k / 200k"))).toBeVisible();
+  await shot("context");
+  check("The box offers the commands of the agent there, and says how full its context is", true);
+  await button("Compact now").click();
+  await expect(page.getByText(/^Compacting/).first()).toBeVisible();
+  await expect(button("Compact now")).toBeDisabled();
+  await shot("compacting");
+  await page.evaluate(() => globalThis.goingBack.compacted());
+  await expect(page.getByText("Context compacted").first()).toBeVisible();
+  await expect(page.getByText(/^Compacting/)).toHaveCount(0);
+  await expect(button("Context · 11% used")).toBeVisible();
+  check("Compact now shows that it goes on until the agent there is done", true);
+
   // The plan that waits stands above its bar, though the steps before it are folded.
   await open("?plan");
   await expect(page.getByText(/^Working for/)).toBeVisible();
@@ -91,4 +118,21 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   check("A plan can be read while it waits for the person", read.y + read.height <= bar.y, JSON.stringify({ read, bar }));
   await shot("plan");
 
+  // The turn waits for the person: there is a message to send, and nothing to stop.
+  await expect(button("Stop agent")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Message" }).fill("Stop after two minutes, please.");
+  await expect(button("Approve with note")).toBeVisible();
+  await shot("plan-note");
+  await button("Send message").click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
+  const refused = await page.evaluate(() => globalThis.goingBack.calls);
+  check("A message refuses the waiting plan and is sent to be planned again", refused.join() === 'answer {"decision":"deny"},save {"text":"Stop after two minutes, please.","modeId":"plan"}', refused.join());
+  await expect(button("Approve with note")).toHaveCount(0);
+
+  await open("?plan");
+  await page.getByRole("textbox", { name: "Message" }).fill("Then run the tests.");
+  await button("Approve with note").click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
+  const approved = await page.evaluate(() => globalThis.goingBack.calls);
+  check("Approve takes what is written along, and not to be planned", approved.join() === 'answer {"decision":"allow"},save {"text":"Then run the tests."}', approved.join());
 }

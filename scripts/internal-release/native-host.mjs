@@ -19,7 +19,7 @@ const id = process.env.ZEROS_BATCH_ID ?? runId;
 const windows = process.platform === "win32", mac = process.platform === "darwin";
 const home = realpathSync.native(homedir());
 const work = join(home, ".batch-" + id), state = join(work, "state.json");
-const base = join(home, ".local-zeros"), install = join(base, "install"), profile = join(base, "profile");
+const base = join(home, ".local-zeros-dev"), install = join(base, "install"), profile = join(base, "profile");
 const directories = windows ? [] : [
   ".zeros-host/running", ".zeros-host",
   ...(mac ? ["Library/LaunchAgents"] : [".config/systemd/user/default.target.wants", ".config/systemd/user", ".config/systemd", ".config"]),

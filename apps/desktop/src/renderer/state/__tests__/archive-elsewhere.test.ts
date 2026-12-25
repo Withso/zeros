@@ -7,7 +7,7 @@ const toast = vi.hoisted(() => {
   return Object.assign(say(), { shown, success: say(), info: say(), error: say(), warning: say(), dismiss: vi.fn((id: unknown) => { shown.delete(id); }), isShown: (id: unknown) => shown.has(id) });
 });
 vi.mock("../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast }));
-vi.mock("../../features/settings/internal-features", async original => ({ ...await original<object>(), isInternalFeatureActive: () => true }));
+vi.mock("../../features/remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../../platform/observability/analytics/agent-events", () => ({ trackGitOp: vi.fn() }));
 
 import { createElement, Fragment, type ReactElement, type ReactNode } from "react";

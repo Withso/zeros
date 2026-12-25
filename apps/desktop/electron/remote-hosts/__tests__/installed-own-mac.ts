@@ -23,10 +23,7 @@ const click = { timeout: 30_000 };
 export async function showMachines(page: Page) {
   const settings = page.locator('nav[aria-label="Settings sections"]');
   if (!await settings.isVisible()) await rail(page).getByRole("button", exact("Settings")).click(click);
-  await settings.getByRole("tab", exact("Internal")).click({ timeout: 60_000 });
-  const toggle = page.getByRole("switch", exact("Remote workspaces"));
-  if (await toggle.getAttribute("aria-checked") === "false") await toggle.click(click);
-  await settings.getByRole("tab", exact("Machines")).click(click);
+  await settings.getByRole("tab", exact("Machines")).click({ timeout: 60_000 });
   await page.getByRole("heading", { ...exact("Machines"), level: 1 }).waitFor(click);
 }
 

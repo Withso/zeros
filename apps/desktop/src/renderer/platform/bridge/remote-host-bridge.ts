@@ -12,7 +12,7 @@ import {
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
-import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
+import { REMOTE_CHAT_AGENT_READ, RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import {
   remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema,
@@ -41,6 +41,7 @@ import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteHostAgents } from "./remote-host-agents";
 import type { RemoteDraftAction } from "./remote-chat-drafts";
+import { RemoteChatAgents, withCompaction } from "./remote-chat-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
@@ -560,11 +561,22 @@ export class RemoteHostBridge implements RemoteRouter {
     },
     waiting: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
-      const connection = this.connection(target), takes = async (revision: number) => { const asked = await connection.supports("chats.queue", revision); return "supported" in asked && asked.supported; };
-      const [choice, effort, reason] = await Promise.all([takes(2), takes(3), takes(4)]);
+      const connection = this.connection(target), takes = async (revision: number, operation = "chats.queue") => { const asked = await connection.supports(operation, revision); return "supported" in asked && asked.supported; };
+      const [choice, effort, reason, whole, change, hold, steer] = await Promise.all([takes(2), takes(3), takes(4), takes(5), takes(4, "AGENT_PROMPT"), takes(2, "AGENT_UNQUEUE"), takes(2, "AGENT_STEER")]);
       const queue = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target },
         { chatId, ...(choice && { includeChoice: true }), ...(effort && { includeEffort: true }), ...(reason && { includeReason: true }) }))();
-      return queue.chatId === chatId ? queue : null;
+      return queue.chatId === chatId ? { ...queue, can: [...(whole && change && hold ? ["change" as const] : []), ...(steer ? ["steer" as const] : [])] } : null;
+    },
+    whole: async (chatKey, operationId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const { whole } = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target }, { chatId, whole: operationId }))();
+      return whole?.operationId === operationId ? whole.text : null;
+    },
+    keepBack: async (chatKey, operationId, hold) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_UNQUEUE", { chatId, operationId, hold });
+      if (!answer.ok) throw refusedBy(answer);
+      return (answer.result as { held?: unknown }).held === true;
     },
     resume: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
@@ -591,6 +603,30 @@ export class RemoteHostBridge implements RemoteRouter {
       const answer = await this.operate({ kind: "workspace", ...target }, "modeId" in change ? "AGENT_SET_MODE" : "AGENT_SET_MODEL", { chatId, ...change });
       if (!answer.ok) throw refusedBy(answer);
     },
+  });
+
+  readonly chatAgents = new RemoteChatAgents({
+    hostOf: chatKey => chatTarget(chatKey).target.hostId,
+    connected: hostId => this.connectedHost(hostId),
+    read: async chatKey => {
+      const { target, chatId } = chatTarget(chatKey), connection = this.connection(target);
+      const [asked, compacts] = await Promise.all([connection.supports(REMOTE_CHAT_AGENT_READ, 1), connection.supports(REMOTE_CHAT_AGENT_READ, 2)]);
+      if ("reason" in asked) throw new RemoteRefusedError(asked.reason);
+      if (!asked.supported) return null;
+      const includeCompaction = "supported" in compacts && compacts.supported;
+      try {
+        return (await this.prepareRead(REMOTE_CHAT_AGENT_READ, target.hostId, { kind: "workspace", ...target }, { chatId, ...(includeCompaction && { includeCompaction }) }))();
+      } catch (error) {
+        if (error instanceof RemoteRefusedError && (error.reason === "capability-not-granted" || error.reason === "not-available")) return null;
+        throw error;
+      }
+    },
+    compact: async (chatKey, turnId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_COMPACT", { chatId, turnId });
+      if (!answer.ok) throw refusedBy(answer);
+    },
+    compactionMoved: chatKey => { const { target, chatId } = chatTarget(chatKey); this.messagesMoved(target, chatId); },
   });
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
@@ -764,6 +800,7 @@ export class RemoteHostBridge implements RemoteRouter {
         // Its cursors were the earlier connection's.
         this.stored.forget(hostId);
         this.queues.changed(hostId);
+        this.chatAgents.changed(hostId);
         this.reread(hostId);
         void this.rows.refresh(hostId);
       } else {
@@ -775,7 +812,9 @@ export class RemoteHostBridge implements RemoteRouter {
         }
         if (event.kind === "done" || event.kind === "message") this.rows.worked(hostId, event.workspaceId);
         this.transcripts.receive(hostId, event);
-        this.queues.event(remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId), event);
+        const chatKey = remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId);
+        this.queues.event(chatKey, event);
+        this.chatAgents.event(chatKey, event.kind);
         this.changed(hostId, event);
       }
     }
@@ -991,8 +1030,9 @@ export class RemoteHostBridge implements RemoteRouter {
     for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
     for (const hostId of changed) {
       this.queues.changed(hostId);
+      this.chatAgents.changed(hostId);
       if (next.has(hostId)) this.agentLists.changed(hostId);
-      else this.agentLists.forget(hostId);
+      else { this.agentLists.forget(hostId); this.chatAgents.forget(hostId); }
     }
     for (const hostId of back) this.reread(hostId);
     if (changed.length || rowsMoved) this.rows.hostsChanged(changed);
@@ -1198,7 +1238,7 @@ export class RemoteHostBridge implements RemoteRouter {
       latest: async chatId => {
         const window = await storesHistory(panel) ? await this.stored.latest(panel, chatId) : { messages: await this.transcripts.latest(panel, chatId) };
         if (this.hosts.get(target.hostId)?.savesHistory) this.saved.keep(remoteScopedId(target, chatId), window.messages);
-        return window;
+        return { ...window, messages: withCompaction(window.messages, this.chatAgents.view(remoteScopedId(target, chatId))) };
       },
       supports: async (operation, revision) => {
         current();
