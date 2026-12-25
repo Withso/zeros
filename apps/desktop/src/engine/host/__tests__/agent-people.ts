@@ -18,7 +18,6 @@ const ONCE: PermissionOption[] = [{ optionId: "yes", name: "Allow", kind: "allow
 
 /** Ada has the full terminal on this computer and Ben hasn't. Their agent's program is a stand-in that asks when the test says so. */
 export async function agentWorld(names: readonly ("ada" | "ben")[] = ["ada", "ben"]) {
-  vi.spyOn(process, "getuid").mockReturnValue(1000);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-modes-")), executable = path.join(dir, "claude");
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });

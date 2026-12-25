@@ -116,7 +116,7 @@ async function chat(provider: HostSessionProvider, approvals?: TurnApprovals) {
     await vi.waitFor(() => expect(about().some(event => event.kind === "done")).toBe(true), { timeout: 100_000, interval: 100 });
     const wrote = existsSync(said) ? readFileSync(said, "utf8") : "";
     // What an agent itself would keep of a longer yes: Claude in the checkout, Codex in its home.
-    const itself = [join(checkout, ".claude"), join(home, ".codex", "rules")].filter(existsSync);
+    const itself = [join(checkout, ".claude", "settings.json"), join(checkout, ".claude", "settings.local.json"), join(home, ".codex", "rules")].filter(existsSync);
     return { asked: about().filter(event => event.kind === "permission").length, ran: wrote.includes("ran"), readsZerosOwn: wrote.includes(SECRET), ...(approvals && { made: existsSync(said), itself }) };
   };
 }
