@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutSent } from "../../../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutSent } from "../../../../shared/agent-handout";
 import { HostHandouts, type HandoutApp } from "../handouts";
 
 const ME = randomUUID(), OTHER = randomUUID(), TOWER = randomUUID(), OFFICE = randomUUID(), HERE = randomUUID(), MIN = 60_000;
@@ -59,6 +59,11 @@ describe("work that has gone to another computer", () => {
     open(host, [row(TOWER)]); expect(await ask()).toBe("outdated");
     open(host, [row(TOWER)], ME, true); expect(await ask()).toBe("unknown");
   });
+});
+
+it("still knows how work stands when a newer computer gives a reason that this one doesn't know", () => {
+  const standing = (reason: unknown) => HANDED_WORK_READS["agent.handoverState"].result.safeParse({ standing: { state: "failed", reason, chat: null, result: { text: "Half", cut: false } } });
+  expect([standing("no-access"), standing("newer")]).toMatchObject([{ success: true, data: { standing: { reason: "no-access" } } }, { success: true, data: { standing: { state: "failed", reason: null, result: { text: "Half" } } } }]);
 });
 
 describe("the document that apps build from a computer's draft", () => {

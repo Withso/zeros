@@ -152,6 +152,19 @@ it("opens one in the ordinary panels", async () => {
   } finally { await page.close(); }
 }, 60_000);
 
+it("closes the peeked sidebar once one is opened from it, as every other row does", async () => {
+  const page = await app();
+  try {
+    await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await page.getByRole("button", { name: "Workspaces", exact: true }).hover();
+    const peek = page.locator("[data-sidebar-peek]");
+    await peek.getByRole("button", { name: "Open workspace boston, studio-linux" }).click({ timeout: 10_000 });
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+    await expect.poll(() => peek.count(), { timeout: 3_000 }).toBe(0);
+  } finally { await page.close(); }
+}, 60_000);
+
 it("shows an agent at work there in the row and the tab, and that its computer went away", async () => {
   const page = await app();
   const works = (event: object) => page.evaluate(event => (window as unknown as { works(event: object): void }).works(event), event);

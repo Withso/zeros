@@ -33,11 +33,13 @@ export function claudeToolRunsOutsideSandbox(toolName: string, input: Record<str
  * worktree Claude would otherwise let commands move every workspace's refs,
  * and in a clone a written `.git/commondir` would point plain `git`, run later
  * on the host account outside any sandbox, at another repository's config
- * and hooks. Zeros' own Git calls already disable those.
+ * and hooks. Zeros' own Git calls already disable those. `shown` stays
+ * readable inside the hidden paths, but not writable.
  */
-export function claudeHostSandbox(denied: readonly string[], cwd: string): SandboxSettings {
+export function claudeHostSandbox(denied: readonly string[], cwd: string, shown: readonly string[] = []): SandboxSettings {
   const { whole, around, holders, checkout } = splitAroundCheckout(denied, cwd);
   const gitDirs = hostProjectRoots(cwd).map(root => path.join(root, ".git"));
+  const readable = [...(holders.length ? checkout : []), ...shown.flatMap(forms)];
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -46,8 +48,8 @@ export function claudeHostSandbox(denied: readonly string[], cwd: string): Sandb
     filesystem: {
       denyRead: [...new Set(denied)],
       // A folder that holds the checkout can't be denied for writes, or the checkout couldn't be written either.
-      ...(holders.length ? { allowRead: checkout } : {}),
-      denyWrite: [...new Set([...whole, ...around, ...gitDirs])],
+      ...(readable.length ? { allowRead: readable } : {}),
+      denyWrite: [...new Set([...whole, ...around, ...shown.flatMap(forms), ...gitDirs])],
     },
   };
 }

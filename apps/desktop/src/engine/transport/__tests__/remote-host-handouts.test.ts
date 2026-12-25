@@ -117,7 +117,7 @@ it("tells an app nothing more once its person may start no agents here", async (
 
 it("tells how work stands, and stops it, only for the computer and the person that sent it", async () => {
   let state: HandoverStanding["state"] = "running"; const watching = new Set<(id: string) => void>(), looked: string[] = [], w = await world();
-  const standing = () => ({ state, chat: null, result: state === "done" ? { text: "12 ms", cut: false } : null, personSince: false, senderStopped: false }), stop = vi.spyOn(w.adapter, "stopHandover").mockImplementation(async () => ({ stop: "ended", standing: standing() }));
+  const standing = () => ({ state, reason: null, chat: null, result: state === "done" ? { text: "12 ms", cut: false } : null, personSince: false, senderStopped: false }), stop = vi.spyOn(w.adapter, "stopHandover").mockImplementation(async () => ({ stop: "ended", standing: standing() }));
   vi.spyOn(w.adapter, "handoverStanding").mockImplementation(id => { looked.push(id); return standing(); });
   vi.spyOn(w.adapter, "watchHandovers").mockImplementation(changed => { watching.add(changed); return () => { watching.delete(changed); }; });
   const work = handoutHandover(draft(), ME, TOWER)!, { handoverId } = work, mac = await w.app(), theirs = await w.app(OTHER);
