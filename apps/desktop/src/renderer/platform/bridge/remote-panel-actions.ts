@@ -14,6 +14,9 @@ export interface PanelActions extends PanelHost {
   publication: { project?: string; branch?: string; sha?: string | null; newer?: boolean };
   logs: Map<string, ScriptOutput>;
   checkPending(operation: string): Promise<void>;
+  /** Goes on from this message of a chat. The number undoes it. */
+  rewind(chatKey: string, messageId: string): Promise<string | null>;
+  undoRewind(resetId: string): Promise<number>;
 }
 
 const workspaceId = z.string();
@@ -29,6 +32,11 @@ const requests = {
   "git.renameBranch": z.strictObject({ workspaceId, expectedBranch: z.string().min(1), newName: z.string().min(1) }),
 };
 type Operation = keyof typeof requests;
+/** Of a chat. Its computer keeps no picture of the files at each turn. */
+const chatRequests = {
+  "turns.reset": z.strictObject({ chatId: z.string(), turnId: z.string().min(1), mode: z.literal("transcriptOnly") }),
+  "turns.undoReset": z.strictObject({ resetId: z.string() }),
+};
 
 async function head(host: PanelHost) {
   const { commits } = await host.read<z.infer<typeof checkoutReadResults["git.log"]>>("git.log", { limit: 1 });
@@ -103,7 +111,15 @@ async function transfer(host: PanelActions, op: string) {
 
 export function remotePanelAction(message: RemoteWireRecord) {
   const { op } = message;
-  if (message.type !== "WORKSPACE_REQUEST" || typeof op !== "string" || !Object.hasOwn(requests, op)) return;
+  if (message.type !== "WORKSPACE_REQUEST" || typeof op !== "string") return;
+  if (Object.hasOwn(chatRequests, op)) {
+    const asked = chatRequests[op as keyof typeof chatRequests].safeParse(message.params);
+    if (!asked.success) throw remoteUnsupportedError(op);
+    return async (host: PanelActions) => ({ type: "WORKSPACE_RESPONSE", op, result: "resetId" in asked.data
+      ? { restored: [], transcriptRestored: true, messagesRestored: await host.undoRewind(asked.data.resetId) }
+      : { applied: [], conflicts: [], skipped: [], preResetSnapshot: null, resetPaths: [], truncated: 0, resetId: await host.rewind(asked.data.chatId, asked.data.turnId) } });
+  }
+  if (!Object.hasOwn(requests, op)) return;
   const parsed = requests[op as Operation].safeParse(message.params);
   if (!parsed.success) throw remoteUnsupportedError(op);
   return async (host: PanelActions) => {

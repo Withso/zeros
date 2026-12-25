@@ -28,13 +28,27 @@ export function useRemoteAgents(hostId: string | null): RemoteAgentsList | undef
   );
 }
 
-/** Why an agent can't start there now. Undefined: it can. */
-export function agentReason({ allowed, runtime, signIn, unavailable }: RemoteAgentRow): string | undefined {
+/** Its program isn't there, and that computer brings it for the first message. */
+export const agentComes = ({ coming }: Pick<RemoteAgentRow, "coming">): boolean => !!coming && coming.failed !== "not-started";
+
+/** Why an agent can't take a message there now. Undefined: it can. */
+export function agentReason(row: RemoteAgentRow): string | undefined {
+  const { allowed, runtime, signIn, unavailable, coming } = row;
   if (!allowed || unavailable.includes("not-allowed")) return "Not allowed there";
-  if (unavailable.includes("unsupported-platform")) return "Not available there";
+  if (agentComes(row)) return undefined;
+  if (coming || unavailable.includes("unsupported-platform")) return "Not available there";
   if (unavailable.includes("not-installed") || !runtime) return NOT_INSTALLED;
   if (signIn !== "signed-in" && signIn !== "configured") return NOT_SIGNED_IN;
   return runtime.supported && !unavailable.length ? undefined : "Not available there";
+}
+
+/** What a message that waits there needs of its agent. Undefined: nothing. */
+export function waitsForAgent(row: RemoteAgentRow, host: string): string | undefined {
+  const { name } = AGENT_PROVIDERS[row.provider], failed = row.coming?.failed;
+  if (failed === "cancelled") return `${name}’s installation on ${host} was cancelled.`;
+  if (failed === "not-started" || failed === "failed") return `${name} couldn’t be installed on ${host}.`;
+  if (row.coming) return `Starts when ${name} is ready on ${host}.${failed === "no-space" ? " There isn’t enough space there now." : failed ? " The download failed and is tried again." : ""}`;
+  return agentReason(row) === NOT_SIGNED_IN ? `Starts when ${name} is signed in on ${host}.` : undefined;
 }
 
 /** None of them can start there: what would change it, and who can do that. `manages`: this person may install one there and sign it in. */

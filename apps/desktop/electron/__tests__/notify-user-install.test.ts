@@ -143,7 +143,7 @@ it("defaults on and persists off for automatic, bridge and device notifications 
   expect(h.notificationSupported).not.toHaveBeenCalled();
   invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "approval" });
   await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · Worktree"]));
-  expect(h.permission).toHaveBeenCalledExactlyOnceWith(true);
+  expect(h.permission).toHaveBeenCalledExactlyOnceWith();
   h.window = null;
   h.open[0]!.click!();
   expect(takeOpen()).toEqual({ chatId: "local-chat" });
@@ -204,6 +204,7 @@ it("reads the denied state without requesting permission and can open System Set
   h.permission.mockResolvedValueOnce("denied");
   expect(await invoke("notify_user_permission")).toBe("denied");
   expect(h.permission).toHaveBeenCalledExactlyOnceWith();
+  h.permission.mockResolvedValueOnce("denied");
   await invoke("notify_user_open_settings");
   expect(h.openSettings).toHaveBeenCalledExactlyOnceWith("x-apple.systempreferences:com.apple.Notifications-Settings.extension");
   h.permission.mockResolvedValueOnce("denied");
@@ -211,6 +212,52 @@ it("reads the denied state without requesting permission and can open System Set
   await Promise.resolve();
   await Promise.resolve();
   expect(h.open).toEqual([]);
+  notify.dispose();
+});
+
+it("drops an alert while macOS has no answer yet, and never puts the question up for one", async () => {
+  const notify = installNotifyUser();
+  h.permission.mockResolvedValueOnce("not-determined");
+  expect(await invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "finished" })).toBe(false);
+  expect(h.open).toEqual([]);
+  expect(h.permission).toHaveBeenCalledExactlyOnceWith();
+  // Allowed since: the next one shows.
+  expect(await invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "finished" })).toBe(true);
+  notify.dispose();
+});
+
+it("lets macOS ask with the first message somebody sends while they look at Zeros, once in a run, and waits for no answer", async () => {
+  const notify = installNotifyUser();
+  const asked = () => h.permission.mock.calls.filter(([request]) => request).length;
+  h.permission.mockImplementation(request => request ? new Promise<string>(() => {}) : Promise.resolve("not-determined"));
+  try {
+    invoke("notify_user_ask");
+    expect(asked()).toBe(0);
+    h.focused = true;
+    invoke("notify_user_enabled", { enabled: false });
+    invoke("notify_user_ask");
+    expect(asked()).toBe(0);
+    invoke("notify_user_enabled", { enabled: true });
+    expect(await invoke("notify_user_ask")).toBeUndefined();
+    invoke("notify_user_ask");
+    expect(asked()).toBe(1);
+    // The question still stands: an alert neither waits behind it nor asks again.
+    expect(await invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "approval" })).toBe(false);
+    expect(asked()).toBe(1);
+  } finally {
+    h.permission.mockImplementation(async () => "authorized");
+    notify.dispose();
+  }
+});
+
+it("asks macOS before it opens System Settings, and opens them without an answer", async () => {
+  const notify = installNotifyUser();
+  h.permission.mockImplementationOnce(() => new Promise(() => {}));
+  const opened = invoke("notify_user_open_settings");
+  expect(h.permission).toHaveBeenCalledExactlyOnceWith(true);
+  expect(h.openSettings).not.toHaveBeenCalled();
+  await opened;
+  expect(h.openSettings).toHaveBeenCalledOnce();
   notify.dispose();
 });
 

@@ -27,13 +27,21 @@ export async function githubRemotes(checkout: string, project: string): Promise<
   });
 }
 
+/** The branch here as Git names it. Not `--short`: where a tag has the same name, that says `heads/<name>`. */
+const checkedOut = (checkout: string) => runGitRead(checkout, ["symbolic-ref", "--quiet", "HEAD"]).then(({ stdout }) => stdout.trim().replace(/^refs\/heads\//, ""), () => "");
+
+/** The branch of GitHub's that this checkout's goes on with, as after a pull request was picked for it. */
+export async function continuedBranch(checkout: string): Promise<string | null> {
+  const branch = await checkedOut(checkout), target = branch ? await workspacePushTarget(checkout, branch) : null;
+  return target && !target.fork ? target.branch : null;
+}
+
 /** On a person's own computer a branch keeps its own name on GitHub, as in Local. One that is there under the other name stays there. */
 export async function publishedBranch(checkout: string, workspaceId: string, project: string | null): Promise<PublishedBranch> {
   const other = workspaceBranch(workspaceId);
   if (!project) return other;
   const read = (...args: string[]) => runGitRead(checkout, args).then(({ stdout }) => stdout.trim(), () => "");
-  // Not `--short`: where a tag has the same name, that says `heads/<name>`.
-  const branch = (await read("symbolic-ref", "--quiet", "HEAD")).replace(/^refs\/heads\//, "");
+  const branch = await checkedOut(checkout);
   if (!branch || await read("for-each-ref", "--format=%(refname)", other.tracking)) return other;
   const target = await workspacePushTarget(checkout, branch), name = target?.branch ?? branch;
   // The base repository's branch of that name is another one.

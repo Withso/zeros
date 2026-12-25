@@ -462,6 +462,8 @@ interface TurnFooterProps {
   recordedSummary?: TurnSummary;
   /** Archived/missing workspaces expose saved metadata and copy only. */
   readOnly?: boolean;
+  /** In a chat that is read-only here: this person may take this turn back on the computer it runs on, which keeps no picture of the files. */
+  rewinds?: boolean;
   surfaceActive?: boolean;
   chatId: string;
   /** Opening user-message id = the turn id. */
@@ -517,6 +519,7 @@ interface TurnFooterProps {
 export const TurnFooter = memo(function TurnFooter({
   provisional = false,
   readOnly = false,
+  rewinds = false,
   surfaceActive = true,
   chatId,
   turnId,
@@ -560,6 +563,7 @@ export const TurnFooter = memo(function TurnFooter({
   // Resetting rewinds the chat only, unless files are asked for each time.
   const [resetFiles, setResetFiles] = useState(false);
   const [resetFileCount, setResetFileCount] = useState(0);
+  const resettable = !readOnly || rewinds;
   const forkSelectedRef = useRef(false);
   const changesId = useId();
   const changesKey = JSON.stringify([chatId, folder, turnId, threadTailKey]);
@@ -688,7 +692,7 @@ export const TurnFooter = memo(function TurnFooter({
   // never silent.
   const runReset = useCallback(async () => {
     setConfirmOpen(false);
-    if (resetting || readOnly) return;
+    if (resetting || !resettable) return;
     setResetting(true);
     const action = trackCloudChatMutation(chatId, folder);
     try {
@@ -760,7 +764,7 @@ export const TurnFooter = memo(function TurnFooter({
       action.dispose();
       setResetting(false);
     }
-  }, [chatId, turnId, folder, resetting, readOnly, resetFiles, doUndo, sessions]);
+  }, [chatId, turnId, folder, resetting, resettable, resetFiles, doUndo, sessions]);
 
   // While the turn is still streaming, render nothing: the working group's
   // ActivityShimmer already shows the live elapsed timer (grey, text-fg2) at the
@@ -876,7 +880,7 @@ export const TurnFooter = memo(function TurnFooter({
               </IconButton>
             </Tooltip>
           )}
-          {!readOnly && (onFork || turnId) && (
+          {resettable && (onFork || turnId) && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <IconButton
@@ -993,7 +997,7 @@ export const TurnFooter = memo(function TurnFooter({
         </div>
       )}
 
-      {!readOnly && confirmOpen && (
+      {resettable && confirmOpen && (
         <Dialog open onOpenChange={(o) => !o && setConfirmOpen(false)}>
           <DialogContent
             className="max-w-md"
@@ -1005,15 +1009,15 @@ export const TurnFooter = memo(function TurnFooter({
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
-                Removes this turn onward. You can undo.
+                Removes this turn onward. You can undo.{rewinds && " Files stay as they are."}
               </DialogDescription>
-              <Checkbox
+              {!rewinds && <Checkbox
                 className="mt-3"
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
                 label={resetFileCount > 0 ? `Also reset files (${resetFileCount})` : "Also reset files"}
-              />
+              />}
             </DialogBody>
             <DialogFooter>
               <Button

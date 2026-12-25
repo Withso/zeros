@@ -1,9 +1,9 @@
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import type { RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
-import { archiveRefusal, NOT_CONNECTED, restoredOn, restoreRefusal } from "../features/remote-hosts/remote-chat-words";
+import { archiveRefusal, mayBeArchived, NOT_CONNECTED, restoredOn, restoreRefusal } from "../features/remote-hosts/remote-chat-words";
 import { activeRemoteHostBridge, type RemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import { remoteWorkspaceRow } from "../platform/bridge/remote-panel-requests";
-import { RemoteRefusedError } from "../platform/bridge/remote-unavailable";
+import { isRemoteUnavailableError, RemoteRefusedError } from "../platform/bridge/remote-unavailable";
 import type { ArchiveResult, RestoreResult, Workspace } from "../platform/git";
 
 /** What another computer asks before an archive stops or loses anything there. */
@@ -11,23 +11,29 @@ export class RemoteArchiveAsks extends Error {
   constructor(readonly question: RemoteArchiveQuestion) { super("That computer asks before it archives this workspace."); }
 }
 
-async function there<T>(ask: (bridge: RemoteHostBridge) => Promise<T>, refusal: (reason: string) => string): Promise<T> {
+/** An archive that didn't come back as done, of a workspace that may be archived there all the same. */
+export class RemoteArchiveOpen extends Error {}
+
+async function there<T>(ask: (bridge: RemoteHostBridge) => Promise<T>, refusal: (reason: string) => Error): Promise<T> {
   const bridge = activeRemoteHostBridge();
   if (!bridge) throw new Error(NOT_CONNECTED);
   try { return await ask(bridge); }
-  catch (error) { throw error instanceof RemoteRefusedError ? new Error(refusal(error.reason)) : error; }
+  catch (error) {
+    throw error instanceof RemoteRefusedError ? refusal(error.reason) : isRemoteUnavailableError(error) ? new Error(NOT_CONNECTED) : error;
+  }
 }
 
 /** As `workspaceArchive`, for a workspace on another computer. `script`: why its archive script didn't do its part. */
 export async function archiveRemoteWorkspace({ path }: Workspace, { keepBranch, confirmed }: { keepBranch?: boolean; confirmed?: string[] } = {}): Promise<ArchiveResult & { script?: "failed" | "not-allowed" }> {
-  const result = await there(bridge => bridge.archiveWorkspace(path, { ...(keepBranch && { keepBranch }), ...(confirmed?.length && { confirmed }) }), archiveRefusal);
+  const result = await there(bridge => bridge.archiveWorkspace(path, { ...(keepBranch && { keepBranch }), ...(confirmed?.length && { confirmed }) }),
+    reason => new (mayBeArchived(reason) ? RemoteArchiveOpen : Error)(archiveRefusal(reason)));
   if ("ask" in result) throw new RemoteArchiveAsks(result.ask);
   return { archivedAt: result.archivedAt, stashRef: null, ...(result.script && { script: result.script }) };
 }
 
 /** As `workspaceRestore`. */
 export async function restoreRemoteWorkspace({ path, title, branch: before }: Workspace): Promise<RestoreResult> {
-  const { branch, conflicts, branchWas } = await there(bridge => bridge.restoreWorkspace(path), restoreRefusal);
+  const { branch, conflicts, branchWas } = await there(bridge => bridge.restoreWorkspace(path), reason => new Error(restoreRefusal(reason)));
   return {
     restoredAt: Date.now(), path, branch, adaptations: branchWas ? [restoredOn(branchWas, before, branch)] : [],
     // It says how many files, not which.

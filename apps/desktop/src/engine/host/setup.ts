@@ -382,8 +382,9 @@ class Setup {
   private async connect() {
     const { say, ask } = this.at;
     let unused = false;
-    say("On your Mac, open Zeros › Settings › Machines › Add machine, and paste this line there:");
-    const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: line => { if (line === PAIRING_ENDED) unused = true; else say(line); }, prompt: ask, everything: true, name: await this.called() });
+    const name = await this.called();
+    say(`On your Mac, open Zeros › Settings › Machines and press Add beside ${name ?? "this computer"}. Or press Add machine and paste this line:`);
+    const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: line => { if (line === PAIRING_ENDED) unused = true; else say(line); }, prompt: ask, everything: true, name });
     if (code === 0) return;
     if (unused && await this.devices()) return say("Nobody used the line, but a device is connected already. For another one, run zeros setup again.");
     if (unused) say(PAIRING_ENDED);

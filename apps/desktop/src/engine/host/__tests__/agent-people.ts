@@ -23,15 +23,15 @@ export async function agentWorld(names: readonly ("ada" | "ben")[] = ["ada", "be
   fs.writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
   const runtime = { provider: "claude", source: "installed", executable, sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"), version: "2.1.341" } as const;
   const list = async (): Promise<RemoteAgentsList> => ({ checkedAt: 1, agents: [{ provider: "claude", installed: null, runtime: null, signIn: "signed-in", allowed: true, unavailable: [] }] });
-  const opened: HostSessionOpen[] = [], answers: unknown[] = [], modes: string[] = [], steered: string[] = [], running = new Map<string, (reason: "end_turn" | "cancelled") => void>();
+  const opened: HostSessionOpen[] = [], answers: unknown[] = [], modes: string[] = [], steered: string[] = [], told: string[] = [], running = new Map<string, (reason: "end_turn" | "cancelled") => void>();
   let events!: HostSessionEvents;
   const gateway: HostSessionGateway = {
     newSession: async (_agent, input) => { opened.push(input); const sessionId = randomUUID(); input.onExecutionCreated?.(sessionId); return { sessionId }; },
     loadSession: async () => { throw new Error("no binding"); },
-    prompt: (_agent, id) => new Promise(resolve => running.set(id, stopReason => resolve({ stopReason }))),
+    prompt: (_agent, id, prompt) => { told.push((prompt[0] as { text: string }).text); return new Promise(resolve => running.set(id, stopReason => resolve({ stopReason }))); },
     cancel: async (_agent, id) => running.get(id)?.("cancelled"), endSession: async () => {},
     answerPermission: (_id, response) => { answers.push(response); return true; }, answerQuestion: () => true,
-    steer: async (_agent, id, prompt) => { steered.push(id); void prompt; return "steered" as never; },
+    steer: async (_agent, id, prompt) => { steered.push(id); told.push((prompt[0] as { text: string }).text); return "steered" as never; },
     setMode: async (_agent, _id, modeId) => { modes.push(modeId); }, setModel: async () => {}, updateConfig: async () => {}, currentAgentInitialize: async () => null, dispose: async () => {},
   };
   const w = await peopleOnOneHost(names, clean => cleanups.push(clean), false, {
@@ -60,5 +60,5 @@ export async function agentWorld(names: readonly ("ada" | "ben")[] = ["ada", "be
   const offered = async (name: Name) => (await w.must<RemoteAgentsList>(w.read(name, "agents.list", undefined, {}))).agents[0]!.permissionModes!.map(mode => mode.name);
   const starts = async (name: Name) => (await w.must<RemoteAgentsList>(w.read(name, "agents.list", undefined, {}))).agents[0]!.startModeId ?? null;
   const update = (sessionId: string, change: SessionUpdate) => events.onSessionUpdate("claude", { sessionId, update: change });
-  return { ...w, update, starts, steered, opened, answers, modes, running, rights, chat, choice, setMode, start, ask, waiting, offered };
+  return { ...w, update, starts, steered, told, opened, answers, modes, running, rights, chat, choice, setMode, start, ask, waiting, offered };
 }

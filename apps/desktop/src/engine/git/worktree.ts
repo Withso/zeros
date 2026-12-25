@@ -548,7 +548,10 @@ async function resolveOfflineWorktreeBase(
   remote: string,
 ): Promise<WorktreeBase> {
   let base: WorktreeBase;
-  if (input.baseBranch) {
+  if (input.continues) {
+    const { remote, branch, target, pullRequest } = input.continues;
+    base = { baseRef: `refs/remotes/${remote}/${branch}`, baseBranch: target, push: { remote, branch }, pullRequest };
+  } else if (input.baseBranch) {
     const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
     base = { baseRef: input.baseBranch, baseBranch: selected?.branch ?? input.baseBranch };
   } else {
@@ -1690,7 +1693,7 @@ async function createWorkspaceInner(
       });
     }
     input = { ...input, runRepoScripts: false, allowAutoSetup: false };
-  } else if (input.hostOperation) {
+  } else if (input.hostOperation || input.continues) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message: "createWorkspace: a host operation marker is for host creates only",

@@ -29,6 +29,7 @@ import { isDesignCanvasItemId, type DesignCanvasItem } from "@zeros/protocol/des
 /** What the canvas sends: an item's own fields; no id creates one. */
 export type DesignCanvasItemInput = DesignCanvasItem extends infer Item ? Item extends DesignCanvasItem
   ? Omit<Item, "id"> & { id?: string } : never : never;
+import { DESIGN_DIRECTORIES_CAPABILITY, designDirectoryChangeReplySchema, type DesignDirectoryChange, type DesignDirectoryChangeReply } from "@zeros/design-runtime/directories";
 import { DESIGN_FRAMES_CONFIRM_CAPABILITY, designFramesConfirmReplySchema, designFramesConfirmSchema, type DesignFramesConfirmation } from "@zeros/design-runtime/frame-confirm";
 import { DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_COMPONENT_IDENTITY_PARAM, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designMutationCatalogSchema, designPageScopedCatalogSchema, designPreparedFrameSchema, designFramesPrepareSchema, parseDesignFramesPrepareReply, type DesignComponentIdentity, type DesignMutationCatalog, type DesignPageHashes, type DesignPageScopedCatalog } from "@zeros/protocol/design-catalog";
 import { DESIGN_SOURCE_SURFACES_CAPABILITY } from "@zeros/protocol/design-surface";
@@ -1599,6 +1600,8 @@ export interface DesignDirectoryListingWire {
   directories: string[];
   /** The resolved `[design] directory` pointer ("Zeros Design" when unset). */
   pointer: string;
+  /** Folders that were hidden, which can be brought back; an older engine leaves them out. */
+  hidden?: string[];
   /** The folder the engine currently treats as active for this checkout. */
   active: string;
   /** On entry, exists:false requires initialization even for a reserved folder; legacy omission differs from a refused null preview. */
@@ -1612,4 +1615,19 @@ export async function bridgeDesignListDirectories(
   return (await workspaceOp(bridge, "design.listDirectories", {
     workspaceId,
   })) as DesignDirectoryListingWire;
+}
+
+/** Whether this checkout's engine can create, rename, hide and restore Design folders. */
+export function supportsDesignDirectoryChanges(bridge: RuntimeClient, workspaceId: string): boolean {
+  return bridge.supportsEngineCapability?.(DESIGN_DIRECTORIES_CAPABILITY, workspaceId) === true;
+}
+
+/** Edits that still wait for their save must go first: they name frames of the folder as it is now. */
+export async function bridgeDesignChangeDirectory(
+  bridge: RuntimeClient,
+  workspaceId: string,
+  change: DesignDirectoryChange,
+): Promise<DesignDirectoryChangeReply> {
+  // An older folder is brought to the paged layout first, frame by frame.
+  return designDirectoryChangeReplySchema.parse(await workspaceOp(bridge, "design.directory.change", { workspaceId, change }, 60_000));
 }

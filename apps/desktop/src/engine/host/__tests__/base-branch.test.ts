@@ -11,7 +11,7 @@ vi.mock("../publish-branch", async load => {
   const real = await load<typeof import("../publish-branch")>();
   return { ...real, fetchBranch: (...[target, ...rest]: Parameters<typeof real.fetchBranch>) => real.fetchBranch(target.kind === "own" ? target : { kind: "loopback", port: served.port }, ...rest) };
 });
-import { baseStart, fetchBase } from "../base-branch";
+import { baseStart, fetchBase, fetchContinued } from "../base-branch";
 
 const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
 
@@ -90,6 +90,26 @@ it.skipIf(process.platform === "win32")("fetches the branch that a new workspace
   // Another repository's `main` isn't this one's.
   f.server.requests.length = 0;
   await f.fetch("main", "other");
+  expect(f.server.requests).toEqual([]);
+}, 30_000);
+
+it.skipIf(process.platform === "win32")("fetches the branch that a new workspace goes on with, and what it merges into", async () => {
+  const f = await cloned(), token = Buffer.from("t");
+  const goesOn = (branch: string, target = "main", access: Parameters<typeof fetchContinued>[3] = { kind: "github", owner: "withso", name: "web", token }) =>
+    fetchContinued(f.root, { branch, target }, "Withso/web", access, () => true, Date.now() + 30_000);
+  expect(await goesOn("only-there")).toBe("origin");
+  expect([f.known("only-there"), f.known("main"), f.known("next")]).toEqual([f.today.next, f.today.main, f.old]);
+  // What it merges into is only compared with.
+  expect(await goesOn("next", "nowhere")).toBe("origin");
+  expect(f.known("next")).toBe(f.today.next);
+  // It was here, and somebody deleted it on GitHub.
+  git("-C", f.published, "branch", "-D", "next");
+  expect([await goesOn("next"), await goesOn("nowhere")]).toEqual([null, null]);
+  // The remote here is another repository, or was changed to one: the picked branch isn't there.
+  f.server.requests.length = 0;
+  await expect(goesOn("only-there", "main", { kind: "github", owner: "withso", name: "other", token })).rejects.toMatchObject({ reason: "git-stopped", step: "check" });
+  git("-C", f.root, "remote", "set-url", "origin", f.server.url + "/published.git");
+  await expect(goesOn("only-there", "main", "own")).rejects.toMatchObject({ reason: "git-stopped", step: "check" });
   expect(f.server.requests).toEqual([]);
 }, 30_000);
 

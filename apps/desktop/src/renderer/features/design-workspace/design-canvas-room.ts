@@ -1,5 +1,5 @@
 import type { DesignViewport } from "./design-canvas-math";
-import type { DesignCardKind } from "./state/design-cards";
+import type { DesignRoomKind } from "./state/design-cards";
 
 const GLIDE_MS = 200;
 const gliding = new WeakSet<Element>();
@@ -16,7 +16,7 @@ const sameCamera = (left: DesignViewport, right: DesignViewport) =>
  * stops a glide where it is. */
 export class DesignCanvasRoom {
   /** How far each open card moved the canvas, and where it all rests. */
-  private readonly lent = new Map<DesignCardKind, number>();
+  private readonly lent = new Map<DesignRoomKind, number>();
   private rest: DesignViewport | null = null;
   private stopGlide: (() => void) | null = null;
 
@@ -27,14 +27,14 @@ export class DesignCanvasRoom {
     paint(camera: DesignViewport, last: boolean): void;
   }) {}
 
-  make(card: DesignCardKind, distance: number, instant: boolean): void {
+  make(card: DesignRoomKind, distance: number, instant: boolean): void {
     // Where a person moved the canvas, earlier room is no longer owed.
     if (!this.untouched()) this.lent.clear();
     this.lent.set(card, (this.lent.get(card) ?? 0) + distance);
     this.move(distance, instant);
   }
 
-  giveBack(card: DesignCardKind, instant: boolean): void {
+  giveBack(card: DesignRoomKind, instant: boolean): void {
     const distance = this.lent.get(card);
     this.lent.delete(card);
     if (distance && this.untouched()) this.move(-distance, instant);

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
-import type { HandoutCard } from "../../../../../shared/agent-handout";
+import type { HandoutCard, HandoutGoOn } from "../../../../../shared/agent-handout";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
@@ -360,6 +360,21 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     handout.mockResolvedValueOnce({ ok: true, result: "over" }); await press("Approve once");
     expect(toasts.info).toHaveBeenCalledExactlyOnceWith("That request is no longer waiting.", expect.anything());
     expect(element.textContent).toBe("");
+  });
+
+  it("asks whether agents may go on there with this Mac's words, only in that chat and while the computer is connected", async () => {
+    const goOn = { askId: randomUUID(), hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, times: 50 }, at = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }), mine = card();
+    const both = (handoutCards: HandoutCard[], ...questions: HandoutGoOn[]) => act(async () => { bridge.apply({ kind: "handouts", cards: handoutCards, elsewhere: [], goOn: questions }); });
+    const inCloud = { ...goOn, askId: randomUUID(), hostId: undefined } as unknown as HandoutGoOn;
+    await both([], { ...goOn, chatId: OTHER_CHAT }, { ...goOn, hostId: randomUUID() }, inCloud); expect([element.textContent, bridge.goOn(id()), bridge.activity(at), bridge.cloudHandouts().map(({ askId }) => askId)]).toEqual(["", null, "approval", [inCloud.askId]]);
+    await both([mine], goOn); expect(element.textContent).toContain("hand work to tower?"); await press("No"); await both([], goOn);
+    expect([element.querySelector("[data-permission-card]")!.textContent, bridge.goOn(id()), bridge.activity(at)]).toEqual([expect.stringContaining("Agents passed work on 50 times without you. Continue?"), goOn, "approval"]);
+    expect(bridge.goOn(id())).toBe(bridge.goOn(id())); expect(document.activeElement).toBe(button("Stop here"));
+    handout.mockResolvedValueOnce({ ok: false, reason: "no-answer" }); await press("Continue");
+    expect([toasts.error.mock.lastCall, element.textContent!.includes("Continue?")]).toEqual([["Couldn't send your answer", { description: "The other computer couldn't confirm your answer. Try again.", id: `remote-answer-${goOn.askId}` }], true]);
+    await press("Continue"); expect([handout.mock.calls.slice(1), element.textContent]).toEqual([[[goOn.askId, true, false], [goOn.askId, true, false]], ""]);
+    await both([], { ...goOn, askId: randomUUID() }); expect(element.textContent).toContain("Continue?");
+    await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] }); }); expect([element.textContent, bridge.goOn(id())]).toEqual(["", null]);
   });
 
   it("goes when the computer is offline or remote workspaces are turned off", async () => {

@@ -61,13 +61,13 @@ function request(change: Change = {}) {
 
 function setup(rights: object | null = ALL) {
   const token = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex"), asked: { permissions: object }[] = [], revoked: string[] = [];
-  const state = { repository: 200, scoped: 200, meanwhile: async () => {} };
+  const state = { repository: 200, scoped: 200, main: "main" as string | undefined, meanwhile: async () => {} };
   const source = vi.fn(async () => ({ accessToken: account, connectionId: connection, assertCurrent: async () => {} }));
   const fetcher: typeof fetch = async (url, init) => {
     const path = String(url).slice(config.apiBaseUrl.length);
     if (init?.method === "DELETE") { revoked.push(JSON.parse(String(init.body)).access_token); return new Response(null, { status: 204 }); }
     if (path.startsWith("/user/installations?")) return Response.json({ total_count: 1, installations: rights ? [{ app_id: 1234, account: { login: "Owner" }, permissions: { ...rights, members: "read" } }] : [] });
-    if (path === "/repos/owner/web") return state.repository === 200 ? Response.json({ id: 42, full_name: "owner/web" }) : new Response(null, { status: state.repository });
+    if (path === "/repos/owner/web") return state.repository === 200 ? Response.json({ id: 42, full_name: "owner/web", default_branch: state.main }) : new Response(null, { status: state.repository });
     const { access_token, ...body } = JSON.parse(String(init?.body));
     if (access_token !== account) throw new Error("Wrong connection");
     asked.push(body);
@@ -108,6 +108,17 @@ test.each([
   const f = setup(has);
   expect(await reasonOf(f)).toBe("token");
   expect(f.asked.map(({ permissions }) => permissions)).toEqual([asks]);
+});
+
+test("refuses a push to a branch that a workspace goes on with once it is the default one, and the permission stays", async () => {
+  const f = setup(), push = () => reasonOf(f, { use: { branch: "next" } });
+  expect(await push()).toBe("token");
+  f.state.main = "next";
+  expect([await push(), f.asked.length]).toEqual(["default-branch", 1]);
+  expect((await audit()).map(row => row.result)).toEqual(["issued", "repository-refused"]);
+  expect(await reasonOf(f)).toBe("token");
+  f.state.main = undefined;
+  expect((await f.send(request({ use: { branch: "next" } }))).status).toBe(503);
 });
 
 test("says that the repository isn't reachable where the App isn't installed, or not for this repository", async () => {

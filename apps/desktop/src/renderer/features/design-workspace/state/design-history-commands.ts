@@ -34,6 +34,7 @@ export class DesignHistoryCommands {
   private owners = new Map<Element, HistoryOwner>();
   private pointerOwner: Element | null = null;
   private stepListeners = new Set<() => void>();
+  private waiting = new Map<string, (direction: DesignHistoryDirection) => boolean>();
   constructor(private document: Document) {}
 
   private eligible(owner: HistoryOwner): boolean {
@@ -100,9 +101,17 @@ export class DesignHistoryCommands {
   dispatch(direction: DesignHistoryDirection): boolean {
     const owner = this.focused();
     if (!owner) return false;
+    if (this.waiting.get(owner.workspaceId)?.(direction)) return true;
     for (const listener of this.stepListeners) listener();
     owner.run(direction);
     return true;
+  }
+
+  /** A change that still waits to begin is the newest one: it answers an undo
+   * or redo itself, which then never reaches the saved history. */
+  answerWaiting(workspaceId: string, answer: (direction: DesignHistoryDirection) => boolean): () => void {
+    this.waiting.set(workspaceId, answer);
+    return () => { if (this.waiting.get(workspaceId) === answer) this.waiting.delete(workspaceId); };
   }
 
   /** Told just before an undo or redo runs, so a focused field or an open
@@ -133,4 +142,7 @@ export function dispatchFocusedDesignHistory(direction: DesignHistoryDirection):
 }
 export function subscribeDesignHistorySteps(listener: () => void): () => void {
   return typeof document === "undefined" ? () => {} : commands(document).onStep(listener);
+}
+export function answerWaitingDesignHistory(workspaceId: string, answer: (direction: DesignHistoryDirection) => boolean): () => void {
+  return commands(document).answerWaiting(workspaceId, answer);
 }

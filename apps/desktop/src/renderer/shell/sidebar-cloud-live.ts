@@ -1,13 +1,14 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { parseCloudScopedId, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { accountStreamLive, accountStreamLiveTurn, subscribeAccountStreamLive } from "../state/cloud-account-stream";
 
 export type CloudLiveTurn = "waiting" | "working" | null;
 const NO_TURNS: ReadonlyMap<string, Exclude<CloudLiveTurn, null>> = new Map();
 
-/** A cloud workspace's turn on any Mac (live-v1); null for Local rows and while the stream proves nothing. */
+/** A cloud workspace's turn on any Mac (live-v1), or that of one chat by its id; null for Local rows and while the stream proves nothing. */
 export function cloudLiveTurnOf(path: string): CloudLiveTurn {
-  const target = parseCloudWorkspaceKey(path);
+  const chat = parseCloudScopedId(path), target = chat ? null : parseCloudWorkspaceKey(path);
+  if (chat) return accountStreamLiveTurn(accountStreamLive(), chat.workspaceId, chat.id);
   return target && !target.relativePath ? accountStreamLiveTurn(accountStreamLive(), target.workspaceId) : null;
 }
 

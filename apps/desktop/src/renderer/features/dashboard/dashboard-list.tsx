@@ -298,7 +298,8 @@ export const DashboardListRow = forwardRef<
         <Button
           variant="ghost"
           disabled={busy}
-          aria-label={`Open ${row.title}${archived || missing ? " history" : ""}${agentStatus ? `, ${agentStatus.label}` : ""}`}
+          aria-label={archived && row.machine ? `${row.title}, archived, ${row.machine.name}`
+            : `Open ${row.title}${archived || missing ? " history" : ""}${agentStatus ? `, ${agentStatus.label}` : ""}`}
           className={cn(
             "w-full min-w-0 justify-start gap-2 border-0 px-0 hover:bg-transparent",
             archived ? "h-auto min-h-10 py-1" : "h-8",

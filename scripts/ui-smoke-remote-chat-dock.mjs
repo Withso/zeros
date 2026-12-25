@@ -78,6 +78,16 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await drive("behind", false);
   await expect(reason).toHaveCount(0);
   check("What waits for other agents on that computer says so", true);
+  const program = card.getByText("Starts when Claude is ready on studio-linux.");
+  await drive("program", {});
+  await expect(program).toBeVisible();
+  await shot("program");
+  // Nobody tells the app how it goes on there: it asks for as long as it shows this.
+  await drive("program", { failed: "no-space" }, false);
+  await expect(program).toContainText("There isn’t enough space there now.", { timeout: 10_000 });
+  await drive("program", null, false);
+  await expect(program).toHaveCount(0, { timeout: 10_000 });
+  check("What waits for its agent's program says so, and how that goes on", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");
@@ -128,6 +138,22 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   check("A message sent while it is edited is not sent again", !(await calls()).slice(-1)[0].startsWith("save: half"));
 
   await drive("connect", true);
+  const goesOn = page.locator("[data-permission-card]");
+  await drive("goOn", true);
+  await expect(goesOn).toContainText("Agents passed work on 50 times without you. Continue?");
+  await expect(goesOn.getByRole("button")).toHaveText([/^Continue/, /^Stop here/]);
+  await expect(goesOn.getByRole("button", { name: /^Stop here/ })).toBeFocused();
+  await shot("go-on");
+  await goesOn.getByRole("button", { name: /^Continue/ }).click();
+  await expect(goesOn).toHaveCount(0);
+  await drive("goOn", false);
+  await drive("goOn", true);
+  await expect(goesOn).toHaveCount(1);
+  // They wrote there instead, or answered on another device.
+  await drive("goOn", false);
+  await expect(goesOn).toHaveCount(0);
+  await expect(box).toHaveText("half a thought");
+  check("Agents that went on often alone ask before they go on, and the draft stays", (await calls()).at(-1) === "goOn: true");
   await drive("drop");
   const back = page.locator("[data-turn-failure-card]");
   await expect(back).toContainText("Not sent");

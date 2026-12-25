@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
-import { RemoteGithubAccess, githubRoute, pullRequestRoute } from "./github-access.js";
+import { RemoteGithubAccess, githubRoute, githubSourcesRoute, pullRequestRoute } from "./github-access.js";
 import { remoteGithubSigned } from "./github-contract.js";
 import { purgeRemoved } from "./removed.js";
 
@@ -34,10 +34,10 @@ beforeAll(async () => {
 });
 afterAll(() => pool.end());
 
-function request(use = "push", change = {}, signer = device, outer = host, pullRequest?: object) {
+function request(use = "push", change = {}, signer = device, outer = host, pullRequest?: object, branch?: string) {
   const text = JSON.stringify({ format: 1, hostId, profileId, operationId: id(), use, project: "owner/web", at: Date.now(), ...change });
   const intent = { payload: text, deviceKey: device.key, signature: sign(null, remoteGithubSigned("intent", text), signer.privateKey).toString("base64url") };
-  const payload = JSON.stringify({ format: 1, hostId, profileId, intent, ...(pullRequest && { pullRequest }) });
+  const payload = JSON.stringify({ format: 1, hostId, profileId, intent, ...(pullRequest && { pullRequest }), ...(branch && { branch }) });
   return JSON.stringify({ payload, keyId: createHash("sha256").update(host.key).digest("base64url").slice(0,16),
     signature: sign(null, remoteGithubSigned("request", payload), outer.privateKey).toString("base64url") });
 }
@@ -46,7 +46,7 @@ function setup(named = "owner/web") {
   const scoped = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex");
   const owner = named.split("/")[0]!;
   const calls: unknown[] = [];
-  const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, scopedStatus: 0, pat: false, workflows: false };
+  const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, scopedStatus: 0, pat: false, workflows: false, main: undefined as string | undefined };
   const fresh = { refuseFor: 0, reads: [] as number[] };
   const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
   const fetcher: typeof fetch = async (url, init) => {
@@ -66,7 +66,7 @@ function setup(named = "owner/web") {
       { app_id: 1234, account: { login: "other" }, permissions: { workflows: "write" } },
       { app_id: 1234, account: { login: owner }, permissions: state.workflows ? { workflows: "write" } : {} },
     ] });
-    if (String(url).endsWith("/repos/" + named)) return Response.json({ id: 42, full_name: named });
+    if (String(url).endsWith("/repos/" + named)) return Response.json({ id: 42, full_name: named, default_branch: state.main });
     if (!String(url).endsWith("/applications/" + config.clientId + "/token/scoped")) throw new Error("Unexpected request");
     const { access_token, ...body } = JSON.parse(String(init?.body));
     if (access_token !== account) throw new Error("Wrong connection");
@@ -170,6 +170,24 @@ test("requests workflows only on a push where this App installation has write", 
   expect(f.calls[0]).toMatchObject({ permissions: { contents: "write", workflows: "write" } });
   expect((await f.send(request("fetch"))).status).toBe(200);
   expect(f.calls[1]).toEqual({ target: "owner", repositories: ["web"], permissions: { metadata: "read", contents: "read" } });
+});
+
+test("gives no push to a branch of GitHub's that a workspace goes on with once it is the default one, asked anew each time", async () => {
+  const f = setup(), push = (branch?: string) => f.send(request("push", {}, device, host, undefined, branch));
+  f.state.main = "main";
+  expect(await (await push("next")).json()).toMatchObject({ state: "token" });
+  // Somebody makes it the default one on GitHub.
+  f.state.main = "next";
+  expect(await (await push("next")).json()).toEqual({ state: "refused", reason: "default-branch" });
+  expect(f.calls).toHaveLength(1);
+  expect((await pool.query("SELECT result FROM remote_github_access ORDER BY created_at DESC LIMIT 1")).rows).toEqual([{ result: "repository-refused" }]);
+  expect(await (await push("main")).json()).toMatchObject({ state: "token" });
+  // A workspace with a branch of its own isn't asked about it.
+  expect(await (await push()).json()).toMatchObject({ state: "token" });
+  f.state.main = undefined;
+  expect((await push("next")).status).toBe(503);
+  expect(f.calls).toHaveLength(3);
+  expect((await f.send(request("fetch", {}, device, host, undefined, "next"))).status).toBe(403);
 });
 
 test("a personal machine needs no projects, but only its owner may ask", async () => {
@@ -417,6 +435,58 @@ test.each([
   expect(f.connections).toEqual([[user, org]]);
   expect(f.asked).toEqual([{ token: "Bearer own-token",
     url: "https://api.github.test/repos/owner/web/pulls?state=all&head=owner%3A" + encodeURIComponent(branch) + "&sort=created&direction=desc&per_page=30" }]);
+});
+
+/** The same for what a new workspace there can go on with. */
+function sources(options: { as?: string; connected?: boolean; status?: number; error?: Error } = {}) {
+  const asked: string[] = [], source = vi.fn(async () => {
+    if (options.error) throw options.error;
+    return options.connected === false ? null : { accessToken: "own-token", assertCurrent: async () => {} };
+  });
+  const access = new RemoteGithubAccess(pool, keys, config, source, async (url, init) => {
+    const path = String(url).slice(config.apiBaseUrl.length);
+    asked.push(`${new Headers(init?.headers).get("authorization")} ${path}`);
+    if (options.status) return Response.json({ message: "Not for you" }, { status: options.status });
+    if (path === "/repos/owner/web") return Response.json({ id: 42, name: "web", full_name: "owner/web", owner: { login: "owner" }, default_branch: "main", private: true, archived: false, disabled: false });
+    return Response.json(path.includes("/branches") ? [{ name: "main", commit: {} }, { name: "ada/fix" }] : [
+      { number: 12, title: "Fix the login", html_url: "https://github.com/owner/web/pull/12", draft: true, body: "Secret plan", head: { ref: "ada/fix", repo: { full_name: "owner/web" } }, base: { ref: "main" } },
+      { number: 13, title: "From a fork", html_url: "https://github.com/owner/web/pull/13", head: { ref: "main", repo: null }, base: { ref: "main" } }]);
+  });
+  const app = new Hono();
+  app.use("*", async (c, next) => { (c as { set(name: string, value: unknown): void }).set("user", { id: options.as ?? user }); await next(); });
+  app.route("/", githubSourcesRoute(access));
+  return { asked, source, send: (change = {}) => app.request("/v1/remote-hosts/github-sources", { method: "POST", body: JSON.stringify({ hostId: office.hostId, project: "owner/web", kind: "branches", ...change }) }) };
+}
+
+test("lists the branches or open pull requests of a repository there, seen as this person", async () => {
+  await makeOffice();
+  const f = sources(), reply = await f.send();
+  expect(await reply.json()).toEqual({ branches: [{ name: "main", isDefault: true }, { name: "ada/fix", isDefault: false }] });
+  expect(reply.headers.get("cache-control")).toBe("no-store");
+  expect(await (await f.send({ kind: "pulls" })).json()).toEqual({ pullRequests: [
+    { number: 12, title: "Fix the login", url: "https://github.com/owner/web/pull/12", isDraft: true, headBranch: "ada/fix", baseBranch: "main", headRepository: "owner/web" },
+    { number: 13, title: "From a fork", url: "https://github.com/owner/web/pull/13", isDraft: false, headBranch: "main", baseBranch: "main", headRepository: null }] });
+  expect(f.source.mock.calls).toEqual([[user, org], [user, org]]);
+  expect(f.asked.every(line => line.startsWith("Bearer own-token /repos"))).toBe(true);
+  expect(f.asked).toHaveLength(4);
+});
+
+test("lists nothing for somebody who may not use that computer, and says what is missing otherwise", async () => {
+  await makeOffice();
+  const stranger = id();
+  await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [stranger, stranger + "@example.test"]);
+  for (const [as, change] of [[stranger, {}], [user, { hostId: id() }]] as const) {
+    const f = sources({ as });
+    expect((await f.send(change)).status).toBe(404);
+    expect([f.asked, f.source.mock.calls]).toEqual([[], []]);
+  }
+  await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [stranger]);
+  expect((await sources({ as: stranger }).send()).status).toBe(403);
+  for (const change of [{ project: "owner" }, { kind: "tags" }, { title: "x" }]) expect((await sources().send(change)).status).toBe(400);
+  for (const [options, status, code] of [[{ connected: false }, 409, "github_connection_required"], [{ error: new HttpError(409, "github_authorization_expired", "x") }, 409, null], [{ status: 404 }, 404, null], [{ status: 502 }, 503, null]] as const) {
+    const reply = await sources(options).send(), { error } = await reply.json() as { error: { code: string } };
+    expect([JSON.stringify(options), reply.status, code ?? error.code]).toEqual([JSON.stringify(options), status, error.code]);
+  }
 });
 
 test("asks GitHub nothing for somebody who may not use that computer now", async () => {

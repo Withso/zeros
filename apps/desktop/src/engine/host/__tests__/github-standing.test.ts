@@ -108,6 +108,21 @@ it("asks once for many commands, and anew before an access is too short", async 
   expect(f.held()).toEqual(["ghu_number_2"]);
 });
 
+it("asks each time for a push that goes on with a branch of GitHub's, and a no to that one changes nothing else", async () => {
+  const f = await allowed();
+  expect(await f.standing.access("me/web", undefined, "next")).toMatchObject({ state: "token", token: "ghu_number_2" });
+  expect(await f.standing.access("me/web", undefined, "next")).toMatchObject({ state: "token", token: "ghu_number_3" });
+  expect(f.uses.map(use => use.branch)).toEqual([undefined, "next", "next"]);
+  f.lines.length = 0;
+  f.state.reply = { state: "refused", reason: "default-branch" };
+  expect(await f.standing.access("me/web", undefined, "main")).toEqual({ state: "refused", reason: "default-branch" });
+  expect([f.standing.projects(), f.standing.list()[0]!.answer, f.lines]).toEqual([["me/web"], "works", []]);
+  expect(await f.standing.access("me/web")).toMatchObject({ state: "token", token: "ghu_number_3" });
+  expect(f.uses).toHaveLength(4);
+  expect(await f.standing.access("me/api", undefined, "next")).toEqual({ state: "none" });
+  expect(f.uses).toHaveLength(4);
+});
+
 it("asks for another one after GitHub turned this one down, and only for that one", async () => {
   const f = await allowed(), digest = (text: string) => import("node:crypto").then(({ createHash }) => createHash("sha256").update(text).digest("hex"));
   expect(await f.standing.access("me/web", await digest("ghu_number_0"))).toMatchObject({ token: "ghu_number_1" });

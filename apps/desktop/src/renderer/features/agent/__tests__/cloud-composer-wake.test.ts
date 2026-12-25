@@ -112,7 +112,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   }
   const connection = (status: string) => { connectionStatus = status; for (const changed of connectionListeners) changed(); };
 
-  const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
+  const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, askForNotifications: vi.fn(), Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
     providerFollowUpPolicy, sessionOptionsBlockSend, queuedMessagesInSendOrder,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),

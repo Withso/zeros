@@ -76,8 +76,8 @@ export function useHandoutAsks(chatId: string | null | undefined): boolean {
   return useSyncExternalStore(watchRemotePrompts, now, now);
 }
 
-/** Asks the person whether an agent in this chat may hand work to another of their computers, and in Cloud whether agents may go on
- * without them, one question at a time. */
+/** Asks the person whether an agent in this chat may hand work to another of their computers, and whether agents may go on without
+ * them, one question at a time. */
 export function HandoutApproval({ chatId, active, disabledReason }: { chatId: string; active: boolean; disabledReason?: string }) {
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const now = () => activeRemoteHostBridge()?.handout(chatId) ?? activeRemoteHostBridge()?.goOn(chatId) ?? null, asked = useSyncExternalStore(watchRemotePrompts, now, now);

@@ -206,6 +206,15 @@ export class DevRelayInvitations {
     }
   }
 
+  private async connectedThere(input: RelayConfirmation, until: number, over: AbortSignal): Promise<boolean> {
+    const end = input.signal ? AbortSignal.any([over, input.signal]) : over;
+    let stop!: () => void;
+    const ended = new Promise<false>(resolve => { stop = () => resolve(false); });
+    end.addEventListener("abort", stop, { once: true });
+    try { return !end.aborted && await Promise.race([Promise.resolve(input.confirmConnected?.(until) ?? false), ended]); }
+    finally { end.removeEventListener("abort", stop); }
+  }
+
   private discard(alias: string) {
     this.options.store.removePending(alias);
     this.options.keys.forget(alias);
@@ -296,6 +305,14 @@ export class DevRelayInvitations {
         return failure(reply.reason);
       }
       check(reply.type === "pair-verdict" && !input.signal?.aborted);
+      if (!("controllerId" in record) && committedCode(invitationId) === "required") {
+        const yes = await this.connectedThere(input, store.getPending(pairingAlias)?.expiresAt ?? 0, signal);
+        check(current() && !input.signal?.aborted);
+        if (!yes) {
+          this.discard(pairingAlias);
+          return failure("not-seen");
+        }
+      }
       const { controllerId, session, reentry, grant } = reply;
       check(!("controllerId" in record) || record.controllerId === controllerId);
       check(session.exp <= (grant.expiresAt ?? Infinity));

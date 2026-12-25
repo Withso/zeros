@@ -12,7 +12,7 @@ import { localLinkSpans, type LocalLinkScope } from "../local-links/model";
 function LocalLinkNodeView({ node, selected }: NodeViewProps) {
   return (
     <NodeViewWrapper as="span" contentEditable={false} data-local-link-node="">
-      <LocalLinkPill href={String(node.attrs.href ?? "")} selected={selected} />
+      <LocalLinkPill href={String(node.attrs.href ?? "")} selected={selected} waits={false} />
     </NodeViewWrapper>
   );
 }

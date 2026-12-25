@@ -38,28 +38,19 @@ struct WorkspaceShell: View {
         return nil
     }
 
-    /// Apple's bar also tells of a tap on the place you are in: Home then goes to its top.
-    private var chosen: Binding<HomePlace> {
-        Binding { place } set: { next in
-            if next == place, next == .home { home.toTop += 1 }
-            place = next
-        }
-    }
-
+    /// Apple's tabs keep both places as you left them; each has its own bottom bar (`PlaceBar`).
     private var places: some View {
-        TabView(selection: chosen) {
+        TabView(selection: $place) {
             Tab(value: HomePlace.home) {
                 stack(.home) {
-                    WorkspaceHome(session: session, scope: scope, state: home, shown: place == .home,
+                    WorkspaceHome(session: session, scope: scope, state: home, place: $place,
                                   newWorkspace: newWorkspace, dictate: dictateWorkspace)
                 }
-            } label: { icon(.home) }
+            } label: { Text(HomePlace.home.title) }
             Tab(value: HomePlace.search) {
-                stack(.search) { WorkspaceSearch(scope: scope) }
-            } label: { icon(.search) }
+                stack(.search) { WorkspaceSearch(scope: scope, place: $place) }
+            } label: { Text(HomePlace.search.title) }
         }
-        // The bar's chosen icon is blue otherwise. White as Apple's other icons in it.
-        .tint(.white)
     }
 
     var body: some View {
@@ -166,12 +157,7 @@ struct WorkspaceShell: View {
 }
 
 extension WorkspaceShell {
-    /// As on the board: icons without words, the one you are in filled. VoiceOver says the words.
-    private func icon(_ item: HomePlace) -> some View {
-        Image(item == place ? item.image + "-filled" : item.image).accessibilityLabel(item.title)
-    }
-
-    /// One of the two places with what opens over it. The bar goes there, so only the place you are in has a path.
+    /// One of the two places with what opens over it, also over its bar, so only the place you are in has a path.
     private func stack(_ here: HomePlace, @ViewBuilder _ root: () -> some View) -> some View {
         NavigationStack(path: Binding { place == here ? path : [] } set: { if place == here { path = $0 } }) {
             root()
@@ -190,11 +176,11 @@ extension WorkspaceShell {
                     SettingsView(session: session)
                 }
                 .navigationDestination(for: Route.self) { route in
-                    destination(route).tint(.blue)
+                    destination(route)
                 }
         }
-        // Said here and not by the page over it, or the bar would come back only once that page has gone.
-        .toolbarVisibility(!path.isEmpty || home.settingsOpen || here == .home && home.arranging ? .hidden : .visible, for: .tabBar)
+        .background { NoTabBar().accessibilityHidden(true) }
+        .toolbarVisibility(.hidden, for: .tabBar)
     }
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
@@ -455,6 +441,20 @@ private struct WorkspaceSessions: View {
                 }
                 .accessibilityIdentifier("new-session")
             }
+        }
+    }
+}
+
+/// Takes Apple's tab bar away before the first frame. `toolbarVisibility` does so only after it: at every start the bar
+/// showed for a moment under the app's own, and the composer jumped down.
+private struct NoTabBar: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            tabBarController?.setTabBarHidden(true, animated: false)
         }
     }
 }

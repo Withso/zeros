@@ -98,8 +98,9 @@ export class HostGithubStanding {
 
   private works({ project, answer }: Pick<Row, "project" | "answer">): boolean { return answer === "works" && !this.unanswered.has(project.toLowerCase()); }
 
-  /** `rejected`: the SHA-256 of an access that GitHub turned down. */
-  async access(project: string, rejected?: string): Promise<GithubHandOut> {
+  /** `rejected`: the SHA-256 of an access that GitHub turned down. `branch`: for a push to this one of GitHub's, which Zeros decides
+   * each time. */
+  async access(project: string, rejected?: string, branch?: string | null): Promise<GithubHandOut> {
     const key = project.toLowerCase(), held = this.held.get(key);
     if (held && rejected === digest(held.token)) this.drop(project);
     const row = this.list().some(each => same(each.project, project)) && this.row(project);
@@ -108,6 +109,7 @@ export class HostGithubStanding {
       this.onChange();
       return { state: "none" };
     }
+    if (branch) return this.ask(row, branch);
     const now = this.held.get(key);
     if (now && now.until - this.now() >= LEFT_MS) return { state: "token", token: now.token.toString("ascii"), expiresAt: now.until };
     let asked = this.asking.get(key);
@@ -180,10 +182,10 @@ export class HostGithubStanding {
     held.token.fill(0);
   }
 
-  private async ask(row: Row): Promise<GithubHandOut> {
+  private async ask(row: Row, branch?: string): Promise<GithubHandOut> {
     const { signer, hostId, profileId } = this.deps, started = this.now(), known = this.rows();
     const payload = canonicalRemoteJson({ format: 1, hostId, profileId, operationId: randomUUID(), at: started,
-      standing: { payload: row.payload, deviceKey: row.device_key, signature: row.signature } } satisfies RemoteGithubUse);
+      standing: { payload: row.payload, deviceKey: row.device_key, signature: row.signature }, ...(branch && { branch }) } satisfies RemoteGithubUse);
     let reply;
     try {
       const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16), signature: signer.sign(remoteGithubSigned("use", payload)) });
@@ -211,6 +213,8 @@ export class HostGithubStanding {
       return { state: "token", token: reply.token.toString("ascii"), expiresAt: until };
     }
     const reason = reply?.state === "refused" ? reply.reason : "unavailable";
+    // Only about this push.
+    if (reason === "default-branch") return { state: "refused", reason };
     if (reply || !silent) this.say(reason);
     if (reason === "switched-off") {
       // That is about every repository. One that was allowed again meanwhile stays.

@@ -70,6 +70,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "notify_user_enabled",
   "notify_user_permission",
   "notify_user_open_settings",
+  "notify_user_ask",
   "notify_user_view",
   "notify_user_badge",
   "notify_user_take_open",

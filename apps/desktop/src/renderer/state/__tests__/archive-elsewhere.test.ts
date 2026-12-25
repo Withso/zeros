@@ -42,7 +42,7 @@ const view = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
 /** A computer with two workspaces. It says that one is gone before it answers. */
 function computer() {
   const names = new Map([[WS, "Fix the login"], [OTHER, "Other"]]), archived = new Map<string, number>();
-  let asks: RemoteArchiveQuestion[] = [], hold: Promise<void> | undefined, fails: Reply | undefined, extra: object = {}, restored: object = {}, sharing: object | undefined;
+  let asks: RemoteArchiveQuestion[] = [], hold: Promise<void> | undefined, fails: Reply | undefined, lost: Reply | undefined, extra: object = {}, restored: object = {}, sharing: object | undefined;
   const row = (workspaceId: string) => ({
     workspaceId, branch: "zeros/fix", title: names.get(workspaceId)!, status: "ready", repository: { repositoryId: "web", name: "web" }, mayArchive: true,
     ...(sharing && { access: { accessRevision: "r1", owner: { accountId: ME, name: "Ada" }, ...sharing } }),
@@ -68,7 +68,7 @@ function computer() {
     archived.set(workspaceId, 70);
     bridge.apply({ kind: "access", hostId: HOST, changed: [], removed: [workspaceId] });
     forgetRemoteWorkspaces(target => target.workspaceId !== workspaceId);
-    return { ok: true, result: { workspaceId, archivedAt: 70, ...extra } };
+    return lost ?? { ok: true, result: { workspaceId, archivedAt: 70, ...extra } };
   });
   const checkStatus = vi.fn(async (): Promise<Reply> => ({ ok: false, reason: "not-connected" }));
   const commands = {
@@ -85,10 +85,12 @@ function computer() {
   bridge.rows.subscribe(() => {});
   return {
     bridge, operate, checkStatus, archived,
-    set: (next: { asks?: RemoteArchiveQuestion[]; hold?: Promise<void>; fails?: Reply | undefined; extra?: object; restored?: object; sharing?: object }) => {
+    /** `fails`: it did nothing and says so. `lost`: it archived the workspace, and this comes back instead of its answer. */
+    set: (next: { asks?: RemoteArchiveQuestion[]; hold?: Promise<void>; fails?: Reply | undefined; lost?: Reply; extra?: object; restored?: object; sharing?: object }) => {
       if (next.asks) asks = next.asks;
       if ("hold" in next) hold = next.hold;
       if ("fails" in next) fails = next.fails;
+      lost = next.lost ?? lost;
       extra = next.extra ?? extra; restored = next.restored ?? restored; sharing = next.sharing ?? sharing;
     },
     asked: () => operate.mock.calls.map(([, operation, , params]) => [operation, params]),
@@ -203,6 +205,43 @@ it("keeps the workspace where it was when an \"Undo\" meets an archive that fail
   expect([reopened.mock.calls.length, toast.error.mock.calls]).toEqual([1, []]);
 });
 
+it.each([
+  ["no answer came", { ok: false, reason: "uncertain", operationId: OPERATION }],
+  ["that computer started again meanwhile", { ok: false, reason: "outcome-unknown", operationId: OPERATION }],
+  ["it couldn't finish", { ok: false, reason: "failed", error: { code: "archive-unfinished", message: "" } }],
+  ["this device's rights changed", undefined],
+] as [string, Reply | undefined][])("brings the workspace back after an \"Undo\" during the archive also when %s", async (_why, lost) => {
+  const c = computer();
+  await ready(c);
+  await openRemoteWorkspace(key);
+  let go!: () => void;
+  c.set({ hold: new Promise(resolve => { go = resolve; }), ...(lost && { lost }) });
+  const done = archiveWorkspaceWithFeedback(workspace, dispatch);
+  action(toast.mock.calls[0]!);
+  if (!lost) c.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "edit"] } } } as Partial<RemoteHostView>)] });
+  go();
+  await done;
+  await vi.waitFor(() => expect(c.asked().map(([operation]) => operation)).toEqual(["workspace.archive", "workspace.restore"]));
+  await vi.waitFor(() => expect(c.listed()).toEqual({ live: ["Fix the login", "Other"], archived: [] }));
+  await vi.waitFor(() => expect(reopened).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: key })));
+  expect([c.archived.size, toast.error.mock.calls]).toEqual([0, []]);
+});
+
+it("says that it couldn't bring the workspace back when the computer went away during the archive", async () => {
+  const c = computer(), settled = vi.fn();
+  await ready(c);
+  let go!: () => void;
+  c.set({ hold: new Promise(resolve => { go = resolve; }), lost: { ok: false, reason: "uncertain", operationId: OPERATION } });
+  const done = archiveWorkspaceWithFeedback(workspace, dispatch);
+  void restoreWorkspaceWithFeedback(workspace, { onSettled: settled });
+  c.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+  go();
+  await done;
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+  expect(toast.error.mock.calls).toEqual([['Couldn\'t restore "Fix the login"', expect.objectContaining({ description: "Connect to that computer first." })]]);
+  expect(c.asked()).toHaveLength(1);
+});
+
 it("asks with their name before it stops somebody else's work, and archives after the yes alone", async () => {
   const c = computer();
   await ready(c);
@@ -239,6 +278,7 @@ it.each([
   [{ ok: false, reason: "failed", error: { code: "archive-locked", message: "" } }, REMOTE_ARCHIVE_FAILURES["archive-locked"]],
   [{ ok: false, reason: "failed", error: { code: "archive-checkout", message: "" } }, REMOTE_ARCHIVE_FAILURES["archive-checkout"]],
   [{ ok: false, reason: "uncertain", operationId: OPERATION }, "No answer came back. The workspace may have been archived."],
+  [{ ok: false, reason: "outcome-unknown", operationId: OPERATION }, "No answer came back. The workspace may have been archived."],
 ] as [Reply, string][])("says why it wasn't archived, in the toast that said it was: %j", async (fails, words) => {
   const c = computer();
   await ready(c);

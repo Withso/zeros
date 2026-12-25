@@ -276,6 +276,76 @@ it("archives one from its menu after the question that its computer asks, and br
   } finally { await page.close(); }
 }, 90_000);
 
+it("archives one from the Dashboard, lists it as archived there, and brings it back", async () => {
+  const page = await app();
+  const picture = async (name: string) => {
+    if (!process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) return;
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(theme => document.documentElement.setAttribute("data-theme", theme), theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, `${name}-${theme}.png`) });
+    }
+  };
+  const asked = () => page.evaluate(() => (window as unknown as { calls: { op: string; params: { operation?: string } }[] }).calls.filter(call => call.op === "remote_hosts_operate").map(call => call.params.operation));
+  const falls = (silent: boolean) => page.evaluate(silent => (window as unknown as { falls(silent: boolean): void }).falls(silent), silent);
+  const card = (name: string) => page.locator("[data-dashboard-workspace]").filter({ hasText: name });
+  const item = page.getByRole("menuitem", { name: "Archive" }), view = (name: string) => page.getByRole("button", { name: `${name} view`, exact: true }).click();
+  const question = page.getByText("Priya’s agent is working here. Archive anyway?"), yes = page.getByRole("button", { name: "Archive", exact: true });
+  const archived = page.getByRole("button", { name: "boston, archived, studio-linux" });
+  try {
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await card("boston").waitFor({ timeout: 10_000 });
+    // This person may only read in the other one's repository: neither its menu nor its row offers it.
+    await card("lisbon").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy link" }).waitFor({ timeout: 10_000 });
+    expect(await item.count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await card("boston").click({ button: "right" });
+    await picture("dashboard-remote-menu");
+    await item.press("Enter");
+    await question.waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await question.waitFor({ state: "detached", timeout: 10_000 });
+    expect(await archived.count()).toBe(0);
+    await view("List");
+    const button = page.getByRole("button", { name: "Archive boston" });
+    await button.waitFor({ timeout: 10_000 });
+    expect(await page.getByRole("button", { name: "Archive atlanta" }).count()).toBe(1);
+    expect(await page.getByRole("button", { name: "Archive lisbon" }).count()).toBe(0);
+    // Nothing can be archived there while it is away. The menu says why.
+    await falls(true);
+    await button.waitFor({ state: "detached", timeout: 10_000 });
+    await card("boston").click({ button: "right" });
+    expect(await item.getAttribute("aria-disabled")).toBe("true");
+    await page.keyboard.press("Escape");
+    await falls(false);
+    await button.click({ timeout: 10_000 });
+    await yes.click({ timeout: 10_000 });
+    await archived.waitFor({ timeout: 10_000 });
+    expect(await card("boston").count()).toBe(1);
+    expect(await card("boston").innerText()).toContain("Archived");
+    await picture("dashboard-remote-archived-list");
+    await view("Board");
+    await archived.waitFor({ timeout: 10_000 });
+    expect(await card("boston").count()).toBe(1);
+    await picture("dashboard-remote-archived-board");
+
+    // Only its computer can bring it back.
+    await falls(true);
+    const before = await asked();
+    await archived.click();
+    await page.getByText("Connect to that computer first.").waitFor({ timeout: 10_000 });
+    expect(await asked()).toEqual(before);
+    await falls(false);
+    await archived.click();
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+    expect((await asked()).at(-1)).toBe("workspace.restore");
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await card("boston").waitFor({ timeout: 10_000 });
+    expect(await archived.count()).toBe(0);
+  } finally { await page.close(); }
+}, 90_000);
+
 it("closes the peeked sidebar once one is opened from it, as every other row does", async () => {
   const page = await app();
   try {

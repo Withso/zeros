@@ -15,6 +15,12 @@ export class GithubAgreements {
 
   constructor(private readonly root: string, private readonly ask?: GithubConfirmation) {}
 
+  /** Whether they said yes to exactly this before. It asks nothing. */
+  agreed({ hostId, profileId, pairingAlias, repositoryId, project }: Repository & { project: string }): boolean {
+    const key = digest(hostId, profileId, pairingAlias, repositoryId);
+    try { return readPrivateFile(join(ensurePrivateDirectory(join(this.root, "github-approvals")), key), 64) === digest(key, project); } catch { return false; }
+  }
+
   async allows(input: Repository & { project: string | null }, ask = this.ask, once = false) {
     const { hostId, profileId, pairingAlias, repositoryId, project } = input;
     const key = digest(hostId, profileId, pairingAlias, repositoryId);

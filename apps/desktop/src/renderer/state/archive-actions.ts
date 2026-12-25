@@ -68,7 +68,7 @@ import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { openRemoteWorkspace, readRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
 import { workingThere } from "../features/remote-hosts/remote-chat-words";
 import type { RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
-import { archiveRemoteWorkspace, ownRemoteAgentWorks, RemoteArchiveAsks, restoreRemoteWorkspace } from "./remote-archive";
+import { archiveRemoteWorkspace, ownRemoteAgentWorks, RemoteArchiveAsks, RemoteArchiveOpen, restoreRemoteWorkspace } from "./remote-archive";
 import { isRemoteDestinationValue } from "./remote-destination";
 import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import {
@@ -971,8 +971,12 @@ function settleArchiveLive(
   notifyWorkspacesChanged(workspace.repoSlug);
   flight?.putBack?.(peekLiveWorkspaceUnion().find((row) => row.id === workspace.id) ?? workspace);
   if (workspace.placement === "remote" && flight?.desired === "live") {
-    sayStillLive(workspace, flight.restoreOpts);
-    flight.restoreOpts?.onSettled?.();
+    // Restoring one that isn't archived changes nothing there.
+    if (failure?.error instanceof RemoteArchiveOpen) void restoreWorkspaceWithFeedback(workspace, flight.restoreOpts);
+    else {
+      sayStillLive(workspace, flight.restoreOpts);
+      flight.restoreOpts?.onSettled?.();
+    }
   }
   if (!failure) return;
   trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });

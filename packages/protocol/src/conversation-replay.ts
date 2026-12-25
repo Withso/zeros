@@ -31,7 +31,8 @@ export interface ReplayResult {
   truncated: boolean;
 }
 
-export function synthesizeReplayPrompt(messages: AgentMessage[]): ReplayResult {
+/** `older`: there were more messages than the ones given. */
+export function synthesizeReplayPrompt(messages: AgentMessage[], older = false): ReplayResult {
   // Never replay unsent or redacted text.
   const textOnly = messages.filter((m): m is AgentTextMessage => {
     if (m.kind !== "text") return false;
@@ -85,7 +86,7 @@ export function synthesizeReplayPrompt(messages: AgentMessage[]): ReplayResult {
     return { text: "", messageCount: 0, truncated: false };
   }
 
-  const truncated = truncatedByCount || charBudgetExceeded;
+  const truncated = older || truncatedByCount || charBudgetExceeded;
   const omittedNote = truncated
     ? `(Older messages omitted to fit context budget. Resume from the most recent exchange.)\n`
     : "";

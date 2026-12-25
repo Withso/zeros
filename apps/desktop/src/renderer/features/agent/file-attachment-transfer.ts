@@ -1,12 +1,12 @@
 import {
   ATTACHMENT_CHUNK_BYTES,
+  attachmentReferenceBlock,
   contextAttachmentPath,
   safeAttachmentFilename,
   validateAttachmentFile,
   type AttachmentWriteResult,
 } from "@zeros/protocol/attachment-policy";
 import { createContextAttachmentWriter } from "./agent-history-client";
-import { attachmentReferenceBlock } from "./attachment-reference";
 import {
   prepareAttachmentSource,
   completeAttachmentSource,
@@ -330,7 +330,7 @@ export function fileAttachmentReference(
   const reference = inlineSnapshot ?? attachmentReferenceBlock({
     name,
     mimeType: result.mimeType,
-    absolutePath: result.absolutePath,
+    path: result.absolutePath,
   });
   return `<attached_file name="${escape(name)}" mime="${escape(result.mimeType)}" bytes="${result.bytes}">\n${escape(reference)}\n</attached_file>`;
 }

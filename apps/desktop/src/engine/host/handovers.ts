@@ -204,10 +204,14 @@ export class HostHandovers {
   /** A person wrote in this chat. It's theirs from then on, whoever made it, and no longer stopped. The work that became theirs. */
   person(chatId: string, accountId: string | null, now: number): string[] {
     const theirs = this.db.prepare("UPDATE host_handovers SET person_since = 1 WHERE chat_id = ? AND person_since = 0 RETURNING handover_id").pluck().all(chatId) as string[];
-    if (accountId) this.db.prepare(`INSERT INTO host_chat_people (chat_id, account_id, wrote_at) VALUES (?, ?, ?)
-      ON CONFLICT (chat_id, account_id) DO UPDATE SET wrote_at = max(wrote_at, excluded.wrote_at)`).run(chatId, accountId, now);
+    if (accountId) this.counts(chatId, accountId, now);
     this.stop(chatId, false);
     return theirs;
+  }
+  /** From this person's word on, agents have handed nothing on in this chat yet. */
+  counts(chatId: string, accountId: string, now: number): void {
+    this.db.prepare(`INSERT INTO host_chat_people (chat_id, account_id, wrote_at) VALUES (?, ?, ?)
+      ON CONFLICT (chat_id, account_id) DO UPDATE SET wrote_at = max(wrote_at, excluded.wrote_at)`).run(chatId, accountId, now);
   }
 
   /** A person's Stop. Agents elsewhere can't start the chat again until a person does. */

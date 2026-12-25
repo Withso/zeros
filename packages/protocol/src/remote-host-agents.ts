@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 import {
-  RemoteAgentLinkProviderSchema, RemoteAgentProviderSchema, REMOTE_AGENT_PROVIDERS, RemoteAgentRowSchema, RemoteAgentSignInLinkResultSchema,
+  RemoteAgentInstallFailureSchema, RemoteAgentLinkProviderSchema, RemoteAgentProviderSchema, REMOTE_AGENT_PROVIDERS, RemoteAgentRowSchema, RemoteAgentSignInLinkResultSchema,
   RemoteAgentSignInStateSchema, RemoteAgentVersionSchema,
 } from './remote-agents';
 
@@ -18,7 +18,7 @@ const link = z.strictObject({ signInId: uuid });
 export const HostAgentTerminalProviderSchema = z.enum(['claude', 'codex', 'opencode']);
 
 /** How the last installation or update of an agent there ended. One that was cancelled leaves none. */
-export const HostAgentInstallOutcomeSchema = z.enum(['installed', 'updated', 'no-space', 'download-failed', 'not-started', 'failed']);
+export const HostAgentInstallOutcomeSchema = z.enum(['installed', 'updated', ...RemoteAgentInstallFailureSchema.options]);
 export type HostAgentInstallOutcome = z.infer<typeof HostAgentInstallOutcomeSchema>;
 
 export const HostAgentRowSchema = RemoteAgentRowSchema.safeExtend({

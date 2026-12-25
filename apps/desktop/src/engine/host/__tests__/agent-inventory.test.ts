@@ -451,6 +451,15 @@ describe.runIf(posix)("after a sign-in", () => {
     expect(inventory.runtime("claude")?.version).toBe("2.1.342");
   });
 
+  it("says what an agent lacks only while the last check counts", async () => {
+    const { inventory, clock } = harness({ claude, codex });
+    expect(inventory.lacking("codex")).toBeUndefined();
+    await inventory.list();
+    expect([inventory.lacking("codex")?.unavailable, inventory.lacking("claude")]).toEqual([["signed-out"], undefined]);
+    clock.now += AGENT_INVENTORY_TTL_MS;
+    expect(inventory.lacking("codex")).toBeUndefined();
+  });
+
   it("can sign in to a provider that isn't signed in yet", async () => {
     const { inventory } = harness({ codex }, { signIn: async () => "signed-out" });
     await inventory.list();

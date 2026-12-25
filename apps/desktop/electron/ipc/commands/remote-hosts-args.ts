@@ -45,7 +45,7 @@ const DRAFT_LENGTH = 200_000;
 const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
 export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt.min(1), modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
   z.strictObject({ do: z.literal("draft") }),
   z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH) }),
@@ -94,6 +94,7 @@ export const PairArgs = z.union([
     pendingAlias: pairingAlias.optional(),
   }),
   z.strictObject({ carrier: z.literal("relay"), resume: pairingAlias }),
+  z.strictObject({ carrier: z.literal("relay"), machineId: uuid }),
 ]);
 export const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
 export const AbandonArgs = z.object({ alias: pairingAlias }).strict();

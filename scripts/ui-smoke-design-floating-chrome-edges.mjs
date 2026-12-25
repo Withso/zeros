@@ -339,6 +339,8 @@ export async function runDesignFloatingChromeEdgesSmoke({
     await page.getByRole("option").first().waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("option").first().waitFor({ state: "detached" });
+    // The list is gone a moment before the select has the focus again. Until then a letter is the canvas's.
+    await waitFor(() => weight.evaluate((element) => element === document.activeElement));
     await page.keyboard.press("r");
     check(
       "a letter on a closed select changes only the select",

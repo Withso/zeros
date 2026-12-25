@@ -9,16 +9,16 @@ import type { Action } from "../../state/workspace-store";
 import { fallbackChatTitle } from "../agent/chat-title";
 import { agentFamily } from "../agent/model-catalog";
 import { getDefaultAgentId } from "../settings/default-agent";
-import { ownModel } from "./offered-agents";
+import { agentComes, agentReason, ownModel } from "./offered-agents";
 
-/** The agents that can work there now: signed in, and this person may run them. */
-export const readyAgents = (list: RemoteAgentsList | undefined): RemoteAgentRow[] => (list?.agents ?? []).filter(row =>
-  row.allowed && row.runtime?.supported && !row.unavailable.length && (row.signIn === "signed-in" || row.signIn === "configured"));
+/** The agents this person may give a chat there: those that can start now, and those whose program comes with the first message. */
+export const readyAgents = (list: RemoteAgentsList | undefined): RemoteAgentRow[] => (list?.agents ?? []).filter(row => !agentReason(row));
 
-/** The one chosen for this chat, else the person's default, else the first. */
+/** The one chosen for this chat, else the person's default, else the first. One whose program is still to come only when no other can start. */
 export function agentForNewChat(ready: readonly RemoteAgentRow[], chosen: string | null, preferred = getDefaultAgentId()): RemoteAgentRow | null {
   const family = preferred && agentFamily(preferred);
-  return ready.find(row => row.provider === chosen) ?? ready.find(row => row.provider === preferred || (family && agentFamily(row.provider) === family)) ?? ready[0] ?? null;
+  const own = (rows: readonly RemoteAgentRow[]) => rows.find(row => row.provider === preferred || (family && agentFamily(row.provider) === family)) ?? rows[0];
+  return ready.find(row => row.provider === chosen) ?? own(ready.filter(row => !agentComes(row))) ?? own(ready) ?? null;
 }
 
 /** What a new chat starts with: what was picked for it, and else the mode and the model that this person's new chats with that agent have. */

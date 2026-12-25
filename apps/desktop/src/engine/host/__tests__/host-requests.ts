@@ -11,12 +11,13 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
 export function requests(at: { head: string; chatId: string; terminalId: string }) {
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
-  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | "hostGithub.show" | "hostApprovals.list" | HandoutRead | HandedWorkRead>, unknown> = {
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | "hostGithub.show" | "hostGithub.projects" | "hostApprovals.list" | HandoutRead | HandedWorkRead>, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },
     "workspace.get": {}, "workspace.access": {}, "checkout.list": {}, "checkout.read": { path: "README.md" }, "chats.list": {},
     "chats.history": { chatId, limit: 200 }, "chats.historyChanges": { chatId, since: "X".repeat(32) },
+    "chats.attachments": { operationIds: [randomUUID()] }, "chats.attachment": { attachmentId: randomUUID(), offset: 0, maxBytes: 1 },
     "chats.queue": { chatId }, "chats.agent": { chatId }, "chats.titleSeeds": { chatIds: [chatId] }, "chats.summariesForFolder": {}, "messages.window": { chatId },
     "messages.search": { query: "plan", limit: 5 }, "agents.signIn": { signInId: randomUUID() }, PTY_LIST: {},
     "git.status": {}, "git.hasChanges": {}, "git.changeCounts": {}, "git.changeLineCounts": {}, "git.diff": {}, "git.log": {},
@@ -49,9 +50,10 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
     "git.continue": { kind: "merge", expectedTarget: head, expectedIndexFingerprint: digest },
     "git.abort": { kind: "merge", expectedTarget: head, expectedIndexFingerprint: digest },
     "git.fetch": {}, "git.push": { expectedHead: head, expectedRemote: null, project: "zeros/web" },
-    "chats.createChild": { chatId: randomUUID(), parentChatId: chatId },
+    "chats.createChild": { chatId: randomUUID(), parentChatId: chatId }, "chats.detach": { attachmentId: randomUUID() },
+    "chats.attach": { attachmentId: randomUUID(), name: "plan.txt", mimeType: "text/plain", size: 1, digest, offset: 0, encoding: "base64", base64: "eA==" },
     AGENT_COMPACT: { chatId, turnId }, AGENT_STOP_BACKGROUND_TASK: { chatId, turnId, taskId: "task" },
-    "workspace.rename": { title: "Renamed" }, "workspace.setStatus": { status: "done" }, "workspace.archive": {}, "workspace.restore": {}, "chats.rename": { chatId, title: "Renamed" },
+    "workspace.rename": { title: "Renamed" }, "workspace.setStatus": { status: "done" }, "workspace.archive": {}, "workspace.restore": {}, "chats.rename": { chatId, title: "Renamed" }, "chats.rewind": { chatId, at: { from: 1, lastPrompt: 1 } }, "chats.undoRewind": { chatId, rewindId: randomUUID() },
     "chats.upsert": { chat: { chatId } }, "agent.handover": { agreed: false, handover: {
       version: 1, handoverId: randomUUID(), sentBy: "agent", handOns: 1, personAt: 0, text: "go",
       startedBy: { accountId: randomUUID(), name: null, chat: { at: "computer", computerId: randomUUID(), workspaceId: "ws", chatId: "lead" } },

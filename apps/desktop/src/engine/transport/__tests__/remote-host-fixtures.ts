@@ -2,6 +2,7 @@
 // drives by hand, a real Unix-socket controller client, and a harness that
 // builds the host's real stores over a temporary host.db.
 
+import { HostRewinds } from "../../host/rewinds";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -55,6 +56,7 @@ export class ScriptedPort implements HostEnginePort {
   /** Provider requests still open, by provider request id. */
   open = new Map<string, { turnId: string; kind: "permission" | "question" }>();
   answers: Array<{ providerRequestId: string; response: HostAnswerResponse }> = [];
+  forgetSession = () => true;
   cancels: string[] = [];
   starts = 0;
   /** What a turn's agent calls to hand work to another computer. */
@@ -355,7 +357,7 @@ export async function startHarness(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
-    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
+    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined), rewinds: options.sharedTurns ? new HostRewinds(db, new SqliteTranscriptSenders(db), now) : undefined,
     promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts, sentWork,
     access: directory ?? options.access,
     ...(directory && options.github?.({ db, signer: hostSigner!, hostId, profileId: PROFILE, controllers }, directory)),

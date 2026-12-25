@@ -113,7 +113,9 @@ export class AgentInteractions {
   async allowPending(): Promise<void> {
     await Promise.all([...this.pending.values()].map(pending => {
       // D51: an MCP tool set to Ask asks even in full access.
-      if (pending.value.kind !== "permission" || pending.value.request.requiresExplicitApproval || pending.value.request.mcpTool) return;
+      // A plan waits for its own yes.
+      if (pending.value.kind !== "permission" || pending.value.request.requiresExplicitApproval || pending.value.request.mcpTool ||
+          pending.value.request.toolCall.kind === "switch_mode") return;
       const option = pending.value.request.options.find(option => option.kind === "allow_once");
       if (option) return this.finish(pending, { outcome: { outcome: "selected", optionId: option.optionId } });
     }));

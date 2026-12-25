@@ -15,7 +15,7 @@ import { ClientCompatibility, createClientCompatibilityMiddleware } from "./clie
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
-import { githubRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import { githubRoute, githubSourcesRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import type { AgentHandoverDelivery } from "./remote-hosts/handover-delivery.js";
 import { createHandoverAppRoutes } from "./remote-hosts/handover-routes.js";
 import type { RemoteMachineAdding } from "./remote-hosts/adding.js";
@@ -514,6 +514,7 @@ export function createApp(
     if (dependencies.agentHandovers) app.route("/", createHandoverAppRoutes(dependencies.agentHandovers));
     if (dependencies.remoteGithub) {
       app.route("/", pullRequestRoute(dependencies.remoteGithub));
+      app.route("/", githubSourcesRoute(dependencies.remoteGithub));
       app.route("/", githubSwitchRoute(dependencies.remoteGithub));
     }
   }

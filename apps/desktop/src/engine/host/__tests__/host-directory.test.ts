@@ -1605,7 +1605,7 @@ describe.skipIf(process.platform === "win32")("GitHub for git and gh on a person
 
   it("takes the permission of a device that may push there, uses it, and says how it went", async () => {
     const host = await withGithub(), { arun } = host.people;
-    expect(host.listed()).toEqual(["hostGithub.allow", "hostGithub.end", "hostGithub.show"]);
+    expect(host.listed()).toEqual(["hostGithub.allow", "hostGithub.end", "hostGithub.projects", "hostGithub.show"]);
     await vi.waitFor(() => expect(host.given).toHaveLength(1), works);
     expect(await host.show()).toEqual({ ok: true, result: { repositories: [{ repositoryId: "web", project: "me/web", until: null, answer: null }] } });
     const at = Date.now(), until = at + REMOTE_GITHUB_STANDING_MS;
@@ -1650,9 +1650,16 @@ describe.skipIf(process.platform === "win32")("GitHub for git and gh on a person
     expect(host.plane.used).toEqual([]);
   });
 
-  it("isn't there on an organization's computer", async () => {
+  it("says on every computer what the repositories are called where this device may push, and isn't there otherwise on an organization's", async () => {
+    const named = (host: Awaited<ReturnType<typeof withGithub>>, principal = host.people.arun) => host.services.adapter.read(principal, { principal, operation: "hostGithub.projects", destination: place });
+    const found = { ok: true, result: { repositories: [{ repositoryId: "web", project: "me/web" }] } };
+    expect(await named(await withGithub())).toEqual(found);
     const host = await withGithub("organization");
-    expect([host.listed(), host.given, host.folders()]).toEqual([[], [], []]);
+    expect(await named(host)).toEqual(found);
+    host.services.controllers.regrant(host.people.arun.controllerId, { repositories: { web: ["read", "edit", "create-workspace"] } });
+    const now = { ...host.people.arun, grantEpoch: host.services.controllers.grant(host.people.arun.controllerId)!.epoch };
+    expect(await named(host, now)).not.toMatchObject({ result: { repositories: [{}] } });
+    expect([host.listed(), host.given, host.folders()]).toEqual([["hostGithub.projects"], [], []]);
     expect(await host.show()).toMatchObject({ ok: false, reason: "not-available" });
     expect(await host.change("hostGithub.allow", { standing: host.word() })).toMatchObject({ ok: false, reason: "not-available" });
     expect(await host.change("hostGithub.end", {})).toMatchObject({ ok: false, reason: "not-available" });

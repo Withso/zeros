@@ -11,10 +11,12 @@ it("requires an explicit answer per host and repository and asks again after eit
   const request = { ...key, project: "owner/.github" };
   const ask = vi.fn(async () => true);
   expect(await new GithubAgreements(root).allows(request)).toBe(false);
+  expect(new GithubAgreements(root).agreed(request)).toBe(false);
   const approvals = new GithubAgreements(root, ask);
   expect(await Promise.all([approvals.allows(request), approvals.allows(request)])).toEqual([true, true]);
   expect(ask).toHaveBeenCalledOnce();
   const restart = new GithubAgreements(root);
+  expect([restart.agreed(request), restart.agreed({ ...request, project: "other/repo" }), restart.agreed({ ...request, hostId: randomUUID() })]).toEqual([true, false, false]);
   expect(await restart.allows(request)).toBe(true);
   for (const changed of [{ hostId: randomUUID() }, { pairingAlias: randomUUID() }, { repositoryId: "docs" }])
     expect(await restart.allows({ ...request, ...changed })).toBe(false);

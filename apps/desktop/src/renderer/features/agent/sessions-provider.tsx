@@ -1,4 +1,4 @@
-import { PermissionModeChanges } from "./permission-mode-change";
+import { modeRefusal, PermissionModeChanges } from "./permission-mode-change";
 import { awaitComposerMode } from "./composer-mode";
 import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionComposerOptions, sessionOptionsBlockSend } from "./session-config-options";
 import { providerFollowUpPolicy } from "./composer-submit-action";
@@ -12,6 +12,7 @@ import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
+import { askForNotifications } from "../../platform/notify-ask";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
@@ -2597,6 +2598,7 @@ export function AgentSessionsProvider({
       // First, before queue admission, the optimistic bubble, credential
       // preparation or any bridge dispatch. Throwing keeps the composer draft.
       if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
+      askForNotifications();
       const dispatch = takeQueuedPromptDispatch(flushBubbleRef.current, chatId);
       const flushBubbleId = dispatch?.bubbleId;
       const localBackgroundOverride = dispatch?.localBackgroundOverride === true;
@@ -5011,6 +5013,11 @@ export function AgentSessionsProvider({
         const slot = getStore().sessions[chatId];
         return request.owns(slot?.executionId ?? slot?.sessionId) && slot?.currentModeId === modeId;
       };
+      const refused = (reply?: AgentErrorMessage) => {
+        if (!stillOwnsMode()) return;
+        getStore().patchSession(chatId, { currentModeId: previousModeId });
+        toast.error(modeRefusal(isCloudWorkspace(current.cwd), reply));
+      };
       getStore().patchSession(chatId, { currentModeId: modeId });
       // No timeline row for a mode switch: the toggle already shows the mode. The
       // engine round trip confirms or reverts the flip above.
@@ -5027,17 +5034,9 @@ export function AgentSessionsProvider({
           },
           10_000,
         );
-        if (resp.type === "AGENT_ERROR" && stillOwnsMode()) {
-          getStore().patchSession(chatId, {
-            currentModeId: previousModeId,
-            error: resp.message,
-          });
-        }
-      } catch (err) {
-        if (stillOwnsMode()) getStore().patchSession(chatId, {
-          currentModeId: previousModeId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (resp.type === "AGENT_ERROR") refused(resp);
+      } catch {
+        refused();
       } finally {
         request.finish();
       }

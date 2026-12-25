@@ -35,6 +35,15 @@ it("only hears again what waits when it opens on the same line once more: what i
   mac.after(begun); expect(await done).toEqual(begun);
 });
 
+it("asks in eight chats of one person at once whether agents may go on, in the next once one is settled, and says it to an app that opens later", () => {
+  const host = new HostHandouts(), chats = Array.from({ length: 9 }, () => ({ chatId: randomUUID(), workspaceId: randomUUID(), accountId: ME, times: 50 })), theirs = { ...chats[0]!, accountId: OTHER }, said = vi.fn(() => true);
+  const app = (accountId = ME) => { const heard: HandoutFrame[] = [], self: HandoutApp = { accountId, goOn: () => true, send: frame => { heard.push(HandoutFrameSchema.parse(frame)); } }; return { self, heard, asks: HANDOUT_READS["handout.open"].result.parse({ asks: host.open(self) }).asks }; };
+  const first = app(); host.goOn([...chats, theirs], said); host.goOn([...chats, theirs], said); const later = app();
+  const asked = first.heard.flatMap(frame => "ask" in frame && frame.ask.kind === "goOn" ? [frame.ask] : []); expect([first.asks, asked.map(({ chatId }) => chatId), later.asks]).toEqual([[], chats.slice(0, 8).map(({ chatId }) => chatId), asked]);
+  expect(app(OTHER).asks).toMatchObject([{ kind: "goOn", chatId: theirs.chatId }]); expect([host.press(later.self, asked[2]!.askId, false), said.mock.calls]).toEqual([false, [[chats[2], false]]]);
+  host.goOn([...chats.filter((_, n) => n !== 2), theirs], said); expect(later.heard).toMatchObject([{ over: asked[2]!.askId }, { ask: { chatId: chats[8]!.chatId } }]);
+});
+
 describe("work that has gone to another computer", () => {
   const WORK = randomUUID(), done = { state: "done" as const, reason: null, chat: null, result: { text: "12 ms", cut: false } };
 

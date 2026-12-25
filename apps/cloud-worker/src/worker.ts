@@ -385,6 +385,7 @@ export class CloudWorker {
     const host: DesignHostConfig = {
       dataDir: join(options.directory, "design"),
       checkouts: () => this.scope ? designCheckoutsFor(this.scope) : [],
+      agentsAtWork: () => this.agents?.busy ?? false,
       commit: (workspaceId, message) => {
         const { scope, service } = designService(workspaceId);
         return service.git.handle("git.commit", { workspaceId: scope.workspace.id, message });

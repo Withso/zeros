@@ -183,7 +183,9 @@ export class RemoteWorkspaceRows {
   /** The computer brought it back. */
   restored(hostId: string, workspaceId: string, branch: string): void {
     const host = this.hosts.get(hostId), row = host?.archived?.find(row => row.workspaceId === workspaceId);
-    if (!host || !row) return;
+    if (!host) return;
+    // This device hadn't heard yet that it was archived.
+    if (!row) return void this.refresh(hostId);
     const { archivedAt: _archivedAt, ...before } = row;
     host.archived = host.archived!.filter(row => row.workspaceId !== workspaceId);
     host.rows = [...host.rows?.filter(row => row.workspaceId !== workspaceId) ?? [], { ...before, branch, mayArchive: true, updatedAt: this.deps.now() }];

@@ -82,6 +82,8 @@ export interface TranscriptTurnShared {
   scrollRoot: HTMLElement | null;
   readOnly: boolean;
   transcriptReadOnly: boolean;
+  /** In a chat on another computer: the messages that this person may change or take back. */
+  rewindable: ReadonlySet<string> | null;
   interactive: boolean;
   hasChatThread: boolean;
   designRole: boolean;
@@ -187,9 +189,10 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   const promptText = prompt?.text;
   // Team sharing: who sent this turn's message, when it was someone else.
   const sender = usePromptSender(shared.chatId, prompt?.role === "user" ? promptId : null, shared.surfaceActive !== false, (prompt as RemotePrompt | undefined)?.sender);
+  const rewinds = !!promptId && !!shared.rewindable?.has(promptId);
   const editable =
     !!prompt &&
-    !(shared.transcriptReadOnly || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
+    !((shared.transcriptReadOnly && !rewinds) || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
   const onEdit = useCallback(
     (editedText: string, attachments: ComposerAttachment[], segments: ComposerSegment[]) =>
       actions.editAndResubmit(promptId!, editedText, attachments, segments),
@@ -391,6 +394,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                   ) :
                   <TurnFooter
                     readOnly={shared.readOnly}
+                    rewinds={rewinds}
                     surfaceActive={shared.surfaceActive}
                     chatId={shared.chatId}
                     turnId={turn.recordedTurnId}
@@ -423,8 +427,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     // One-click resume after a token-cap / budget stop: the
                     // user typing "Continue" and hitting send.
                     onContinue={actions.continueTurn}
-                    onFork={prompt ? fork : undefined}
-                    onForkIntent={prompt ? forkIntent : undefined}
+                    onFork={prompt && !shared.readOnly ? fork : undefined}
+                    onForkIntent={prompt && !shared.readOnly ? forkIntent : undefined}
                     onSideChat={sideChatEnabled && footerSideChat ? sideChatFromFooter : undefined}
                     onSideChatIntent={sideChatEnabled && footerSideChat ? sideChatFromFooterIntent : undefined}
                   />

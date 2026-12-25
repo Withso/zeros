@@ -23,7 +23,7 @@ const MORE = [
 
 type Tool = DesignDrawingTool | "select" | (typeof MORE)[number]["tool"];
 
-export function DesignCanvasBar({ activeTool, activateTool, disabled, creatingFrame, itemsUnavailable, presets, focusCanvas, asking, setAskSlot }: {
+export function DesignCanvasBar({ activeTool, activateTool, disabled, creatingFrame, itemsUnavailable, presets, focusCanvas, asking, askUnavailable, onAsk, setAskSlot }: {
   activeTool: string;
   activateTool(tool: Tool): void;
   disabled: boolean;
@@ -34,6 +34,8 @@ export function DesignCanvasBar({ activeTool, activateTool, disabled, creatingFr
   focusCanvas(): void;
   /** The chat box stands in place of the bar. */
   asking: boolean;
+  askUnavailable?: string;
+  onAsk(): void;
   setAskSlot(slot: HTMLDivElement | null): void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
@@ -107,7 +109,16 @@ export function DesignCanvasBar({ activeTool, activateTool, disabled, creatingFr
       { duration: CLOSE_MS, easing: SOFT_EASE });
   }, [asking]);
 
-  const other = MORE.find(({ tool }) => tool === activeTool), chosen = useRef<Tool | null>(null);
+  // A key that takes a drawing tool brings its bar back, with the sizes of a
+  // new frame. What was written waits in the chat.
+  const toolBefore = useRef(activeTool);
+  useEffect(() => {
+    const taken = toolBefore.current !== activeTool;
+    toolBefore.current = activeTool;
+    if (taken && asking && activeTool !== "select" && activeTool !== "hand") onAsk();
+  }, [activeTool, asking, onAsk]);
+
+  const other = MORE.find(({ tool }) => tool === activeTool), chosen = useRef<Tool | "ask" | null>(null);
   return (
     <>
       {asking ? (
@@ -137,14 +148,21 @@ export function DesignCanvasBar({ activeTool, activateTool, disabled, creatingFr
                 focusCanvas();
                 const tool = chosen.current;
                 chosen.current = null;
-                if (tool) activateTool(tool);
+                if (tool === "ask") onAsk();
+                else if (tool) activateTool(tool);
               }}>
-                {itemsUnavailable ? <DropdownMenuLabel>{itemsUnavailable}</DropdownMenuLabel> : null}
+                <DropdownMenuItem disabledReason={askUnavailable} onSelect={() => { chosen.current = "ask"; }}>
+                  Ask agent
+                  <DropdownMenuShortcut>⌘L</DropdownMenuShortcut>
+                </DropdownMenuItem>
                 {MORE.map(({ tool, label, shortcut }) => (
-                  <DropdownMenuItem key={tool} disabled={tool !== "hand" && Boolean(itemsUnavailable)} onSelect={() => { chosen.current = tool; }}>
-                    {label}
-                    {shortcut ? <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut> : null}
-                  </DropdownMenuItem>
+                  <React.Fragment key={tool}>
+                    {tool === "note" && itemsUnavailable ? <DropdownMenuLabel>{itemsUnavailable}</DropdownMenuLabel> : null}
+                    <DropdownMenuItem disabled={tool !== "hand" && Boolean(itemsUnavailable)} onSelect={() => { chosen.current = tool; }}>
+                      {label}
+                      {shortcut ? <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut> : null}
+                    </DropdownMenuItem>
+                  </React.Fragment>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>

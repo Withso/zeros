@@ -12,6 +12,8 @@ import { HANDOVER_CHAT_STATES, HANDOVER_RESULTS, HandoverAnswerSchema, HandoverI
 export const HANDOUT_LIMITS = Object.freeze({
   /** Questions of one person that wait for an answer at once. */
   cards: 8,
+  /** Chats of one person at once in which it asks whether agents may go on. */
+  goOns: 8,
   cardMs: 30 * 60_000,
   /** How long a computer waits for an app that doesn't say at all which places it reaches. Each app limits what it reads for it. */
   placesMs: 25_000,
@@ -86,6 +88,8 @@ export const HandoutAskSchema = z.discriminatedUnion("kind", [
   /** Only to an app that said `ends`: which of the work that agents here sent is over. Without any work it still says whether
    * results come by themselves now. */
   z.strictObject({ askId, kind: z.literal("over"), work: z.array(z.strictObject({ handoverId: uuid, computerId: HandoverPlaceSchema, workspaceId: uuid, chatId: uuid })).max(HANDOUT_LIMITS.looks) }),
+  /** To each app that said `goOn`: agents have gone on `times` without the person in this chat. It asks the person whether they may again. */
+  z.strictObject({ askId, kind: z.literal("goOn"), workspaceId: uuid, chatId: uuid, times: z.int().positive() }),
 ]);
 export type HandoutAsk = z.infer<typeof HandoutAskSchema>;
 export const HandoutFrameSchema = z.union([
@@ -112,9 +116,10 @@ export const HandoutAnswerSchema = z.union([
 ]);
 export type HandoutAnswer = z.infer<typeof HandoutAnswerSchema>;
 export const HANDOUT_READS = {
-  /** `follows`: this app also takes `state` and `stop`. `ends`: and `over`. One from before never hears of them. */
-  "handout.open": { params: z.strictObject({ follows: z.literal(true).optional(), ends: z.literal(true).optional() }), result: z.strictObject({ asks: z.array(HandoutAskSchema).max(HANDOUT_LIMITS.cards) }) },
-  /** What the person pressed on a card. `go`: this app, and no other, now hands the work over with their yes. */
+  /** `follows`: this app also takes `state` and `stop`. `ends`: and `over`. `goOn`: and that. One from before never hears of them. */
+  "handout.open": { params: z.strictObject({ follows: z.literal(true).optional(), ends: z.literal(true).optional(), goOn: z.literal(true).optional() }),
+    result: z.strictObject({ asks: z.array(HandoutAskSchema).max(HANDOUT_LIMITS.cards + HANDOUT_LIMITS.goOns) }) },
+  /** What the person pressed on a card. `go`: this app, and no other, now hands the work over with their yes. To `goOn`: their yes counted. */
   "handout.press": { params: z.strictObject({ askId, yes: z.boolean() }), result: z.strictObject({ go: z.boolean() }) },
   "handout.answer": {
     params: z.strictObject({ askId, answer: HandoutAnswerSchema }),
@@ -131,8 +136,9 @@ export interface HandoutCard {
   refused?: AgentHandoverAnswerRefusal; always?: string; goesOn?: "computer" | "cloud";
 }
 export type ComputerHandoutCard = HandoutCard & { hostId: string };
-/** A chat in Cloud whose agents have gone on `times` without the person. It goes on when they say so, by `askId` as on a card. */
-export interface HandoutGoOn { askId: string; workspaceId: string; chatId: string; times: number }
+/** A chat whose agents have gone on `times` without the person. It goes on when they say so, by `askId` as on a card. `hostId`: the
+ * connected computer with that chat, and none for one in Cloud. */
+export interface HandoutGoOn { askId: string; hostId?: string; workspaceId: string; chatId: string; times: number }
 /** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
 export interface HandoutElsewhere { workspaceId: string; chatId: string; computer: string }
 /** What a press came to. `over`: it no longer waited. `again`: no answer came, and it still waits. `paused`: Zeros has paused connections. */

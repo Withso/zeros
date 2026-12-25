@@ -41,7 +41,7 @@ vi.mock("../../../state/pending-workspaces", () => ({ clearWorkspaceSettling: vi
 vi.mock("../../../state/use-document-active", () => ({ useDocumentActive: (active: boolean) => active }));
 vi.mock("../../../state/design-sync-intent", () => ({ takeDesignSyncAgentRequest: () => false }));
 vi.mock("../design-agent-sync", () => ({ useAskDesignAgent: () => () => {} }));
-vi.mock("../state/design-history-commands", () => ({ markDesignHistoryPortal: vi.fn() }));
+vi.mock("../state/design-history-commands", () => ({ answerWaitingDesignHistory: vi.fn(), markDesignHistoryPortal: vi.fn() }));
 vi.mock("../state/design-history-presentation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/design-history-presentation")>()),
   clearDesignHistoryPresentation: vi.fn(),

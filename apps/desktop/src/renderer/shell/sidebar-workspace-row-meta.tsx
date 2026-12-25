@@ -11,6 +11,7 @@ import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { PrBadgeMenu } from "./pr/pr-badge-menu";
+import { AWAITING_WORDS } from "../features/agent/awaiting-words";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
@@ -155,9 +156,7 @@ export function sidebarRowStatus(args: {
   if (cloudError && args.cloudStatus !== "setup_failed") return { label: "Cloud error", tone: "failed" };
   if (args.setupFailed) return { label: "Setup failed", tone: "failed" };
   if (cloudError) return { label: "Cloud error", tone: "failed" };
-  if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
-  if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
-  if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
+  if (args.awaiting) return { label: AWAITING_WORDS[args.awaiting], tone: "attention" };
   if (args.runFailed) return { label: "Run failed", tone: "failed" };
   // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
   if (args.working) return { label: args.compacting ? "Compacting" : "Working", tone: "working" };

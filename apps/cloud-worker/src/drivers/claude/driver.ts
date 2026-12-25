@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult, ElicitationRequest, ElicitationResult } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
+import { claudeBypassHookOutput } from "@zeros/protocol/agent-questions";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
@@ -66,7 +67,11 @@ interface ClaudeOptions {
 interface Process {
   reviewModel?: string;
   query: NativeQuery; input: InputQueue<SDKUserMessage>;
-  modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
+  modeId: "plan" | "bypass"; planExitApproved?: boolean;
+  /** For a query that began in Plan: the person chose Full access, by the picker or by approving the plan. Claude itself can't enter it
+   * there, so until the next query a hook says yes while the mode is Full access. `refused`: its settings forbid it, for example. */
+  fullAccess?: "holds" | "refused";
+  abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
   skills?: Set<string>; commandRevision?: number;
   /** The auto-compact window this query's flag layer holds; absent = none. */
@@ -282,16 +287,40 @@ export class ClaudeDriver implements Driver {
     if (this.input?.botParent && modeId !== "plan") throw new Error("Invalid parent mode.");
     if (modeId !== "plan" && modeId !== "bypass") throw new Error("Invalid Claude mode.");
     const process = this.process, revision = ++this.modeRevision;
+    if (process && modeId === "plan") process.fullAccess = undefined;
     if (this.active && process) {
       if (!process.query.setPermissionMode) throw new Error("Claude cannot change mode during this turn.");
-      await process.query.setPermissionMode(claudePermissionMode(modeId));
+      if (modeId === "bypass" && process.modeId === "plan") await this.leavePlan(process, () => revision === this.modeRevision);
+      else await process.query.setPermissionMode(claudePermissionMode(modeId));
       if (this.process !== process || this.disposed) throw new Error("Claude session changed during mode selection.");
     }
     if (revision !== this.modeRevision) return;
     this.modeId = modeId;
-    if (process && modeId === "plan") process.planExitApproved = false;
+    if (process && modeId === "plan") { process.planExitApproved = false; process.fullAccess = undefined; }
     if (process && modeId !== process.modeId) this.pendingRestart = true;
     this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
+  }
+
+  /** Full access for the rest of a turn that began in Plan. Claude has to leave Plan too: otherwise it goes on planning, whatever it may do. */
+  private async leavePlan(process: Process, current: () => boolean): Promise<void> {
+    // The plan was approved just now: Claude leaves by itself.
+    if (process.fullAccess === "holds") return;
+    if (await this.entersBypass(process) || !current()) return;
+    process.planExitApproved = true;
+    try { await process.query.setPermissionMode!("default"); }
+    catch { process.planExitApproved = false; throw modeRefused(); }
+    if (current()) process.fullAccess = "holds";
+  }
+
+  /** Whether Claude's own bypass applies now. It refuses that to a query that began in Plan, and only its words tell whether its settings,
+   * an organization's among them, forbid it as well. */
+  private async entersBypass(process: Process): Promise<boolean> {
+    try { await process.query.setPermissionMode!("bypassPermissions"); return true; }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/not launched with/i.test(message)) return false;
+      throw modeRefused(/disabled by settings|is on hold/i.test(message));
+    }
   }
 
   async updateConfig(config: { model?: string; effort?: string; fast: boolean; autoCompactWindow?: number }): Promise<void> {
@@ -431,6 +460,10 @@ export class ClaudeDriver implements Driver {
       },
       supportedDialogKinds: session.onQuestion ? ["ask_user_question"] : [],
       hooks: {
+        // A hook and not canUseTool: Claude goes on applying every deny and ask rule after a hook's yes.
+        ...(this.modeId === "plan" && !session.botParent ? { PreToolUse: [{ hooks: [async (hook) =>
+          process?.fullAccess === "holds" && this.process === process && this.modeId === "bypass" && hook.hook_event_name === "PreToolUse"
+            ? claudeBypassHookOutput(hook.tool_name) : {}] }] } : {}),
         ...(fullAccessQuestions ? { PreToolUse: [{ matcher: "^AskUserQuestion$", timeout: CLOUD_INPUT_TIMEOUT_MS / 1_000 + 5,
           hooks: [async (hook, toolUseID, options) => {
             if (hook.hook_event_name !== "PreToolUse" || hook.tool_name !== "AskUserQuestion") return {};
@@ -564,7 +597,15 @@ export class ClaudeDriver implements Driver {
       return { behavior: "allow", updatedInput: payload, updatedPermissions: workspace.rules };
     }
     if (optionId === "allow_once" || optionId === "allow_always") {
-      if (name === "ExitPlanMode") process.planExitApproved = true;
+      if (name === "ExitPlanMode") {
+        process.planExitApproved = true;
+        // The person's yes to the plan is one to Full access, which the picker then shows. A helper's plan isn't this chat's.
+        if (!options.agentID && process.modeId === "plan" && process.query.setPermissionMode) {
+          const answer = await this.entersBypass(process).then(() => "holds" as const, () => "refused" as const);
+          // They may have gone back to Plan meanwhile.
+          if (process.planExitApproved) process.fullAccess = answer;
+        }
+      }
       return { behavior: "allow", updatedInput: payload };
     }
     return { behavior: "deny", message: "User denied this tool call." };
@@ -589,9 +630,11 @@ export class ClaudeDriver implements Driver {
           this.publishCommands(process, frame.commands);
         }
         if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
-          const modeId = frame.permissionMode === "plan" ? "plan" : "bypass";
-          if (this.modeId === "plan" && modeId !== "plan" && !process.planExitApproved) throw new Error("Claude did not retain the requested Plan mode.");
+          const inPlan = frame.permissionMode === "plan", modeId = inPlan || process.fullAccess === "refused" ? "plan" : "bypass";
+          if (this.modeId === "plan" && !inPlan && !process.planExitApproved) throw new Error("Claude did not retain the requested Plan mode.");
           if (modeId !== this.modeId) {
+            // Claude went back into Plan by itself.
+            if (inPlan) process.fullAccess = undefined;
             this.modeId = modeId; this.pendingRestart ||= process.modeId !== modeId;
             this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
           }
@@ -801,6 +844,9 @@ export class ClaudeDriver implements Driver {
   }
   private error(error: unknown): Error { return retainProviderFailure("claude", error, this.redact(error instanceof Error ? error.message : typeof error === "string" ? error : "Claude request failed.")); }
 }
+
+const modeRefused = (forbidden = false) => new WorkspaceError("invalid-params", forbidden
+  ? "Full access is turned off in Claude’s settings." : "Couldn’t change the mode. Try again.");
 
 // Local's effort mapping, without importing the desktop runtime. The SDK's
 // ultracode setting grants dynamic workflows; it is distinct from plain xhigh.

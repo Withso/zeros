@@ -1084,7 +1084,7 @@ it("lets in a device that its owner adds through Zeros while setup waits, with n
   expect(relayVersions.committedCode(JSON.parse(lines[0]!).invitation.invitationId)).toBe("offered");
   const client = internalController(join(w.dir, "mac"), "mac", fixtureSealing(), w.target);
   onTestFinished(() => client.shutdown());
-  const paired = await client.pairRelay({ invitation, source: "copied-text", label: "studio", controllerName: "Arun’s MacBook", confirmCode: async view => { codes.push(view.code); return true; } });
+  const paired = await client.pairRelay({ invitation, source: "copied-text", label: "studio", controllerName: "Arun’s MacBook", confirmCode: async view => { codes.push(view.code); return true; }, confirmConnected: async () => true });
   if (!paired.ok) throw new Error(paired.reason);
   // The Mac's app does this once its person has said Yes.
   await expect.poll(() => said.at(-1), { timeout: 15_000 }).toBe("Now press Yes on your Mac.");

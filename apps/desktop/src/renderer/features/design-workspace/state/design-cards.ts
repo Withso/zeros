@@ -1,9 +1,11 @@
 import { create } from "zustand";
 
-import { revealDesignLayerPath } from "./design-layer-disclosure";
+import { foldDesignFrames, revealDesignLayerPath } from "./design-layer-disclosure";
 import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
 
 export type DesignCardKind = "layers" | "style";
+/** What the canvas can move aside for. */
+export type DesignRoomKind = DesignCardKind | "words";
 
 /** An open card of a workspace. It belongs to the frame it was opened on:
  * another selection hides it, and that frame brings it back. Layers stays when
@@ -68,8 +70,11 @@ const shows = (kind: DesignCardKind, card: DesignCardState | null | undefined, v
   if (!card) return false;
   // The full panel has everything of the style card, so only one is there.
   if (kind === "style" && view?.propertiesOpen) return false;
-  return card.frame === null || (!!view && card.frame === (kind === "layers" ? frameAtHand(view) : view.selectedFrame) &&
-    (kind === "layers" || hasDesignSelection(view)));
+  if (card.frame === null) return true;
+  if (!view) return false;
+  if (kind === "layers") return card.frame === frameAtHand(view);
+  // Something in one more frame joins the selection: the card is about all of it.
+  return hasDesignSelection(view) && (card.frame === view.selectedFrame || view.selectedTargets.some(({ frame }) => frame === card.frame));
 };
 
 /** The card that is open, also while another selection hides it. */
@@ -109,16 +114,18 @@ export function forgetDesignCards(workspaceId: string): void {
   if (useDesignCardStore.getState().warnings === workspaceId) useDesignCardStore.setState({ warnings: null });
 }
 
-/** Closes the card a person sees, else opens one for the frame at hand. */
-export function toggleDesignLayersCard(workspaceId: string): void {
+/** Closes the card a person sees, else opens one for the frame at hand, or with
+ * every frame of the page as one row each. */
+export function toggleDesignLayersCard(workspaceId: string, pageFrames: readonly string[] = []): void {
   const back = bringDesignPanelsBack(workspaceId);
   if (seen(workspaceId, "layers")) {
     if (!back) closeDesignCard(workspaceId, "layers");
     return;
   }
-  const frame = frameAtHand(designWorkspaceView(workspaceId));
+  const frame = frameAtHand(designWorkspaceView(workspaceId)), alone = frame ?? (pageFrames.length === 1 ? pageFrames[0] : null);
   // A frame's own card would otherwise open as one folded row.
-  if (frame) revealDesignLayerPath(workspaceId, frame, []);
+  if (alone) revealDesignLayerPath(workspaceId, alone, []);
+  else foldDesignFrames(workspaceId);
   setCard(workspaceId, "layers", { frame });
 }
 

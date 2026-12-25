@@ -10,7 +10,7 @@ export const MAX_TRANSFER_BYTES = 2 * 1024 * 1024;
 export const MAX_RESUMABLE_BYTES = 100 * 1024 * 1024;
 const encoding = z.literal("base64");
 // Reject ambiguous encodings, including nonzero unused bits, before claiming a receipt.
-const base64 = z.string().refine(value => {
+export const base64 = z.string().refine(value => {
   if (value.length % 4 || value.length > Math.ceil(MAX_TRANSFER_BYTES / 3) * 4) return false;
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
   if (value.length * 3 / 4 - pad > MAX_TRANSFER_BYTES || /[^a-zA-Z0-9+/]/.test(value.slice(0, value.length - pad))) return false;

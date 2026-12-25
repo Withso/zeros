@@ -210,6 +210,8 @@ export class HostAgentInventory {
   /** Providers whose runtime is pinned, trusted, supported and allowed, signed in or not. */
   private signable = new Set<Provider>();
   private cached: RemoteAgentsList | null = null;
+  /** Told after {@link invalidate}. What this finds out by itself isn't told: whoever hears it looks again. */
+  changed?: () => void;
   /** Set after a sign-in: the next list checks again. */
   private stale = false;
   /** The PATH the last check searched, which a sign-in runs with. */
@@ -250,7 +252,7 @@ export class HostAgentInventory {
     if (this.cached && !this.stale && age >= 0 && age < (params.refresh ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
     this.stale = false;
     const run = this.detect().catch(error => {
-      this.invalidate();
+      this.forget();
       throw error;
     }).finally(() => { if (this.inflight === run) this.inflight = null; });
     this.inflight = run;
@@ -262,6 +264,14 @@ export class HostAgentInventory {
     this.checkCurrent();
     const row = this.cached?.agents.find(agent => agent.provider === provider);
     return row && row.unavailable.length === 0 ? this.runtimes.get(provider) : undefined;
+  }
+
+  /** The agent when no session of it can start now, for as long as the last check counts. */
+  lacking(provider: Provider): RemoteAgentRow | undefined {
+    this.checkCurrent();
+    const { cached } = this;
+    if (!cached || this.now() - cached.checkedAt >= AGENT_INVENTORY_TTL_MS || this.runtime(provider)) return undefined;
+    return cached.agents.find(agent => agent.provider === provider);
   }
 
   /**
@@ -284,8 +294,13 @@ export class HostAgentInventory {
     return this.policy.allowed?.[provider] ?? true;
   }
 
-  /** A login or a rule changed: the next list checks every provider again. */
+  /** A login, a rule or a program changed: the next list checks every provider again. */
   invalidate(): void {
+    this.forget();
+    this.changed?.();
+  }
+
+  private forget(): void {
     this.stale = true;
     this.cached = null;
     this.checkedHomes = undefined;
@@ -308,7 +323,7 @@ export class HostAgentInventory {
     if (!this.checkedHomes) return;
     try { if (this.checkedPolicy === this.options.policyVersion?.() && isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
     catch { /* The login location can no longer be verified. */ }
-    this.invalidate();
+    this.forget();
   }
 
   private async searchPath() {

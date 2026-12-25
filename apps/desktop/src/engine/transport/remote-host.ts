@@ -79,7 +79,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -386,6 +386,8 @@ type Session = {
   questions?: boolean;
   /** Negotiated `permission-options`. */
   permissionOptions?: boolean;
+  /** Negotiated `chat-rewinds`. */
+  chatRewinds?: boolean;
   /** Negotiated `agent-modes`. */
   agentModes?: boolean;
   /** Receives events only after it resumed or started fresh. */
@@ -992,7 +994,7 @@ export class RemoteHostTransport {
           });
           return Promise.resolve(session.handouts?.read(request.request) ?? { ok: false, reason: "not-available" });
         }
-        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history)
+        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history, session.chatRewinds)
           .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes));
       }
       case "answer":
@@ -1026,7 +1028,7 @@ export class RemoteHostTransport {
     const failed = (reason: string) => this.send(session, { type: "result", id, result: { ok: false, reason } });
     // Membership that moved between collection and capture: collect again.
     for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt += 1) {
-      const prepared = await this.deps.adapter.prepareSnapshot(session.principal);
+      const prepared = await this.deps.adapter.prepareSnapshot(session.principal, session.chatRewinds);
       if (session.ended) return;
       if (!prepared.ok) {
         failed(prepared.reason);
@@ -1107,6 +1109,7 @@ export class RemoteHostTransport {
     session.questions ||= accepted.includes("questions");
     session.agentModes ||= accepted.includes("agent-modes");
     session.permissionOptions ||= accepted.includes("permission-options");
+    session.chatRewinds ||= accepted.includes("chat-rewinds");
     return { ok: true, result: { accepted } };
   }
 
@@ -1244,8 +1247,8 @@ export class RemoteHostTransport {
     return open.length ? open.some(session => session.questions) : null;
   }
 
-  private requestForms({ principal, publishRequests, questions, permissionOptions }: Session): RequestForms {
-    return { publishRequests, questions, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
+  private requestForms({ principal, publishRequests, questions, permissionOptions, chatRewinds }: Session): RequestForms {
+    return { publishRequests, questions, chatRewinds, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
   }
 
   private prepares(session: Session): boolean {

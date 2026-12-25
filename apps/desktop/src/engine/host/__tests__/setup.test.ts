@@ -147,7 +147,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     ]);
     expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
     // The line is long. What somebody needs to know about it stands below it, where they look while they wait.
-    expect(first.said.slice(-4)).toEqual([expect.stringMatching(/Settings › Machines › Add machine, and paste this line there:$/), "{line}",
+    expect(first.said.slice(-4)).toEqual([expect.stringMatching(/Settings › Machines and press Add beside .+\. Or press Add machine and paste this line:$/), "{line}",
       "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.", "Done."]);
     expect(world.approved()).toEqual([{ id: "web", project: "acme/web" }]);
     expect(world.machines).toHaveLength(1);

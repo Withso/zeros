@@ -15,7 +15,7 @@ import { cloudDesignOwner } from "./direct-design";
  * unattended VM to its 12-hour cap), so these report as the code editor's edits do. */
 const DESIGN_EDITS = new Set([
   "design.adoptDirectory", "design.asset.insert", "design.canvas.item.delete", "design.canvas.item.put",
-  "design.canvas.update", "design.commit", "design.component.move", "design.frame.create", "design.frame.delete",
+  "design.canvas.update", "design.commit", "design.component.move", "design.directory.change", "design.frame.create", "design.frame.delete",
   "design.frame.duplicate", "design.frame.rename", "design.frames.move", "design.history.redo", "design.history.undo",
   "design.node.html", "design.node.styles", "design.node.text", "design.node.transfer", "design.page.create",
   "design.page.delete", "design.page.rename", "design.removeDirectory", "design.renameDirectory",

@@ -70,8 +70,10 @@ export const RemoteWorkspaceReassignParamsSchema = z.strictObject({
 export const RemotePromptResultSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('started'), turnId: uuid }),
   z.strictObject({ state: z.literal('queued'), ahead: z.int().nonnegative().max(32) }),
-  /** Only with `replaces`: that message no longer waits, so nothing was sent. */
+  /** Only with `replaces`: that message no longer waits. Or with `rewinds`: the chat isn't as the app knew it. Nothing was sent. */
   z.strictObject({ state: z.literal('gone') }),
+  /** Only with `rewinds`: the agent has to be stopped first. Nothing was sent. */
+  z.strictObject({ state: z.literal('working') }),
 ]);
 /** Another person's steer joins the queue. `turn-ended`: nothing was sent. `interrupted`: it may have been read. */
 export const RemoteSteerResultSchema = z.discriminatedUnion('state', [
@@ -158,6 +160,9 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
   'github-app-required': 'Connect the Zeros GitHub App to use GitHub from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
+  // For a workspace that goes on with a branch of GitHub's.
+  'default-branch': 'This is the repository’s default branch now, so nothing was pushed. Put your commits on a new branch first.',
+  'branch-gone': 'That branch isn’t on GitHub any more. Nothing was created.',
   'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
   'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
   // Why a push or fetch stopped on that computer, before anything left it. An app from before them says only that it was refused.

@@ -89,6 +89,7 @@ const commandTable: Record<string, CommandHandler> = {
   notify_user_enabled: notImpl("notify_user_enabled", 1),
   notify_user_permission: notImpl("notify_user_permission", 1),
   notify_user_open_settings: notImpl("notify_user_open_settings", 1),
+  notify_user_ask: notImpl("notify_user_ask", 1),
   notify_user_view: notImpl("notify_user_view", 1),
   notify_user_badge: notImpl("notify_user_badge", 1),
   notify_user_take_open: notImpl("notify_user_take_open", 1),

@@ -1,0 +1,94 @@
+import { expect } from "@playwright/test";
+
+/** Edit, reset and undo in a chat on another computer, through the real chat page and bridge. */
+export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
+  const dir = process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, shot = async name => {
+    if (!dir) return;
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${dir}/remote-going-back-${name}.png` });
+  };
+  const open = query => page.goto(`${harnessBase}/harness-remote-going-back.html${query}`);
+  const calls = () => page.evaluate(() => globalThis.goingBack.calls);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const said = words => page.getByText(words, { exact: true });
+  const [FIRST, SECOND, THIRD] = ["Add a retry to the upload.", "Cover it with a test.", "Rename the helper to withRetry."];
+
+  await open("");
+  await expect(said(THIRD)).toBeVisible();
+  await said(SECOND).hover();
+  await expect(button("Edit message")).toHaveCount(3);
+  await button("Edit message").nth(1).click();
+  const editor = page.locator(".is-editing").getByRole("textbox");
+  await expect(editor).toHaveText(SECOND);
+  await expect(page.locator(".is-editing").getByRole("button")).toHaveCount(1);
+  await shot("edit");
+  await editor.press("End");
+  await page.keyboard.type(" Use fake timers");
+  await editor.press("Enter");
+  await expect(said(`${SECOND} Use fake timers`)).toBeVisible();
+  await expect(said(THIRD)).toHaveCount(0);
+  await expect(page.getByText("The first two tries fail in the test, and the third one passes.")).toBeVisible();
+  check("Another text takes the place of a sent message, and what came after it is gone", (await calls()).join() === `AGENT_PROMPT ${JSON.stringify({ prompt: `${SECOND} Use fake timers`, rewinds: { from: 4, lastPrompt: 7 } })}`, (await calls()).join());
+
+  // In a computer's chat "Reset chat" stands alone in the menu: a fork needs files, and it has no side chats.
+  const item = page.getByRole("menuitem"), actions = async () => {
+    // An earlier turn shows its actions once it is pointed at.
+    await page.getByText("The test fails the first two tries and expects the third to pass.").hover();
+    await button("Turn actions").nth(1).click();
+  };
+  await open("");
+  await actions();
+  await expect(item).toHaveText(["Reset chat"]);
+  await item.click();
+  const dialog = page.getByRole("dialog", { name: "Reset chat?" });
+  await expect(dialog).toContainText("Removes this turn onward. You can undo. Files stay as they are.");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await shot("reset");
+  await dialog.getByRole("button", { name: "Reset chat", exact: true }).click();
+  await expect(said(SECOND)).toHaveCount(0);
+  await expect(said(FIRST)).toBeVisible();
+  await shot("undo");
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(said(THIRD)).toBeVisible();
+  check("A turn and what followed it are taken back, and undone", (await calls()).length === 2 && (await calls())[0] === `chats.rewind ${JSON.stringify({ at: { from: 4, lastPrompt: 7 } })}`, (await calls()).join());
+
+  await actions();
+  await item.click();
+  await dialog.getByRole("button", { name: "Reset chat", exact: true }).click();
+  await expect(said(SECOND)).toHaveCount(0);
+  await page.evaluate(() => globalThis.goingBack.tooLate());
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.getByText("This chat was continued since.")).toBeVisible();
+  await expect(said(SECOND)).toHaveCount(0);
+  check("An undo that comes too late says so and changes nothing", true);
+
+  // Priya wrote in between, so only what came after her is one's own to take back.
+  await open("?hers");
+  await expect(said(THIRD)).toBeVisible();
+  await expect(button("Edit message")).toHaveCount(2);
+  await expect(button("Turn actions")).toHaveCount(2);
+  await page.evaluate(() => globalThis.goingBack.hers());
+  const line = said("Priya went back to an earlier message.");
+  await expect(line).toBeVisible();
+  await expect(said(FIRST)).toBeVisible();
+  await expect(said(SECOND)).toHaveCount(0);
+  await shot("line");
+  check("Nobody is offered another person's message, and who took back theirs is said", true);
+
+  await open("?hers&owner&light");
+  await expect(button("Edit message")).toHaveCount(4);
+  await shot("owner-light");
+  check("The workspace's owner may take back everybody's", true);
+
+  // The plan that waits stands above its bar, though the steps before it are folded.
+  await open("?plan");
+  await expect(page.getByText(/^Working for/)).toBeVisible();
+  const plan = page.getByText("Give up once 60 seconds have passed.");
+  await expect(plan).toBeVisible();
+  await expect(button("Approve")).toBeVisible();
+  await expect(button("Implement in new chat")).toHaveCount(0);
+  const [read, bar] = await Promise.all([plan.boundingBox(), button("Approve").boundingBox()]);
+  check("A plan can be read while it waits for the person", read.y + read.height <= bar.y, JSON.stringify({ read, bar }));
+  await shot("plan");
+
+}

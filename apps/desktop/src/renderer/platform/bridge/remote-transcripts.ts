@@ -5,6 +5,7 @@ import type { SessionNotification } from "@zeros/protocol/agent-events";
 import { remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteToolContentSchema } from "@zeros/protocol/remote-agents";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { RemoteSender } from "@zeros/protocol/remote-authority";
+import type { RemoteRewound, RemoteRewoundRange } from "@zeros/protocol/remote-rewinds";
 import type { PanelHost } from "./remote-panel-requests";
 import { RemoteTranscriptEntrySchema, type RemoteTranscriptEntry } from "./remote-host-stream";
 import { RemoteRefusedError } from "./remote-unavailable";
@@ -18,12 +19,18 @@ const MAX_CHATS = 16;
 const MAX_WAITING = 1_000;
 const MAX_MESSAGES = 5_000;
 
-type Window = { chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean };
+type Window = { chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean; rewound?: RemoteRewound };
+/** Entries in order, and what somebody took back of the chat, which its computer leaves out between them. */
+type Read = { entries: RemoteTranscriptEntry[]; left: RemoteRewound["ranges"]; hasOlder: boolean };
+/** What becomes a chat's rows: its entries, and where somebody else took back what a person wrote. */
+type Step = RemoteTranscriptEntry | { kind: "taken-back"; seq: number; by: string | null };
 type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
 /** Already checked by the stream. A message that waits, and a queue, have no turn. */
 export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
 /** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
 export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
+/** The line that says who took back what somebody else had written. */
+export type RemoteWentBack = AgentTextMessage & { wentBack?: true };
 
 interface Chat {
   prefix: string;
@@ -86,6 +93,8 @@ export class RemoteTranscripts {
   receive(hostId: string, received: RemoteChatEvent): void {
     const key = remoteScopedId({ hostId, workspaceId: received.workspaceId }, received.chatId);
     const chat = this.chats.get(key);
+    // What it held isn't the chat any more.
+    if (received.kind === "rewound") return void this.chats.delete(key);
     const event = recordedEvent(received);
     if (!chat || !event) return;
     if (chat.replayed) return void this.chats.delete(key);
@@ -110,9 +119,11 @@ export class RemoteTranscripts {
     const before = chat.waiting.length;
     const newest = await readWindow(host, chatId);
     const arrived = chat.waiting.length;
-    const entries = chat.last ? await entriesAfter(host, chatId, newest, chat.last) : await entriesFromPrompt(host, chatId, newest);
+    const { entries, steps } = chat.last ? await entriesAfter(host, chatId, newest, chat.last) : await entriesFromPrompt(host, chatId, newest);
     const recorded = countRecorded(entries, chat.waiting, before, arrived);
-    for (const entry of entries) this.add(chat, entry);
+    for (const step of steps) this.add(chat, step);
+    // The next entry is numbered after what was taken back.
+    chat.last = Math.max(chat.last, newest.rewound?.ranges.at(-1)?.to ?? 0);
     chat.unread = false;
     // Without the exact place the events continue from, the next request reads again.
     if (recorded === undefined) return drop();
@@ -127,7 +138,8 @@ export class RemoteTranscripts {
     this.add(chat, entryOf(event, chat.last + 1, Math.max(chat.at, this.deps.now())));
   }
 
-  private add(chat: Chat, entry: RemoteTranscriptEntry): void {
+  private add(chat: Chat, entry: Step): void {
+    if (entry.kind === "taken-back") return void (chat.messages = foldStep(chat.messages, entry, chat.prefix));
     // This computer's clock dates what arrives live, so the host's may be behind it.
     chat.at = Math.max(chat.at, entry.recordedAt);
     chat.messages = foldEntry(chat.messages, { ...entry, recordedAt: chat.at }, chat.prefix);
@@ -180,39 +192,57 @@ async function readWindow(host: PanelHost, chatId: string, before?: number): Pro
   return window;
 }
 
+/** Whether nothing but what was taken back lies between two entries. */
+const meets = (left: readonly RemoteRewoundRange[], older: number, newer: number) => {
+  let next = older + 1;
+  for (const { from, to } of [...left].sort((a, b) => a.from - b.from)) if (from <= next) next = Math.max(next, to + 1);
+  return next >= newer;
+};
+
 /** Goes back from `newest` until `enough`. A host numbers a chat's entries in order, so several pages can be asked for at once. */
-async function readBack(host: PanelHost, chatId: string, newest: Window, enough: (entries: RemoteTranscriptEntry[]) => boolean) {
+async function readBack(host: PanelHost, chatId: string, newest: Window, enough: (read: Read) => boolean): Promise<Read> {
   let { entries, hasOlder } = newest;
+  const left = [...newest.rewound?.ranges ?? []];
   let full = entries.length === PAGE;
-  for (let pages = 1; pages < TURN_PAGES && hasOlder && entries.length && !enough(entries);) {
+  for (let pages = 1; pages < TURN_PAGES && hasOlder && entries.length && !enough({ entries, left, hasOlder });) {
     const first = entries[0]!.seq;
     const starts = Array.from({ length: full ? PAGES : 1 }, (_, n) => first - n * PAGE).filter(before => before > 1);
     if (!starts.length) break;
     pages += starts.length;
     for (const window of await Promise.all(starts.map(before => readWindow(host, chatId, before)))) {
-      // A page of long entries ends early, and the one asked for after it doesn't meet it.
-      if (!hasOlder || (window.entries.length && window.entries.at(-1)!.seq !== entries[0]!.seq - 1)) break;
+      left.push(...window.rewound?.ranges ?? []);
+      // A page of long entries ends early, and the one asked for after it doesn't meet it. Where something was taken back, one overlaps the next.
+      if (!hasOlder || (window.entries.length && (window.entries.at(-1)!.seq >= entries[0]!.seq || !meets(left, window.entries.at(-1)!.seq, entries[0]!.seq)))) break;
       hasOlder = window.hasOlder && window.entries.length > 0;
       full = window.entries.length === PAGE;
       entries = [...window.entries, ...entries];
     }
   }
-  return entries;
+  return { entries, left, hasOlder };
 }
 
 /** Begins with the prompt that opened a turn, so a row keeps its id, its turn and its whole content on every page. */
 async function entriesFromPrompt(host: PanelHost, chatId: string, newest: Window) {
-  const opening = (entries: RemoteTranscriptEntry[]) => entries.findIndex(({ kind, seq, turnId }, index) =>
-    kind === "user" && (seq === 1 || (index > 0 && entries[index - 1]!.turnId !== turnId)));
-  const entries = await readBack(host, chatId, newest, list => opening(list) >= 0);
-  const first = opening(entries);
-  return entries.slice(Math.max(0, first < 0 ? entries.findIndex(entry => entry.kind === "user") : first));
+  // A chat that went on from its beginning no longer starts with number 1.
+  const opening = ({ entries, hasOlder }: Read) => entries.findIndex(({ kind, turnId }, index) =>
+    kind === "user" && (index > 0 ? entries[index - 1]!.turnId !== turnId : !hasOlder));
+  const read = await readBack(host, chatId, newest, now => opening(now) >= 0), first = opening(read);
+  const entries = read.entries.slice(Math.max(0, first < 0 ? read.entries.findIndex(entry => entry.kind === "user") : first));
+  // What lies before the first of these comes with the page before it.
+  return { entries, steps: withTakenBack(entries, read.left, !read.hasOlder && entries[0] === read.entries[0] ? 0 : entries[0]?.seq ?? 0) };
 }
 
 async function entriesAfter(host: PanelHost, chatId: string, newest: Window, last: number) {
-  const entries = await readBack(host, chatId, newest, list => list[0]!.seq <= last + 1);
-  if (entries.length && entries[0]!.seq > last + 1) throw new RemoteRefusedError("invalid-response");
-  return entries.filter(entry => entry.seq > last);
+  const reaches = ({ entries, left }: Read) => meets(left, last, entries[0]!.seq);
+  const read = await readBack(host, chatId, newest, reaches), { entries } = read;
+  if (entries.length && !reaches(read)) throw new RemoteRefusedError("invalid-response");
+  const after = entries.filter(entry => entry.seq > last);
+  return { entries: after, steps: withTakenBack(after, read.left, last) };
+}
+
+function withTakenBack(entries: readonly RemoteTranscriptEntry[], left: Read["left"], after: number): Step[] {
+  const found = new Map(left.flatMap(({ from, by }) => by && from > after ? [[from, { kind: "taken-back" as const, seq: from, by: by.name }]] : []));
+  return [...entries, ...found.values()].sort((a, b) => a.seq - b.seq);
 }
 
 export async function olderMessages(host: PanelHost, chatId: string, beforeMsgId: string): Promise<AgentMessage[]> {
@@ -220,8 +250,16 @@ export async function olderMessages(host: PanelHost, chatId: string, beforeMsgId
   const seq = beforeMsgId.startsWith(prefix) ? beforeMsgId.slice(prefix.length) : "";
   if (!/^[1-9]\d{0,15}$/.test(seq)) throw new RemoteRefusedError("stale-cursor");
   if (seq === "1") return [];
-  const entries = await entriesFromPrompt(host, chatId, await readWindow(host, chatId, Number(seq)));
-  return entries.reduce<AgentMessage[]>((messages, entry) => foldEntry(messages, entry, prefix), []);
+  const { steps } = await entriesFromPrompt(host, chatId, await readWindow(host, chatId, Number(seq)));
+  return steps.reduce<AgentMessage[]>((messages, step) => foldStep(messages, step, prefix), []);
+}
+
+function foldStep(messages: AgentMessage[], step: Step, prefix: string): AgentMessage[] {
+  if (step.kind !== "taken-back") return foldEntry(messages, step, prefix);
+  const last = messages.at(-1), turnId = last?.kind === "text" && last.role === "user" ? last.steeredTurnId ?? last.id : last?.turnId;
+  const line: RemoteWentBack = { id: prefix + step.seq, kind: "text", role: "system", wentBack: true, text: `${step.by ?? "The workspace’s owner"} went back to an earlier message.`,
+    createdAt: last?.createdAt ?? 0, ...(turnId && { turnId }) };
+  return [...messages, line];
 }
 
 /** By the same code as a Local chat's updates. There, a turn has the id of the message that opened it. */

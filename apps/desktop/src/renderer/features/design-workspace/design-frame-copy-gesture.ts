@@ -16,7 +16,7 @@ import { handDesignSelectionPresentation } from "./state/design-selection-handof
 import { designBackgroundWork } from "./state/design-background-work";
 import { designRuntimeFrameState } from "./state/design-runtime-store";
 
-const FRAME_GRID_GAP = 120;
+export const FRAME_GRID_GAP = 120;
 const FRAME_GRID_COLUMNS = 3;
 const FRAME_COPY_HANDOFF_MS = 2_000;
 const PAINTED_FRAME_SELECTOR =

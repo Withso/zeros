@@ -23,6 +23,10 @@ describe("what a right-click selects", () => {
     expect(at({ layers: [] })).toEqual({ keep: false, layer: null });
     expect(at({ hostOf: () => "instance" })).toEqual({ keep: false, layer: "instance" });
     expect(at({ hostOf: () => "instance", deepest: true })).toEqual({ keep: false, layer: "word" });
+    // Once inside, the part next to the selected one, like a click.
+    const hostOf = (oid: string) => ["word", "icon"].includes(oid) ? "instance" : oid;
+    expect(at({ selected: ["icon"], hostOf })).toEqual({ keep: false, layer: "word" });
+    expect(at({ selected: ["elsewhere"], hostOf })).toEqual({ keep: false, layer: "instance" });
   });
 });
 

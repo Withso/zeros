@@ -46,6 +46,7 @@ import { nextFrameGeometry, readFrameMeta } from "./frame-metadata";
 import type { CanvasDocument } from "./document-model";
 import {
   DESIGN_MANIFEST_FILE,
+  HIDDEN_DESIGN_MANIFEST_FILE,
   parseDesignManifest,
   serializeDesignRegistration,
 } from "./manifest";
@@ -154,11 +155,19 @@ function designDiscoveryKey(workspace: string): string {
   }
 }
 const manifestCandidates = new Map<string, Set<string>>();
+/** Manifests of hidden Design folders, found by the same scan. */
+const hiddenManifestCandidates = new Map<string, readonly string[]>();
 export function invalidateDesignManifestDiscovery(workspace: string): void {
   manifestCandidates.delete(designDiscoveryKey(workspace));
 }
+export function hiddenDesignManifests(workspace: string): readonly string[] {
+  const key = designDiscoveryKey(workspace);
+  if (!manifestCandidates.has(key)) refreshDesignManifestDiscovery(workspace);
+  return hiddenManifestCandidates.get(key) ?? [];
+}
 export function refreshDesignManifestDiscovery(workspace: string): void {
   const directories = new Set<string>();
+  const hidden: string[] = [];
   const pending = [""];
   let visited = 0;
   while (pending.length) {
@@ -182,6 +191,11 @@ export function refreshDesignManifestDiscovery(workspace: string): void {
       entries.some((entry) => entry.name === DESIGN_MANIFEST_FILE)
     )
       directories.add(`${relative}/${DESIGN_MANIFEST_FILE}`);
+    if (
+      relative.endsWith("/meta") &&
+      entries.some((entry) => entry.name === HIDDEN_DESIGN_MANIFEST_FILE)
+    )
+      hidden.push(`${relative}/${HIDDEN_DESIGN_MANIFEST_FILE}`);
     for (const entry of entries) {
       if (
         !entry.isDirectory() ||
@@ -202,8 +216,13 @@ export function refreshDesignManifestDiscovery(workspace: string): void {
   const key = designDiscoveryKey(workspace);
   manifestCandidates.delete(key);
   manifestCandidates.set(key, directories);
-  if (manifestCandidates.size > 128)
-    manifestCandidates.delete(manifestCandidates.keys().next().value!);
+  if (hidden.length) hiddenManifestCandidates.set(key, hidden);
+  else hiddenManifestCandidates.delete(key);
+  if (manifestCandidates.size > 128) {
+    const oldest = manifestCandidates.keys().next().value!;
+    manifestCandidates.delete(oldest);
+    hiddenManifestCandidates.delete(oldest);
+  }
 }
 function rememberManifest(
   workspace: string,

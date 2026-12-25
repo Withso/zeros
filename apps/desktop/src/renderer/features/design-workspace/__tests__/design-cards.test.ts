@@ -24,6 +24,18 @@ describe("the Layers card", () => {
     expect(shown()).toBeNull();
   });
 
+  it("lists a page's frames as one row each, and a page's only frame unfolded", () => {
+    toggleDesignLayersCard("ws");
+    toggleDesignLayerExpanded("ws", "home.html", "home-hero");
+    selectNothing();
+    toggleDesignLayersCard("ws", ["home.html", "pricing.html"]);
+    expect(shown()).toEqual({ frame: null });
+    expect(designFrameDisclosure("ws", "home.html")).toEqual({ treeExpanded: false, expandedNodeIds: ["home-hero"] });
+    toggleDesignLayersCard("ws");
+    toggleDesignLayersCard("ws", ["home.html"]);
+    expect(designFrameDisclosure("ws", "home.html")).toEqual({ treeExpanded: true, expandedNodeIds: ["home-hero"] });
+  });
+
   it("stays with its frame: hidden on another one, back on its own", () => {
     toggleDesignLayersCard("ws");
     const card = shown();

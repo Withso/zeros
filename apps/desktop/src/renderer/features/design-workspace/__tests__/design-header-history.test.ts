@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { DesignDirectoryPill } from "../design-directory-pill";
 import {
+  answerWaitingDesignHistory,
   dispatchFocusedDesignHistory,
   isDesignHistoryFocusOwner,
   registerDesignHistoryCommand,
@@ -63,4 +64,24 @@ it("never hands another workspace's header to this document's history", () => {
   expect(isDesignHistoryFocusOwner("ws")).toBe(false);
   expect(dispatchFocusedDesignHistory("undo")).toBe(false);
   expect(run).not.toHaveBeenCalled();
+});
+
+it("lets a change that still waits answer an undo before the saved history", () => {
+  const run = vi.fn();
+  const waiting = vi.fn(() => true);
+  cleanup.push(registerDesignHistoryCommand({ workspaceId: "ws", root: surface, isCurrent: () => true, run }));
+  const stop = answerWaitingDesignHistory("ws", waiting);
+  const toggle = header("ws");
+  toggle.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  toggle.focus();
+  expect(dispatchFocusedDesignHistory("undo")).toBe(true);
+  expect(waiting).toHaveBeenCalledWith("undo");
+  expect(run).not.toHaveBeenCalled();
+  waiting.mockReturnValue(false);
+  dispatchFocusedDesignHistory("redo");
+  expect(run).toHaveBeenCalledWith("redo");
+  stop();
+  dispatchFocusedDesignHistory("undo");
+  expect(waiting).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenCalledTimes(2);
 });

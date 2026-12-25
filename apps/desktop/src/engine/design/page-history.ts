@@ -102,3 +102,34 @@ export async function restoreDesignCatalogChange(
     }
   });
 }
+
+/** Stylesheets a canvas declares by their place in the repository, moved along with a renamed folder. */
+export function renamedDesignStyles(styles: unknown, from: string, to: string): unknown {
+  if (!Array.isArray(styles)) return styles;
+  const moved = (value: unknown) =>
+    typeof value === "string" && (value === from || value.startsWith(`${from}/`)) ? to + value.slice(from.length) : value;
+  return styles.map((style: unknown) => {
+    if (!style || typeof style !== "object") return style;
+    const { path: file, inputs } = style as { path?: unknown; inputs?: unknown };
+    return {
+      ...style,
+      ...(file === undefined ? {} : { path: moved(file) }),
+      ...(Array.isArray(inputs) ? { inputs: inputs.map(moved) } : {}),
+    };
+  });
+}
+
+/** A step recorded before a Design folder was renamed, as if the folder had always had its new name. */
+export function renameDesignCatalogChange(change: DesignCatalogChange, from: string, to: string): DesignCatalogChange {
+  const file = (value: string) => value.startsWith(`${from}/`) ? to + value.slice(from.length) : value;
+  const point = (value: DesignCatalogRestorePoint): DesignCatalogRestorePoint => {
+    const { styles } = value.canvas as { styles?: unknown };
+    return {
+      directory: value.directory === from ? to : value.directory,
+      registration: { ...value.registration, file: file(value.registration.file) },
+      canvas: styles === undefined ? value.canvas : { ...value.canvas, styles: renamedDesignStyles(styles, from, to) } as CanvasDocument,
+    };
+  };
+  return { before: point(change.before), after: point(change.after),
+    sources: change.sources.map((source) => ({ ...source, file: file(source.file) })) };
+}

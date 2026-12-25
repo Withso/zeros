@@ -60,7 +60,7 @@ function act(action: RemotePromptAction) {
 
 /** `before`: a computer that takes no effort and no speed yet. */
 const query = new URLSearchParams(location.search), isNew = query.has("new"), before = query.has("before");
-const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 2, AGENT_SET_MODEL: 2 };
+const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 3, AGENT_SET_MODEL: 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
   signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1", ...(!before && { efforts: ["low", "high"], speeds: ["fast", "ultrafast"] }) }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
@@ -89,6 +89,7 @@ const commands = {
   }),
   history: async () => ({ ok: false, reason: "not-available" }),
   prompts: async (_chat: unknown, action: RemotePromptAction | RemoteDraftAction) => ok(action.do === "draft" || action.do === "keep-draft" ? { text: null } : act(action)),
+  handout: async (_askId: string, yes: boolean) => { there.calls.push(`goOn: ${yes}`); return ok("taken"); },
   read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
@@ -132,6 +133,12 @@ const fixture = {
   calls: there.calls,
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
   behind(behind: boolean) { there.behind = behind; bridge.queues.event(chatKey, { kind: "queue" }); },
+  /** The computer has no program of the chat's agent yet: how bringing it goes. Null: it is there. */
+  program(coming: RemoteAgentsList["agents"][number]["coming"] | null, tell = true) {
+    const { coming: _, ...row } = agents.agents.find(({ provider }) => provider === "claude")!;
+    agents.agents = agents.agents.map(other => other.provider !== "claude" ? other : { ...row, ...(coming ? { runtime: null, unavailable: ["not-installed"], coming } : { runtime: { source: "managed", version: "2.1.0", supported: true }, unavailable: [] }) });
+    if (tell) void bridge.agentLists.refresh(HOST);
+  },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
   plan(plan: string) {
@@ -149,6 +156,8 @@ const fixture = {
       requests: [{ ...at, kind: "permission", requestId: id(40 + asked++), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title }],
     });
   },
+  /** Agents there have gone on often without the person. */
+  goOn(asks: boolean) { bridge.apply({ kind: "handouts", cards: [], elsewhere: [], goOn: asks ? [{ ...chat, askId: id(60 + asked++), times: 50 }] : [] }); },
   lose(lost: boolean) { there.loseAnswer = lost; },
   refuse(refused: boolean) { there.refuseChoice = refused; },
   empty() {

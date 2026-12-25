@@ -203,6 +203,22 @@ const DISTRIBUTE = [
   ["Distribute vertically", AlignVerticalDistributeCenter, { type: "distribute", axis: "y", target: "self" }],
 ] as const;
 
+/** What the rows of the full panel and its menu do with the selected layers, as
+ * commands for ⌘K. */
+export function designArrangeCommands({ details, layoutParents, frameSelected }: {
+  details: DesignRuntimeNodeDetails; layoutParents?: readonly DesignRuntimeNodeDetails[]; frameSelected?: boolean;
+}): { label: string; action: DesignLayoutAction }[] {
+  const selection = layoutParents?.length ? layoutParents : [details], { loose, blocked } = arrangementOf(selection);
+  const alone = selection.length === 1 && !frameSelected && loose.length === 1;
+  const rows = [
+    ...(alone || (loose.length > 1 && !blocked) ? [...alignActions("x"), ...alignActions("y")] : []),
+    ...(loose.length > 2 && !blocked ? DISTRIBUTE : []),
+    ...ROTATE_AND_FLIP,
+    ...(!frameSelected && selection.every((node) => node.layout?.parentId) ? [["Resize to fill", Maximize, { type: "resize-fill" }] as const] : []),
+  ];
+  return rows.map(([label, , action]) => ({ label, action }));
+}
+
 /** Which selected layers can be aligned or spread: those their parent doesn't
  * place, together in one parent. */
 function arrangementOf(selection: readonly DesignRuntimeNodeDetails[]) {
@@ -217,16 +233,21 @@ export function DesignArrangeRows({ selection, disabled, onAction }: {
   selection: readonly DesignRuntimeNodeDetails[]; disabled: boolean; onAction: (action: DesignLayoutAction) => void;
 }) {
   const { loose, blocked } = arrangementOf(selection);
-  if (loose.length < 2) return null;
+  return loose.length < 2 ? null : <DesignArrangeActionRows spread={loose.length >= 3} disabled={disabled || blocked} onAction={onAction} />;
+}
+
+export function DesignArrangeActionRows({ spread, disabled, onAction }: {
+  spread: boolean; disabled: boolean; onAction: (action: DesignLayoutAction) => void;
+}) {
   return (
     <>
       <DesignCardRow label="Align" data-design-position-align="">
-        <ActionGroup label="Align horizontally" disabled={disabled || blocked} actions={alignActions("x")} onAction={onAction} />
-        <ActionGroup label="Align vertically" disabled={disabled || blocked} actions={alignActions("y")} onAction={onAction} />
+        <ActionGroup label="Align horizontally" disabled={disabled} actions={alignActions("x")} onAction={onAction} />
+        <ActionGroup label="Align vertically" disabled={disabled} actions={alignActions("y")} onAction={onAction} />
       </DesignCardRow>
-      {loose.length >= 3 ? (
+      {spread ? (
         <DesignCardRow label="Spread" data-design-position-distribute="">
-          <ActionGroup label="Spread evenly" disabled={disabled || blocked} actions={DISTRIBUTE} onAction={onAction} />
+          <ActionGroup label="Spread evenly" disabled={disabled} actions={DISTRIBUTE} onAction={onAction} />
         </DesignCardRow>
       ) : null}
     </>

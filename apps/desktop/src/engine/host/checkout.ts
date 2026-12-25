@@ -65,7 +65,7 @@ export function fileContent(source: number, size: number, sha256: string): Check
 
 // Ranged reads of one version ask for its digest once per chunk; a version is its file identity and change times.
 const digests = new Map<string, string>();
-function versionDigest(fd: number, stat: BigIntStats) {
+export function versionDigest(fd: number, stat: BigIntStats) {
   const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
   const known = digests.get(version);
   if (known) return known;

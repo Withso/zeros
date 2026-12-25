@@ -111,7 +111,7 @@ final class ScreenTourTests: XCTestCase {
         guard app.buttons["Done"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         shoot(app, "home-25-reorder-sections")
         app.buttons["Done"].tap()
-        app.tabBars.buttons["Search"].firstMatch.tap()
+        app.buttons["menu-search"].firstMatch.tap()
         shoot(app, "home-07-search")
         let field = app.searchFields.firstMatch
         guard field.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
@@ -131,7 +131,7 @@ final class ScreenTourTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         type("Run the parity tests", into: composer)
-        let home = app.tabBars.buttons["Home"].firstMatch
+        let home = app.buttons["menu-home"].firstMatch
         for _ in 0..<3 where !home.isShown {
             app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
             _ = home.waitForExistence(timeout: 2)
@@ -195,7 +195,7 @@ final class ScreenTourTests: XCTestCase {
         let app = launch(["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
         XCTAssertTrue(workspace(app, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
         shoot(app, "a11y-02-home-large-text")
-        app.tabBars.buttons["Search"].firstMatch.tap()
+        app.buttons["menu-search"].firstMatch.tap()
         shoot(app, "a11y-02-search-large-text")
         app.terminate()
         let bare = launch(["-fixture-unreachable", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])

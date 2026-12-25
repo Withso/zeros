@@ -289,10 +289,191 @@ export async function runDesignFrameFieldUndoSmoke({ page, check }) {
   await page.evaluate(() => localStorage.clear());
 }
 
+/** Escape gives the keys to the canvas with the next picture, which may be
+ * late. A field that is typed in by then keeps them. */
+export async function runDesignFieldEscapeSmoke({ page, check }) {
+  await openDesign(page);
+  const canvas = page.locator("[data-design-canvas-viewport]");
+  const field = page.getByRole("textbox", { name: "Size", exact: true });
+  await field.click();
+  await page.keyboard.press("Escape");
+  await expect(canvas).toBeFocused();
+  await page.evaluate(() => {
+    const later = [], native = window.requestAnimationFrame;
+    window.requestAnimationFrame = (callback) => later.push(callback);
+    window.__zerosPaintLate = () => {
+      window.requestAnimationFrame = native;
+      for (const callback of later) callback(performance.now());
+    };
+  });
+  await field.focus();
+  await page.keyboard.press("Escape");
+  await field.focus();
+  await page.evaluate(() => window.__zerosPaintLate());
+  await expect(field).toBeFocused();
+  check("Escape gives the keys to the canvas, but never out of a field typed in by then", true);
+}
+
+/** Taking hold of another layer closes the field somebody types in. The words
+ * are saved and drawn anew while the pointer already drags. */
+export async function runDesignDragAfterTypingSmoke({ page, check }) {
+  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&measureManipulation&engineDelayMs=80`, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
+  const frame = page.locator('[data-design-frame="home.html"]');
+  const runtime = frame.frameLocator('iframe[data-design-document-buffer="displayed"]');
+  const layer = (name) => runtime.locator(`[data-oid="home-${name}"]`);
+  const editor = page.locator("[data-design-inline-text-editor]");
+  await layer("copy").waitFor();
+  for (const [name, leave] of [["heading", null], ["action", "Escape"]]) {
+    await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-copy"]').click();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(` ${name}`);
+    const before = await layer(name).boundingBox();
+    const x = before.x + before.width / 2, y = before.y + before.height / 2;
+    if (leave) await page.keyboard.press(leave);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 40, { steps: 5 });
+    await page.mouse.up();
+    await expect(layer("copy")).toContainText(name);
+    await expect.poll(async () => Math.round(((await layer(name).boundingBox())?.y ?? 0) - before.y)).toBe(40);
+  }
+  check("a layer dragged right after typing in another one goes along, and the words are saved", true);
+  await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-copy"]').click();
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("Enter");
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("Frame");
+  await page.keyboard.press("Escape");
+  const before = await frame.boundingBox(), label = await frame.locator("[data-design-frame-label]").boundingBox();
+  await page.mouse.move(label.x + 8, label.y + label.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(label.x + 48, label.y + label.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(layer("copy")).toContainText("Frame");
+  await page.waitForTimeout(400);
+  await expect.poll(async () => Math.round((await frame.boundingBox()).x - before.x)).toBe(40);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+  check("so does its frame", true);
+}
+
+/** A second text is typed in, or the same one again, while the words of the
+ * first are being saved and the frame loads anew. */
+export async function runDesignTypingOnSmoke({ page, check }) {
+  const { origin } = new URL(page.url());
+  const open = async (query) => {
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&layoutGestures&measureManipulation${query}`, { waitUntil: "networkidle" });
+    await layer("copy").waitFor();
+  };
+  const loaded = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
+  const layer = (name) => loaded.contentFrame().locator(`[data-oid="home-${name}"]`);
+  const editor = page.locator('[data-design-inline-text-editor][aria-busy="false"]');
+  const version = () => loaded.getAttribute("data-design-document-source-version");
+  const select = (name) => page.evaluate(async (nodeId) => {
+    const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+    const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+    const workspaceId = "ws_design_harness", { folder } = useDesignRuntimeStore.getState().byWorkspace[workspaceId];
+    await selectDesignTargets({ workspaceId, folder, targets: [{ frame: "home.html", nodeId }] });
+    document.querySelector("[data-design-canvas-viewport]").focus();
+  }, `home-${name}`);
+  const type = async (words) => {
+    await expect(page.locator("[data-design-canvas-viewport]")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    await page.keyboard.type(words);
+  };
+  await open("&engineDelayMs=200");
+  const before = await version();
+  await select("copy");
+  await type(" one");
+  await page.keyboard.press("Escape");
+  await type(" two");
+  await page.keyboard.press("Escape");
+  await select("action");
+  await type(" three");
+  await expect.poll(version).not.toBe(before);
+  await expect(layer("copy")).toHaveText("Copy one two");
+  await expect(editor).toBeFocused();
+  await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  check("a text typed in while the frame loads the words before it is shown once", true);
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action three");
+  await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  check("words typed in the same text again, or in the next one, before the first are saved are kept", true);
+  // Not every undo comes before the document with the words is shown.
+  await open("&newDesignTab&panelClosed&engineDelayMs=80");
+  for (let round = 0; round < 4; round++) {
+    await select("action");
+    await type(" four");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(editor).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("four"))).toBe(false);
+    await expect(layer("action")).toHaveText("Action");
+    await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  }
+  check("an undo right after typing takes the words off the canvas too", true);
+  await open("&newDesignTab&panelClosed&engineDelayMs=300");
+  await select("action");
+  await type(" new");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+z");
+  await type(" two");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action two");
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("new"))).toBe(false);
+  check("words taken back stay away when typing goes on during the undo", true);
+  await select("action");
+  await type(" five");
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(">Heading<", ">Agent<")));
+  await expect(layer("heading")).toHaveText("Agent");
+  await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  await page.keyboard.type(" six");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action five six");
+  await expect(layer("heading")).toHaveText("Agent");
+  check("words typed while an agent writes the same frame are saved beside its change", true);
+  // Hiding is on the canvas only, so no document the frame loads knows of it.
+  for (const shown of [false, true]) {
+    await select("copy");
+    await page.keyboard.press("Shift+h");
+    await expect(layer("copy")).toBeVisible({ visible: shown });
+    await select("action");
+    await type(" and");
+    const older = await version();
+    await page.keyboard.press("Escape");
+    await expect.poll(version).not.toBe(older);
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await expect(layer("copy")).toBeVisible({ visible: shown });
+  }
+  check("a hidden layer stays hidden when words load the frame anew, until it is shown", true);
+  await select("action");
+  await type(" seven");
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) => {
+    const page = new DOMParser().parseFromString(source, "text/html");
+    page.querySelector('[data-oid="home-action"]').remove();
+    return `<!doctype html>${page.documentElement.outerHTML}`;
+  }));
+  await expect(layer("action")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("This text is no longer in the frame")).toBeVisible();
+  await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+  check("a text an agent took away meanwhile ends its field", await page.getByRole("button", { name: "Copy your words" }).isVisible());
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
   await runDesignMarqueeSelectionRaceSmoke(context);
   await runDesignInspectorScrubIntegritySmoke(context);
   await runDesignFrameFieldUndoSmoke(context);
+  await runDesignFieldEscapeSmoke(context);
+  await runDesignDragAfterTypingSmoke(context);
+  await runDesignTypingOnSmoke(context);
 }

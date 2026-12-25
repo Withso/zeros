@@ -1942,9 +1942,10 @@ describe("work for another computer", () => {
 
     describe("and the chat here that gave it the work", () => {
       /** "p" gave its work to "b", which hands it on and ends its turn. */
-      const handsOn = async (chatId = "b") => {
+      const handsOn = async (chatId = "b", between = () => {}) => {
         ports.upsertChat(chat(chatId, WS_A));
         const sent = ok<{ turnId: string }>(await call(scope("p"), "message.send", { chat: chatId, message: "Benchmark it", notify: true }));
+        await settled(); between();
         ports.setLive(chatId, sent.turnId); there("working"); await tool("session.create", input, `for-${chatId}`, chatId);
         await over(chatId, sent.turnId);
         return sent.turnId;
@@ -2081,6 +2082,22 @@ describe("work for another computer", () => {
         });
       });
 
+      it("hears nothing of work from a turn that the person took back, and all of what came before", async () => {
+        let since = 0;
+        // Held later than it was given, it still belongs to the turn that gave it.
+        await handsOn("b", () => { since = Date.now(); });
+        service.onTakenBack("p", since); const turn = await result(); await over("b", turn);
+        expect(notes()).toEqual(["completed"]);
+        await handsOn("c"); service.onTakenBack("p", since);
+        await over("c", await result("c"));
+        expect([notes(), localFollowersOf("c")]).toEqual([["completed"], []]);
+      });
+
+      it("hears at once of a chat whose own waiting work was taken back", async () => {
+        const since = Date.now(); await handsOn(); service.onTakenBack("b", since); await settled();
+        expect([notes(), await state()]).toEqual([["completed"], "idle"]);
+      });
+
       it("hears of a chat that handed nothing elsewhere as ever", async () => {
         ports.upsertChat(chat("b", WS_A));
         const { turnId } = ok<{ turnId: string }>(await call(scope("p"), "message.send", { chat: "b", message: "Look", notify: true }));
@@ -2111,6 +2128,18 @@ describe("work for another computer", () => {
       expect(turns().map(row => row.text)).toEqual([agentHandoverOver([{ sessionId: remote, ended: "completed" }])]);
       ports.setLive("p", turns()[0]!.turnId!); await end();
       expect([ask.mock.calls.length, turns().length]).toEqual([1, 1]);
+    });
+
+    it("starts nothing for what a turn handed on that the person took back, and still tells of the work before it", async () => {
+      const other = remote.replace(CHAT, CHAT.replaceAll("6", "7"));
+      await tool("session.create", input, "one"); await settled(); const since = Date.now(); await settled();
+      elsewhere.send.mockImplementation(async (_draft, agreed) => agreed ? { ...begun, chatId: CHAT.replaceAll("6", "7") } : { state: "ask" as const, computer: "Server", repository: "website" });
+      await tool("session.create", input, "two"); service.onTakenBack("p", since);
+      there("idle"); service.elsewhereEnded(other); await end(); expect(turns()).toEqual([]);
+      service.elsewhereEnded(remote); await settled();
+      expect(turns().map(row => [row.text.includes(remote), row.text.includes(other)])).toEqual([[true, false]]);
+      // Nothing there was stopped.
+      expect(elsewhere.stop).not.toHaveBeenCalled();
     });
 
     it("waits for the sign-in of that chat's agent, and tries nothing without it", async () => {

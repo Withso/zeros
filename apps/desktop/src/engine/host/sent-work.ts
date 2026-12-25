@@ -83,9 +83,9 @@ export class HostSentWork {
   hold(handoverId: string, now: number): void {
     this.db.prepare("UPDATE host_sent_work SET follow = 'held', heard_at = ? WHERE handover_id = ? AND follow = 'over'").run(now, handoverId);
   }
-  /** A person wrote in this chat, so agents may go on there. */
-  release(chatId: string): void {
-    this.db.prepare("UPDATE host_sent_work SET follow = 'over' WHERE chat_id = ? AND follow = 'held'").run(chatId);
+  /** A person wrote in this chat, or `accountId` said yes, so agents may go on there: for everybody, or for that one. */
+  release(chatId: string, accountId?: string): void {
+    this.db.prepare("UPDATE host_sent_work SET follow = 'over' WHERE chat_id = ? AND account_id = coalesce(?, account_id) AND follow = 'held'").run(chatId, accountId ?? null);
   }
   /** Too long ago, or nobody could say anything about it for so long. */
   stale(now: number): FollowedWork[] {
@@ -101,6 +101,10 @@ export class HostSentWork {
       const { changes } = this.db.prepare("UPDATE host_sent_work SET follow = 'closed', told_in = ?, heard_at = ? WHERE handover_id = ? AND follow = 'over'").run(operationId, now, id);
       if (!changes) throw new Error("This end was told already");
     }
+  }
+  /** That message never reached the agent. All of it is over as before, except for what these messages' turns sent. */
+  untold(operationId: string, sentIn: readonly string[]): boolean {
+    return this.db.prepare("UPDATE host_sent_work SET follow = 'over', told_in = NULL WHERE told_in = ? AND sent_in NOT IN (SELECT value FROM json_each(?))").run(operationId, JSON.stringify(sentIn)).changes > 0;
   }
   cutOff(operationId: string, why: HandoverCutOff): void {
     this.db.prepare("UPDATE host_results_told SET cut_off = coalesce(cut_off, ?) WHERE operation_id = ?").run(why, operationId);
