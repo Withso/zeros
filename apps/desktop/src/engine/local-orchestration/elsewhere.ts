@@ -1,6 +1,6 @@
 import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_COMES, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_COMES_BACK, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
@@ -59,7 +59,7 @@ export class LocalElsewhere {
 
   /** `waits`: nothing has begun yet. */
   private note(waits: boolean): { note?: string } {
-    const said = [...(waits ? [ELSEWHERE_QUEUED] : []), ...(this.results ? [ELSEWHERE_COMES] : [])];
+    const said = [...(waits ? [ELSEWHERE_QUEUED] : []), ...(this.results ? [ELSEWHERE_COMES_BACK] : [])];
     return said.length ? { note: said.join(" ") } : {};
   }
 
