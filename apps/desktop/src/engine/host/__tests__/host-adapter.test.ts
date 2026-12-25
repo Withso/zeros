@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
   canonicalRemoteOperationInput,
@@ -784,6 +784,25 @@ describe("host adapter", () => {
     expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(true);
     expect(host.port.provider.cancel(chatId, turnId)).toBe(true);
     await vi.waitFor(() => expect(host.adapter.hasTurnIn(binding.nativeWorkspaceId)).toBe(false));
+  });
+
+  it("is quiet for an update by day only a while after the last turn, and while no agent left anything running", async () => {
+    const host = setup(), workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId), at = clock.now;
+    onTestFinished(() => { clock.now = at; });
+    let left = false;
+    Object.assign(host.port, { leftSomething: async () => left });
+    expect(await host.adapter.quietForUpdate()).toBe(true);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    clock.now += 60 * 60_000;
+    expect(await host.adapter.quietForUpdate()).toBe(false);
+    host.port.provider.cancel(chatId, turnId);
+    await vi.waitFor(() => expect(host.adapter.idleForUpdate()).toBe(true));
+    expect(await host.adapter.quietForUpdate()).toBe(false);
+    clock.now += 5 * 60_000;
+    expect(await host.adapter.quietForUpdate()).toBe(true);
+    left = true;
+    expect(await host.adapter.quietForUpdate()).toBe(false);
   });
 
   it("cancels a running fixture turn and refuses a session that is not this host's", async () => {
