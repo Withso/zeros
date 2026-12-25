@@ -1803,15 +1803,17 @@ describe("work for another computer", () => {
     expect(chatId).toBe("p");
     // Where it goes is part of what the person agrees to: which repository, or which chat.
     expect(handoverQuestion(question, id => ({ claude: "Claude" })[id]!)).toEqual({ computer: "Server", title: "Let this agent hand work to Server?", text: "Run the tests",
-      details: ["Claude · Default model", "New workspace in website, from feature-x", "Uses the sign-in on Server"] });
+      details: ["Claude · Default model · Low", "New workspace in website, from feature-x", "Uses the sign-in on Server"] });
     await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
     elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Server", repository: "website" });
     await tool("session.create", { computer: HOST, repository: "web", workspaceId: THERE, agent: "claude", text: "More" }, "three");
     expect(elsewhere.confirm.mock.calls.slice(1).map(([, ask]) => handoverQuestion(ask, () => "Claude").details.slice(0, 2))).toEqual([["In the chat “Tests”", "Uses the sign-in on Server"], ["Claude · Default model", "Existing workspace in website"]]);
     expect(JSON.stringify(first)).not.toMatch(/account/i);
     // The model is what costs the person money: by its name where Zeros has one, and never left out.
-    const model = (model: string | null) => handoverQuestion({ ...question, draft: { ...question.draft, to: { ...question.draft.to, model } as never } }, () => "Claude", catalogModelName).details[0];
-    expect(["claude-haiku-5-5", "brand-new-1", null].map(model)).toEqual(["Claude · Haiku 5.5", "Claude · brand-new-1", "Claude · Default model"]);
+    const model = (model: string | null, effort: string | null = null) => handoverQuestion({ ...question, draft: { ...question.draft, to: { ...question.draft.to, model, effort } as never } }, () => "Claude", catalogModelName).details[0];
+    expect(["claude-haiku-5-5", "brand-new-1", null].map(id => model(id))).toEqual(["Claude · Haiku 5.5", "Claude · brand-new-1", "Claude · Default model"]);
+    // So does how long it thinks, when the agent chose that.
+    expect([model("claude-opus-5-5", "max"), model(null, "xhigh")]).toEqual(["Claude · Opus 5.5 · Max", "Claude · Default model · Extra High"]);
   });
 
   it("starts nothing without a yes, and says so", async () => {

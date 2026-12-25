@@ -209,6 +209,8 @@ describe("work that an agent in this chat wants to hand to another computer", ()
       await cards(card(to(model)));
       expect(details()[0]).toBe(said);
     }
+    await cards(card({ to: { ...card().draft.to, provider: "claude", model: "claude-opus-5-5", effort: "max" } as never }));
+    expect(details()[0]).toBe("Claude · Opus 5.5 · Max");
     vi.spyOn(bridge.agentLists, "view").mockReturnValue({ agents: [{ provider: "claude", models: [{ id: "brand-new-1", name: "Brand New 1" }] }], checkedAt: 1 } as never);
     await cards(card(to("brand-new-1")));
     expect(details()[0]).toBe("Claude · Brand New 1");
