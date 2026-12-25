@@ -14,6 +14,7 @@ import { describe, it, expect } from "vitest";
 
 import {
   autoEditCanAutoApprove,
+  codexHostFacts,
   mapApprovalToCanonical,
   mapResponseToCodexDecision,
   defaultMethodResponse,
@@ -81,6 +82,27 @@ describe("mapResponseToCodexDecision — command & file-change (4 options × 2 m
       ).toEqual({ decision: "cancel" });
     });
   }
+});
+
+describe("what a remote host is told of an approval", () => {
+  const facts = (params: object, method: CodexApprovalMethod = EXEC) => codexHostFacts({ method, params: { kind: "command", command: "x", availableDecisions: ["accept", { acceptWithExecpolicyAmendment: {} }, "cancel"], ...params } } as never);
+
+  it("says that a command stays in the sandbox only where nothing asks for more", () => {
+    expect(facts({})).toEqual({ contained: true, outlastsChat: true });
+    // Codex 0.180.0 sends both a step out of its sandbox and a retry without it with a reason, and nothing else.
+    for (const more of [{ reason: "need it" }, { kind: "writeStdin" }, { kind: "humanCommand" }, { networkApprovalContext: { host: "a" } }, { additionalPermissions: { network: { enabled: true } } }])
+      expect(facts(more).contained, JSON.stringify(more)).toBe(false);
+    expect([facts({}, PERMS).contained, facts({ grantRoot: "/" }, FILE).contained, facts({}, FILE).contained]).toEqual([false, false, true]);
+  });
+
+  it("says that a command only shows files only where Codex reads all of it so", () => {
+    const of = (...types: string[]) => facts({ commandActions: types.map(type => ({ type, command: "x" })) }).reads;
+    expect([of("read", "search", "listFiles"), of("read", "unknown"), of(), facts({ commandActions: [null] }).reads, facts({ commandActions: "read" }).reads]).toEqual([true, undefined, undefined, undefined, undefined]);
+  });
+
+  it("says whether its own rule would outlast the chat", () => {
+    expect([facts({ availableDecisions: ["accept", "acceptForSession", "decline"] }).outlastsChat, facts({ availableDecisions: undefined }).outlastsChat]).toEqual([undefined, undefined]);
+  });
 });
 
 describe("Codex ordered command approval decisions", () => {

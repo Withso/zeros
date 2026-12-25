@@ -1,5 +1,6 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
+import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
@@ -9,6 +10,7 @@ import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remo
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
+import { HOST_MODE_IDS } from "./session-modes";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
 import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
@@ -51,26 +53,6 @@ export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode", "antigravi
 export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SESSION_PROVIDERS)[number] =>
   (HOST_SESSION_PROVIDERS as readonly unknown[]).includes(value);
 
-/**
- * The permission modes a person may choose for a provider's sessions on a
- * host, named as its Local adapter reads them. Each
- * still asks before edits and commands, or makes none: a mode that acts
- * without asking is never offered, since a person on another device answers
- * for this one. OpenCode's sessions ask through the permission defaults its
- * Local adapter installs, and offer no choice here. Codex's Read-Only isn't
- * offered.
- */
-export const HOST_SESSION_MODES = {
-  claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
-  codex: [{ id: "ask", name: "Ask First" }],
-  opencode: [],
-  antigravity: [{ id: "default", name: "Ask First" }],
-  cursor: [{ id: "ask", name: "Ask First" }, { id: "plan", name: "Plan" }],
-} as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
-/** The one of them that asks before it changes a file or runs a command. Null: such an agent has no modes here, and asks. */
-export const HOST_ASK_MODES = { claude: "default", codex: "ask", opencode: null, antigravity: "default", cursor: "ask" } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], string | null>;
-/** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
-const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;
 /** A provider's own model id, as its list names it. */
 export const HostModelIdSchema = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
 
@@ -134,7 +116,7 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_CANCEL: turn.extend({ before: z.array(uuid).min(1).max(32).optional() }),
   AGENT_COMPACT: turn,
   AGENT_STOP_BACKGROUND_TASK: task,
-  /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
+  /** The chat's permission mode from its next turn: one its provider has here (`hostMode`). */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
   /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
   AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: HostModelIdSchema.nullable() }).strict(),
@@ -159,6 +141,7 @@ export const HOST_OPERATION_PARAMS = {
   "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].params,
   "hostGithub.allow": HOST_GITHUB_CHANGES["hostGithub.allow"].params,
   "hostGithub.end": HOST_GITHUB_CHANGES["hostGithub.end"].params,
+  "hostApprovals.remove": HOST_APPROVAL_CHANGES["hostApprovals.remove"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
@@ -187,6 +170,7 @@ export const HOST_READ_PARAMS = {
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].params,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].params,
+  "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
@@ -215,4 +199,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HOST_APPROVAL_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));

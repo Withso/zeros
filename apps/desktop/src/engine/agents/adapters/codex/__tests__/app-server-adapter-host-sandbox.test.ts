@@ -1,3 +1,4 @@
+import { withoutOwnGitLogin } from "../../../git-login";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
@@ -69,14 +70,14 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(adapters.splice(0).map(adapter => adapter.dispose())); });
 
-async function turn(host: boolean, mode: string) {
+async function turn(host: boolean | "open", mode: string, env: Record<string, string> = {}) {
   const adapter = new CodexAppServerAdapter({
     projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
     emit: { onSessionUpdate: vi.fn(), onPermissionRequest: vi.fn(), onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
-    ...(host ? { personAnswersPermissions: true, hostSandboxDenied: () => DENIED } : {}),
+    ...(host ? { personAnswersPermissions: true, onHost: true, ...(host !== "open" && { hostSandboxDenied: () => DENIED }) } : {}),
   });
   adapters.push(adapter);
-  const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: mode } });
+  const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: mode, ...env } });
   await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
   return { boot: native.boots.at(-1)!, thread: native.threads.at(-1)!, turn: native.runTurn.mock.calls.at(-1)![0] as Record<string, unknown> };
 }
@@ -97,6 +98,36 @@ describe("a remote host's Codex sandbox", () => {
       expect(thread.permissions).toBe(profile);
       expect(params.permissions).toBe(profile);
     });
+
+  it("runs Full access as in Local for a person who chose it, but keeps the Git login it was given", async () => {
+    const { boot, thread, turn: params } = await turn("open", "full-access", withoutOwnGitLogin());
+    expect(thread).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(params).toMatchObject({ sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" });
+    expect([thread, params].some(sent => "permissions" in sent)).toBe(false);
+    const args = (boot.configArgs as string[]).join("\n");
+    expect(args).toContain("shell_environment_policy.set=");
+    expect(args).not.toContain("default_permissions");
+  });
+
+  it("asks the person in Approve for me about a patch that Codex asks about", async () => {
+    const asked = async (method: string, params: object) => {
+      const onPermissionRequest = vi.fn(), respondToPermission = vi.fn();
+      const adapter = new CodexAppServerAdapter({
+        projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
+        emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
+        personAnswersPermissions: true, onHost: true, hostSandboxDenied: () => DENIED,
+      });
+      adapters.push(adapter);
+      await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: "auto-edit" } });
+      const runtime = (adapter as unknown as { sessions: Map<string, { runtime: object }> }).sessions.values().next().value!.runtime;
+      Object.assign(runtime, { respondToPermission });
+      (native.boots.at(-1) as { onApprovalRequest(request: object): void }).onApprovalRequest({ permissionId: "p", rpcRequestId: 1, method, params: { threadId: "thread-host", itemId: "i", ...params } });
+      return [respondToPermission.mock.calls.length, onPermissionRequest.mock.calls[0]?.[2].autoResolution];
+    };
+    const patch = { reason: null, grantRoot: null }, command = { command: "npm test", reason: "May I?", availableDecisions: ["accept", "cancel"] };
+    expect(await asked("item/fileChange/requestApproval", patch)).toEqual([0, undefined]);
+    expect(await asked("item/commandExecution/requestApproval", command)).toEqual([1, "allow_once"]);
+  });
 
   it("leaves Local's sandbox modes and launch exactly as they were", async () => {
     for (const mode of ["ask", "auto-edit", "full-access", "read-only"] as const) {

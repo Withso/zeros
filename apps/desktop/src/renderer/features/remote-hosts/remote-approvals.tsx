@@ -41,13 +41,14 @@ export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHo
   const name = cut < 0 ? first : first.slice(0, cut), what = cut < 0 ? undefined : first.slice(cut + 2);
   const command = COMMANDS.has(name);
   return {
-    sessionId: chatId, nativeRequestId: prompt.requestId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true, contextItems,
+    // With choices it is Local's own card, whose rules the other computer keeps. Without, a person answers for once and starts on No.
+    sessionId: chatId, nativeRequestId: prompt.requestId, allowLocalPolicies: false, ...(prompt.options ? { useOptionNames: true } : { requiresExplicitApproval: true, approveOnce: true }), contextItems,
     toolCall: {
       toolCallId: prompt.requestId, title: name, kind: command ? "execute" : "other",
       rawInput: { description: name, ...(what === undefined ? {} : command ? { command: what } : { file_path: what }) },
     },
     ...(prompt.publish && { ...pullRequestCard(prompt.publish), toolCall: { toolCallId: prompt.requestId, title: "Open pull request", kind: "other" as const } }),
-    options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, { optionId: DENY, name: "No", kind: "reject_once" }],
+    options: prompt.options ?? [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, { optionId: DENY, name: "No", kind: "reject_once" }],
   };
 }
 
@@ -75,7 +76,7 @@ export function useRemoteAsk(chatId: string) {
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const prompt = target && Object.values(prompts).find(asked => asked.workspaceId === target.workspaceId && asked.chatId === target.id && !sending.has(asked.requestId));
 
-  const answer = useCallback((asked: RemoteHostPromptView, response: { decision: "allow" | "deny" } | ReturnType<typeof questionReply>) => {
+  const answer = useCallback((asked: RemoteHostPromptView, response: { decision: "allow" | "deny" } | { optionId: string } | ReturnType<typeof questionReply>) => {
     if (!target) return;
     const { requestId, resolverEpoch, turnId, kind, workspaceId } = asked, { hostId } = target;
     setSending(current => new Set(current).add(requestId));
@@ -83,7 +84,7 @@ export function useRemoteAsk(chatId: string) {
       setSending(current => new Set([...current].filter(id => id !== requestId)));
       toast.error("Couldn't send your answer", { description, id: `remote-answer-${requestId}` });
     };
-    const texts = "decision" in response ? [] : "text" in response ? [response] : response.answers;
+    const texts = "decision" in response || "optionId" in response ? [] : "text" in response ? [response] : response.answers;
     if (texts.some(({ text = "" }) => text.length > MAX_ANSWER)) return again(`Keep it under ${MAX_ANSWER.toLocaleString("en")} characters.`);
     const bridge = activeRemoteHostBridge();
     void (bridge ? bridge.answer(hostId, { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind } as never, response) : Promise.reject(new Error("off"))).then(result => {
@@ -114,7 +115,7 @@ export function RemoteApprovals({ chatId, surfaceActive, ask: { prompt, answer }
   // A hidden chat's card would still hear the keyboard.
   const card = !surfaceActive ? null : permission && permissionRequest ? (
     <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
-      answer(permission, { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
+      answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (
     <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onRespond={(response: QuestionResponse) => answer(question, questionReply(question, response))} />
   ) : null;

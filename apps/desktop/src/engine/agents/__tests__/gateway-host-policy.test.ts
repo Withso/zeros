@@ -137,10 +137,13 @@ describe("a remote host's session environment", () => {
       (await (gateway as unknown as { adapterFor(agentId: string): Promise<{ ctx: AgentAdapterContext }> }).adapterFor("codex")).ctx;
     const denied = [path.join(root, "profile"), path.join(root, "home", ".netrc")];
     const shown = [path.join(root, "profile", "shells")];
-    const host = await context(fixture({ ...policy, sandboxDenied: () => denied, sandboxShown: () => shown }).gateway);
-    expect(host.hostSandboxDenied?.()).toEqual(denied);
-    expect(host.hostSandboxShown?.()).toEqual(shown);
-    expect(await context(fixture().gateway)).not.toHaveProperty("hostSandboxDenied");
+    const host = await context(fixture({ ...policy, sandboxDenied: () => denied, sandboxShown: () => shown, ownRules: id => id === "mine" }).gateway);
+    expect([host.onHost, host.hostSandboxDenied?.(), host.hostSandboxShown?.()]).toEqual([true, denied, shown]);
+    expect(["mine", "other"].map(id => host.hostOwnRules?.(id))).toEqual([true, false]);
+    const { sandboxDenied: _denied, ...open } = policy, other = await context(fixture(open).gateway);
+    expect([other.onHost, "hostSandboxDenied" in other]).toEqual([true, false]);
+    const local = await context(fixture().gateway);
+    for (const name of ["onHost", "hostSandboxDenied", "hostSandboxShown", "hostOwnRules"]) expect(local).not.toHaveProperty(name);
   });
 
   it("starts no MCP servers: it never asks for this computer's or an organization's", async () => {

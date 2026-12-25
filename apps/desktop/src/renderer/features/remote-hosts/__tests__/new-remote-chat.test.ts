@@ -8,7 +8,7 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 import { setRemoteRouter, type RemoteRouter } from "../../../platform/bridge/remote-router";
 import { readsFromHost } from "../../agent/remote-session";
 import { editChat } from "../../../state/cloud-chat-edits";
-import { agentForNewChat, createRemoteChat, readyAgents, startRemoteChat } from "../new-remote-chat";
+import { agentForNewChat, createRemoteChat, readyAgents, startChoice, startRemoteChat } from "../new-remote-chat";
 
 const operate = vi.hoisted(() => vi.fn<RemoteHostBridge["operate"]>());
 vi.mock("../../../platform/bridge/remote-host-bridge", async original => ({
@@ -65,9 +65,21 @@ it("keeps the name a person gave it before its first message, and saves none the
   const now = (id: string) => chats().find(chat => chat.id === id)!;
   expect(now(named.id).title).toBe("Login");
   expect(operate).not.toHaveBeenCalled();
-  for (const { id } of [named, unnamed]) await startRemoteChat(now(id), "codex", "Fix the build now", dispatch);
+  for (const { id } of [named, unnamed]) await startRemoteChat(now(id), { provider: "codex" }, "Fix the build now", dispatch);
   expect(operate.mock.calls.map(([, operation, params]) => [operation, (params as { chat: { title: string } }).chat.title])).toEqual([["chats.upsert", "Login"], ["chats.upsert", "Fix the build now"]]);
   expect([now(named.id).title, now(unnamed.id).title]).toEqual(["Login", "Fix the build now"]);
+});
+
+it("starts in the mode this person's chats start in there, unless they chose another, and asks where that one isn't allowed", async () => {
+  const none = { modeId: null, modelId: null }, chosen = { modeId: "plan", modelId: "gpt" };
+  expect([startChoice({ startModeId: "auto" }, none), startChoice({ startModeId: "auto" }, chosen), startChoice({}, none)]).toEqual([{ modeId: "auto", modelId: null }, chosen, none]);
+  const { id } = await spawnNewChatTab(args), sent = () => operate.mock.calls.flatMap(([, operation, params]) => operation === "AGENT_SET_MODE" ? [(params as { modeId: string }).modeId] : []);
+  operate.mockImplementation(async (_to, operation) => operation === "AGENT_SET_MODE" ? { ok: false, reason: "isolation-unavailable" } : { ok: true });
+  await createRemoteChat(id, "codex", null, none, "auto-edit");
+  expect([sent(), isNewRemoteChat(id)]).toEqual([["auto-edit"], false]);
+  const other = await spawnNewChatTab(args);
+  await expect(createRemoteChat(other.id, "codex", null, { modeId: "full-access", modelId: null }, "auto-edit")).rejects.toMatchObject({ reason: "isolation-unavailable" });
+  expect(sent()).toEqual(["auto-edit", "full-access"]);
 });
 
 it("stays unsent when its computer refuses it", async () => {

@@ -12,7 +12,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
 import { newRemoteChoice, useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
-import { agentForNewChat, readyAgents, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
+import { agentForNewChat, readyAgents, startChoice, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
 import { useRemoteAgents } from "../../features/remote-hosts/remote-chat-controls";
 import { refusalText } from "../../features/remote-hosts/remote-chat-words";
 import { noAgentReady } from "../../features/remote-hosts/remote-model-picker";
@@ -147,9 +147,9 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       if (text) {
         const parsed = chat && parseRemoteScopedId(chat);
         if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id) return;
-        const choice = isNew ? newRemoteChoice(chat) : bridge.queues.view(chat)?.choice;
+        const choice = isNew ? starter ? startChoice(starter, newRemoteChoice(chat)) : newRemoteChoice(chat) : bridge.queues.view(chat)?.choice;
         if (isNew && thread && starter) {
-          await startRemoteChat(thread, starter.provider, text, dispatch);
+          await startRemoteChat(thread, starter, text, dispatch);
           void sessions?.hydrateChat(chat).catch(() => {});
         }
         await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(), text, ...choice });

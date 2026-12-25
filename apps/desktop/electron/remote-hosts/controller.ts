@@ -71,10 +71,12 @@ import {
   RemoteSessionCapabilitiesResultSchema,
   REMOTE_SESSION_CAPABILITIES_AT_ONCE,
   RemoteStopReasonSchema,
+  RemoteOptionAnswerSchema, RemotePermissionOptionsSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../shared/agent-handout";
+import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
@@ -427,6 +429,8 @@ const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title),
+    /** Only to a session that announced `permission-options`, for a person who may take more than once. */
+    options: RemotePermissionOptionsSchema.optional(),
     /** Only to a session that announced `publish-requests`. */
     publish: RemotePublishRequestSchema.optional() }).strict(),
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt),
@@ -526,6 +530,7 @@ const OPERATION_RESULTS = {
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].result,
   "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].result,
   "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].result,
+  "hostApprovals.remove": HOST_APPROVAL_CHANGES["hostApprovals.remove"].result,
   "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].result,
   "hostGithub.allow": HOST_GITHUB_CHANGES["hostGithub.allow"].result,
   "hostGithub.end": HOST_GITHUB_CHANGES["hostGithub.end"].result,
@@ -564,6 +569,7 @@ const READ_RESULTS = {
   "agents.signIn": RemoteAgentSignInStateSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
+  "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].result,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
   "handout.open": HANDOUT_READS["handout.open"].result,
@@ -601,6 +607,7 @@ export const RemoteAnswerSchema = z.object({
 }).strict();
 export const RemoteAnswerResponseSchema = z.union([
   z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
+  RemoteOptionAnswerSchema,
   z.object({ text: z.string().max(4096) }).strict(),
   z.object({ answers: RemoteQuestionAnswersSchema }).strict(),
 ]);
@@ -3253,7 +3260,9 @@ export class RemoteHostSession {
     if (!shown || shown.workspaceId !== destination.workspaceId || shown.turnId !== target.data.turnId ||
       shown.kind !== target.data.kind || shown.resolverEpoch !== target.data.resolverEpoch)
       return refuse("wrong-request");
-    if (("decision" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
+    if (("decision" in reply.data || "optionId" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
+    const { data } = reply;
+    if ("optionId" in data && !(shown.kind === "permission" && shown.options?.some(option => option.optionId === data.optionId))) return refuse("invalid-request");
     if ("answers" in reply.data && !(shown.kind === "question" && shown.questions && answersRemoteQuestions(shown.questions, reply.data.answers))) return refuse("invalid-request");
     if (shown.expiresAt <= this.controller.clock()) {
       this.retirePrompt(requestId);

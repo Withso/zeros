@@ -16,6 +16,7 @@ import { lastSeen, machineName } from "./machine-text";
 import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { AgentsElsewhere } from "./agents-elsewhere";
+import { KeptApprovals } from "./kept-approvals";
 import { MachineAgents } from "./machine-agents";
 import { MachineUpdate } from "./machine-update";
 import { MachinePeoplePage } from "./machine-people-page";
@@ -273,6 +274,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
     <>
       {opened && <MachineUpdate key={`update ${opened.pairing}`} machine={opened} computer={openMachine.name} surfaceActive={surfaceActive} />}
       {opened && <MachineAgents key={opened.pairing} machine={opened} computer={openMachine.name} own={!openMachine.machine} surfaceActive={surfaceActive} />}
+      {opened && <KeptApprovals key={`approvals ${opened.pairing}`} machines={[opened]} onPage surfaceActive={surfaceActive} />}
       {openMachine.machine && <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} paired={opened ?? undefined} surfaceActive={surfaceActive} />}
       {opened && <MachineEndings key={`endings ${opened.pairing}`} machine={opened} onForget={() => setDialog(opened)} onRemove={removal(opened)} />}
       {endings}
@@ -323,6 +325,8 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       <OfflineChats surfaceActive={surfaceActive} />
       <AgentsElsewhere machines={machines} cloud={enabled} surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
+      {/* The others have it on their page. */}
+      <KeptApprovals machines={machines.filter(row => !mayOpen(row))} surfaceActive={surfaceActive} />
       {endings}
       {surfaceActive && losing && <RemoveDevice name={losing.name} description="It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later."
         remove={() => change({ key: losing.key, remove: true })} onClose={() => setLosing(null)} />}

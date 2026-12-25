@@ -70,6 +70,20 @@ it("never approves by the Enter key, and offers nothing wider than this once", a
   expect(button("don't ask again")).toBeUndefined();
 });
 
+it("shows Local's own card with the computer's choices, and sends the one that was pressed", async () => {
+  const options = [{ optionId: "once", name: "Yes", kind: "allow_once" }, { optionId: "chat", name: "Allow for this chat", kind: "allow_always" },
+    { optionId: "project", name: "Allow for this project", kind: "allow_always_project" }, { optionId: "no", name: "No", kind: "reject_once" }];
+  const sent = async (act: () => Promise<unknown>) => { await event(ask({ options })); await act(); return answer.mock.calls.at(-1)?.[2]; };
+  const key = (init: KeyboardEventInit) => async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); }); await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init })); }); };
+  await event(ask({ options }));
+  expect([...element.querySelectorAll("button")].map(row => row.textContent)).toEqual(["Yes↵", "Allow for this chat⌘↵", "Allow for this project⇧⌘↵", "No⌫"]);
+  await press("Allow for this project");
+  expect(answer.mock.calls.at(-1)?.[2]).toEqual({ optionId: "project" });
+  expect(await sent(() => press("Allow for this chat"))).toEqual({ optionId: "chat" });
+  expect(await sent(key({ key: "Enter" }))).toEqual({ optionId: "once" });
+  expect(await sent(key({ key: "Backspace" }))).toEqual({ optionId: "no" });
+});
+
 it("hears a key only while its chat is shown", async () => {
   const backspace = () => act(async () => {
     await new Promise(resolve => setTimeout(resolve, 300));

@@ -9,6 +9,7 @@ import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from 
 import { HostCredentialTripwire } from "./credential-sources";
 import { hostProfileLayout } from "./profile";
 import { hostSandboxDenied } from "./sandbox-paths";
+import { hostGateways } from "./session-gateways";
 import { sessionShellFiles } from "./session-marks";
 import { hostCursorFiles, installedCursorFiles, missingHostCursorFile } from "./host-cursor-files";
 
@@ -48,15 +49,17 @@ export type HostGatewayFactory = (input: {
  * The Local agent gateway as a host runs it: provider-native execution as
  * the host account, under the host policy (filtered PATH, no MCP servers or
  * Zeros settings layers, provider sandboxes that hide the host's secrets),
- * with every permission prompt answered by a person.
+ * with every permission prompt answered by a person. A session of somebody
+ * with the account's own shell, in a mode without the provider's sandbox,
+ * keeps the rest of that policy.
  * Provider output on stderr stays on the host.
  */
-export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: CursorHostFiles): HostGatewayFactory {
-  return ({ profileRoot, privateRoots, pathFront, events }) => new AgentGateway({
+export function hostAgentGateway({ profileRoot, privateRoots, pathFront, events }: Parameters<HostGatewayFactory>[0], supervisorScript: string, cursorHost?: CursorHostFiles, open = false): AgentGateway {
+  return new AgentGateway({
     projectRoot: profileRoot,
     events: { ...events, onAgentStderr: () => {} },
     personAnswersPermissions: true,
-    hostPolicy: { privateRoots, pathFront, sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) },
+    hostPolicy: { privateRoots, pathFront, ...(!open && { sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) }), ownRules: id => events.ownRules(id) },
     // Only what the host itself answers. The gateway gives a host's sessions no other server.
     sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal),
       { offered: () => events.handing(), call: (id, name, raw, signal) => events.onHandingTool(id, name, raw, signal) }),
@@ -66,6 +69,9 @@ export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: Cu
     cursorHost: entry => entry && entry !== cursorHost?.sdkEntry ? installedCursorFiles(entry) : cursorHost,
   });
 }
+
+export const hostSessionGatewayWith = (supervisorScript: string, cursorHost?: CursorHostFiles): HostGatewayFactory =>
+  input => hostGateways(open => hostAgentGateway(input, supervisorScript, cursorHost, open));
 
 /** The gateway with this host's own supervisor and Cursor files. */
 export const hostSessionGateway: HostGatewayFactory = input => hostSessionGatewayWith(hostSupervisorScript(), hostCursorFiles())(input);

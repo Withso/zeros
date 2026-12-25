@@ -199,6 +199,12 @@ function landing(at: string): string | null {
   }
 }
 
+/** Where in a folder a file would land, through links. Null: outside of it, or it can't be followed. */
+export function landsIn(file: string, folder: string): string | null {
+  const target = landing(path.resolve(folder, file)), root = landing(path.resolve(folder));
+  return target && root && within(target, root) ? path.relative(root, target) : null;
+}
+
 /** Windows and macOS compare names without case. */
 function within(child: string, parent: string): boolean {
   const fold = process.platform === "win32" || process.platform === "darwin";
