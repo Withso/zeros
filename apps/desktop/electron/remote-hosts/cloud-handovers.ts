@@ -17,8 +17,8 @@ const answer = z.union([
   z.object({ state: z.enum(["queued", "running", "started", "dropped"]), organizationId: uuid, workspaceId: uuid, chatId: uuid }),
 ]);
 const places = z.object({ organizations: z.array(z.object({ id: uuid, name: z.string(), agents: z.array(z.string()), projects: z.array(z.object({ projectId: id, name: z.string(), always: z.boolean().default(false) })) })), results: z.literal(false).optional().catch(undefined) });
-/** `endedAt`: an older server doesn't say it. `results`: false while Zeros has switched off that a chat goes on by itself. */
-const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string(), endedAt: z.number().nullable().optional(), results: z.literal(false).optional().catch(undefined) });
+/** `endedAt`, and `stopped` for one that a person stopped: an older server doesn't say it. `results`: false while Zeros has switched off that a chat goes on by itself. */
+const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string(), endedAt: z.number().nullable().optional(), stopped: z.literal(true).optional().catch(undefined), results: z.literal(false).optional().catch(undefined) });
 const stopped = z.object({ result: z.enum(HANDOVER_STOPS) });
 const messages = z.object({ data: z.array(z.object({ id: z.string(), content: z.unknown(), createdAt: z.string() })), hasMore: z.boolean() });
 

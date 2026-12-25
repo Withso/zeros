@@ -1,5 +1,6 @@
 import type { AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
-import { heardLocalElsewhere, keepLocalElsewhere, localElsewhere, moveLocalElsewhere } from "../db/local-orchestration";
+import { parseCloudSessionId } from "../../../shared/cloud-session-id";
+import { heardLocalElsewhere, keepLocalElsewhere, localElsewhere, moveLocalElsewhere, type LocalElsewhereRow } from "../db/local-orchestration";
 import type { HandoverChat } from "../../../shared/agent-handover";
 
 const LOOK_MS = 60_000, DAY_MS = 24 * 60 * LOOK_MS;
@@ -10,8 +11,9 @@ export const RESULT_ROUNDS = 50;
 
 export interface ResultsDeps {
   /** How that chat stands now, and when its last turn ended if that place says so. `off`: no chat goes on by itself now. Throws while
-   * nobody answers. */
-  look(sessionId: string): Promise<{ state: HandoverChat["state"]; endedAt: number | null; off?: boolean }>;
+   * nobody answers. `nothing`: a person stopped it, or it never began. `work`: the piece that is asked about, where that place tells
+   * them apart. */
+  look(sessionId: string, work: { chatId: string; requestId: string }): Promise<{ state: HandoverChat["state"]; endedAt: number | null; off?: boolean; nothing?: boolean }>;
   /** Whether that chat may go on: `later` while something works in it, `never` once the person stopped it, or it's archived or gone. */
   ready(chatId: string): "now" | "later" | "never";
   /** Whether Zeros still lets chats go on by themselves, asked right before one does. */
@@ -96,21 +98,32 @@ export class ElsewhereResults {
   private async look(sessionId: string, heardNow: boolean): Promise<void> {
     const { now } = this;
     for (const { chatId, requestId, heardAt } of localElsewhere("open", { sessionId })) if (now - heardAt >= DAY_MS) moveLocalElsewhere({ chatId, requestId }, ["open"], "dropped");
-    const asked = localElsewhere("open", { sessionId });
-    if (!asked.length) return;
-    const there = await this.deps.look(sessionId).catch(() => null);
+    // What is sent there while it's asked doesn't end with it. Cloud says it of the whole chat, a computer of each piece of work.
+    const asked = localElsewhere("open", { sessionId }), pieces = parseCloudSessionId(sessionId) ? asked.slice(-1).map(() => asked) : asked.map(row => [row]);
+    const over = (await Promise.all(pieces.map(rows => this.ask(sessionId, rows, heardNow, now)))).flat();
+    if (!localElsewhere("open", { sessionId }).length) this.seen.delete(sessionId);
+    await Promise.all([...new Set(over.map(row => row.chatId))].map(chatId => this.idle(chatId)));
+  }
+
+  /** These pieces of work together. Returns them once they are over and there is something to tell. */
+  private async ask(sessionId: string, rows: readonly LocalElsewhereRow[], heardNow: boolean, now: number): Promise<readonly LocalElsewhereRow[]> {
+    const there = await this.deps.look(sessionId, rows.at(-1)!).catch(() => null);
     // Switched off, it stays open: once it's on again within the day, its chat is told.
-    if (!there || there.off || this.closed) return;
+    if (!there || there.off || this.closed) return [];
+    // Whatever happens in that chat now is the person's own.
+    if (there.nothing) {
+      for (const { chatId, requestId } of rows) moveLocalElsewhere({ chatId, requestId }, ["open"], "dropped");
+      return [];
+    }
     if (there.state === "working" || there.state === "needs_answer") {
       this.seen.set(sessionId, now);
-      return heardLocalElsewhere(sessionId, now);
+      heardLocalElsewhere(sessionId, now);
+      return [];
     }
     // Nobody knows when: too long ago.
     const endedAt = there.endedAt ?? (heardNow || now - (this.seen.get(sessionId) ?? -Infinity) <= SEEN_MS ? now : 0);
-    // What was sent there while it was asked hasn't ended with it.
-    for (const { chatId, requestId } of asked) moveLocalElsewhere({ chatId, requestId }, ["open"], "over", { status: there.state === "error" ? "failed" : "completed", endedAt });
-    if (!localElsewhere("open", { sessionId }).length) this.seen.delete(sessionId);
-    await Promise.all([...new Set(asked.map(row => row.chatId))].map(chatId => this.idle(chatId)));
+    for (const { chatId, requestId } of rows) moveLocalElsewhere({ chatId, requestId }, ["open"], "over", { status: there.state === "error" ? "failed" : "completed", endedAt });
+    return rows;
   }
 
   private async flush(chatId: string): Promise<boolean> {
