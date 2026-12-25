@@ -295,10 +295,10 @@ export class HostTranscript {
    * it had written since a person's last message. Null while it runs. `whole` is false when that was too long to read all of it;
    * what is returned then is its newest part.
    */
-  ended(input: { workspaceId: string; chatId: string; turnId: string }): { stopReason: string; answer: string; whole: boolean } | null {
+  ended(input: { workspaceId: string; chatId: string; turnId: string }): { stopReason: string; answer: string; whole: boolean; at: number } | null {
     const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
       WHERE workspace_id = ? AND chat_id = ? AND turn_id = ? ORDER BY seq DESC`).iterate(input.workspaceId, input.chatId, input.turnId) as IterableIterator<Row>;
-    let stopReason: string | null = null, early = false, bytes = 0, scanned = 0, whole = true;
+    let stopReason: string | null = null, at = 0, early = false, bytes = 0, scanned = 0, whole = true;
     const parts: string[] = [];
     // The parts before the last tool that split them, so that several tools in a row split them once.
     let split = 0;
@@ -306,7 +306,7 @@ export class HostTranscript {
       const entry = entryOf(row);
       if (stopReason === null) {
         if (entry.kind !== "done") return null;
-        stopReason = entry.stopReason;
+        stopReason = entry.stopReason; at = entry.recordedAt;
         early = stopReason === "cancelled" || stopReason === "interrupted";
         continue;
       }
@@ -333,7 +333,7 @@ export class HostTranscript {
       }
     }
     if (split && parts.length === split) parts.pop();
-    return stopReason === null ? null : { stopReason, answer: parts.reverse().join(""), whole };
+    return stopReason === null ? null : { stopReason, answer: parts.reverse().join(""), whole, at };
   }
 }
 

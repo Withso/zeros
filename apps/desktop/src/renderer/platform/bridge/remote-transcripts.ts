@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver, readAgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { applyUpdate, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import { remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteToolContentSchema } from "@zeros/protocol/remote-agents";
@@ -229,7 +230,7 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   const id = prefix + entry.seq;
   const opened = openedBy(messages, entry.turnId);
   if (entry.kind === "user") {
-    const prompt: RemotePrompt = { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...(opened && { steeredTurnId: opened }), ...(entry.sender && { sender: entry.sender }) };
+    const prompt: RemotePrompt = { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...workOverWords(entry.text), ...(opened && { steeredTurnId: opened }), ...(entry.sender && { sender: entry.sender }) };
     return [...messages, prompt];
   }
   const turnId = opened ?? entry.turnId;
@@ -257,6 +258,12 @@ function endTurn(messages: AgentMessage[], opened: string, { stopReason, recorde
 
 export const toolContent = (content: readonly z.infer<typeof RemoteToolContentSchema>[]) =>
   content.map(item => item.type === "text" ? { type: "content" as const, content: item } : item);
+
+/** That computer's own message to its agent, shown as a row. Only the exact words: nothing else that was sent may be hidden. */
+export function workOverWords(text: string): Pick<AgentTextMessage, "text" | "retryText" | "autoAction"> | null {
+  const work = readAgentHandoverOver(text);
+  return work && agentHandoverOver(work) === text ? { text: AGENT_HANDOVER_OVER_LABEL, retryText: text, autoAction: AGENT_HANDOVER_OVER_ACTION } : null;
+}
 
 function openedBy(messages: AgentMessage[], turnId: string): string | undefined {
   const prompt = messages.filter(message => message.kind === "text" && message.role === "user" && message.turnId === turnId).at(-1);

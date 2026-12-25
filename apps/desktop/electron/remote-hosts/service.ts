@@ -1371,7 +1371,7 @@ export class RemoteHostsService {
   }
 
   /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
-  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners"> & { asks: HandoutCarrierDeps["offers"] } {
+  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners" | "dates"> & { asks: HandoutCarrierDeps["offers"] } {
     const as = <T>(run: (caller: RemoteHostsCaller) => Promise<T>) => { const caller = this.ownerCaller(); return caller ? run(caller) : Promise.resolve(refuse("feature-off")); };
     /** What it offers. An older one has no such list. Null: it can't be read now, which says nothing. */
     const offers = async (hostId: string) => {
@@ -1390,8 +1390,9 @@ export class RemoteHostsService {
       carries: async hostId => (await offers(hostId))?.(work, 2) ?? null,
       asks: async hostId => {
         const has = await offers(hostId);
-        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3) } : null : undefined;
+        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4) } : null : undefined;
       },
+      dates: async hostId => (await offers(hostId))?.(["agent.handoverState"], 2) ?? false,
       owners: async () => {
         const { owner } = this;
         return owner ? this.deps.registrations?.owners?.(this.current()?.paired() ?? [], { account: owner.account, session: owner.session }) : undefined;
