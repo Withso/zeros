@@ -179,7 +179,7 @@ export interface DesignFramePreviewDependencies {
   /** Cloud pictures render only while the VM runs; Local always may. */
   canProduce(owner: DesignPreviewOwner): boolean;
   /** Whether frames beyond one viewport render too (default yes). A cloud
-   * capture starts a browser on the VM the agents run on. */
+   * machine that draws one frame at a time pictures only the near ones. */
   rendersFar?(owner: DesignPreviewOwner): boolean;
   /** The pause after one render before the next for this owner (default
    * none), which leaves its capture host free for explicit captures. */
@@ -358,6 +358,12 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The connection to a cloud machine broke or was replaced. No frame is at
+ * fault, so its whole canvas pauses and no frame uses up its attempts. */
+export function designPreviewConnectionLost(error: unknown): boolean {
+  return /design connection unavailable|cloud connection changed/i.test(errorText(error));
 }
 
 export class DesignFramePreviews {
@@ -1144,6 +1150,10 @@ export class DesignFramePreviews {
     }
     if (/active design directory changed/i.test(message)) {
       this.stale.add(key);
+      return;
+    }
+    if (designPreviewConnectionLost(message)) {
+      this.hostRetryAt.set(owner.workspaceId, now + FAILURE_BACKOFF_MS);
       return;
     }
     const attempt = this.attempts.get(key) ?? { failures: 0, capacity: 0, retryAt: 0 };

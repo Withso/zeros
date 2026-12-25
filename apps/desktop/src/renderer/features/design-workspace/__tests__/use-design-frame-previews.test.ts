@@ -1,0 +1,99 @@
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_THUMBNAILS_CAPABILITY } from "@zeros/protocol/design-capture";
+import type { DesignPreviewDemand } from "../state/design-frame-previews";
+
+const CLOUD = "cloud://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
+const version = (index: number) => index.toString(16).padStart(24, "0");
+
+type Message = { op: string; params: { workspaceId: string; frame?: string; frames?: Array<{ file: string; sourceVersion: string }> } };
+const engine = vi.hoisted(() => ({
+  capabilities: new Set<string>(), listeners: new Set<() => void>(),
+  requests: [] as Message[], answer: null as null | ((message: Message) => Promise<unknown>),
+}));
+const bridge = {
+  supportsEngineCapability: (capability: string) => engine.capabilities.has(capability),
+  request: async (message: Message) => {
+    engine.requests.push(message);
+    return { type: "WORKSPACE_RESPONSE", result: await engine.answer!(message) };
+  },
+};
+vi.mock("../../../platform/bridge/active-bridge", async (original) => ({ ...await original<object>(), getActiveBridge: () => bridge }));
+vi.mock("../../../platform/git", async (original) => ({ ...await original<object>(), designPreview: async (...args: unknown[]) => {
+  const { bridgeDesignPreview } = await import("../../../platform/bridge/design-bridge");
+  return (bridgeDesignPreview as (...args: unknown[]) => unknown)(bridge, ...args);
+} }));
+vi.mock("../../../platform/bridge/direct-design-engine", async (original) => ({ ...await original<object>(), subscribeCloudDesignEngine: (listener: () => void) => { engine.listeners.add(listener); } }));
+vi.mock("../../../state/cloud-workspace-catalog", async (original) => ({ ...await original<object>(), canBackgroundSyncCloudWorkspace: () => true }));
+
+const PNG = "iVBORw0KGgo=";
+const picture = (file: string, sourceVersion: string) => ({ file, sourceVersion, mimeType: "image/png", width: 128, height: 80, data: PNG });
+const drawn = async (message: Message) => message.op === "design.thumbnails.render"
+  ? { pipeline: "batch-v1", pictures: message.params.frames!.map(({ file, sourceVersion }) => picture(file, sourceVersion)), stale: [], failed: [], deferred: [] }
+  : message.op === "design.preview.cancel" ? { settled: true }
+  : { sourceVersion: version(Number(message.params.frame!.match(/\d+/)![0])), theme: null, mimeType: "image/png", width: 128, height: 80, data: PNG };
+
+const SCOPE = `cloud:${createHash("sha256").update("person").digest("hex").slice(0, 32)}`;
+
+/** A canvas of the shared editor asking for its page's pictures, nearest first. */
+async function canvas(count: number, near: number, owner = { scope: SCOPE, workspaceId: CLOUD, directoryId: "design_directory" }) {
+  vi.resetModules();
+  const { designFramePreviews, setDesignFramePreviewAccount } = await import("../state/use-design-frame-previews");
+  setDesignFramePreviewAccount("person");
+  const demand: DesignPreviewDemand = { owner, theme: null, items: Array.from({ length: count }, (_, index) =>
+    ({ file: `f${index}.html`, sourceVersion: version(index), level: "thumbnail" as const, ...(index < near ? {} : { near: false }) })) };
+  designFramePreviews.setDemand({}, demand);
+  const refresh = () => { designFramePreviews.resume(); };
+  await vi.waitFor(() => { refresh(); expect(engine.requests.length).toBeGreaterThan(0); });
+  return { refresh, pictured: () => demand.items.filter(({ file, sourceVersion, level }) =>
+    designFramePreviews.picture({ owner, theme: null, file, sourceVersion, level })).length };
+}
+const asked = (op: string) => engine.requests.filter((message) => message.op === op);
+
+beforeEach(() => {
+  engine.capabilities = new Set([DESIGN_THUMBNAILS_CAPABILITY, DESIGN_PREVIEW_JOBS_CAPABILITY]);
+  engine.listeners.clear();
+  engine.requests = [];
+  engine.answer = drawn;
+});
+afterEach(() => { vi.useRealTimers(); });
+
+it("pictures a whole cloud page in groups, far frames too", async () => {
+  const page = await canvas(150, 4);
+  await vi.waitFor(() => expect(page.pictured()).toBe(150));
+  expect(asked("design.preview")).toEqual([]);
+  expect(asked("design.thumbnails.render").length).toBeLessThanOrEqual(6);
+  expect(asked("design.thumbnails.render").every((message) => message.params.workspaceId === CLOUD)).toBe(true);
+});
+
+it("asks a cloud machine that draws no groups for one near frame at a time, and for the page once it says it does", async () => {
+  engine.capabilities.clear();
+  const page = await canvas(150, 1);
+  await vi.waitFor(() => expect(page.pictured()).toBe(1));
+  page.refresh();
+  expect(engine.requests.map((message) => message.op)).toEqual(["design.preview"]);
+  engine.capabilities.add(DESIGN_THUMBNAILS_CAPABILITY).add(DESIGN_PREVIEW_JOBS_CAPABILITY);
+  for (const listener of engine.listeners) listener();
+  await vi.waitFor(() => expect(page.pictured()).toBe(150));
+  expect(asked("design.preview")).toHaveLength(1);
+});
+
+it("pauses the page when the connection to the machine breaks, and no frame uses up its attempts", async () => {
+  engine.answer = async () => { throw new Error("Direct Design connection unavailable."); };
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const page = await canvas(150, 4);
+  for (let round = 0; round < 4; round++) await vi.advanceTimersByTimeAsync(16_000);
+  // No frame falls back to a request of its own over the same connection.
+  expect(asked("design.preview")).toEqual([]);
+  expect(asked("design.thumbnails.render").length).toBeGreaterThan(4);
+  expect(asked("design.thumbnails.render").length).toBeLessThanOrEqual(5 * 4);
+  engine.answer = drawn;
+  await vi.advanceTimersByTimeAsync(16_000);
+  await vi.waitFor(() => expect(page.pictured()).toBe(150));
+});
+
+it("still pictures a Local page in groups", async () => {
+  const page = await canvas(150, 4, { scope: "local", workspaceId: "local-workspace", directoryId: "design_directory" });
+  await vi.waitFor(() => expect(page.pictured()).toBe(150));
+  expect(asked("design.preview")).toEqual([]);
+});
