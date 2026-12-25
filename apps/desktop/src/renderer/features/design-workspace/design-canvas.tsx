@@ -5419,13 +5419,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const restore = () => {
         loop.stop();
         if (duplicate) void copyPreview?.finally(() => runtime.clearPreviewStructure?.(transactionId)).catch(() => {});
-        if (nudgeLifetimeRef.current !== lifetime || runtime.sourceVersion !== frame.sourceVersion || designFrameRuntime(workspaceId, frame.file) !== runtime) return;
-        for (const start of painted) {
-          if (start.overlay) {
-            start.overlay.style.left = `${start.overlayFrame.left}px`;
-            start.overlay.style.top = `${start.overlayFrame.top}px`;
-          }
+        if (nudgeLifetimeRef.current !== lifetime || designFrameRuntime(workspaceId, frame.file) !== runtime) return;
+        // Another edit was saved first. An outline drawn anew since then has
+        // its place; one that still stands where the drag left it goes back.
+        const overtaken = runtime.sourceVersion !== frame.sourceVersion;
+        const dragged = (value: string, start: number, by: number) => Math.abs(parseFloat(value) - start - by) < 0.01;
+        for (const { overlay, overlayFrame } of painted) {
+          if (!overlay || (overtaken && !(dragged(overlay.style.left, overlayFrame.left, delta.x) && dragged(overlay.style.top, overlayFrame.top, delta.y)))) continue;
+          overlay.style.left = `${overlayFrame.left}px`;
+          overlay.style.top = `${overlayFrame.top}px`;
         }
+        if (overtaken) return;
         void Promise.all(
           starts.map((start) =>
             clearDesignNodeStylePreviewTransient({
