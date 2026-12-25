@@ -21,6 +21,7 @@ import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { handoverQuestion } from "../../../../shared/agent-handover";
 import { LocalOrchestrationService } from "../service";
+import { RESULT_ROUNDS } from "../results";
 import { ELSEWHERE_BEGUN, type TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {
   LocalCallerScope,
@@ -1938,6 +1939,17 @@ describe("work for another computer", () => {
       await tool("session.create", input, "one"); there("idle"); service.elsewhereEnded(remote); await end();
       await tool("session.create", input, "two");
       expect(elsewhere.send.mock.calls.map(([draft]) => draft.handOns)).toEqual([1, 1, 3, 3]);
+    });
+
+    it("goes on with what is over once the person says continue, and asks once", async () => {
+      const ask = vi.fn<NonNullable<typeof ports.askToGoOn>>(async () => "yes");
+      ports.askToGoOn = ask;
+      (service as unknown as { results: { rounds: Map<string, number> } }).results.rounds.set("p", RESULT_ROUNDS);
+      await tool("session.create", input, "one"); there("idle"); service.elsewhereEnded(remote); await end();
+      expect(ask.mock.calls.map(([, title]) => title)).toEqual(["Agents passed work on 50 times without you. Continue?"]);
+      expect(turns().map(row => row.text)).toEqual([agentHandoverOver([{ sessionId: remote, ended: "completed" }])]);
+      ports.setLive("p", turns()[0]!.turnId!); await end();
+      expect([ask.mock.calls.length, turns().length]).toEqual([1, 1]);
     });
 
     it("hears what ended in Cloud while no app was there, once one is back", async () => {

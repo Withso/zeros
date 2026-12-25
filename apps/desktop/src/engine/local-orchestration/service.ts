@@ -2117,8 +2117,13 @@ export class LocalOrchestrationService {
       if (answer !== "yes") return;
       this.handOns.goOn(chainId);
       const note: LocalMessageNote = { ...this.chatRef(chainId), event: "continue" };
-      for (const chatId of ask.held) if (!isHumanStopped(chatId))
+      for (const chatId of ask.held) {
+        if (isHumanStopped(chatId)) continue;
+        this.results.person(chatId);
+        // What is over elsewhere is what it goes on with.
+        if (await this.results.idle(chatId)) continue;
         await this.deliverText(null, chatId, "[Zeros] The user says: continue. You can pass work on again.", "zeros", { displayText: noteSummary(note), localNote: note });
+      }
     })().catch(() => { /* The person can write there. */ });
   }
 

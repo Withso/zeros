@@ -1,5 +1,4 @@
 import type { AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
-import { parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { heardLocalElsewhere, keepLocalElsewhere, localElsewhere, moveLocalElsewhere } from "../db/local-orchestration";
 import type { HandoverChat } from "../../../shared/agent-handover";
 
@@ -26,7 +25,7 @@ export interface ResultsDeps {
 
 /**
  * Tells a chat here that work it handed to Cloud or a computer is over, once and only if its agent hasn't heard so. That place alone
- * says when it is over. A computer's end comes from the app, which hears every turn end there, and Cloud is looked at once a minute.
+ * says when it is over, and is looked at once a minute. A computer's end mostly comes sooner, from the app, which hears every turn end there.
  */
 export class ElsewhereResults {
   private timer: NodeJS.Timeout | undefined;
@@ -59,17 +58,17 @@ export class ElsewhereResults {
 
   /** The way to that place is open again, or this engine has just started: an end may have been missed. */
   async back(there: (sessionId: string) => boolean): Promise<void> {
-    try { await Promise.all(this.open().filter(there).map(sessionId => this.look(sessionId, false))); } finally { this.arm(); }
+    await this.lookAt(there);
     // What was over already, and couldn't be told then.
     await Promise.all([...new Set(localElsewhere("over").filter(row => there(row.sessionId)).map(row => row.chatId))].map(chatId => this.idle(chatId)));
   }
 
-  /** The chat's own turn is over. */
-  async idle(chatId: string): Promise<void> {
+  /** The chat's own turn is over. Returns whether it goes on now. */
+  async idle(chatId: string): Promise<boolean> {
     // One turn at a time: what ends meanwhile comes with the next.
-    if (this.busy.has(chatId)) return;
+    if (this.busy.has(chatId)) return false;
     this.busy.add(chatId);
-    try { await this.flush(chatId); } finally { this.busy.delete(chatId); }
+    try { return await this.flush(chatId); } finally { this.busy.delete(chatId); }
   }
 
   close(): void {
@@ -79,20 +78,26 @@ export class ElsewhereResults {
 
   private open(): string[] { return [...new Set(localElsewhere("open").map(row => row.sessionId))]; }
 
-  /** Nothing is asked while nothing is open in Cloud. */
+  /** Nothing is asked while nothing is open. A computer is asked too: work can be over before this Mac knows that it began, and can
+   * end there without a turn, when what it waited for was stopped. */
   private arm(): void {
-    if (this.timer || this.closed || !this.open().some(parseCloudSessionId)) return;
+    if (this.timer || this.closed || !this.open().length) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.back(sessionId => !!parseCloudSessionId(sessionId)).catch(() => {});
+      void this.lookAt(() => true).catch(() => {});
     }, LOOK_MS);
     this.timer.unref?.();
+  }
+
+  private async lookAt(there: (sessionId: string) => boolean): Promise<void> {
+    try { await Promise.all(this.open().filter(there).map(sessionId => this.look(sessionId, false))); } finally { this.arm(); }
   }
 
   private async look(sessionId: string, heardNow: boolean): Promise<void> {
     const { now } = this;
     for (const { chatId, requestId, heardAt } of localElsewhere("open", { sessionId })) if (now - heardAt >= DAY_MS) moveLocalElsewhere({ chatId, requestId }, ["open"], "dropped");
-    if (!localElsewhere("open", { sessionId }).length) return;
+    const asked = localElsewhere("open", { sessionId });
+    if (!asked.length) return;
     const there = await this.deps.look(sessionId).catch(() => null);
     // Switched off, it stays open: once it's on again within the day, its chat is told.
     if (!there || there.off || this.closed) return;
@@ -102,29 +107,30 @@ export class ElsewhereResults {
     }
     // Nobody knows when: too long ago.
     const endedAt = there.endedAt ?? (heardNow || now - (this.seen.get(sessionId) ?? -Infinity) <= SEEN_MS ? now : 0);
-    const chats = new Set(localElsewhere("open", { sessionId }).map(row => row.chatId));
-    this.seen.delete(sessionId);
-    moveLocalElsewhere({ sessionId }, ["open"], "over", { status: there.state === "error" ? "failed" : "completed", endedAt });
-    await Promise.all([...chats].map(chatId => this.idle(chatId)));
+    // What was sent there while it was asked hasn't ended with it.
+    for (const { chatId, requestId } of asked) moveLocalElsewhere({ chatId, requestId }, ["open"], "over", { status: there.state === "error" ? "failed" : "completed", endedAt });
+    if (!localElsewhere("open", { sessionId }).length) this.seen.delete(sessionId);
+    await Promise.all([...new Set(asked.map(row => row.chatId))].map(chatId => this.idle(chatId)));
   }
 
-  private async flush(chatId: string): Promise<void> {
+  private async flush(chatId: string): Promise<boolean> {
     const { now } = this;
     for (const { requestId, endedAt } of localElsewhere("over", { chatId })) if (now - endedAt! > DAY_MS) moveLocalElsewhere({ chatId, requestId }, ["over"], "dropped");
     const over = localElsewhere("over", { chatId });
-    if (!over.length) return;
+    if (!over.length) return false;
     const ready = this.deps.ready(chatId), rounds = this.rounds.get(chatId) ?? 0;
-    if (ready === "later") return;
-    if (ready === "never") return void moveLocalElsewhere({ chatId }, ["over"], "dropped");
-    if (rounds >= RESULT_ROUNDS) return this.deps.held(chatId, rounds);
+    if (ready === "later") return false;
+    if (ready === "never") { moveLocalElsewhere({ chatId }, ["over"], "dropped"); return false; }
+    if (rounds >= RESULT_ROUNDS) { this.deps.held(chatId, rounds); return false; }
     // Meanwhile the person can have written there. What a Stop ended isn't claimed any more.
-    if (!await this.deps.on() || this.closed || this.deps.ready(chatId) !== "now") return;
+    if (!await this.deps.on() || this.closed || this.deps.ready(chatId) !== "now") return false;
     const claimed = over.filter(({ requestId }) => moveLocalElsewhere({ chatId, requestId }, ["over"], "telling") === 1);
-    if (!claimed.length) return;
+    if (!claimed.length) return false;
     const outcome = await this.deps.tell(chatId, [...new Map(claimed.map(row => [row.sessionId, { sessionId: row.sessionId, ended: row.status as AgentHandoverOver["ended"] }])).values()]).catch(() => "unknown" as const);
     // Without a clear answer it may have started, so it stays claimed and never comes twice.
-    if (outcome === "unknown") return;
+    if (outcome === "unknown") return true;
     if (outcome === "delivered") this.rounds.set(chatId, rounds + 1);
     for (const { requestId } of claimed) moveLocalElsewhere({ chatId, requestId }, ["telling"], outcome === "delivered" ? "told" : "over");
+    return outcome === "delivered";
   }
 }

@@ -57,12 +57,9 @@ describe("work elsewhere that is over", () => {
     expect([s.deps.look.mock.calls.length, s.told()]).toEqual([4, [["me", "cloud completed"]]]);
   });
 
-  it("is asked of a computer only when a turn ended there, and that turn may have been a person's own", async () => {
+  it("is asked of a computer as soon as a turn ended there, and that turn may have been a person's own", async () => {
     const s = setup();
     s.works(TOWER); s.results.started("me", "one", TOWER);
-    expect(vi.getTimerCount()).toBe(0);
-    await minutes(60);
-    expect(s.deps.look).not.toHaveBeenCalled();
     await s.results.ended(TOWER);
     s.over(TOWER, null, "needs_answer"); await s.results.ended(TOWER);
     expect(s.told()).toEqual([]);
@@ -71,6 +68,37 @@ describe("work elsewhere that is over", () => {
     expect(s.told()).toEqual([]);
     await s.results.ended(TOWER); await s.results.ended(TOWER);
     expect(s.told()).toEqual([["me", "tower failed"]]);
+  });
+
+  it("is told also when its end came before anyone here knew that it began", async () => {
+    const s = setup();
+    // The answer to the start was lost, and the work was short.
+    s.over(TOWER); await s.results.ended(TOWER);
+    s.results.started("me", "one", TOWER);
+    await minutes(1);
+    expect(s.told()).toEqual([["me", "tower completed"]]);
+  });
+
+  it("is told also when the chat there waited for further work and never went on", async () => {
+    const s = setup();
+    s.works(TOWER); s.results.started("me", "one", TOWER);
+    await s.results.ended(TOWER);
+    // The person stopped what it waited for, so no turn begins or ends there.
+    s.over(TOWER);
+    await minutes(1);
+    expect([s.told(), vi.getTimerCount()]).toEqual([[["me", "tower completed"]], 0]);
+  });
+
+  it("isn't taken for over with the work before it, when it was sent while that place was being asked", async () => {
+    const s = setup(); let answer!: () => void;
+    s.results.started("me", "one", TOWER);
+    s.deps.look.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({ state: "idle", endedAt: null }); }));
+    const reading = s.results.ended(TOWER);
+    s.works(TOWER); s.results.started("me", "two", TOWER);
+    answer(); await reading;
+    expect(localElsewhere("open").map(row => row.requestId)).toEqual(["two"]);
+    s.over(TOWER, null); await minutes(1);
+    expect(s.told()).toHaveLength(2);
   });
 
   it("isn't told to an agent that has heard so, by reading or by its own stop, but to another chat that asked", async () => {
@@ -126,7 +154,7 @@ describe("work elsewhere that is over", () => {
   it("needs no time from a place whose end this app hears itself, or has just seen at work", async () => {
     const s = setup();
     s.results.started("me", "one", TOWER); s.works(CLOUD); s.results.started("me", "two", CLOUD);
-    await minutes(300);
+    await minutes(5);
     s.over(TOWER, null); await s.results.ended(TOWER);
     expect(s.told()).toEqual([["me", "tower completed"]]);
     s.over(CLOUD, null); await minutes(1);
