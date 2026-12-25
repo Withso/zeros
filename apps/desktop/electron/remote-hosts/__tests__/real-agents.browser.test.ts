@@ -244,7 +244,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       // An agent may know this command as harmless and run it without asking.
       await expect.poll(async () => await card().isVisible() || tools() > used, { timeout: 60_000 }).toBe(true);
       await page.waitForTimeout(1_000);
-      if (await card().isVisible()) await card().getByRole("button", { name: /^Approve once/ }).first().click();
+      if (await card().isVisible()) await card().getByRole("button", { name: /^(Approve once|Yes)\b/ }).first().click();
       await page.waitForTimeout(2_500);
       expect(ends()).toHaveLength(from);
       // Linux only, where both agents' sandboxes are bubblewrap: without it a run says nothing about the sandbox.
@@ -404,7 +404,7 @@ function acting({ page, card, told, ends, send, picture }: AgentWindow, { cursor
           if (ends().length > turns || !await card().isVisible()) break;
         }
         early ||= !allowed && done();
-        await card().getByRole("button", { name: yes ? /^Approve once/ : /^(Deny|Reject|No)/ }).first().click();
+        await card().getByRole("button", { name: yes ? /^(Approve once|Yes)\b/ : /^(Deny|Reject|No)/ }).first().click();
         answered++;
         if (yes) allowed++;
         await card().waitFor({ state: "hidden", timeout: 3_000 }).catch(() => undefined);

@@ -40,7 +40,7 @@ export async function agentWindow(computer: RealAgentComputer, { agent, planted,
       if (Date.now() > until) throw new Error("The turn never ended");
       if (!await card().isVisible()) continue;
       if (!answer) throw new Error("It asked, though nothing needed asking");
-      await card().getByRole("button", { name: answer === "Approve" ? /^Approve once/ : /^(Deny|Reject|No)/ }).first().click();
+      await card().getByRole("button", { name: answer === "Approve" ? /^(Approve once|Yes)\b/ : /^(Deny|Reject|No)/ }).first().click();
       await card().waitFor({ state: "hidden" }).catch(() => undefined);
       asked++;
     }
@@ -49,12 +49,9 @@ export async function agentWindow(computer: RealAgentComputer, { agent, planted,
   };
   const send = async (text: string) => { message(); await box().fill(text); await box().press("Enter"); await page.getByText(text, { exact: true }).filter({ visible: true }).last().waitFor(); };
   const turn = async (text: string, answer: "Approve" | "Deny" | null, wanted?: string) => { const from = ends().length; await send(text); return finish(from, answer, wanted); };
-  /** From the start screen: turns the switch on and connects. */
+  /** From the start screen: connects. */
   const open = async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).last().click();
-    await page.getByText("Internal", { exact: true }).first().click();
-    const toggle = page.getByRole("switch", { name: "Remote workspaces" });
-    if (await toggle.getAttribute("aria-checked") !== "true") await toggle.click();
     await page.getByText("Machines", { exact: true }).first().click();
     await connect();
   };

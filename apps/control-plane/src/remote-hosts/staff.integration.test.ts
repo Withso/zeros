@@ -116,6 +116,33 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
     expect(await refused("platform_owner")).toEqual({ found: [], statuses: [] });
   }, 60_000);
 
+  it("open to everybody by the server's own setting, and the account says so before anything else is asked", async () => {
+    const own = new pg.Pool({ connectionString: database, max: 8 }), held = new pg.Pool({ connectionString: database, max: 2 }), closed = service();
+    env.REMOTE_MACHINES_FOR = "everyone";
+    try {
+      const open = service(own), says = async (app: typeof open, role: string | null) => {
+        const { id, call } = await person(app);
+        await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [id, role]);
+        return ((await call("GET", "/v1/me")).body as { capabilities?: object }).capabilities;
+      };
+      const may = { remoteMachines: true };
+      for (const role of [null, "support_admin", "developer"]) {
+        expect((await answering(open, role, "remote_machines_not_available")).found).toEqual([]);
+        expect(await says(open, role)).toMatchObject(may);
+      }
+      // The same database, and a server without the setting: as before.
+      expect((await answering(closed, null, "remote_machines_not_available")).found).toContain("POST /v1/remote-hosts/relay/ticket");
+      expect(await says(closed, null)).not.toHaveProperty("remoteMachines");
+      expect(await says(closed, "support_admin")).not.toHaveProperty("remoteMachines");
+      expect(await says(closed, "developer")).toMatchObject(may);
+      // A pause holds everybody then, and says so rather than that they may not.
+      env.REMOTE_MACHINES_ENABLED = "paused";
+      const paused = service(held);
+      expect((await (await person(paused)).call("POST", "/v1/remote-hosts/relay/ticket")).body).toMatchObject({ error: { code: "remote-access-paused" } });
+      expect(await says(paused, null)).toMatchObject(may);
+    } finally { delete env.REMOTE_MACHINES_FOR; env.REMOTE_MACHINES_ENABLED = "on"; await Promise.all([own.end(), held.end()]); }
+  }, 60_000);
+
   it("are paused for everybody by one switch of a platform owner's: reading and taking away stay open, on every route", async () => {
     const app = service(), routes = routesOf(app), owner = await person(app), other = await person(app), path = "/v1/remote-hosts/pause";
     await pool.query("UPDATE users SET staff_role='platform_owner', display_name='Arun' WHERE id=$1", [owner.id]);

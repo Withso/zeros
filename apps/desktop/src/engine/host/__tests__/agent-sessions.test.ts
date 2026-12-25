@@ -2394,22 +2394,22 @@ describe("host session modes and models", () => {
   it("says what the chat's agent can do and how full its context is, also once its session is over, and who may compact now", async () => {
     const h = harness({ tripwire: { refresh() {}, stream: () => ({ push: (text: string) => ({ text, match: null }), release: () => "" }) as never, scan: text => text.includes("hidden-key") ? "a key" : null, matched() {}, zero() {} } });
     Object.assign(h.gateway, { compactContext: async () => {} });
-    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false, compaction: null });
     const { turnId } = h.start({ controllerId: "a" }), sessionId = await h.session();
     h.gateway.update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }, { name: "leak", description: "hidden-key" }] });
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
     const said = { commands: [{ name: "review", description: "Review" }], context: { used: 50, size: 200, autoCompactAt: null } };
     // Not while a turn runs.
-    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false, compaction: null });
     h.gateway.finish(sessionId);
     await h.done(turnId);
-    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false }));
+    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false, compaction: null }));
     expect(h.sessions.agentState("chat-1", "claude", "b", "ws-1").compact).toBeNull();
     // A usage report can come after the turn.
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 60 });
     expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1").context).toMatchObject({ used: 60, size: 200 });
     // Another chat knows the agent's commands before its first turn, and nothing of this one's context.
-    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false }, null]);
+    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false, compaction: null }, null]);
     await h.sessions.stop();
     expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toMatchObject({ context: { used: 60 }, compact: null });
   });
@@ -2663,10 +2663,80 @@ describe("commands on an observed provider session", () => {
     expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
     release();
     await expect(first).resolves.toEqual({ ...params, started: true });
+    // The agent has only taken it. It is over once the agent says so.
+    expect(h.sessions.opens("claude")).toBe(true);
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "c1", kind: "compaction", title: "Context compacted", status: "completed" } as never);
     expect(h.sessions.opens("claude")).toBe(false);
     await expect(compact()).resolves.toBeNull();
     expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);
     await h.sessions.stop();
+  });
+
+  describe("a compaction, which its agent takes at once and ends later", () => {
+    const row = (toolCallId: string, status: string, title = "Compacting context") => ({ sessionUpdate: "tool_call", toolCallId, kind: "compaction", title, status, rawInput: { trigger: "manual" } }) as never;
+    async function compacting() {
+      const h = harness();
+      Object.assign(h.gateway, { compactContext: async () => {} });
+      const { turnId } = h.start({ controllerId: "mine" }), sessionId = await h.session();
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const press = () => h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true);
+      await expect(press()).resolves.toEqual({ chatId: "chat-1", turnId, started: true });
+      return { ...h, sessionId, turnId, press, state: () => h.sessions.agentState("chat-1", "claude", "mine", "ws-1"), told: () => h.events.filter(event => event.kind === "compaction").length };
+    }
+
+    it("goes on until the agent says that it is over, and nothing begins or updates before", async () => {
+      const h = await compacting();
+      const running = { compact: null, compacting: true, compaction: "running" };
+      expect([h.state(), h.sessions.activeForUpdate, h.start().started, h.told()]).toEqual([expect.objectContaining(running), true, false, 1]);
+      // Another step without a turn, before and after the agent began.
+      const other = () => { h.gateway.update(h.sessionId, { sessionUpdate: "tool_call", toolCallId: "other", kind: "execute", title: "npm test", status: "completed" } as never); };
+      other();
+      h.gateway.update(h.sessionId, row("c1", "in_progress"));
+      other();
+      expect([h.state(), h.told()]).toEqual([expect.objectContaining(running), 1]);
+      h.gateway.update(h.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", title: "Context compacted" } as never);
+      expect([h.state(), h.sessions.activeForUpdate, h.told()]).toEqual([expect.objectContaining({ compact: null, compacting: false, compaction: "done" }), false, 2]);
+      // How full it is now comes after that.
+      h.gateway.update(h.sessionId, { sessionUpdate: "usage_update", used: 5, size: 200 });
+      expect([h.state().context, h.told()]).toEqual([expect.objectContaining({ used: 5 }), 3]);
+      await expect(h.press()).resolves.toBeNull();
+      const next = h.start({ controllerId: "mine" });
+      expect([next.started, h.state().compaction]).toEqual([true, null]);
+      await h.sessions.stop();
+    });
+
+    it("counts a report that has both ends in one, and one that came before the agent answered", async () => {
+      const h = await compacting();
+      h.gateway.update(h.sessionId, row("c1", "completed", "Context compacted"));
+      expect([h.state().compaction, h.told()]).toEqual(["done", 2]);
+      await h.sessions.stop();
+      const early = harness(), { turnId } = early.start({ controllerId: "mine" }), sessionId = await early.session();
+      Object.assign(early.gateway, { compactContext: async () => { early.gateway.update(sessionId, row("c1", "in_progress")); early.gateway.update(sessionId, row("c1", "completed")); } });
+      early.gateway.finish(sessionId); await early.done(turnId);
+      await early.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true);
+      expect(early.sessions.agentState("chat-1", "claude", "mine", "ws-1").compaction).toBe("done");
+      await early.sessions.stop();
+    });
+
+    it("ends as failed when the agent says so, when it never says anything, and when its process ends", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      const said = await compacting();
+      said.gateway.update(said.sessionId, row("c1", "in_progress"));
+      said.gateway.update(said.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", title: "Compaction failed" } as never);
+      expect([said.state().compaction, said.told()]).toEqual(["failed", 2]);
+      const silent = await compacting();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(silent.state().compaction).toBe("running");
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect([silent.state().compaction, silent.told(), silent.sessions.activeForUpdate]).toEqual(["failed", 2, false]);
+      const gone = await compacting();
+      gone.gateway.events.onAgentExit("claude", 1, null, gone.sessionId);
+      expect([gone.told(), gone.sessions.activeForUpdate]).toEqual([2, false]);
+      vi.useRealTimers();
+      for (const h of [said, silent, gone]) await h.sessions.stop();
+    });
   });
 
   it("keeps tasks with their turn through reuse, drops late output and never adopts a replacement", async () => {
