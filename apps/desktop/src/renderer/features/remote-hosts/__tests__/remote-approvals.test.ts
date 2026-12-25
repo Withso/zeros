@@ -203,6 +203,19 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     expect([element.textContent, bridge.activity(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }))]).toEqual(["", null]);
   });
 
+  it("names the model that will be paid for: as Zeros calls it, as that computer does, or as its default", async () => {
+    const to = (model: string | null, provider = "claude") => ({ to: { ...card().draft.to, provider, model } as never });
+    for (const [model, said] of [["claude-haiku-5-5", "Claude · Haiku 5.5"], [null, "Claude · Default model"], ["brand-new-1", "Claude · brand-new-1"]] as const) {
+      await cards(card(to(model)));
+      expect(details()[0]).toBe(said);
+    }
+    await cards(card({ to: { ...card().draft.to, provider: "claude", model: "claude-opus-5-5", effort: "max" } as never }));
+    expect(details()[0]).toBe("Claude · Opus 5.5 · Max");
+    vi.spyOn(bridge.agentLists, "view").mockReturnValue({ agents: [{ provider: "claude", models: [{ id: "brand-new-1", name: "Brand New 1" }] }], checkedAt: 1 } as never);
+    await cards(card(to("brand-new-1")));
+    expect(details()[0]).toBe("Claude · Brand New 1");
+  });
+
   it("names a chat that is there as this app knows it, never as the asking computer says", async () => {
     const to = { kind: "chat" as const, chat: { at: "computer" as const, computerId: TOWER, workspaceId: THERE, chatId: EARLIER } };
     await cards(card({ to }));
@@ -214,6 +227,19 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     });
     await cards(card({ to }));
     expect(details()[0]).toBe("In the chat “Load test”");
+  });
+
+  it("names a chat that began after this app connected, as that computer lists it now, and asks for it once", async () => {
+    const listed = vi.spyOn(bridge, "chats").mockResolvedValue([{ key: "", chatId: EARLIER, title: "Count the files", agentId: "claude", updatedAt: 2 }]);
+    const again = card({ to: { kind: "chat", chat: { at: "computer", computerId: TOWER, workspaceId: THERE, chatId: EARLIER } } });
+    await cards(again);
+    expect(details()).toEqual(["In the chat “Count the files”", "Uses the sign-in on tower"]);
+    await cards({ ...again });
+    expect(listed.mock.calls).toEqual([[remoteWorkspaceKey({ hostId: TOWER, workspaceId: THERE })]]);
+    // One it can't ask about stays "earlier", and the card is there all the same.
+    listed.mockRejectedValue(new Error("away"));
+    await cards(card({ to: { kind: "chat", chat: { at: "computer", computerId: TOWER, workspaceId: THERE, chatId: randomUUID() } } }));
+    expect([details()[0], [...element.querySelectorAll("button")].some(button => button.textContent === "Approve once")]).toEqual(["In an earlier chat", true]);
   });
 
   it("asks for Cloud in the words of a chat on this Mac: whose it is, whose sign-in, and that nobody is asked there", async () => {
