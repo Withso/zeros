@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import nodePath from "node:path";
+import type { DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { DESIGN_PREVIEW_JOB_TIMEOUT_MS } from "@zeros/protocol/design-capture";
 import type { DesignCatalogOwner, DesignCatalogRead } from "@zeros/protocol/design-catalog";
+import { lookAtDesign } from "@zeros/design-engine/agent-look";
+import { designAgentPlace } from "@zeros/design-engine/agent-target";
 import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } from "@zeros/design-engine/catalog";
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
@@ -28,6 +31,7 @@ import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneW
 import type { Workspace } from "@zeros/design-engine/host/git";
 import { getWorkspaceById } from "@zeros/design-engine/host/git";
 import { DESIGN_DOCUMENT_MUTATIONS, GIT_MUTATIONS } from "./checkouts";
+import { designCheckouts } from "./host-state";
 import { DesignPictures, type DesignPictureHost } from "./pictures";
 
 type Snapshot = DesignWorkspaceSnapshot & { protocolCapability: string | null };
@@ -144,6 +148,13 @@ export class DesignEngine {
         initializeWorkspaceDesign(workspace, async () => ({ snapshot: await this.readDesignSnapshot(workspace, { hostLocalResources: true }) })));
     }
     throw new GitError({ code: "VALIDATION_FAILED", message: "Unknown Design operation." });
+  }
+
+  /** `design_look` for an agent of this workspace: its files and its browser are both on this machine. */
+  async look(input: DesignToolInput<"design_look">, workingFolder: string, signal?: AbortSignal): Promise<string> {
+    // Without a browser the list still stands, only without sizes.
+    await this.pictures?.prepare("design.look").catch(() => {});
+    return lookAtDesign(input, designAgentPlace(workingFolder, designCheckouts()), signal);
   }
 
   /** The directory menu's switch. A Local checkout's personal pointer is a settings.write; this VM keeps that pointer

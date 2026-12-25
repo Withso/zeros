@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, designCaptureRasterSize, type DesignBatchCaptureRequest, type DesignThumbnailsReply } from "@zeros/protocol/design-capture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import type { DesignPictureHost } from "../design-server/pictures";
 import { resolveGitdir } from "../design-server/git-dir";
@@ -151,6 +152,26 @@ describe("the desktop Design engine on a VM checkout", () => {
       await start(updated);
       expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
       expect(updated.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets an agent look at each repository's frames with their real sizes, and without a browser still lists them", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const file = request.frames[0]!.file, source = join(root, directory, file);
+      await writeFile(source, '<!doctype html><html><body><main data-oid="root"><h1 data-oid="title">One</h1></main></body></html>');
+      const look = (input: object, folder = root) => engine.look(DESIGN_TOOL_INPUTS.design_look.parse(input), folder);
+      const target = `${directory}/${file}`;
+      expect((await look({ target })).split("\n").at(-1)).toMatch(/^No sizes: /);
+
+      host.measure.mockResolvedValue({ layers: [["root", 0, 0, 640, 400], ["title", 20, 30, 100, 24]] });
+      await start(host);
+      expect(await look({ target })).toBe([target, " #root main 0,0 640x400 L1", '  #title h1 20,30 100x24 "One" L1'].join("\n"));
+      expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400 }), expect.anything());
+      // With several repositories agents start in the folder above them.
+      const below = `${basename(root)}/${target}`;
+      expect((await look({ target: below }, dirname(root))).split("\n")[0]).toBe(below);
+      expect((await look({ depth: 1 }, dirname(root)))).toBe(`${basename(root)}/${directory}/ +4`);
+      expect(host.renderer).toHaveBeenCalledTimes(1);
     });
 
     it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {

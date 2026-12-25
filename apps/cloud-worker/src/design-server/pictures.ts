@@ -12,8 +12,8 @@ export interface DesignPictureHost {
   measure: DesignMeasureHost;
 }
 
-/** The requests that draw. Stored pictures are read without a browser. */
-const DRAWING = new Set(["design.preview", "design.thumbnails.render"]);
+/** The requests that need the browser. Stored pictures are read without it. */
+const DRAWING = new Set(["design.preview", "design.thumbnails.render", "design.look"]);
 
 /** Pictures for the canvas are background work, so they wait while the machine is short of memory. */
 class PictureAdmission extends DesignCaptureAdmission {
@@ -23,7 +23,7 @@ class PictureAdmission extends DesignCaptureAdmission {
   }
 }
 
-/** Gives the desktop's capture client the service it expects on this machine, from the first request that draws until the engine stops. */
+/** Gives the desktop's capture client the service it expects on this machine, from the first request that needs it until the engine stops. */
 export class DesignPictures {
   private service?: Promise<DesignCaptureService>;
   private readonly stopping = new AbortController();
