@@ -161,6 +161,8 @@ describe("naming", () => {
       expect(branchDisplayName("jordan/Cream")).toBe("Cream");
       expect(branchDisplayName("feature/Cream-v2")).toBe("Cream-v2");
       expect(branchDisplayName("team/squad/Cream")).toBe("Cream");
+      expect(branchDisplayName("jordan/w-12-8f3a2c")).toBe("w-12-8f3a2c");
+      expect(branchDisplayName("jordan/w-12-8f3a2c-2")).toBe("w-12-8f3a2c-2");
     });
 
     it("keeps the namespace of a branch Zeros did not name", () => {
@@ -341,6 +343,8 @@ describe("naming", () => {
       expect(pickFreeWorkspaceNumberName(3, ["w-3", "w-3-2"])).toBe("w-3-3");
       const all = ["w-3", ...Array.from({ length: 98 }, (_, i) => `w-3-${i + 2}`)];
       expect(pickFreeWorkspaceNumberName(3, all)).toBeNull();
+      expect(pickFreeWorkspaceNumberName(3, ["w-3"], "8f3a2c")).toBe("w-3-8f3a2c");
+      expect(pickFreeWorkspaceNumberName(3, ["w-3-8f3a2c"], "8f3a2c")).toBe("w-3-8f3a2c-2");
     });
 
     it("labels a numbered branch under any prefix as w-<n>", () => {

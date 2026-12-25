@@ -344,6 +344,9 @@ export interface CreateWorkspaceOptions {
    *  this create serves, stored with the row and its create journal in one
    *  transaction so recovery can prove which operation made the workspace. */
   hostOperation?: { operationId: string; workspaceId: string };
+  /** Ends the branch's name with six characters of the workspace's id. The
+   *  person's other computers count from one too, and publish to one place. */
+  uniqueBranch?: true;
 }
 
 export interface CreatedWorkspace {

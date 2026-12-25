@@ -3530,8 +3530,8 @@ describe("shared host turns", () => {
   describe("an agent's pull request", () => {
     const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
     const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
-    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean } = {}) {
-      const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [];
+    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean; personal?: boolean; base?: string } = {}) {
+      const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [], branches: (string | undefined)[] = [];
       const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false,
         throws: null as Error | null };
       const ask = vi.fn(async ({ payload }: { payload: string }) => {
@@ -3545,17 +3545,19 @@ describe("shared host turns", () => {
       for (const id of [ME, OTHER]) host.grants[id] = grantFor(id, { web: capabilities }, { epoch: host.grants[id]!.epoch });
       host.directory.member = (id, repository) => { const member = original(id, repository); return member && { ...member, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } }; };
       const commit = vi.fn(async (_native: string, _repository: string, _message: string, _seen: object, authorize: () => boolean) => authorize() ? state.commit : null);
-      Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true) });
+      Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true), ...(change.personal && { machine: { kind: "personal", id: senderId } }) });
       Object.assign(host.port, { publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
+        publishedBranch: async (_native: string, _repository: string, id: string, publishes: string | null) => publishes ? "fix-login" : "zeros/" + id,
         endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
-        changeCheckout: async (_: string, __: string, { params }: { params: { expectedHead: string; expectedRemote: string | null } }, current: () => boolean) => {
+        changeCheckout: async (_: string, __: string, { params }: { params: { branch?: string; expectedHead: string; expectedRemote: string | null } }, current: () => boolean, scope: { publishes?: string | null }) => {
           if (!current()) return null;
           pushes.push(params.expectedRemote);
+          branches.push(params.branch, scope.publishes ?? undefined);
           if (state.throws) throw state.throws;
           const same = params.expectedRemote === state.remote && !state.refuses;
-          return { project, branch: "zeros/" + host.workspaceId, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
+          return { project, branch: params.branch, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
         } });
-      host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false } });
+      host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false, ...(change.base && { base: change.base }) } });
       await flush();
       const card = host.events.map(({ event }) => event).find(event => event.kind === "permission" && event.publish) as Extract<RemoteHostEvent, { kind: "permission" }> | undefined;
       const sign = (use: "push" | "pull-request", signed = card!.publish!.pullRequest, signer = device) => {
@@ -3567,7 +3569,7 @@ describe("shared host turns", () => {
         await flush();
         return result;
       };
-      return { ...host, state, ended, pushes, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
+      return { ...host, state, ended, pushes, branches, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
     }
 
     it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
@@ -3577,9 +3579,20 @@ describe("shared host turns", () => {
       expect(await f.allow()).toEqual({ ok: true, result: { answered: true } });
       await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
       expect(f.commit.mock.calls[0]!.slice(2, 4)).toEqual(["Fix the login", facts]);
-      expect(f.pushes).toEqual([null]);
+      expect([f.pushes, f.branches]).toEqual([[null], [pull.head, undefined]]);
       expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest).toEqual(pull);
       expect(JSON.stringify([f.events, f.diagnostics])).not.toContain("signature");
+    });
+
+    it("opens it from the branch's own name on a person's own computer, and never into itself", async () => {
+      const f = await asked({ personal: true });
+      expect(f.card!.publish!.pullRequest.head).toBe("fix-login");
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toMatchObject([{ state: "opened" }]));
+      expect(f.branches).toEqual(["fix-login", project]);
+      expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest.head).toBe("fix-login");
+      const same = await asked({ personal: true, base: "fix-login" });
+      expect([same.card, same.ended]).toEqual([undefined, [{ state: "stopped", reason: "on-target" }]]);
     });
 
     it("pushes again onto a branch that was published before", async () => {

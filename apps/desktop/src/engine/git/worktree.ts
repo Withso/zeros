@@ -1339,6 +1339,7 @@ export async function allocateWorkspaceBranch(
    *  colour name, for a row that predates numbering. */
   number: number | null,
   githubLogin: string | null = cachedGithubLogin(),
+  ending?: string,
 ): Promise<string> {
   const { used, branches } = await collectUsedWorkspaceNames(
     repoRoot,
@@ -1347,7 +1348,7 @@ export async function allocateWorkspaceBranch(
   const name =
     number === null
       ? pickFreeColourName(used)
-      : pickFreeWorkspaceNumberName(number, used);
+      : pickFreeWorkspaceNumberName(number, used, ending);
   if (!name) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
@@ -1812,7 +1813,8 @@ async function createWorkspaceInner(
   const number = reserveWorkspaceNumber(workspaceId, organizationId);
   const branch =
     input.preparedBranch ??
-    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number));
+    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number, undefined,
+      input.uniqueBranch && workspaceId.slice("ws_".length, "ws_".length + 6)));
   const workspacePath = managedWorkspacePath(input.repoRoot, repoSlug, branch);
 
   // Sanity: branch should be unique. The 4-char hex suffix means a

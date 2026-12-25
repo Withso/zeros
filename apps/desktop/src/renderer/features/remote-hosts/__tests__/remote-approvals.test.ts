@@ -265,9 +265,10 @@ it("shows what this device signs for a pull request, never the other computer's 
   expect(element.textContent).toContain("Do you want to open this draft pull request?");
   for (const other of ["Fix a typo", "me/notes", "Into dev"]) expect(element.textContent).not.toContain(other);
   await press("No");
-  await event(ask({ publish: { project: "acme/web", pullRequest: { ...pullRequest, body: "", draft: false }, files: { committed: 0, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } } }));
+  // A branch that isn't called after this workspace is named, as it is signed too.
+  await event(ask({ publish: { project: "acme/web", pullRequest: { ...pullRequest, head: "fix-login", body: "", draft: false }, files: { committed: 0, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } } }));
   expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Delete every user");
-  expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent)).toEqual(["Push to acme/web", "Into main"]);
+  expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent)).toEqual(["Push to acme/web", "From fix-login into main"]);
 });
 
 describe("work that an agent in this chat wants to hand to another computer", () => {

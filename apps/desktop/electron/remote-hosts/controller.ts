@@ -2126,8 +2126,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "git.push":
     case "git.fetch": {
       const report = result as { branch: string; project: string; state: string; sha: string | null };
-      const input = params as { expectedHead: string; project: string };
-      if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
+      const input = params as { expectedHead: string; project: string; branch?: string };
+      if (destination?.kind !== "workspace" || report.branch !== (input.branch ?? "zeros/" + destination.workspaceId)) return false;
       return (operation === "git.fetch" && !input.project) || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
@@ -2933,13 +2933,14 @@ export class RemoteHostSession {
     const transfer = operation === "git.fetch" || operation === "git.push";
     if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
-      if (!unsignedFetch.safeParse(frozen).success) return refuse("invalid-params");
+      const asked = unsignedFetch.safeParse(frozen).data;
+      if (!asked) return refuse("invalid-params");
       const access = await this.read("workspace.access", destination);
       if (!access.ok) return access;
       const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
       if (!github) return refuse("github-not-set");
-      if ((frozen as { project?: string }).project && (frozen as { project: string }).project !== github) return refuse("fetch-refused");
-      frozen = Object.freeze({ project: github });
+      if (asked.project && asked.project !== github) return refuse("fetch-refused");
+      frozen = Object.freeze({ ...asked, project: github });
     } else if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
@@ -3002,8 +3003,6 @@ export class RemoteHostSession {
   /** What Allow on a pull request carries: this device's word for exactly what its person read. */
   private async consentTo({ project, pullRequest }: RemotePublishRequest, destination: RemoteDestination, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | { consent: RemotePublishConsent }> {
     if (!this.options.signer || !this.access?.machine || !this.access.account) return { ok: false, reason: "publish-refused" };
-    // The one signed word that the card leaves out.
-    if (destination.kind !== "workspace" || pullRequest.head !== "zeros/" + destination.workspaceId) return { ok: false, reason: "publish-refused" };
     const refused = await this.agreedProject(destination, project, "publish-refused", "git.push", ask);
     return refused ?? { consent: {
       push: this.signIntent({ operationId: randomUUID(), project, use: "push" }),
