@@ -36,11 +36,13 @@ class SessionReader {
   constructor(private readonly host: PairedHost) {}
 
   readonly receive = (bytes: Uint8Array, lane: "control" | "bulk") => {
-    const frame = decodeRelayFrame(bytes) as Record<string, unknown>;
-    try { this.take(frame, bytes, lane); }
-    catch (error) {
+    let frame: Record<string, unknown> | undefined;
+    try {
+      frame = decodeRelayFrame(bytes) as Record<string, unknown>;
+      this.take(frame, bytes, lane);
+    } catch (error) {
       // The carrier ends the connection for whatever is thrown here.
-      logHungUp(this.host.hostId, this.terminal ? "access-ended" : "relay-frame", frame.type);
+      logHungUp(this.host.hostId, this.terminal ? "access-ended" : frame ? "relay-frame" : "bad-frame", frame?.type);
       throw error;
     }
   };

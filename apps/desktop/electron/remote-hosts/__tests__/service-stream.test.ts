@@ -94,7 +94,8 @@ async function connected(options: {
   });
   harnesses.push(h);
   const sent: Frame[] = [];
-  const hold = { type: null as string | null, ids: new Set<string>(), held: false };
+  /** `lose`: what is held never comes, and what follows it does. */
+  const hold = { type: null as string | null, ids: new Set<string>(), held: false, lose: false };
   const script: CarrierScript = {
     outbound: frame => {
       sent.push(frame);
@@ -103,7 +104,7 @@ async function connected(options: {
     inbound: frame => {
       if (frame.type === "result" && hold.ids.has(String(frame.id))) {
         hold.held = true;
-        return "hold";
+        return hold.lose ? [] : "hold";
       }
       return "pass";
     },
@@ -999,6 +1000,28 @@ describe("the window's stream of a host's content", () => {
       expect(sessionOf(service)).not.toBe(lost);
       const texts = delivered().flatMap(event => JSON.stringify(event).match(/"(one |two)"/g) ?? []);
       expect(texts).toEqual(['"one "', '"two"']);
+    });
+
+    it("tries again by itself when no answer comes to what this app speaks, and the chat works", async () => {
+      timers();
+      const { h, service, hold, delivered } = await during(connected({ timeoutMs: 20_000 }));
+      Object.assign(hold, { type: "read", lose: true });
+      sessionOf(service).close();
+      await during(until(() => hold.ids.size === 2, "both announcements"));
+      hold.type = null;
+      await seconds(19);
+      // Not half connected meanwhile.
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false });
+      await seconds(1);
+      hold.ids.clear();
+      await seconds(3);
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: true });
+      // Only a connection that both sides agreed on has this list.
+      expect(await during(service.read(OWNER, HOST, REMOTE_OPERATION_CATALOG_READ, undefined, {}))).toMatchObject({ ok: true });
+      const { turnId } = await during(startTurn(service));
+      await during(until(() => h.port.turns.has(turnId), "the provider start"));
+      h.port.text(turnId, "written there");
+      await during(until(() => JSON.stringify(delivered()).includes("written there"), "its text"));
     });
 
     it("stays online for five quiet minutes, asked only as often as needed", async () => {

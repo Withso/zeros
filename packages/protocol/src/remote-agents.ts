@@ -75,8 +75,6 @@ export const REMOTE_SESSION_CAPABILITY_ROUNDS = 2;
 export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
 export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
 export type RemoteSessionCapabilitiesResult = z.infer<typeof RemoteSessionCapabilitiesResultSchema>;
-/** How long a controller waits for the answer before it carries on with nothing accepted. */
-export const REMOTE_SESSION_CAPABILITIES_WAIT_MS = 2_000;
 
 /** What a host accepts: each name both announced and implemented, once, in the host's order. */
 export function acceptedSessionCapabilities(announced: readonly string[], implemented: readonly RemoteSessionCapability[]): RemoteSessionCapability[] {

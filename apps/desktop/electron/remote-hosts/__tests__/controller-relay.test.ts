@@ -595,3 +595,18 @@ it("ends the line for a kind that it doesn't know, and names it in the app's log
   await session.ended;
   expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=relay-frame detail=later`]);
 });
+
+it("says in the app's log that it ended the line for a message that nobody can read", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => { warn.mockRestore(); });
+  const c = await setup(), direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect(), host = c.h.transport as unknown as { write(session: unknown, frame: Buffer, urgent?: boolean): boolean }, write = host.write.bind(host);
+  const words = Buffer.from("private words"), length = Buffer.alloc(4);
+  length.writeUInt32BE(words.length);
+  host.write = (to, _frame, urgent) => write(to, Buffer.concat([length, words]), urgent);
+  void session.read("workspace.list");
+  await session.ended;
+  expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=bad-frame`]);
+});
