@@ -10,7 +10,7 @@ import type { HostAgentEvent } from "../adapter";
 import type { KeptRule } from "../kept-approvals";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_TURN_BUDGET_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_TURN_BUDGET_MS,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, HOST_SETTINGS_RESET_TEXT, type HostChatChoices, type HostPromptChoice, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
@@ -769,12 +769,71 @@ describe("host agent sessions", () => {
     expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
   });
 
-  it("cancels a turn that runs past its budget", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    const h = harness();
-    const { turnId } = h.start();
-    await vi.advanceTimersByTimeAsync(HOST_TURN_BUDGET_MS);
-    expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_TURN_BUDGET_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+  describe("an agent that says nothing", () => {
+    const MINUTE = 60_000, pass = (minutes: number) => vi.advanceTimersByTimeAsync(minutes * MINUTE);
+    const begin = async (provider: HostSessionProvider = "claude") => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      const h = harness(), { turnId } = h.start({ provider });
+      await vi.advanceTimersByTimeAsync(1);
+      const { sessionId } = h.gateway.sessions[0]!;
+      return { h, turnId, sessionId, over: () => h.events.some(event => event.kind === "done"),
+        step: (toolCallId: string, status?: string) => h.gateway.update(sessionId, { sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId, title: "Bash", kind: "execute", status } as SessionUpdate) };
+    };
+
+    it("ends after an hour, and the chat says so", async () => {
+      const { h, turnId, over } = await begin();
+      await pass(59);
+      expect(over()).toBe(false);
+      await pass(1);
+      expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_SILENT_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+    });
+
+    it("works as long as it likes with a word now and then", async () => {
+      const { h, turnId, sessionId, over } = await begin();
+      for (let at = 0; at < 4; at++) {
+        await pass(50);
+        h.gateway.text(sessionId, "Still at it. ");
+      }
+      expect(over()).toBe(false);
+      h.gateway.finish(sessionId);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+    });
+
+    it.each(["pending", "in_progress", undefined])("is waited for while one of its steps runs (%s), and the hour begins when the last one ends", async status => {
+      const { step, over } = await begin();
+      step("a", status); step("b", status);
+      await pass(120);
+      step("a", "completed");
+      await pass(120);
+      expect(over()).toBe(false);
+      step("b", "completed");
+      await pass(59);
+      expect(over()).toBe(false);
+      await pass(1);
+      expect(over()).toBe(true);
+    });
+
+    it("isn't waited for because another chat asks something", async () => {
+      const { h, turnId } = await begin();
+      h.start({ chatId: "chat-2" });
+      await vi.advanceTimersByTimeAsync(1);
+      h.gateway.permission(h.gateway.sessions[1]!.sessionId);
+      await pass(60);
+      expect(h.events.filter(event => event.kind === "done")).toEqual([{ kind: "done", turnId, stopReason: "failed" }]);
+    });
+
+    it.each(["permission", "question"] as const)("is waited for while a %s has no answer", async kind => {
+      const { h, sessionId, over } = await begin();
+      await pass(50);
+      const id = kind === "permission" ? h.gateway.permission(sessionId) : h.gateway.question(sessionId);
+      await pass(120);
+      expect(over()).toBe(false);
+      expect(h.sessions.answer(id, kind, kind === "permission" ? { decision: "deny" } : { text: "Blue" })).toBe(true);
+      await pass(59);
+      expect(over()).toBe(false);
+      await pass(1);
+      expect(over()).toBe(true);
+    });
   });
 
   it.each([["max_tokens", /length limit/], ["blocking_limit", /usage limit/], ["prompt_too_long", /no longer fits/], ["refusal", HOST_FAILED_TURN_TEXT]] as const)(
