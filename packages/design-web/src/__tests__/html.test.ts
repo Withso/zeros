@@ -312,7 +312,7 @@ describe("HTML source adapter", () => {
     expect(() => assertSafeDesignHtmlFragment('<a href="j&#x61;vascript&colon;alert(1)">x</a>')).toThrow();
     for (const other of ['<img src="$">', '<area href="$">', '<link rel="stylesheet" href="$">', '<form action="$"></form>', '<button formaction="$">x</button>',
       '<video poster="$"></video>', '<svg><a href="$"><text>x</text></a></svg>', '<svg><a xlink:href="$"><text>x</text></a></svg>', '<svg><use href="$"/></svg>'])
-      expect(() => assertSafeDesignHtmlFragment(other.replace("$", "https://example.com")), other).toThrow();
+      expect(() => assertSafeDesignHtmlFragment(other.replaceAll("$", "https://example.com")), other).toThrow();
   });
 
   it("sets a link's address by the same rule", () => {
