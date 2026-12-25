@@ -37,3 +37,10 @@ export async function publishedBranch(checkout: string, workspaceId: string, pro
   const remote = wanted.find(each => each && remotes.includes(each)) ?? remotes[0];
   return remote && RemoteGithubBranchSchema.safeParse(name).success ? { name, tracking: `${REMOTES}${remote}/${name}`, follows: { branch, remote } } : other;
 }
+
+/** Null where that branch was neither pushed nor fetched from here. An agent's own `git push` counts as well. */
+export async function publishedTracking(checkout: string, { tracking }: PublishedBranch): Promise<{ ahead: number; behind: number } | null> {
+  const counted = await runGitRead(checkout, ["rev-list", "--left-right", "--count", `HEAD...${tracking}`, "--"]).catch(() => null);
+  const [, ahead, behind] = /^(\d+)\t(\d+)\s*$/.exec(counted?.stdout ?? "") ?? [];
+  return ahead && behind ? { ahead: Number(ahead), behind: Number(behind) } : null;
+}

@@ -60,8 +60,8 @@ export const checkoutReads = {
   "git.blame": revisionFile.extend({ start: positive.optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() }),
   "git.remoteBranches": empty,
   /** The branch this workspace merges into, by its name on the remote. With `published`, also its own branch's name on GitHub,
-   * which a fetch, a push and a merge then take as `branch`. */
-  "git.target": z.strictObject({ published: z.literal(true).optional() }),
+   * which a fetch, a push and a merge then take as `branch`. With `tracking`, how far the two are apart. */
+  "git.target": z.strictObject({ published: z.literal(true).optional(), tracking: z.literal(true).optional() }),
   "git.listAllBranches": empty,
   "checkout.list": page,
   // With an offset, a binary read returns one chunk of a file up to MAX_RESUMABLE_BYTES and the whole file's digest.
@@ -172,7 +172,13 @@ export const checkoutReadResults = {
     lines: z.array(z.strictObject({ sha: oid, line: positive })).max(MAX_ENTRIES), truncated: z.boolean(),
   }),
   "git.remoteBranches": names,
-  "git.target": z.strictObject({ base: ref, published: RemoteGithubBranchSchema.optional() }),
+  "git.target": z.strictObject({
+    base: ref, published: RemoteGithubBranchSchema.optional(),
+    // Only when asked for. Null: the branch isn't on GitHub, as far as Git there knows.
+    tracking: z.strictObject({ ahead: count, behind: count }).nullable().optional(),
+    /** Whether `git push` in a chat there reaches this repository on GitHub. */
+    agentsPush: z.boolean().optional(),
+  }),
   "git.listAllBranches": z.strictObject({ local: names, remote: names }),
   "checkout.list": z.strictObject({ paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   "checkout.read": z.union([
