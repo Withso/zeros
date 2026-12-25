@@ -401,7 +401,8 @@ function CommandPaletteSession({
       !localOwner && isSettingsSectionAvailable("cloud-computer", settingsAvailability),
   };
   const capabilities = paletteCapabilities(capabilityInput);
-  const review = useRequestReview(ownedActive, capabilities.requestReview);
+  // The repository the side area shows, as its own Review button asks.
+  const review = useRequestReview(ownedActive && (active.repositoryWorkspace ?? ownedActive), capabilities.requestReview);
   const category =
     chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const filesEnabled =

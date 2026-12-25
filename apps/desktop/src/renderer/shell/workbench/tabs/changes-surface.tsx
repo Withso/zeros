@@ -123,8 +123,7 @@ export const ChangesWorkbenchSurface = React.memo(
     // The same owner as useSourceTarget and the scope, not a lingering new-agent folder.
     const cwd = useWorkspaceStore(selectActiveFolder) ?? undefined;
     const { workspace, isLocalMain, changesTarget } = useSourceTarget();
-    // Review asks the chat's own workspace, which owns every repository of a workspace of several.
-    const { project, workspace: owner } = useActiveWorkspace();
+    const { project } = useActiveWorkspace();
     // The same live refresh bus as the File tabs: agent turn-end / git
     // writes / editor saves re-pull the list, the PR row, and the open diff.
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
@@ -174,7 +173,8 @@ export const ChangesWorkbenchSurface = React.memo(
             folder={workspace?.path ?? ""}
             refreshKey={gitRefresh}
             onChanged={handleChanged}
-            reviewAction={owner ? <RequestReviewButton workspace={owner} active={active} /> : null}
+            // The repository whose changes are shown: the agent's own command and a branch need one checkout.
+            reviewAction={workspace ? <RequestReviewButton workspace={workspace} active={active} /> : null}
           />
         ) : (
           <EmptyState title="Open this folder as a workspace to review its changes" />
@@ -198,7 +198,7 @@ interface ChangesSurfaceProps {
   folder: string;
   refreshKey: number;
   onChanged: (changedCwd?: string) => void;
-  /** The toolbar's Review request, owned by the workspace surface. */
+  /** The toolbar's Review request, for the repository shown. */
   reviewAction?: React.ReactNode;
 }
 
