@@ -2552,7 +2552,9 @@ async function applyPreparedDesignTransactionCached(
       assertCurrent();
       refuseDesignComponentWrite(workspaceId, frame, transaction.operations);
       const visual = transactionRuntimeAdoption(transaction, runtimeInserts, structurePreviewId);
-      presentation.ready = !!visual && !visual.patch?.tokens && !visual.patch?.keyframes;
+      // Several layers change places one after the other. An Undo painted before
+      // the save hides the place each one had then, so it waits for the save.
+      presentation.ready = !!visual && !visual.patch?.tokens && !visual.patch?.keyframes && (visual.patch?.moves?.length ?? 0) < 2;
       assertCurrent();
       return transaction;
     };
