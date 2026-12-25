@@ -3366,12 +3366,16 @@ export class HostAdapter {
     if (reached === "denied") throw new HostFailure("turn-not-owned");
     if (typeof reached === "string") return reached;
     if (!this.letSessionGo(chat)) return "working" as const;
-    const rewindId = this.newId(), range = { from: request.from, to: reached.to }, { ofOthers } = reached;
+    const rewindId = this.newId(), range = { from: request.from, to: reached.to }, { ofOthers, messages } = reached;
     return {
       rewindId, ...range,
-      take: () => rewinds.take(rewindId, of, { ...range, ofOthers }, sender),
+      // Work that these messages handed on starts nothing here any more, whenever its end is reported.
+      take: () => rewinds.take(rewindId, of, { ...range, ofOthers }, sender, () => this.workOver?.stopped(chatId, messages)),
       taken: (alone = true) => {
         this.publishRewound(chat, range, false);
+        const results: string[] = [];
+        this.prompts?.withdraw(operationId => this.origins(operationId).some(id => messages.includes(id)) && !!results.push(operationId));
+        for (const operationId of results) this.workOver?.untold(chatId, operationId, messages);
         if (alone) this.personWrote(chatId, sender.accountId);
       },
     };

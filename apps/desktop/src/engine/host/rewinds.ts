@@ -6,8 +6,8 @@ import type { HostTranscriptSenders } from "./transcript";
 type RewoundChat = { workspaceId: string; bindingGeneration: number; chatId: string };
 type Actor = Pick<HostSender, "accountId" | "controllerId">;
 type RewindRow = { rewind_id: string; from_seq: number; to_seq: number; account_id: string | null; controller_id: string; of_others: number };
-/** `ofOthers`: somebody else's message is among them. */
-type Reached = { to: number; ofOthers: boolean };
+/** `ofOthers`: somebody else's message is among them. `messages`: their operations. */
+type Reached = { to: number; ofOthers: boolean; messages: string[] };
 
 /** A row of `host_transcript` that somebody took back, for a WHERE clause. */
 export const TAKEN_BACK = `EXISTS (SELECT 1 FROM host_chat_rewinds r WHERE r.workspace_id = host_transcript.workspace_id
@@ -31,21 +31,25 @@ export class HostRewinds {
   reach(chat: RewoundChat, { from, lastPrompt }: RemoteRewindRequest, by: Actor, owner: boolean): Reached | "gone" | "working" | "denied" {
     const of = [chat.workspaceId, chat.chatId, chat.bindingGeneration] as const;
     if (this.db.prepare(`SELECT 1 FROM host_transcript_turns WHERE ${OF_CHAT}`).get(...of)) return "working";
-    const prompts = this.db.prepare<unknown[], { seq: number; turn_id: string }>(`SELECT seq, turn_id FROM host_transcript
+    const prompts = this.db.prepare<unknown[], { seq: number; turn_id: string; operation_id: string | null }>(`SELECT seq, turn_id,
+        (SELECT operation_id FROM host_transcript_senders s WHERE s.turn_id = host_transcript.turn_id AND s.seq = host_transcript.seq) AS operation_id FROM host_transcript
       WHERE ${OF_CHAT} AND kind = 'user' AND seq >= ? AND NOT ${TAKEN_BACK} ORDER BY seq`).all(...of, from);
     const first = prompts[0];
     if (first?.seq !== from || prompts.at(-1)!.seq > lastPrompt ||
         this.db.prepare("SELECT 1 FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND seq < ? AND turn_id = ? AND kind <> 'gap'")
           .get(chat.workspaceId, chat.chatId, from, first.turn_id)) return "gone";
     const ofOthers = !prompts.every(({ seq, turn_id }) => { const sender = this.senders.get(turn_id, seq); return !!sender && sameSender(sender, by); });
-    return ofOthers && !owner ? "denied" : { to: this.end(chat), ofOthers };
+    return ofOthers && !owner ? "denied" : { to: this.end(chat), ofOthers, messages: prompts.flatMap(({ operation_id: id }) => id ?? []) };
   }
 
-  /** What `reach` gave in the same step, saved with whatever else that step saves. */
-  take(rewindId: string, chat: RewoundChat, { from, to, ofOthers }: RemoteRewoundRange & Reached, by: Actor): void {
-    this.db.prepare(`INSERT INTO host_chat_rewinds
-      (rewind_id, workspace_id, binding_generation, chat_id, from_seq, to_seq, account_id, controller_id, of_others, rewound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(rewindId, chat.workspaceId, chat.bindingGeneration, chat.chatId, from, to, by.accountId, by.controllerId, ofOthers ? 1 : 0, this.now());
+  /** What `reach` gave in the same step, saved with whatever else that step saves, and with `along`. */
+  take(rewindId: string, chat: RewoundChat, { from, to, ofOthers }: RemoteRewoundRange & Omit<Reached, "messages">, by: Actor, along?: () => void): void {
+    this.db.transaction(() => {
+      along?.();
+      this.db.prepare(`INSERT INTO host_chat_rewinds
+        (rewind_id, workspace_id, binding_generation, chat_id, from_seq, to_seq, account_id, controller_id, of_others, rewound_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(rewindId, chat.workspaceId, chat.bindingGeneration, chat.chatId, from, to, by.accountId, by.controllerId, ofOthers ? 1 : 0, this.now());
+    })();
   }
 
   /** The chat's last one, while nothing was written since. Whoever went back may undo it. */

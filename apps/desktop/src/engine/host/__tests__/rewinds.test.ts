@@ -55,7 +55,7 @@ it("leaves out what was taken back wherever the chat is read, and brings it back
   expect(now()).toEqual(everything);
   const rewindId = take(second);
   expect(now()).toEqual([[1, 2, 3], 0, 1, "", ["first", "Answer to first"]]);
-  expect(answer()).toEqual({ stopReason: "end_turn", answer: "", whole: true });
+  expect(answer()).toEqual({ stopReason: "end_turn", answer: "", whole: true, at: 10 });
   // An app that wouldn't know why they are missing.
   expect(seen({ whole: true })).toEqual([1, 2, 3, 4, 5, 6]);
   expect(rewinds.undo(chat, rewindId, MY_PHONE)).toEqual({ from: 4, to: 6 });
@@ -129,4 +129,16 @@ it("gives a new session the newest messages, each whole, without the turn that a
   const said = (limit: number) => { const { messages, older } = transcript.said({ ...chat, turnId: id(103), limit }); return [messages.map(({ role, text }) => `${role}: ${text}`), older]; };
   expect(said(60)).toEqual([["user: first", "agent: Answer to first", "user: second", "agent: I look.", "agent: It is done."], false]);
   expect(said(2)).toEqual([["agent: I look.", "agent: It is done."], true]);
+});
+
+it("saves what goes with it in the same step, or nothing", () => {
+  const { db, rewinds, turn, take } = record(), first = turn(101, "first"), second = turn(102, "second");
+  const names = db.prepare("SELECT name FROM host_people").pluck(), along = (name: string) => () => { db.prepare("INSERT INTO host_people (account_id, name) VALUES (?, ?)").run(id(700), name); };
+  const reached = rewinds.reach(chat, { from: first, lastPrompt: 1_000 }, ME, false) as Exclude<ReturnType<typeof rewinds.reach>, string>;
+  // The operations of every message among them, which is how their work elsewhere is known.
+  expect(reached.messages).toEqual(db.prepare("SELECT operation_id FROM host_transcript_senders ORDER BY seq").pluck().all());
+  expect(() => rewinds.take("Not-Lower", chat, { from: second, ...reached }, ME, along("Lost"))).toThrow();
+  expect(names.all()).toEqual([]);
+  rewinds.take(id(701), chat, { from: second, ...reached }, ME, along("Kept"));
+  expect([names.all(), take(second)]).toEqual([["Kept"], "gone"]);
 });
