@@ -16,10 +16,15 @@ import { CHANNEL } from "../../config/release-channel";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 
-/** A released app's line also installs Zeros there, or updates it. Without `install.sh` nobody has the command yet. */
-const released = { alpha: "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup",
-  stable: "curl -fsSL https://zeros.build/install.sh | sh && ~/.local-zeros/install/zeros setup", dev: null }[CHANNEL];
-const command = released ?? "zeros host invite", setupCommand = released ?? "zeros setup";
+/**
+ * A released app's lines also install Zeros there, or update it. Without `install.sh` nobody has the command yet. PowerShell has no
+ * `&&`, and its installer says how it went in $LASTEXITCODE.
+ */
+const lines = (from: string, folder: string) => [
+  { system: "Mac or Linux", command: `curl -fsSL ${from}/install.sh | sh && ~/${folder}/install/zeros setup` },
+  { system: "Windows PowerShell", command: `irm ${from}/install.ps1 | iex; if (!$LASTEXITCODE) { & "$env:USERPROFILE\\${folder}\\install\\zeros" setup }` },
+];
+const released = { alpha: lines("https://raw.githubusercontent.com/Withso/zeros/main", ".local-zeros-alpha"), stable: lines("https://zeros.build", ".local-zeros"), dev: null }[CHANNEL];
 const damaged = "This invitation isn’t valid. Copy it again from the other computer.";
 const expired = "This invitation has expired. Run the command there again.";
 const unavailable = "Couldn’t reach the other computer. Check that it’s online and try again.";
@@ -238,14 +243,17 @@ export function AddMachine({ machine, onClose }: Close & { machine?: { machineId
     setPressed(true);
     void client.answer(id, yes).catch(() => setPressed(false));
   };
-  const copied = machine ? setupCommand : command;
-  const line = (
-    <div className="bg-bg2 flex items-start justify-between gap-2 rounded-md py-1 pr-1 pl-3">
-      <code className="text-fg1 min-w-0 py-1 font-mono text-xs break-all">{copied}</code>
-      <IconButton size="compact" label="Copy command" onClick={() => void copyToClipboardWithFallback(copied)
-        .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
+  // Zeros doesn't know which system the other computer has.
+  const line = (released ?? [{ system: "", command: machine ? "zeros setup" : "zeros host invite" }]).map(({ system, command }) => (
+    <div key={system} className="flex flex-col gap-1">
+      {system && <span className="text-fg3 text-xs">{system}</span>}
+      <div className="bg-bg2 flex items-start justify-between gap-2 rounded-md py-1 pr-1 pl-3">
+        <code className="text-fg1 min-w-0 py-1 font-mono text-xs break-all">{command}</code>
+        <IconButton size="compact" label={system ? `Copy command for ${system}` : "Copy command"} onClick={() => void copyToClipboardWithFallback(command)
+          .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
+      </div>
     </div>
-  );
+  ));
   if (added) return (
     <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent className="max-w-md" onSubmitShortcut={onClose} aria-describedby={list}>
