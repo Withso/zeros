@@ -269,6 +269,28 @@ describe("protected Alpha signed-build metadata", () => {
     await expect(validateAlphaBuildMetadata({ ...metadata(), runAttempt: "1" }, proof, env, test.read)).resolves.toMatchObject({ runAttempt: "1" });
     expect(test.read).toHaveBeenCalledWith("/actions/runs/300/attempts/1/jobs?per_page=100&page=1");
   });
+  // Seen on run 51764828796: a rerun of the failed jobs lists the finished build again, with a new ID and the new attempt.
+  const ran = { started_at: "2026-12-25T09:44:17Z", completed_at: "2026-12-25T09:59:19Z", runner_id: 7 };
+  const carried = async (original: Record<string, unknown>, copy: Record<string, unknown>) => {
+    const test = fixture();
+    test.state.jobs[0] = { ...producer, id: 401, ...copy } as never;
+    const read = async (route: string) => route.startsWith("/actions/runs/300/attempts/1/jobs?")
+      ? { total_count: 1, jobs: [{ ...producer, run_attempt: 1, ...original }] } : test.read(route);
+    const value = { ...metadata(), runAttempt: "1" };
+    return { value, checked: validateAlphaBuildMetadata(value, await waitForAlphaBuild("desktop", env, read), env, read) };
+  };
+  it("takes the build of an earlier attempt that GitHub lists again as a new job", async () => {
+    const { value, checked } = await carried(ran, ran);
+    await expect(checked).resolves.toEqual(value);
+  });
+  it.each([
+    ["that ran again", { ...ran, started_at: "2026-12-25T10:15:07Z", completed_at: "2026-12-25T10:30:00Z" }],
+    ["that ended at another time", { ...ran, completed_at: "2026-12-25T09:59:20Z" }],
+    ["of another runner", { ...ran, runner_id: 8 }],
+    ["without its times", {}],
+  ])("refuses an earlier attempt's artifact for a build %s", async (_name, copy) => {
+    await expect((await carried(ran, copy)).checked).rejects.toThrow(/metadata/);
+  });
   it.each([{ sourceSha: "c".repeat(40) }, { repository: "other/zeros" }, { branch: "other" }, { channel: "beta" }, { runId: "301" },
     { runAttempt: "3" }, { runNumber: "149" }, { releaseVersion: "0.1.20-alpha.149" }, { releaseVersion: "0.1.21-alpha.150" }, { releaseVersion: "0.1.20-beta.150" },
     { cloudEnabled: "true" }, { unexpected: "value" }])("refuses metadata outside its authenticated source/run/version contract %#", async patch => {
