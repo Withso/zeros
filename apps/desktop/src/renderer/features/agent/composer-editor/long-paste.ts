@@ -18,6 +18,8 @@ export interface LongPasteAttachmentOpts {
   agentName: string | null | undefined;
   agentSupportsImage: boolean | undefined;
   modelId: string | null | undefined;
+  /** It goes to another computer. */
+  computer?: boolean;
 }
 
 /** Count code points rather than UTF-16 code units, stopping as soon as the
@@ -51,7 +53,7 @@ export function classifyComposerPaste(
  * string, so this path stays synchronous and preserves it byte-for-byte. */
 export function longPasteToAttachment(
   text: string,
-  _opts: LongPasteAttachmentOpts,
+  opts: LongPasteAttachmentOpts,
 ): ComposerAttachment {
-  return textFileAttachment(pastedAttachmentName("text", "txt"), text);
+  return textFileAttachment(pastedAttachmentName("text", "txt"), text, undefined, opts.computer);
 }

@@ -1391,6 +1391,36 @@ describe("host session activity and the credential tripwire", () => {
     }
   });
 
+  it("lets no chat wait while others write, also where their words come one by one", async () => {
+    const h = harness(), turns: Array<{ turnId: string; sessionId: string }> = [];
+    for (let index = 0; index < 4; index++) {
+      const { turnId } = h.start(index ? { chatId: `chat-${index + 1}` } : undefined);
+      turns.push({ turnId, sessionId: await h.session(index) });
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Four agents that write a few words every 40 ms, as real ones do. That's more updates than the host may send, and each
+    // chat has nothing waiting for a moment after it was served.
+    const written = turns.map(() => 0), longest = turns.map(() => 0), last = turns.map(() => ({ at: Date.now(), updates: 0 }));
+    for (let tick = 0; tick < 500; tick++) {
+      for (const [index, { sessionId }] of turns.entries()) h.gateway.text(sessionId, `line-${written[index]!++}\n`, { messageId: `m-${index}` });
+      vi.advanceTimersByTime(40);
+      for (const [at, { turnId }] of turns.entries()) {
+        const updates = h.updates(turnId).length;
+        if (updates !== last[at]!.updates) last[at] = { at: Date.now(), updates };
+        longest[at] = Math.max(longest[at]!, Date.now() - last[at]!.at);
+      }
+    }
+    vi.advanceTimersByTime(2_000);
+    vi.useRealTimers();
+    for (const waited of longest) expect(waited, longest.join(" ")).toBeLessThan(500);
+    for (const [index, { turnId, sessionId }] of turns.entries()) {
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const text = h.updates(turnId).map(update => "text" in update ? update.text : "").join("");
+      expect(text).toBe(Array.from({ length: written[index]! }, (_, line) => `line-${line}\n`).join(""));
+    }
+  });
+
   it("keeps a turn's waiting totals equal to what waits, through appends, merges and partial sends", async () => {
     const h = harness();
     const { turnId } = h.start();

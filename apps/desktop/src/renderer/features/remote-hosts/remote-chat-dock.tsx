@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { BotOff } from "lucide-react";
 import { bareInlineSlashCommand } from "@zeros/protocol/builtin-commands";
 import { parseRemoteScopedId, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { ATTACHMENT_LIMITS, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView, SentChoice } from "../../platform/bridge/remote-chat-queues";
+import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView, SentChoice, WholeMessage } from "../../platform/bridge/remote-chat-queues";
+import { messageFile, withFiles } from "../../platform/bridge/remote-message-files";
 import { workOverWords, type RemotePrompt } from "../../platform/bridge/remote-transcripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
@@ -19,11 +21,10 @@ import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { askPillAgentName } from "../agent/ask-pill-label";
 import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
-import { textToDoc, useComposerEditor } from "../agent/composer-editor";
+import { useComposerEditor } from "../agent/composer-editor";
 import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
 import { ModelPill, PermissionToggle } from "../agent/composer-pills";
 import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
-import { isSubmittedComposerDocument } from "../agent/composer-submission";
 import { composerSendButton, composerSubmitState } from "../agent/composer-submit-action";
 import { permissionModeShowsFrame } from "../agent/model-catalog";
 import { canSwitchPristineChat } from "../agent/pristine-chat";
@@ -31,18 +32,22 @@ import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messag
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import { useSessionsStore } from "../agent/sessions-store";
 import type { AgentTextMessage } from "../agent/use-agent-session";
+import { useAttachFilesShortcut } from "../agent/use-attach-files-shortcut";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
+import { boxContent, boxFiles, sentFiles, takeAway } from "./remote-box-files";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
-import { NO_FILES } from "./letters-only";
+import { remoteBox } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useMachinePage, useManagesAgents } from "./use-machine-page";
 import { useRemoteChatAgent } from "./use-remote-chat-agent";
+import { sendFromBox, sendingFrom, subscribeSends } from "./box-sends";
+import { useTakesFiles } from "./use-takes-files";
 import { shownModes } from "./offered-agents";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
@@ -52,13 +57,12 @@ const NOTHING = () => {};
 const PROGRAM_POLL_MS = 5_000;
 /** The Design canvas is for this Mac's chats and Cloud's. */
 const NO_CANVAS = { current: null };
-const content = (text: string) => ({ json: textToDoc(text), attachments: [] });
 const ONLY_DELETE = (): readonly QueuedRowAction[] => ["delete"];
 
-const row = (operationId: string, text: string, state?: RemoteQueuedMessage["state"]): AgentTextMessage => ({
+const row = ({ operationId, text, files, state }: Pick<RemoteQueuedMessage, "operationId" | "text" | "files"> & { state?: RemoteQueuedMessage["state"] }): AgentTextMessage => withFiles({
   id: operationId, kind: "text", role: "user", text, ...workOverWords(text), createdAt: 0, queued: true,
   ...(state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
-});
+}, files);
 
 /** Someone else's message is theirs to change. One that this person sent from another device is theirs here too. How an agent's work
  * elsewhere ended stands in its own words. */
@@ -109,14 +113,14 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   }, () => true);
 
   const [returnedCollapsed, setReturnedCollapsed] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const starting = useSyncExternalStore(subscribeSends, () => sendingFrom(chatId) ?? false, () => false);
   const rowsState = useQueueRows(), { selectedRef, editingRef, keysRef, editingId, setSelectedId, copiedId, setCopiedId } = rowsState;
   const dockRef = useRef<HTMLDivElement>(null), cardRef = useRef<HTMLDivElement>(null), askLabelRef = useRef<HTMLSpanElement>(null), askPillRef = useRef<HTMLButtonElement>(null);
 
   const { messages, failed, turnId } = view, me = useMyUserId(), waits = useMemo(() => ({ can: view.can, turnId: view.turnId }), [view.can, view.turnId]);
-  const rows = useMemo(() => messages.map(message => row(message.operationId, message.text, message.state)), [messages]);
+  const rows = useMemo(() => messages.map(row), [messages]);
   const changeable = useMemo(() => rows.filter((_, at) => mayRun && actionsFor(messages[at]!, me, waits).includes("edit")), [mayRun, me, messages, rows, waits]);
-  const returned = useMemo(() => failed.map(message => row(message.operationId, message.text)), [failed]);
+  const returned = useMemo(() => failed.map(message => row(message)), [failed]);
   const named = useCallback((id: string) => messages.find(message => message.operationId === id), [messages]);
   const actionsOf = useCallback((id: string) => {
     const message = named(id);
@@ -169,10 +173,13 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     return true;
   };
 
+  const takesFiles = useTakesFiles(bridge, hostId, surfaceActive && connected);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING);
   const composer = useComposerEditor({
-    agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
-    stageIntoContextGraph: false, discoverSkills: false, sourceFilesOpen: false, attachmentImagesActive: surfaceActive, without: NO_FILES,
+    agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: chat.folder, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
+    attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles, connected, true),
+    // A waiting message may still name what is taken out of it here. Saving it settles that.
+    onAttachmentsRemoved: files => { if (!editingRef.current) for (const file of files) takeAway(chat.folder, messageFile(file).attachmentId, chatId); },
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
     onSubmit: () => submitRef.current(),
     onSlashCommand: name => name === "compact" && compactInstead(),
@@ -190,18 +197,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       if (selectedRef.current) setSelectedId(null);
       draftRef.current();
     },
-    initialContent: useRef(content(queues?.drafts.get(chatId)?.text ?? "")).current,
+    initialContent: useRef(boxContent(queues?.drafts.get(chatId)?.text ?? "", queues?.drafts.get(chatId)?.files)).current,
   });
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft.
   draftRef.current = () => {
     const typed = composer.serialize();
     if (!queues || !typed || editingRef.current) return;
-    queues.drafts.set(chatId, typed.isEmpty ? "" : typed.displayText);
+    queues.drafts.set(chatId, typed.isEmpty ? "" : typed.displayText, boxFiles(typed.attachments).slice(0, ATTACHMENT_LIMITS.perMessage));
   };
   useEffect(() => draftRef.current(), [queues, composer.editor]);
   const showEarlier = useLatestCallback(() => {
-    const draft = queues?.drafts.get(chatId)?.text;
-    if (draft && !editingRef.current && draft !== composer.serialize()?.displayText) composer.setContent(content(draft));
+    const draft = queues?.drafts.get(chatId), typed = composer.serialize(), said = ({ text, files }: { text?: string; files?: readonly MessageFile[] }) => JSON.stringify([text, files ?? []]);
+    if (draft && !editingRef.current && said(draft) !== said({ text: typed?.displayText, files: boxFiles(typed?.attachments ?? []) })) composer.setContent(boxContent(draft.text, draft.files));
   });
   useEffect(() => {
     let shown = true;
@@ -212,64 +219,72 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
   const clear = () => { composer.clear(); draftRef.current(); };
-  const busy = useRef(false);
+  /** Gone from the box where it was sent, though the person may have left that one and come back. */
+  const sent = useLatestCallback((from?: string) => { if (from === chatId && !editingRef.current) composer.clear(); });
+  useEffect(() => subscribeSends(sent), [sent]);
   /** A plan that waits is answered first, as on this Mac: a message refuses it, and "Approve" takes along what is written. */
   const submit = async (decision: "allow" | "deny" = "deny") => {
+    if (sendingFrom(chatId) !== undefined) return;
+    while (composer.hasPendingAttachmentReads()) await composer.waitForAttachmentReads();
     const typed = composer.serialize();
-    if (busy.current || !typed || typed.isEmpty) return;
-    const text = typed.displayText;
+    if (sendingFrom(chatId) !== undefined || !typed || typed.isEmpty) return;
+    // Beside a file the box leaves a space.
+    const text = typed.attachments.length ? typed.displayText.trim() : typed.displayText;
     // Right after the app's start. What was typed stays in the box.
     if (!queues) return void toast.info(CONNECTING);
-    if (bareInlineSlashCommand(provider, text, false) === "compact" && compactInstead()) return there.canCompact ? clear() : undefined;
+    if (bareInlineSlashCommand(provider, text, typed.attachments.length > 0) === "compact" && compactInstead()) return there.canCompact ? clear() : undefined;
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     if (isNew && !connected) return void toast.info(firstWaits(host, machine));
     if (isNew && !agent) return;
-    busy.current = true;
-    setStarting(isNew);
-    const answered = plan === null || !ask.prompt || await ask.answer(ask.prompt, { decision });
-    const saved = answered && await attempt(async () => {
-      if (agent && isNewRemoteChat(chatId)) {
-        await startRemoteChat(chat, agent, text, dispatch);
-        void sessions?.hydrateChat(chatId).catch(NOTHING);
-      }
-      const { modeId, ...rest }: Partial<SentChoice> = choice ? sentChoice(agent, choice) : {};
-      // With its plan approved the chat has left Plan there, for a mode that this window may not have heard of yet.
-      const left = plan !== null && decision === "allow";
-      await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...rest, ...(modeId !== undefined && !left && { modeId }) });
+    await sendFromBox(queues.drafts, chatId, isNew || !!typed.attachments.length, async () => {
+      // First its files, so that a plan is only answered once the message can go.
+      const files = await sentFiles(chat.folder, typed.attachments);
+      const answered = !!files && (plan === null || !ask.prompt || await ask.answer(ask.prompt, { decision }));
+      return answered && attempt(async () => {
+        if (agent && isNewRemoteChat(chatId)) {
+          await startRemoteChat(chat, agent, text, dispatch);
+          void sessions?.hydrateChat(chatId).catch(NOTHING);
+        }
+        const { modeId, ...rest }: Partial<SentChoice> = choice ? sentChoice(agent, choice) : {};
+        // With its plan approved the chat has left Plan there, for a mode that this window may not have heard of yet.
+        const left = plan !== null && decision === "allow";
+        await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(files.length && { files }), ...rest, ...(modeId !== undefined && !left && { modeId }) });
+      });
     });
-    busy.current = false;
-    setStarting(false);
-    // What was written since then stays.
-    if (saved && isSubmittedComposerDocument(typed.json, composer.serialize()?.json)) clear();
   };
-  /** The message that its computer keeps back while it's changed here, with all of its words. */
-  const kept = useRef<{ id: string; text: string } | null>(null);
+  /** The message that its computer keeps back while it's changed here, all of it. */
+  const kept = useRef<({ id: string } & WholeMessage) | null>(null);
   const queue: QueueActions = {
     rows, messages: changeable,
     takeBack: id => {
       const message = named(id);
       if (!queues || message?.state !== "waiting" || kept.current?.id === id) return false;
       void attempt(async () => {
-        const text = await queues.beginChange(chatId, message);
-        if (text === null) return void toast.info(AGENT_WROTE);
+        const whole = await queues.beginChange(chatId, message);
+        if (whole === null) return void toast.info(AGENT_WROTE);
         if (editingRef.current) return queues.leaveChange(chatId, id);
-        kept.current = { id, text };
+        kept.current = { id, ...whole };
         edit.startQueuedEdit(id);
         if (editingRef.current !== id) queue.release!();
       });
       return true;
     },
-    content: id => content(kept.current?.id === id ? kept.current.text : named(id)?.text ?? ""),
+    content: id => { const { text, files } = (kept.current?.id === id ? kept.current : named(id)) ?? { text: "" }; return boxContent(text, files); },
     release: () => {
       if (kept.current) queues?.leaveChange(chatId, kept.current.id);
       kept.current = null;
     },
-    save: id => async ({ displayText: text, isEmpty }) => {
+    save: id => async ({ displayText, attachments, isEmpty }, same) => {
       if (!queues || isEmpty) return false;
+      const text = attachments.length ? displayText.trim() : displayText, had = (kept.current?.id === id ? kept.current : named(id))?.files ?? [];
       if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
+      const files = await sentFiles(chat.folder, attachments);
+      if (!files || !same()) return false;
       // An edited message keeps the mode and model it was written with.
-      const saved = await attempt(() => queues.act(chatId, { do: named(id)?.state === "waiting" ? "change" : "save", operationId: id, text }), { silent: "superseded" });
+      const isThere = named(id)?.state === "waiting", names = files.length || (isThere && had.length);
+      const saved = await attempt(() => queues.act(chatId, { do: isThere ? "change" : "save", operationId: id, text, ...(names && { files }) }), { silent: "superseded" });
       if (saved) kept.current = null;
+      if (saved) for (const { attachmentId } of had) if (!files.some(file => file.attachmentId === attachmentId)) takeAway(chat.folder, attachmentId);
       return saved;
     },
     remove: id => {
@@ -297,13 +312,13 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const sendAgain = (id: string) => void attempt(async () => {
     const message = failed.find(item => item.operationId === id);
     if (!queues || !message) return;
-    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...(view.choice && sentChoice(agent, view.choice)) });
+    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...(message.files && { files: message.files }), ...(view.choice && sentChoice(agent, view.choice)) });
     await queues.act(chatId, { do: "dismiss", operationId: id });
   });
   const editAgain = (id: string) => {
     const message = failed.find(item => item.operationId === id);
     if (!queues || !message || !composer.serialize()?.isEmpty) return;
-    composer.setContent(content(message.text));
+    composer.setContent(boxContent(message.text, message.files));
     draftRef.current();
     composer.focus();
     void attempt(() => queues.act(chatId, { do: "dismiss", operationId: id }));
@@ -327,6 +342,10 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   });
   const submitState = composerSubmitState({ streaming: turnId !== null && plan === null, hasDraft: !composer.isEmpty, editingQueuedMessage: editingId !== null, followUpPolicy: "steer" });
   useStopTurnKeys({ chatId, live: surfaceActive && mayRun && !collapsed && submitState.stop, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const onAttachFiles = useLatestCallback(() => connected ? fileInputRef.current?.click() : void toast.info(NOT_CONNECTED));
+  const onFiles = useLatestCallback((files: FileList | null) => void composer.insertFiles(files).finally(() => { if (fileInputRef.current) fileInputRef.current.value = ""; }));
+  useAttachFilesShortcut(cardRef, takesFiles && mayRun && surfaceActive && !collapsed && composerOwnsFocus({ chatId, activeChatId, composerConcealed: concealed, cardHoldsKeyboard }), onAttachFiles);
   const activate = useCallback(() => dispatch({ type: "SET_ACTIVE_CHAT", id: chatId }), [chatId, dispatch]);
 
   const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
@@ -397,11 +416,11 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     </>;
   }, [agent, catalog, choice, held, offered, onAgent, onAgents, onChoose, onCloseFocus, onModel, onSettings, surfaceActive]);
   const place = useMemo((): ChatBoxPlace => ({
-    queue: queueCard, beside, asks, pills, context: there.context, onStop: stop, stopBlocked: connected ? undefined : NOT_CONNECTED,
+    queue: queueCard, beside, asks, pills, attach: takesFiles ? { onAttachFiles, onFiles, fileInputRef } : undefined, context: there.context, onStop: stop, stopBlocked: connected ? undefined : NOT_CONNECTED,
     instead: mayRun ? undefined : (
       <ComposerReplacementBar icon={<BotOff className="text-fg2 size-4 shrink-0" aria-hidden />} message={`You can’t run agents on ${host}.`} cardProps={{ "data-remote-no-agents": "" }} />
     ),
-  }), [asks, beside, connected, host, mayRun, pills, queueCard, stop, there.context]);
+  }), [asks, beside, connected, host, mayRun, onAttachFiles, onFiles, pills, queueCard, stop, takesFiles, there.context]);
   return (
     <TooltipProvider>
       <div data-remote-chat-dock="" className="w-full min-w-0 shrink-0">

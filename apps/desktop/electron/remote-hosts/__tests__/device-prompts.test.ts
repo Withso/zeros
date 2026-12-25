@@ -337,6 +337,38 @@ describe("prompts this device keeps for a chat on another computer", () => {
     expect((await w.view()).here).toContain("prompt 2: waiting");
   });
 
+  it("keep the files that are left when they are changed, and stay the same message after the app's restart", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.attach(n, 0);
+    await w.save(1);
+    expect(await w.ask({ do: "save", operationId: id(2), text: "Read these", files: [notes(1), notes(2)] })).toMatchObject({ ok: true });
+    await w.view();
+    const change = async (operationId: string, text: string, files?: ReturnType<typeof notes>[]) => {
+      const reply = await w.ask({ do: "change", operationId, text, ...(files && { files }) });
+      expect(reply).toMatchObject({ ok: true });
+      const [{ operationId: next, ...shown }] = (reply.result as DevicePromptsView).prompts as [DevicePromptsView["prompts"][number]];
+      return { next, shown, there: w.h.db.prepare("SELECT attachment_id FROM host_prompt_attachments WHERE operation_id = ?").pluck().all(next) };
+    };
+    const one = await change(id(2), "Read this", [notes(2)]);
+    expect([one.shown, one.there]).toEqual([{ text: "Read this", files: [notes(2)], replaces: id(2), state: "waiting" }, [id(52)]]);
+    // Nothing names the other one any more.
+    expect(await w.service.operate(OWNER, HOST, "chats.detach", w.at, { attachmentId: id(51) })).toMatchObject({ result: { detached: true } });
+    const none = await change(one.next, "Read nothing", []);
+    expect([none.shown, none.there]).toEqual([{ text: "Read nothing", files: [], replaces: one.next, state: "waiting" }, []]);
+    // Its computer is asked for it by what was sent, and that has to be the very same.
+    await w.offline();
+    const again = await w.relaunch();
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    const listed = async () => (await again.devicePrompts(OWNER, { hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId }, { do: "list" })).result;
+    await expect.poll(listed).toBeDefined();
+    await again["prompts"].idle();
+    const after = await listed();
+    expect(after).toMatchObject({ prompts: [{ operationId: none.next, state: "waiting" }], failed: [] });
+    expect(after).not.toHaveProperty("problem");
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "Read nothing"]);
+  });
+
   it("start before this device has heard that they were changed", async () => {
     const w = await world();
     for (const n of [1, 2]) await w.save(n);

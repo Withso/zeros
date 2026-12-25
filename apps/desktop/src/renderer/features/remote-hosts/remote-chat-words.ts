@@ -44,6 +44,7 @@ const REFUSALS: Record<string, string> = {
   "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",
   "turn-ended": "The agent can’t take it now. It stays in line.",
+  "attachment-missing": "A file isn’t on that computer any more. Attach it again.",
   "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",

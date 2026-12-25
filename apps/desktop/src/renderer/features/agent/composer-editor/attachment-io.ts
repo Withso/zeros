@@ -1,6 +1,15 @@
 import { validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 import type { ComposerAttachment } from "../composer-attachments";
 import { prepareAttachmentSource } from "../attachment-sources";
+import { ATTACHMENT_LIMITS } from "../../../../../shared/remote-attachment-contract";
+import { FILE_TOO_LARGE } from "../../../platform/bridge/remote-attachments";
+
+/** One for another computer has the id it gets there, and no copy of it is kept here for a later start. */
+function forComputer(attachment: ComposerAttachment): ComposerAttachment {
+  attachment.contextAttachmentId = attachment.id.slice(-36);
+  if (attachment.size > ATTACHMENT_LIMITS.fileBytes) attachment.validation = { ok: false, reason: FILE_TOO_LARGE };
+  return attachment;
+}
 
 /** Clipboard/transcript text follows the same path-delivery policy as imports.
  * Keep the supplied string out of persistent composer state. */
@@ -8,6 +17,7 @@ export function textFileAttachment(
   name: string,
   text: string,
   id = `att-${crypto.randomUUID()}`,
+  computer = false,
 ): ComposerAttachment {
   const sourceFile = new Blob([text], { type: "text/plain" });
   const validation = validateAttachmentFile({
@@ -26,6 +36,7 @@ export function textFileAttachment(
     validation,
     ...(validation.ok ? { sourceFile } : {}),
   };
+  if (computer) return forComputer(attachment);
   if (validation.ok) void prepareAttachmentSource(attachment).catch(() => {});
   return attachment;
 }
@@ -35,6 +46,8 @@ export interface FilesToAttachmentsOpts {
   agentSupportsImage: boolean | undefined;
   modelId: string | null | undefined;
   portableSources?: boolean;
+  /** They go to another computer. */
+  computer?: boolean;
   /** Clipboard files: an unnamed bitmap gets a paste-time name. */
   pasted?: boolean;
 }
@@ -111,6 +124,7 @@ export async function filesToAttachments(
       validation,
       ...(validation.ok ? { sourceFile: file } : {}),
     };
+    if (opts.computer) return forComputer(attachment);
     if (validation.ok) void prepareAttachmentSource(attachment).catch(() => {});
     return attachment;
   });

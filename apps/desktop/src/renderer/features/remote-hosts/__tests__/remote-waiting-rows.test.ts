@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { Editor } from "@tiptap/react";
 import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
+import type { MessageFile } from "../../../../../shared/remote-attachment-contract";
 import type { RemoteQueuedMessage, RemoteQueueView } from "../../../platform/bridge/remote-chat-queues";
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 
@@ -16,26 +18,30 @@ afterEach(() => { dock?.close(); dock = undefined; vi.clearAllMocks(); });
 const from = (accountId: string) => ({ accountId, controllerId: "other", operationId: "", name: "Laptop" });
 const waits = (operationId: string, text: string, change: Partial<RemoteQueuedMessage> = {}): RemoteQueuedMessage => ({ operationId, text, cut: false, state: "waiting", sender: null, ...change });
 const ID = { mine: "11111111-1111-4111-8111-111111111111", laptop: "22222222-2222-4222-8222-222222222222", next: "33333333-3333-4333-8333-333333333333" };
+const PLAN: MessageFile = { attachmentId: "44444444-4444-4444-8444-444444444441", name: "plan.png", mimeType: "image/png", size: 1 }, NOTES: MessageFile = { ...PLAN, attachmentId: "44444444-4444-4444-8444-444444444442", name: "notes.md", mimeType: "text/markdown" };
 const elsewhere = { ask: true as const, sender: from("acct_me") as never };
 /** A computer where these wait. `whole`: all of one, as it answers. `held`: what it says to a hold. */
 async function open(messages: RemoteQueuedMessage[], change: Partial<RemoteQueueView> = {}) {
-  const there = { whole: "" as string | null, held: true as boolean | string }, holds: [string, boolean][] = [];
+  const there = { whole: "" as string | null, held: true as boolean | string, files: undefined as MessageFile[] | null | undefined }, holds: [string, boolean][] = [];
   dock = await openDock({ queue: { messages, turnId: TURN, can: ["change", "steer"], ...change }, commands: {
-    operations: async () => ({ ok: true, result: { operations: [["chats.queue", 5], ["AGENT_UNQUEUE", 2]].map(([operation, revision]) => ({ operation, revision, state: "available" })) } }),
+    operations: async () => ({ ok: true, result: { operations: [["chats.queue", 5], ["AGENT_UNQUEUE", 2], ...["chats.attach", "chats.detach", "chats.attachment", "chats.attachments"].map(name => [name, 1])].map(([operation, revision]) => ({ operation, revision, state: "available" })) } }),
     operate: async (_host: string, operation: string, _to: unknown, { operationId, hold }: { operationId: string; hold: boolean }) => {
       if (operation !== "AGENT_UNQUEUE") return { ok: false, reason: "not-available" };
       holds.push([operationId, hold]);
       return typeof there.held === "string" ? { ok: false, reason: "failed", error: { code: there.held, message: "" } } : { ok: true, result: { removed: false, held: hold && there.held } };
     },
-    read: async (_host: string, operation: string, _to: unknown, { whole }: { whole?: string }) => operation === "chats.queue" && whole
+    read: async (_host: string, operation: string, _to: unknown, { whole, operationIds, attachmentId }: { whole?: string; operationIds?: string[]; attachmentId?: string }) => operation === "chats.attachment"
+      ? { ok: true, result: { attachmentId, digest: "d".repeat(64), size: 1, offset: 0, encoding: "base64", base64: "eA==" } }
+      : operation === "chats.attachments" && there.files !== null ? { ok: true, result: { messages: there.files ? [{ operationId: operationIds![0], files: there.files }] : [] } } : operation === "chats.queue" && whole
       ? { ok: true, result: { chatId: DOCK_CHAT.split(":").at(-1), paused: null, waiting: [], whole: there.whole === null ? null : { operationId: whole, text: there.whole } } } : { ok: false, reason: "not-available" },
   } });
-  const { parent } = dock;
+  const { parent } = dock, away = vi.spyOn(dock.bridge.attachments, "remove").mockImplementation(() => {});
   /** What a row offers besides Copy. */
   const offers = (id: string) => [...parent.querySelectorAll(`[data-queued-id="${id}"] button`)].map(button => button.getAttribute("aria-label")).filter(name => name !== "Copy").join();
   const press = async (id: string, name: string) => { await act(async () => { (parent.querySelector(`[data-queued-id="${id}"] button[aria-label="${name}"]`) as HTMLButtonElement).click(); }); await dock!.settle(); await dock!.settle(); };
   const escape = async () => { await act(async () => { parent.querySelector("[role=textbox]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); }); await dock!.settle(); };
-  return { ...dock, there, holds, offers, press, escape, send: dock.press };
+  const pills = () => [...parent.querySelectorAll("[data-composer-editor] [data-attachment-pill], [role=textbox] [data-attachment-pill]")].map(pill => pill.textContent);
+  return { ...dock, there, holds, away, pills, offers, press, escape, send: dock.press };
 }
 
 it("offers what the computer can do with a waiting message, and to whom it belongs", async () => {
@@ -66,6 +72,30 @@ it("has its computer keep a message back before it stands in the box, and asks f
   expect(box()).toBe("From my laptop, all of it");
   await send("Save message");
   expect(sent).toHaveBeenLastCalledWith(DOCK_CHAT, { do: "change", operationId: ID.laptop, text: "From my laptop, all of it" });
+});
+
+it("changes a message with its files, and says which are left, also of one that was sent from another device", async () => {
+  const { press, send, type, pills, sent, there, holds, away, parent } = await open([waits(ID.mine, "Look", { files: [PLAN, NOTES] }), waits(ID.laptop, "From my lap", { ...elsewhere, cut: true })]);
+  await press(ID.mine, "Edit");
+  expect(pills()).toEqual(["plan.png", "notes.md"]);
+  await type(" first");
+  await send("Save message");
+  expect(sent).toHaveBeenLastCalledWith(DOCK_CHAT, { do: "change", operationId: ID.mine, text: expect.stringMatching(/Look first$/), files: [PLAN, NOTES] });
+  expect(away).not.toHaveBeenCalled();
+  // Only its computer knows that one's files. Without an answer it isn't changed, as they would be lost.
+  there.whole = "From my laptop"; there.files = null;
+  await press(ID.laptop, "Edit");
+  expect([pills(), holds.slice(-2), toasts.error.mock.calls.length]).toEqual([[], [[ID.laptop, true], [ID.laptop, false]], 1]);
+  there.files = [PLAN];
+  await press(ID.laptop, "Edit");
+  expect(pills()).toEqual(["plan.png"]);
+  const { editor } = parent.querySelector("[role=textbox]") as unknown as { editor: Editor };
+  await act(async () => { editor.commands.setContent("Only words"); });
+  // As long as it waits there with that file, it keeps it.
+  expect(away).not.toHaveBeenCalled();
+  await send("Save message");
+  expect(sent).toHaveBeenLastCalledWith(DOCK_CHAT, { do: "change", operationId: ID.laptop, text: "Only words", files: [] });
+  expect(away.mock.calls.map(([, id]) => id)).toEqual([PLAN.attachmentId]);
 });
 
 it("lets go of it when somebody leaves it as it was", async () => {
