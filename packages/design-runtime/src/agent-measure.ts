@@ -50,7 +50,7 @@ const STYLES: Readonly<Record<string, string>> = {
   display: "", position: "static", "z-index": "auto", overflow: "visible", opacity: "1", transform: "none",
   "flex-direction": "row", "flex-wrap": "nowrap", "justify-content": "normal", "align-items": "normal", gap: "normal",
   "flex-grow": "0", "align-self": "auto", "grid-template-columns": "none", "grid-template-rows": "none",
-  padding: "0px", margin: "0px", "max-width": "none", "min-height": "auto",
+  padding: "0px", margin: "0px", "max-width": "none", "min-height": "0px",
   color: "", "background-color": "rgba(0, 0, 0, 0)", "background-image": "none",
   "border-radius": "0px", "box-shadow": "none",
   "font-family": "", "font-size": "", "font-weight": "", "line-height": "normal", "letter-spacing": "normal",
@@ -91,7 +91,7 @@ export function designMeasureScript(styles?: string): string {
   const styles = {};
   for (const [property, plain] of Object.entries(${JSON.stringify(STYLES)})) {
     const value = computed.getPropertyValue(property);
-    if (value && value !== plain) styles[property] = value.slice(0, ${DESIGN_TOOL_LIMITS.valueChars});
+    if (value && value !== plain && value !== "auto") styles[property] = value.slice(0, ${DESIGN_TOOL_LIMITS.valueChars});
   }
   if (computed.borderTopStyle !== "none") styles["border-top"] = computed.borderTop;
   return { layers, styles };
