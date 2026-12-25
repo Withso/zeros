@@ -253,6 +253,7 @@ import {
   hasPendingDesignRootSizing,
   trackDesignRootSizing,
   applyDesignHistoryCached,
+  designHistoryRunning,
   designHistoryGroupStep,
   designWorkspaceSnapshotCache,
   saveDesigns,
@@ -2240,6 +2241,8 @@ export const DesignInspector = React.memo(function DesignInspector({
         // in place; the canvas wraps any other layer selection.
         const view = designWorkspaceView(workspaceId);
         const context = styleEditContextRef.current;
+        // The canvas waits for the layers that a running undo brings back.
+        if (!view.selectedTargets.length && designHistoryRunning(workspaceId)) return;
         if (view.selectedNodeId && (view.selectedNodeIds.length > 1 || context.selectedNodeId !== view.selectedNodeId ||
           !designShiftAConvertsInPlace([context.elementDetails]))) return;
         event.preventDefault();

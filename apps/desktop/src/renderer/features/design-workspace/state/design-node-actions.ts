@@ -1,15 +1,16 @@
 import type { DesignOperation } from "@zeros/design-core";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { designFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
+import type { DesignCanvasFrameWire } from "../../../platform/git";
 import { designLayerTopLevelSelectionIds } from "../design-layer-tree";
 import { designLayoutConstraint } from "../design-layout-values";
 import type { DesignGroupedEdit } from "./design-edit-groups";
 import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { DesignComponentPartWriteError, isDesignComponentPartNodeId } from "./design-component-parts";
 import { useDesignRuntimeStore } from "./design-runtime-store";
-import { selectDesignFrame, selectDesignNodes } from "./design-selection";
-import { applyDesignEditCached, designHistoryRunning, designSelectsWhatItMade, designWorkspaceSnapshotCache, holdDesignHistory } from "./design-workspace-cache";
-import { captureDesignPageOwner, designWorkspaceView, isCurrentDesignPageOwner, useDesignWorkspaceUiStore } from "./design-workspace-ui";
+import { designLayersAfter, selectDesignFrame, selectDesignNodes, type DesignCommandLayers } from "./design-selection";
+import { applyDesignEditCached, designHistoryRunning, designSelectsWhatItMade, designWorkspaceSnapshotCache, holdDesignHistory, runDesignMeasuredCommand, waitAsDesignCommand } from "./design-workspace-cache";
+import { captureDesignPageOwner, designSelectionUnchangedSince, designWorkspaceView, isCurrentDesignPageOwner, useDesignWorkspaceUiStore } from "./design-workspace-ui";
 
 interface NodeCommandLane {
   pending: number;
@@ -110,16 +111,64 @@ interface DesignNodeActionInput {
 }
 interface DesignNodeActionDone { copies: readonly string[]; edit: DesignGroupedEdit }
 
-/** An Undo that still runs can take back the very layer that is selected, and
- * brings a selection of its own. So Duplicate and Delete come after it, and
- * the next Undo after them. */
+/** Commands about layers until what they made is selected. Group and Auto
+ * layout measure first, so every later command waits for them. Copies have
+ * their names at once, so only those two wait for copies. */
+const measuring = new Map<string, Promise<void>>(), copying = new Map<string, Promise<void>>();
+function runs(which: Map<string, Promise<void>>, workspaceId: string, done: Promise<unknown>): void {
+  const running = Promise.allSettled([done, which.get(workspaceId)]).then(() => {
+    if (which.get(workspaceId) === running) which.delete(workspaceId);
+  });
+  which.set(workspaceId, running);
+}
+const made = new Map<string, readonly string[]>();
+const madeKey = (workspaceId: string, frame: string, sourceVersion: string) => JSON.stringify([workspaceId, frame, sourceVersion]);
+function noteMade(workspaceId: string, frame: string, nodeIds: readonly string[]): void {
+  const sourceVersion = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(({ file }) => file === frame)?.sourceVersion;
+  if (made.size >= 64) made.delete(made.keys().next().value!);
+  if (sourceVersion) made.set(madeKey(workspaceId, frame, sourceVersion), nodeIds);
+}
+/** The layers of a command that comes after everything that still runs, or
+ * nothing to wait for. The next undo comes after it. */
+function layersAfterEarlier(workspaceId: string, copies: boolean): Promise<DesignCommandLayers | null> | undefined {
+  const earlier = [designHistoryRunning(workspaceId), measuring.get(workspaceId), copies ? copying.get(workspaceId) : undefined].filter((step) => step !== undefined);
+  return earlier.length ? designLayersAfter(workspaceId, waitAsDesignCommand(workspaceId, Promise.all(earlier).then(() => {})),
+    (frame, sourceVersion) => made.get(madeKey(workspaceId, frame, sourceVersion))) : undefined;
+}
+
 export async function applyDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
-  const { workspaceId } = input, undoing = input.layers ? undefined : designHistoryRunning(workspaceId);
-  if (!undoing) return runDesignNodeAction(input);
-  const owner = captureDesignPageOwner(workspaceId);
-  const done = undoing.then(() => isCurrentDesignPageOwner(owner) ? runDesignNodeAction(input) : null);
-  holdDesignHistory(workspaceId, done);
+  const { workspaceId } = input, waiting = input.layers ? undefined : layersAfterEarlier(workspaceId, false);
+  const done = waiting ? waiting.then((layers) => !layers ? null
+    : runDesignNodeAction(layers.left && layers.view.selectedFrame ? { ...input, layers: { frame: layers.view.selectedFrame, nodeIds: layers.view.selectedNodeIds } } : input))
+    : runDesignNodeAction(input);
+  if (waiting) holdDesignHistory(workspaceId, done);
+  if (input.action === "duplicate" && !input.layers) runs(copying, workspaceId, done);
   return done;
+}
+
+/** A command that measures the selected layers before it is saved, as Group
+ * and Auto layout do. Its key decides what it is about: a selection made
+ * while it is measured and saved doesn't stop it. `follows` says whether what
+ * it makes may still be selected, `selects` whether it was. */
+export function runDesignLayersCommand(workspaceId: string, isCurrent: () => boolean,
+  measure: (frame: DesignCanvasFrameWire, layers: DesignCommandLayers["view"]) => Promise<string | null | undefined>): { done: Promise<void>; follows: () => boolean; selects: Promise<boolean> } {
+  let since: DesignCommandLayers["view"] | null = designWorkspaceView(workspaceId), wrapper: string | null | undefined;
+  const run = async (layers: DesignCommandLayers["view"]) => {
+    const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(({ file }) => file === layers.selectedFrame);
+    if (frame && layers.selectedNodeIds.length) await runDesignMeasuredCommand(workspaceId, frame, isCurrent, async (measured) => {
+      wrapper = await measure(measured, layers);
+      if (wrapper) noteMade(workspaceId, measured.file, [wrapper]);
+    });
+  };
+  const waiting = layersAfterEarlier(workspaceId, true);
+  const done = waiting ? waiting.then((layers) => {
+    if (!layers) return;
+    since = layers.left ? null : layers.view;
+    return run(layers.view);
+  }) : run(since);
+  if (waiting) holdDesignHistory(workspaceId, done);
+  runs(measuring, workspaceId, done);
+  return { done, selects: done.then(() => !!wrapper && designWorkspaceView(workspaceId).selectedNodeIds.join() === wrapper), follows: () => isCurrent() && since !== null && designSelectionUnchangedSince(workspaceId, since) };
 }
 
 /** Keyboard actions resolve semantic identity at the input boundary. React's
@@ -173,7 +222,7 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
   if (duplicateHistory) duplicates.set(workspaceId, duplicateHistory);
   // Retire deleted targets immediately. Another Delete cannot submit the same
   // vanished identity while persistence or runtime adoption is still pending.
-  if (action === "delete" && !layers) useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true });
+  if (action === "delete" && !layers) useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true, ...designSelectsWhatItMade(workspaceId) });
   const event = designWorkspaceView(workspaceId).selectionEvent;
   const follows = () => !layers && lane.latest === intent && isCurrentDesignPageOwner(owner) &&
     designWorkspaceView(workspaceId).selectionEvent === event && designWorkspaceView(workspaceId).selectedFrame === frame.file;
@@ -205,6 +254,7 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
       // Deleted layers left the selection at once. An undo to the state that still has them selects them.
       ...(action === "delete" && !layers ? { selected: (pendingCopy ? nodeIds : selection.selectedNodeIds).map(nodeId => ({ frame: frame.file, nodeId })) } : {}),
     });
+    if (action === "duplicate") noteMade(workspaceId, frame.file, duplicateNodeIds);
     const done = { copies: duplicateNodeIds, edit: { frame: frame.file, intent: edit.intent, before, after: versionIn(result.snapshot) ?? before } };
     if (!follows()) return done;
     const current = result.snapshot?.frames.find(candidate => candidate.file === frame.file) ?? frame;
