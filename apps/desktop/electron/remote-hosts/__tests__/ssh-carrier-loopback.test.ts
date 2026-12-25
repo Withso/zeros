@@ -174,7 +174,7 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     const ask = vi.fn(async () => false);
     const refused = await first.operate("git.push", dest, { project, expectedHead: "a".repeat(40), expectedRemote: null }, ask);
     expect(refused).toMatchObject({ ok: false, reason: "github-declined", operationId: expect.any(String) });
-    expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(String), project);
+    expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(String), project, false);
     expect(plane.github).toHaveLength(0);
     const chatId = randomUUID();
     result(await first.operate("chats.upsert", dest, { chat: { chatId, agentId: "fixture" } }));
