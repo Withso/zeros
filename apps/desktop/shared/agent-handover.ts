@@ -104,8 +104,9 @@ export function handoverQuestion({ computer, repository, chat, owner, mode, alwa
   const at = repository ? ` in ${repository}` : "", whose = owner ? ` · ${owner}` : "", cloud = (to.kind === "chat" ? to.chat : to.at).at === "cloud";
   const details = to.kind === "chat" ? [`${chat ? `In the chat “${chat}”` : "In an earlier chat"}${whose}`]
     : [[agentName(to.provider), to.model ? (modelName(to.provider, to.model) ?? to.model).replace(/^claude\s+/i, "") : "Default model", modelSettingsText({ effort: to.effort ?? undefined })].filter(Boolean).join(" · "), `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
-  // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step.
-  const alone = cloud && mode !== "full" && !(to.kind === "new-chat" && to.mode === "plan");
+  // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step, and "Always"
+  // holds for their chats that do.
+  const alone = cloud && (mode !== "full" || !!always) && !(to.kind === "new-chat" && to.mode === "plan");
   return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details,
     !cloud ? `Uses the sign-in on ${computer}` : to.kind === "chat" ? "Uses your sign-in in Cloud" : `Uses your ${agentName(to.provider)} sign-in in Cloud`,
     ...(alone ? ["Works on its own machine in Cloud without asking"] : [])], ...(always && { always: `Always allow in ${always}` }) };

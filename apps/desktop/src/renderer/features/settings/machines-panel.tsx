@@ -321,7 +321,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       </SettingsGroup>
       <PairedMachines surfaceActive={surfaceActive} />
       <OfflineChats surfaceActive={surfaceActive} />
-      <AgentsElsewhere machines={machines} surfaceActive={surfaceActive} />
+      <AgentsElsewhere machines={machines} cloud={enabled} surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {endings}
       {surfaceActive && losing && <RemoveDevice name={losing.name} description="It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later."

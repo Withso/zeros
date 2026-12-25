@@ -135,11 +135,11 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       const mine = await project(f.organizationId, "Mine", f.creator), theirs = await project(f.organizationId, "Theirs", f.viewer);
       await pool.query("UPDATE organizations SET cloud_personal_projects_allowed=true WHERE id=$1", [f.organizationId]);
       await f.login();
-      const [status, reply] = await get("/places"), here = { projectId: `${f.organizationId}/${web}`, name: "Web" };
+      const [status, reply] = await get("/places"), here = { projectId: `${f.organizationId}/${web}`, name: "Web", always: false };
       expect(status).toBe(200);
       expect(reply).toEqual({ organizations: [
-        { id: other, name: "Acme", personal: false, agents: [], projects: [{ projectId: `${other}/${api}`, name: "Api" }] },
-        { id: f.organizationId, name: "Fixture", personal: false, agents: ["claude"], projects: [{ projectId: `${f.organizationId}/${mine}`, name: "Mine" }, here] },
+        { id: other, name: "Acme", personal: false, agents: [], projects: [{ projectId: `${other}/${api}`, name: "Api", always: false }] },
+        { id: f.organizationId, name: "Fixture", personal: false, agents: ["claude"], projects: [{ projectId: `${f.organizationId}/${mine}`, name: "Mine", always: false }, here] },
       ] });
       expect(JSON.stringify(reply)).not.toMatch(new RegExp([hidden, theirs].join("|")));
       // Personal projects off again: not in the list, and refused before the person is asked.

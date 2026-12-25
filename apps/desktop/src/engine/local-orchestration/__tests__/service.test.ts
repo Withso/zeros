@@ -2013,6 +2013,32 @@ describe("work for another computer", () => {
       expect(elsewhere.read).not.toHaveBeenCalled();
     });
 
+    it("ends with a no what may have begun there, since Cloud's answer to the first question can be lost", async () => {
+      elsewhere.confirm.mockResolvedValue(null);
+      expect(code(await tool("session.create", there, "one"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop.mock.calls).toEqual([["cloud", [elsewhere.send.mock.calls[0]![0].handoverId]]]);
+      // A computer says itself by the number whether it has begun.
+      expect(code(await tool("session.create", input, "two"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+      elsewhere.confirm.mockResolvedValue("once"); await tool("session.create", there, "three");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks for that stop until the work is there to stop, and gives up once it can't begin any more", async () => {
+      vi.useFakeTimers();
+      try {
+        elsewhere.confirm.mockResolvedValue(null); const gone = new Error("That work isn't here.");
+        // Zeros was still making its workspace when the person said no.
+        elsewhere.stop.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockResolvedValueOnce({ result: "ended" });
+        await tool("session.create", there, "late"); await vi.advanceTimersByTimeAsync(200_000);
+        const [first] = elsewhere.stop.mock.calls;
+        expect(elsewhere.stop.mock.calls).toEqual([first, first, first]);
+        elsewhere.stop.mockReset().mockRejectedValue(gone);
+        await tool("session.create", there, "never"); await vi.advanceTimersByTimeAsync(600_000);
+        expect(elsewhere.stop).toHaveBeenCalledTimes(4);
+      } finally { vi.useRealTimers(); }
+    });
+
     it("stops the last work it sent there, and says when that went on or was over", async () => {
       await tool("session.create", there, "one");
       const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![1][0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
@@ -2081,6 +2107,10 @@ describe("work for another computer", () => {
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
       await tool("session.create", there, "three");
       expect(card(2)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+      // "Always" holds for their chats that ask for every step as well, so it says there what it opens.
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web", always: "web" });
+      await tool("session.create", there, "four");
+      expect(card(3)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud", alone]);
     });
 
     it("says the chat's own mode, whatever the agent says of itself", async () => {
