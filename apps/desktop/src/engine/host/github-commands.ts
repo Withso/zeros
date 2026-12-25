@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, parse } from "node:path";
 import { z } from "zod";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { createReachableDirectory } from "../env/private-directory";
 import { pathFrontCommand, withZshFolder, writeZshFolder } from "../env/shell-path-front";
+import { GitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
 import type { HostGithubStanding } from "./github-standing";
 
@@ -59,9 +60,14 @@ function addressRules(project: string, own: readonly AddressRule[]): string {
   return lines.join("\n") + "\n";
 }
 
-/** The person's own rules, as this host's own Git reads them. */
+/** The person's own rules, as this host's own Git reads them. Asked at the root of the disk: some people keep their home folder in Git,
+ * and this Git reads no settings that a repository around it holds. */
 async function ownRules(): Promise<AddressRule[]> {
-  const { stdout } = await runGitRead(homedir(), ["config", "-z", "--get-regexp", "^url\\..*\\.(push)?insteadof$"]).catch(() => ({ stdout: "" }));
+  const { stdout } = await runGitRead(parse(homedir()).root, ["config", "-z", "--get-regexp", "^url\\..*\\.(push)?insteadof$"]).catch(error => {
+    // Git ends with 1 when there are none.
+    if (!(error instanceof GitError && error.context?.exitCode === 1)) console.error(`This account's Git address rules not read: ${error?.code ?? "unknown"}`);
+    return { stdout: "" };
+  });
   return stdout.split("\0").flatMap(row => {
     const [, to, push, from] = /^url\.(.*)\.(push)?insteadof\n(.+)$/s.exec(row) ?? [];
     return to !== undefined && from ? [{ push: !!push, from, to }] : [];
