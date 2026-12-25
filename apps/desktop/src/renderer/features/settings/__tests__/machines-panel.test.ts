@@ -27,9 +27,7 @@ vi.mock("../../../platform/runtime", async original => ({
   ...await original<typeof import("../../../platform/runtime")>(),
   nativeInvoke: state.devices, nativeListen: async () => () => {},
 }));
-vi.mock("../internal-features", async original => ({
-  ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
-}));
+vi.mock("../../remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
 const approvals = vi.hoisted(() => vi.fn((_shown: { machines: { name: string }[]; onPage?: boolean }) => null));
 vi.mock("../kept-approvals", () => ({ KeptApprovals: approvals }));

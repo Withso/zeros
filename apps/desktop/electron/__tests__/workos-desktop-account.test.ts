@@ -18,12 +18,13 @@ afterEach(() => {
 });
 
 describe("WorkOS desktop account resolution", () => {
-  it("reads the database-backed staff role beside the account id, and null when it is absent or not a string", async () => {
+  it("reads beside the account id whether Zeros lets it use other computers, and only a clear yes is one", async () => {
     process.env.ZEROS_CONTROL_PLANE_URL = "https://api-alpha.zeros.build";
     const id = "00000000-0000-4000-8000-0000000000aa";
-    for (const [staffRole, expected] of [["developer", "developer"], [undefined, null], [7, null], [null, null]] as const) {
-      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user: { id, ...(staffRole === undefined ? {} : { staffRole }) } })));
-      await expect(resolveWorkOSDesktopAccount("access-token")).resolves.toEqual({ accountId: id, staffRole: expected });
+    // A server from before says a role and nothing about computers.
+    for (const [capabilities, expected] of [[{ remoteMachines: true }, true], [{ remoteMachines: false }, false], [{ remoteMachines: "true" }, false], [{}, false], [null, false], [undefined, false]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user: { id, staffRole: "developer" }, ...(capabilities !== undefined && { capabilities }) })));
+      await expect(resolveWorkOSDesktopAccount("access-token")).resolves.toEqual({ accountId: id, remoteMachines: expected });
       await expect(resolveWorkOSDesktopAccountId("access-token")).resolves.toBe(id);
     }
   });

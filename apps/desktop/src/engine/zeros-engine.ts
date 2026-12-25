@@ -9242,28 +9242,29 @@ export class ZerosEngine {
     if (state !== "running") this.designAgentActivity?.endExecution(prompt.sessionId);
     // Agents also change what no watcher reports (installed packages, ignored folders).
     if (state !== "running") void this.designFrameChanges?.verifyAll();
-    this.routeSessionScoped(
-      prompt.sessionId,
-      createMessage({
-        type: "AGENT_SESSION_UPDATE",
-        source: "engine",
-        agentId: prompt.agentId,
-        executionId: prompt.sessionId,
-        ...(prompt.chatId ? { chatId: prompt.chatId } : {}),
-        notification: {
-          executionId: prompt.sessionId,
-          sessionId: prompt.sessionId,
-          update: {
-            sessionUpdate: "turn_state",
-            turnId: prompt.turnId,
-            state,
-            startedAt: prompt.startedAt,
-            ...(stopReason ? { stopReason } : {}),
-          },
-        },
-      }),
-    );
+    this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
     this.localTurnState(prompt, state);
+  }
+
+  private turnStateMessage(prompt: ActivePromptContext, state: "running" | "completed" | "failed" | "cancelled", stopReason: StopReason | null = null) {
+    return createMessage({
+      type: "AGENT_SESSION_UPDATE",
+      source: "engine",
+      agentId: prompt.agentId,
+      executionId: prompt.sessionId,
+      ...(prompt.chatId ? { chatId: prompt.chatId } : {}),
+      notification: {
+        executionId: prompt.sessionId,
+        sessionId: prompt.sessionId,
+        update: {
+          sessionUpdate: "turn_state",
+          turnId: prompt.turnId,
+          state,
+          startedAt: prompt.startedAt,
+          ...(stopReason ? { stopReason } : {}),
+        },
+      },
+    });
   }
 
   // ── Zeros Local CLI (local-orchestration/) ────────────────
@@ -10370,6 +10371,9 @@ export class ZerosEngine {
         ],
       }),
     );
+    // A window that opens while chats work here has to hear of each. It attaches to them and gets what they wait for.
+    if (client.kind === "local") for (const prompt of this.activePromptContexts.values())
+      if (prompt.chatId && !prompt.cancelledByUser && this.activePromptIsLive(prompt)) client.send(this.turnStateMessage(prompt, "running"));
   }
 
   // ── File Change Handling ───────────────────────────────

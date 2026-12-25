@@ -6,7 +6,7 @@ import { compareVersions } from "../agents/probes";
 export const INSTALLABLE_AGENTS = ["claude", "codex", "cursor", "opencode"] as const;
 export type InstallableAgent = (typeof INSTALLABLE_AGENTS)[number];
 /** What lies in a folder of its own below `agent-runtimes`. */
-export type InstalledPart = InstallableAgent | "claude-library";
+export type InstalledPart = InstallableAgent | "claude-library" | "gh";
 
 export interface AgentDownload {
   url: string;
@@ -86,6 +86,29 @@ const codex: readonly (readonly [version: string, systems: Record<string, readon
     "win32-x64": ["x86_64-pc-windows-msvc", 207_424_517, "8de841b1c6a3615a95f573ea20825d8b1f7f3c545a8dc6ebc5c1e0fcb0c1cf16", 575_167_209, "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213"],
   }],
 ];
+
+/** Where GitHub's own addresses for a release redirect to. */
+const GITHUB_RELEASES = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+
+/**
+ * GitHub's `gh`, the newest first, each with `gh_<version>_checksums.txt` of https://github.com/cli/cli/releases/tag/v<version>, and
+ * the program each of its archives holds. It needs no library of the system, so one of them runs on every Linux.
+ */
+const githubCli: readonly (readonly [version: string, systems: Record<string, readonly [archive: string, bytes: number, sha256: string, unpacked: number, executableSha256: string]>])[] = [
+  ["2.108.0", {
+    "darwin-arm64": ["macOS_arm64.zip", 14_320_655, "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509", 39_519_776, "c4e10bba44aa5b8cc93233174b03479b85c9bb312c415d9757bac1dfbc51ad70"],
+    "darwin-x64": ["macOS_amd64.zip", 15_944_025, "6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4", 42_798_192, "d5c3af438b5d64bb440b6c170f27b5d7c9e8bdec9d0528fa6124e35de6c42d19"],
+    "linux-arm64": ["linux_arm64.tar.gz", 13_866_349, "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02", 38_731_936, "d7f9fa5505fb353d7d9f885a63d5a5e18aa537a85311139a3d4f4e60c1437c36"],
+    "linux-x64": ["linux_amd64.tar.gz", 15_257_291, "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e", 41_722_016, "2b97bfda7384af0f6015b4dbe90e5179e85d875e0f074d83b29a38c62ac11bba"],
+  }],
+];
+export const githubCliReleases = (system = agentSystem()): readonly AgentRelease[] => githubCli.flatMap(([version, systems]) => {
+  const plain = system.replace(/-musl$/, ""), found = systems[plain];
+  if (!found) return [];
+  const [archive, bytes, sha256, unpackedBytes, executableSha256] = found, executable = `gh_${version}_${archive.replace(/\.(?:zip|tar\.gz)$/, "")}/bin/gh`;
+  return [{ version, system: plain, url: `https://github.com/cli/cli/releases/download/v${version}/gh_${version}_${archive}`, bytes, digest: ["sha256", sha256] as const,
+    members: [executable], unpackedBytes, executable, executableSha256, hosts: GITHUB_RELEASES, macosTeamId: "VEKTX9H2N7" }];
+});
 
 /** The program and what it starts beside itself. Its voice parts stay out: no host uses them. */
 function codexMembers(system: string): string[] {
@@ -186,7 +209,7 @@ export function agentReleases(provider: InstallableAgent, system = agentSystem()
       if (!found) return [];
       const [target, bytes, sha256, unpackedBytes, executableSha256] = found;
       return [{ version, system: plain, url: `https://github.com/openai/codex/releases/download/rust-v${version}/codex-package-${target}.tar.gz`, bytes, digest: ["sha256", sha256] as const,
-        members, unpackedBytes, executable: members[0]!, executableSha256, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] }];
+        members, unpackedBytes, executable: members[0]!, executableSha256, hosts: GITHUB_RELEASES }];
     });
   }
   if (provider === "cursor") {

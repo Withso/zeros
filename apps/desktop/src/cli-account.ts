@@ -18,16 +18,19 @@ import { readMachineIdentity } from "./cli-machine-store";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
 import { unlockExitCode } from "./engine/host/unlock-cli";
 
-const workos = "https://api.workos.com/user_management";
-const auth = builtPlace?.auth ?? { clientId: PREVIEW_DESKTOP_CLIENT_ID, issuer: workos + "/" + PREVIEW_WEB_CLIENT_ID,
+const auth = builtPlace?.auth ?? { clientId: PREVIEW_DESKTOP_CLIENT_ID, issuer: "https://api.workos.com/user_management/" + PREVIEW_WEB_CLIENT_ID,
   jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID, audience: "https://dev-api.zeros.build" }, { clientId } = auth;
+/** Production signs in at an address of its own. */
+const workos = auth.issuer.slice(0, auth.issuer.lastIndexOf("/"));
+/** Where a person enters the code. Production has a page of its own for it. */
+const codePage = builtPlace?.place === "production" ? /^https:\/\/auth\.zeros\.build\/device$/ : /^https:\/\/[a-z0-9-]+\.authkit\.app\/device$/;
 const usage = wordsHere(["Usage: zeros login|whoami|logout --preview zd-<id>/<lease>",
   "       zeros whoami --preview zd-<id>/<lease> --stored-unlock",
   "       zeros login unlock-key store|status|remove --preview zd-<id>/<lease> [--without-phrase with remove]"].join("\n"));
 const device = z.object({
   device_code: z.string().min(16).max(1024),
   user_code: z.string().regex(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/),
-  verification_uri: z.string().regex(/^https:\/\/[a-z0-9-]+\.authkit\.app\/device$/),
+  verification_uri: z.string().regex(codePage),
   expires_in: z.int().positive().max(900), interval: z.int().positive().max(60).default(5),
 });
 const session = z.object({

@@ -19,9 +19,7 @@ const NONE: string[] = [];
 const id = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
 const key = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE });
 const tabs = vi.hoisted(() => ({ list: [] as unknown[] }));
-vi.mock("../../features/settings/internal-features", async original => ({
-  ...await original<typeof import("../../features/settings/internal-features")>(), useInternalFeatureActive: () => true,
-}));
+vi.mock("../../features/remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../shell-tabs-store", async original => ({
   ...await original<typeof import("../shell-tabs-store")>(), useShellTabs: () => ({ tabs: tabs.list, activeId: "t1" }),
 }));

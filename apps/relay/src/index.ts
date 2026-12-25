@@ -1,5 +1,6 @@
 import { Directory, directory, routeRequest } from "./access";
 import { issuerMounted, issuerRequest } from "./issuer-route";
+import { requestKeys, ticketKeys } from "./keys";
 import { Room } from "./room";
 export { Room, Directory };
 import type { ReservationResult } from "./issuer";
@@ -25,6 +26,9 @@ export interface Bindings {
   TICKET_PUBLIC_KEY: string;
   /** The private issuer's request key. Without it the issuer routes do not exist. */
   ISSUER_KEY?: string;
+  /** Both of the issuer's next secret, from before the server signs with it until it signs with nothing else. */
+  NEXT_TICKET_PUBLIC_KEY?: string;
+  NEXT_ISSUER_KEY?: string;
   ENABLED: string;
   RUN_UNTIL?: string;
 }
@@ -68,8 +72,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
     if (
       !this.owns(owner) ||
       !validId(roomId, 16) ||
-      roomKey === this.env.TICKET_PUBLIC_KEY ||
-      roomKey === this.env.ISSUER_KEY ||
+      [...ticketKeys(this.env), ...requestKeys(this.env)].includes(roomKey) ||
       !validKey(roomKey) ||
       (nonce !== undefined && !validId(nonce, 16))
     )
@@ -214,7 +217,7 @@ export default {
     const r = authenticate(
       request.headers,
       env.ENVIRONMENT,
-      env.TICKET_PUBLIC_KEY,
+      ticketKeys(env),
       Date.now(),
     );
     if (!r) return new Response(null, { status: 401 });

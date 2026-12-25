@@ -72,12 +72,3 @@ export function picturesOf(page: Page, folder: string) {
   mkdirSync(folder, { recursive: true });
   return (name: string) => page.screenshot({ path: join(folder, `${name.replace(/[^a-z]+/gi, "-")}.png`) }).catch(() => {});
 }
-
-/** The staff switch in Settings, as a person turns it on. */
-export async function turnOnRemote(page: Page) {
-  await page.getByRole("button", { name: "Settings", exact: true }).last().click();
-  await page.getByText("Internal", { exact: true }).first().click();
-  const toggle = page.getByRole("switch", { name: "Remote workspaces" });
-  if (await toggle.getAttribute("aria-checked") !== "true") await toggle.click();
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-}
