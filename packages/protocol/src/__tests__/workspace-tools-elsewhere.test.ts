@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { remoteScopedId } from "../remote-host";
-import { ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, WorkspaceToolError, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, WorkspaceToolError, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
 
 const COMPUTER = "44444444-4444-4444-8444-444444444444";
 const backend = (extra: Partial<WorkspaceBackend> = {}): WorkspaceBackend => ({ placement: "local", writable: true, sessionId: "me", workspaceId: "ws", run: vi.fn(async () => ({ sessionId: "s", workspaceId: "ws", name: "n", agent: "claude", link: "l" })), ...extra });
@@ -57,6 +57,21 @@ describe("tools for another computer", () => {
     expect(await wait("here", 600_000)).toMatchObject({ ok: false, error: { code: "USAGE" } });
     await wait("here", 7);
     expect(run.mock.calls.map(([action]) => (action as unknown as { input: object }).input)).toMatchObject([{ timeoutMs: 25_000 }, { timeoutMs: 25_000 }, { sessionId: "here", timeoutMs: 7 }]);
+  });
+
+  it("say after a start or a message there how its answer is heard, and nothing of it for a session here", async () => {
+    const there = remoteScopedId({ hostId: COMPUTER, workspaceId: COMPUTER }, "there"), row = { sessionId: there, workspaceId: COMPUTER, name: "n", agent: "claude", link: null };
+    const sent = (delivery: string) => vi.fn(async () => ({ sessionId: there, messageId: "m", delivery })), note = async (host: WorkspaceBackend, operation: string, input: object) => {
+      const reply = await executeWorkspaceTool(host, { operation, input, requestId: "one" });
+      return reply.ok ? (reply.data as { note?: string }).note : reply.error;
+    };
+    expect(ELSEWHERE_BEGUN).toMatch(/session\.wait.* message\.list/);
+    expect(await note(backend({ elsewhere: vi.fn(async () => row) }), "session.create", start)).toBe(ELSEWHERE_BEGUN);
+    expect(await note(backend({ elsewhere: vi.fn(async () => ({ ...row, note: "Its own word." })) }), "session.create", start)).toBe("Its own word.");
+    for (const sessionId of [there, "cloud:ws:there"]) expect(await note(backend({ run: sent("delivered") }), "message.send", { sessionId, text: "go" }), sessionId).toBe(ELSEWHERE_BEGUN);
+    expect(await note(backend({ run: sent("queued") }), "message.send", { sessionId: there, text: "go" })).toBe(ELSEWHERE_QUEUED);
+    expect(await note(backend({ run: sent("queued") }), "message.send", { sessionId: "here", text: "go" })).toBeUndefined();
+    expect(await note(backend(), "session.create", { workspaceId: "ws", agent: "claude", text: "go" })).toBeUndefined();
   });
 
   it("take a start there only with what it needs, and never send it here", async () => {

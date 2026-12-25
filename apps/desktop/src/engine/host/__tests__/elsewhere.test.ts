@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED, executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED, executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, type HandoutAsk, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../../shared/agent-handout";
 import type { HandoverChat } from "../../../../shared/agent-handover";
 import { tempDir } from "../../transport/__tests__/remote-host-fixtures";
@@ -219,7 +219,7 @@ describe("following work on another computer", () => {
   it("says in each answer when the work hasn't started, so that nobody takes it for running", async () => {
     const s = await begun(); s.there.set(s.one, standing("queued")); s.follow.held = waitMs => { now += waitMs; };
     expect(await s.ask("session.wait")).toMatchObject({ state: "working", timedOut: true, note: ELSEWHERE_QUEUED });
-    expect((await s.start("two") as { data: object }).data).not.toHaveProperty("note");
+    expect((await s.start("two") as { data: object }).data).toHaveProperty("note", ELSEWHERE_BEGUN);
     s.says.sent = { state: "queued", ...place() };
     expect(await s.start("three")).toMatchObject({ ok: true, data: { note: ELSEWHERE_QUEUED } });
   });
@@ -362,7 +362,7 @@ describe("the same agent and Cloud", () => {
     const begun = await c.start();
     expect(begun).toMatchObject({ ok: true, data: { sessionId: c.sessionId, workspaceId: c.at.workspaceId } });
     // Everything stands in Cloud's queue for a moment.
-    expect((begun as { data: object }).data).not.toHaveProperty("note");
+    expect((begun as { data: object }).data).toHaveProperty("note", ELSEWHERE_BEGUN);
     // One number and one document throughout, so that Cloud never begins it twice.
     expect(new Set(c.s.sends.map(({ draft }) => JSON.stringify(draft))).size).toBe(1);
     // Nobody can say it.

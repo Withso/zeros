@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { CloudElsewhere, type AgentHandoverCall } from "../handovers";
 import { WorkspaceAgentTools } from "../mcp/agent-tools";
@@ -151,9 +151,9 @@ it("goes on in that session: sends, reads, waits and stops", async () => {
   const done = begun({ state: "done", endedAt: 7_000, result: { text: "Nothing got slower", cut: false } }), runs = begun();
   const waits = begun({ state: "queued" }), f = agent({ "": [waits, waits, begun()], "/one/read": [waits, begun({ revision: 4 })], "/chat": [{ handovers: [done, runs] }] });
   const at = { sessionId: SESSION };
-  expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued" });
+  expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued", note: ELSEWHERE_QUEUED });
   // It was in the queue for a moment only.
-  expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered" });
+  expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered", note: ELSEWHERE_BEGUN });
   expect((await f.run("message.send", { ...at, text: "And last?" }, "four")).data).toMatchObject({ delivery: "delivered" });
   expect(f.asked.map(({ route }) => route)).toEqual(["/chat", "", "/one/read", "/chat", "", "/one/read", "/chat", ""]);
   expect(f.asked[1]!.body).toMatchObject({ computerId: COMPUTER, to: { kind: "chat", ...CHAT }, text: "And now?" });
@@ -199,7 +199,7 @@ it("says of work that stands behind other work that it hasn't started", async ()
     return data;
   };
   expect(await start(waits)).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
-  expect(await start(begun({ revision: 4 }))).not.toHaveProperty("note");
+  expect(await start(begun({ revision: 4 }))).toHaveProperty("note", ELSEWHERE_BEGUN);
   // It is there, so its session is named whatever comes of the second look.
   expect(await start(refused(429))).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
   const look = async (...handovers: object[]) => (await agent({ "/chat": [{ handovers }] }).run("session.status", at)).data;
