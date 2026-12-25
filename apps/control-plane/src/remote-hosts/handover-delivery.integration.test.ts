@@ -252,7 +252,7 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
       const sends = call("message.send", { sessionId, text: "Now the old version" }, "two");
       expect((await question()).handover).toMatchObject({ to: { kind: "chat", chat: { computerId: studio.hostId, ...CHAT } }, text: "Now the old version" });
       await phone.says("yes");
-      expect((await sends).data).toEqual({ sessionId, messageId: studio.started[1], delivery: "delivered" });
+      expect((await sends).data).toEqual({ sessionId, messageId: studio.started[1], delivery: "delivered", note: expect.stringContaining("session.wait") });
       expect((await call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "idle" });
       expect(await read(studio.started[1]!)).toMatchObject({ state: "stopped" });
     } finally { await stop(); }
