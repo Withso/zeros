@@ -8610,7 +8610,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const handOff = (begin: () => void) => {
         end();
         begin();
-        window.dispatchEvent(new PointerEvent("pointermove", { ...latest, pointerId, isPrimary: true }));
+        window.dispatchEvent(new PointerEvent("pointermove", { ...latest, pointerId, isPrimary: true, buttons: 1 }));
       };
       const end = () => {
         ended = true;

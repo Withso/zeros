@@ -108,6 +108,8 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     });
     caughtUp.observe(element, { subtree: true, attributeFilter: ["data-design-selection-settling", "data-design-inspector-behind"] });
     const stopRest = observeDesignSelectionRest(surface, (state) => {
+      // Mostly one of its own, and it holds the row in the hand.
+      if (state === "value") return;
       if (state !== "rest") {
         const stays = held() || inUse(element);
         stopWaiting();

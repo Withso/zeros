@@ -17,6 +17,7 @@ import { DesignFieldOverlays } from "./design-style-card";
 import type { DesignStyleOriginsContext } from "./design-style-origins";
 import { designDetachedStyles } from "./design-style-provenance";
 import { designAuthoredLength, designStyleFieldValue, isDesignRuntimeStylePropertyAuthored, readDesignComputedStyle } from "./design-style-values";
+import { tellDesignValueChange } from "./design-value-change";
 import { errorMessage } from "./design-workspace-error";
 import { paintDesignInspectorPreviewDetails } from "./design-workspace-overlays";
 import { setDesignCardAroundOpen, useDesignCardAroundOpen } from "./state/design-cards";
@@ -242,7 +243,10 @@ export function DesignCardAround({
               value: designAuthoredLength(details, property) ?? designStyleFieldValue(details.authoredStyleProperties, property, value),
               computedValue: value,
               applied: isDesignRuntimeStylePropertyAuthored(details.authoredStyleProperties, property, value),
-              onPreviewStyles: preview, onCancelPreview: cancel, onCommitStyles: commit, onDetachToken: detach,
+              onPreviewStyles: (styles) => { tellDesignValueChange(workspaceId, "tried"); return preview(styles); },
+              onCancelPreview: () => { tellDesignValueChange(workspaceId, "settled"); return cancel(); },
+              onCommitStyles: (styles) => { tellDesignValueChange(workspaceId, "settled"); return commit(styles); },
+              onDetachToken: detach,
             })} />
           </DesignFieldOverlays>
         </DesignFieldOriginsContext.Provider>
