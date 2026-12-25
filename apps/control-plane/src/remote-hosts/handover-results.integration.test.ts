@@ -295,6 +295,13 @@ const id = randomUUID, MINUTE = 60_000;
     expect((await pool.query("SELECT returns FROM agent_handovers WHERE id=$1", [later])).rows).toEqual([{ returns: null }]);
   });
 
+  it("isn't promised for work from before once its switch is off", async () => {
+    const handoverId = await over(), { options } = f.cp.workers.agentHandovers as unknown as { options: { comeBack: boolean } };
+    expect(await ask(`/${handoverId}/read`)).toMatchObject({ comesBack: true });
+    options.comeBack = false;
+    expect(await ask(`/${handoverId}/read`)).toMatchObject({ comesBack: false });
+  });
+
   it("isn't there with its switch off", async () => {
     await f.close();
     await begin({ agentHandoverResults: false });

@@ -41,7 +41,7 @@ const pair = () => {
 const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, Buffer.from(message), key).toString("base64url");
 
 (process.env.TEST_DATABASE_URL ? describe : describe.skip)("work on its way to a computer, and the person's answer", () => {
-  let pool: pg.Pool, listening: pg.Pool, signals: RemoteMachineSignals, f: ExecutionFixture, contextId: string, quick: Hono, held: Hono;
+  let pool: pg.Pool, listening: pg.Pool, signals: RemoteMachineSignals, f: ExecutionFixture, contextId: string, quick: Hono, held: Hono, comeBack: boolean;
   let studio: Computer, phone: App;
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 12, statement_timeout: 5000 });
@@ -58,8 +58,9 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     contextId = (await f.dispatch(f.prompt(id()), f.viewer)).lease.contextId;
     signals = new RemoteMachineSignals(listening, ["zeros_agent_handover"]);
     await signals.start();
+    comeBack = true;
     const service = (options: { holdMs?: number }) => {
-      const delivery = new AgentHandoverDelivery(pool, f.keys, signals, options), app = new Hono();
+      const delivery = new AgentHandoverDelivery(pool, f.keys, signals, { ...options, get comeBack() { return comeBack; } }), app = new Hono();
       app.route("/", createRemoteDirectoryRoute(new RemoteMachines(pool, directorySigner([{ sequence: 1, secret: randomBytes(32) }]), signals), delivery));
       app.use("*", async (c, next) => { c.set("user", { id: c.req.header("x-user")! } as never); await next(); });
       return app.route("/", createHandoverAppRoutes(delivery));
@@ -296,6 +297,9 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     expect(question!.leftMs).toBeGreaterThan(29 * MINUTE);
     // An app from before reads exactly those four, so only one that asks is told more.
     expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number), comesBack: true }]);
+    comeBack = false;
+    expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
+    comeBack = true;
     await pool.query("UPDATE agent_handovers SET returns=NULL WHERE id=$1", [handoverId]);
     expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
     expect(await phone.says("yes", question)).toEqual(TAKEN);

@@ -846,7 +846,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     routes.agentHandovers = new CloudAgentHandovers({ pool, routes, prompts: store.prompts, store });
     routes.agentHandoverReads = new CloudAgentHandoverReads({ pool, api: store.api, observer, projects: !!routes.projects, comeBack: !!handoverResults });
   }
-  const handoverDelivery = handoverSignals && new AgentHandoverDelivery(pool, keys, handoverSignals);
+  const handoverDelivery = handoverSignals && new AgentHandoverDelivery(pool, keys, handoverSignals, { comeBack: !!handoverResults });
   if (handoverDelivery) localDevices.alsoWaiting = (tx, userId) => handoverDelivery.waiting(tx, userId);
   const handoverChecks = agentHandovers && roles.lifecycle ? handoverUpkeep(agentHandovers, handoverResults) : undefined;
   // Without it a change is still seen when a question ends, within 25 seconds.
