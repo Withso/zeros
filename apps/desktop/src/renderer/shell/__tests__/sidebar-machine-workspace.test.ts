@@ -23,6 +23,11 @@ it("matches the qualified host and current pairing even with duplicate names", (
   expect(machineRows(source, [], "me", null, projects)).toEqual([]);
 });
 
+it("takes the status its computer says, and none that this app doesn't know", () => {
+  const at = (status?: string) => machineRows({ ...source, rows: [{ ...row, status }] }, [machine], "me", null, projects)[0]!.workspace.status;
+  expect(["in-review", "paused", undefined].map(at)).toEqual(["in-review", "in-progress", "in-progress"]);
+});
+
 it("refuses ambiguous, folder and malformed workspace identities", () => {
   const rows = [key, key, key + "/file", key + "/..", "/tmp/boston", "remote:invalid", "cloud://a/b"].map(key => ({ ...row, key }));
   expect(machineRows({ ...source, rows }, [machine], "me", null, projects)).toEqual([]);

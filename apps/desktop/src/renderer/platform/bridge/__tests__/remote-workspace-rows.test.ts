@@ -50,7 +50,7 @@ it("reads each computer once for everyone who looks, and keeps its workspaces wh
   await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Work 0"]));
   expect(list).toHaveBeenCalledOnce();
   expect(source).toHaveBeenCalledOnce();
-  expect(rows.view()[0]).toMatchObject({ pairing: "first", github: "acme/web", updatedAt: 2, seenAt: 100, saved: [], access: { visibility: "private" } });
+  expect(rows.view()[0]).toMatchObject({ pairing: "first", status: "ready", github: "acme/web", updatedAt: 2, seenAt: 100, saved: [], access: { visibility: "private" } });
   expect(rows.view()).toBe(rows.view());
   hosts({ connected: false });
   expect(titles()).toEqual(["Work 1", "Work 0"]);
@@ -73,13 +73,15 @@ it("lists after a restart what this device keeps, until the computer says what t
 
 it("lists after a restart, before any connection, every workspace a computer named, with what is saved of it", async () => {
   const { rows, titles, hosts, keep } = setup({
-    hosts: [host({ connected: false })], names: [namedHost([named(0), named(1, { updatedAt: 0 })])], saved: [savedChat(0), savedChat(2)],
+    hosts: [host({ connected: false })], names: [namedHost([named(0, { status: "done" }), named(1, { updatedAt: 0 })])], saved: [savedChat(0), savedChat(2)],
   });
   rows.subscribe(() => {});
   await vi.waitFor(() => expect(titles()).toEqual(["Named 0", "Saved 2", "Named 1"]));
   expect(rows.view()[0]).toMatchObject({ branch: "zeros/0", updatedAt: 50, seenAt: 95, organizationId: null, github: "acme/web", saved: [{ chatId: CHAT }] });
   expect(rows.view()[2]).toMatchObject({ branch: "", updatedAt: 0, saved: [] });
   expect(rows.view()[2]).not.toHaveProperty("access");
+  // Where the work stands, as that computer last said. The dashboard would put it under "In progress" otherwise.
+  expect(rows.view().map(row => row.status)).toEqual(["done", undefined, undefined]);
   rows.access(HOST, [WS[1]!]);
   expect(titles()).toEqual(["Named 0", "Saved 2"]);
   expect(keep).not.toHaveBeenCalled();
@@ -93,9 +95,9 @@ it("keeps the name each row shows, the 200 newest, when the list was read and wh
   rows.subscribe(() => {});
   await vi.waitFor(() => expect(titles()).toEqual(["Work 2", "Work 1", null]));
   expect(keep.mock.calls).toEqual([[HOST, [
-    { workspaceId: WS[2], name: "Work 2", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, updatedAt: 80 },
-    { workspaceId: WS[1], name: "Work 1", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, updatedAt: 2 },
-    { workspaceId: WS[0], name: "zeros/0", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, updatedAt: 1 },
+    { workspaceId: WS[2], name: "Work 2", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, status: "ready", updatedAt: 80 },
+    { workspaceId: WS[1], name: "Work 1", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, status: "ready", updatedAt: 2 },
+    { workspaceId: WS[0], name: "zeros/0", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, status: "ready", updatedAt: 1 },
   ]]]);
   rows.worked(HOST, WS[2]!);
   expect(keep).toHaveBeenCalledOnce();
@@ -112,7 +114,7 @@ it("shows only the names of a computer past its limit, and all of it again once 
   await vi.waitFor(() => expect(titles()).toHaveLength(2));
   hosts({ connected: false, expired: true });
   expect(titles()).toEqual(["Work 1", "Work 0"]);
-  expect(rows.view().every(row => !row.saved.length && !row.access && !row.branch)).toBe(true);
+  expect(rows.view().every(row => !row.saved.length && !row.access && !row.branch && !row.status)).toBe(true);
   // Nobody confirmed this person there any more.
   hosts({ connected: false, expired: true, unconfirmed: true });
   expect(titles()).toEqual([]);

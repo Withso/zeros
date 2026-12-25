@@ -21,8 +21,8 @@ export function useMachineWorkspaceList(activeKey: string | undefined, onOpen: (
   // Reading starts with the first listener, so there is none while nothing is paired.
   const [subscribe, view] = useMemo(() => source ? [(listener: () => void) => source.subscribe(listener), () => source.view()] as const : [never, none] as const, [source]);
   const listed = useSyncExternalStore(subscribe, view, none);
-  const rows = useMemo(() => listed.filter(row => machineShownHere(row.organizationId, organizationId)).map(({ key, pairing, github, title, branch, updatedAt, hostId, repository, access }) => ({
-    key, pairing, github, label: title || branch, branch, updatedAt: updatedAt || null, mayShare: !!access?.visibility && access.owner?.accountId === accountId,
+  const rows = useMemo(() => listed.filter(row => machineShownHere(row.organizationId, organizationId)).map(({ key, pairing, github, title, branch, status, updatedAt, hostId, repository, access }) => ({
+    key, pairing, github, label: title || branch, branch, status, ownerId: access?.owner?.accountId ?? null, updatedAt: updatedAt || null, mayShare: !!access?.visibility && access.owner?.accountId === accountId,
     repository: { key: `${hostId}:${repository.repositoryId}`, name: repository.name },
   })), [accountId, listed, organizationId]);
   return useMemo(() => source && accountId ? { accountId, organizationId, rows, activeKey, onOpen } : undefined, [source, accountId, organizationId, rows, activeKey, onOpen]);
