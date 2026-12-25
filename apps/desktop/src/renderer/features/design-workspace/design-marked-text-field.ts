@@ -114,9 +114,13 @@ export class DesignMarkedTextField {
   get runs(): readonly DesignTextRun[] { return this.current.runs; }
 
   /** The words before a change, for the place undo returns to. */
-  aboutToChange(): void {
+  aboutToChange(composing = false): void {
     const range = rangeOf(this.field);
-    if (range) this.current = { ...this.current, range };
+    if (!range) return;
+    // What is marked first and then replaced is a step of its own. A word
+    // that is being composed marks its own letters.
+    if (range.start !== range.end && !composing) this.step = null;
+    this.current = { ...this.current, range };
   }
 
   /** Takes over what the browser made of the field. */
@@ -134,11 +138,12 @@ export class DesignMarkedTextField {
     this.current = { runs, range };
   }
 
-  /** Puts plain words in place of what is marked. */
-  insert(text: string): void {
+  /** Puts plain words in place of what is marked, as many as there is room for. */
+  insert(words: string): void {
     const { start, end } = rangeOf(this.field) ?? this.current.range;
+    const text = words.slice(0, Math.max(0, DESIGN_MARKED_TEXT_MAX_LENGTH - designRunsText(this.current.runs).length + end - start));
     const runs = replaceDesignTextRuns(this.current.runs, start, end, text);
-    if (designRunsText(runs).length > DESIGN_MARKED_TEXT_MAX_LENGTH || sameDesignTextRuns(runs, this.current.runs)) return;
+    if (sameDesignTextRuns(runs, this.current.runs)) return;
     this.past.push({ ...this.current, range: { start, end } });
     this.step = null;
     this.future.length = 0;

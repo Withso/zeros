@@ -56,6 +56,20 @@ describe("a text with styled words", () => {
     );
   });
 
+  it("takes a style away with its last letter, but leaves the file's own spaces alone", () => {
+    const text = read("On <b data-oid=\"b\">surface <i data-oid=\"i\">two</i></b> three")!;
+    expect(change(text, 3, 14)).toBe("On  three".replace("  ", " \u00a0"));
+    expect(change(text, 3, 11)).toBe(`On <b data-oid="b"><i data-oid="i">two</i></b> three`);
+    expect(change(text, 3, 10)).toBe(`On <b data-oid="b">\u00a0<i data-oid="i">two</i></b> three`);
+    const alone = read("On <b data-oid=\"b\">surface </b>three")!;
+    expect(change(alone, 3, 10)).toBe("On \u00a0three");
+    const spaced = "On<mark data-oid=\"m\"> </mark>air";
+    expect(designMarkedTextHtml(read(spaced)!)).toBe(spaced);
+    expect(change(read(spaced)!, 3, 6, "land")).toBe(`On<mark data-oid="m"> land</mark>`);
+    expect(read("On <mark data-oid=\"m\"> </mark>air")).toBeNull();
+    expect(read("<b data-oid=\"b\"> </b>")).toBeNull();
+  });
+
   it("writes line breaks and spaces so that the layer shows them", () => {
     const plain = read("One <b data-oid=\"b\">two</b>")!;
     expect(change(plain, 7, 7, "\nthree  four")).toBe(`One <b data-oid="b">two<br>three \u00a0four</b>`);

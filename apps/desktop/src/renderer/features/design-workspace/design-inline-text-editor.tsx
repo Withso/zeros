@@ -175,7 +175,7 @@ export const DesignInlineTextEditor = React.memo(
         const field = new DesignMarkedTextField(editor, marked.text.runs, marked.styles);
         markedFieldRef.current = field;
         const beforeInput = (event: InputEvent) => {
-          if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return field.aboutToChange();
+          if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return field.aboutToChange(event.isComposing || event.inputType === "insertCompositionText");
           event.preventDefault();
           stepMarkedText(event.inputType === "historyRedo");
         };
@@ -420,6 +420,7 @@ export const DesignInlineTextEditor = React.memo(
             computed.textTransform as React.CSSProperties["textTransform"],
           textDecoration: computed.textDecoration,
           whiteSpace: marked ? markedWhiteSpace : authoredWhiteSpace,
+          textWrap: computed.textWrap as React.CSSProperties["textWrap"],
           wordBreak: computed.wordBreak as React.CSSProperties["wordBreak"],
           overflowWrap: (computed.overflowWrap ||
             (edit.kind === "new"
