@@ -39,6 +39,7 @@ struct WorkspaceSearch: View {
             case .rows, .empty, .onlyArchived, .unavailable: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaBar(edge: .top, spacing: 0) {
             if !repositories.isEmpty {
                 RepositoryChips(repositories: repositories, chosen: chosen) { repository = $0 }

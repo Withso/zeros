@@ -203,6 +203,8 @@ struct WorkspaceHome: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
+        // iOS 27 draws a lighter band with a line under the bar otherwise.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             if composes {
                 HomeComposer(action: newWorkspace, dictate: dictate).padding(.bottom, 10 + max(0, bottomWithBar - room.bottom))
