@@ -107,6 +107,7 @@ it.each(["personal", "organization-local", "cloud://organization/workspace"])("k
   } finally { held.resolve(reply(next)); await read; unsubscribe(); }
 });
 
+const confirmation = (confirmed: string[], lintInputs = "1".repeat(64)) => ({ confirmed, lintInputs });
 /** A page whose demanded frames were all prepared and linted, one with a row. */
 function settled(workspaceId: string, count = 40) {
   const before = confirmed(workspaceId, count);
@@ -127,7 +128,7 @@ it.each(["personal", "organization-local", "cloud://organization/workspace"])("p
   // again, 13 requests one after another.
   const { before, held, row } = settled(workspaceId);
   const files = before.frames.map(frame => frame.file);
-  producer.confirm.mockResolvedValue(files.filter(file => file !== "frame-3.html"));
+  producer.confirm.mockResolvedValue(confirmation(files.filter(file => file !== "frame-3.html")));
   const after = await load(workspaceId);
   expect(producer.confirm).toHaveBeenCalledOnce();
   expect(producer.confirm).toHaveBeenCalledWith(workspaceId, before.directoryId, revision,
@@ -160,7 +161,7 @@ it("asks to confirm only frames it prepared, linted or not, and prepares a page 
   const [stale, unlinted, waiting] = ["frame-5.html", "frame-6.html", "frame-7.html"];
   designWorkspaceSnapshotCache.setData("personal", { ...held, lint: { ...held.lint, checkedFiles: held.lint.checkedFiles.filter(file => file !== unlinted) },
     preparation: { ...held.preparation!, current: held.preparation!.current.filter(file => file !== stale), lintPending: [waiting!] } });
-  producer.confirm.mockImplementation(async (_workspace: string, _directory: string, _revision: string, frames: Array<{ file: string }>) => frames.map(frame => frame.file));
+  producer.confirm.mockImplementation(async (_workspace: string, _directory: string, _revision: string, frames: Array<{ file: string }>) => confirmation(frames.map(frame => frame.file)));
   const after = await load("personal");
   const asked = (producer.confirm.mock.calls[0]![3] as Array<{ file: string }>).map(frame => frame.file);
   expect(asked).toEqual(held.frames.map(frame => frame.file).filter(file => file !== stale));
@@ -187,20 +188,20 @@ it.each([["cannot answer", null], ["fails", new Error("timed out")]])("prepares 
 
 it("confirms a page of more frames than one request names in several, and lets no retired visit adopt an answer", async () => {
   const { before } = settled("personal", 300);
-  producer.confirm.mockImplementation(async (_workspace: string, _directory: string, _revision: string, frames: Array<{ file: string }>) => frames.map(frame => frame.file));
+  producer.confirm.mockImplementation(async (_workspace: string, _directory: string, _revision: string, frames: Array<{ file: string }>) => confirmation(frames.map(frame => frame.file)));
   await load("personal");
   expect(producer.confirm.mock.calls.map(call => (call[3] as unknown[]).length)).toEqual([256, 44]);
   expect(producer.prepare).not.toHaveBeenCalled();
 
   settled("personal");
-  const answer = deferred<string[]>();
+  const answer = deferred<ReturnType<typeof confirmation>>();
   producer.confirm.mockReset().mockReturnValue(answer.promise);
   const read = load("personal");
   await vi.waitFor(() => expect(producer.confirm).toHaveBeenCalledOnce());
   // Another visit of the same page: its frames need their own source read.
   designFramePreparation.setDemand(token, null);
   designFramePreparation.setDemand(token, { workspaceId: "personal", files: before.frames.slice(0, 20).map(frame => frame.file) });
-  answer.resolve(before.frames.slice(0, 40).map(frame => frame.file));
+  answer.resolve(confirmation(before.frames.slice(0, 40).map(frame => frame.file)));
   await read;
   expect(producer.prepare.mock.calls.flatMap(call => call[3] as string[])).toHaveLength(20);
 });
@@ -214,7 +215,7 @@ const waitingForLint = (workspaceId: string) => designWorkspaceSnapshotCache.pee
 function confirmsAll(workspaceId: string, count?: number) {
   const page = settled(workspaceId, count);
   producer.capabilities.add(DESIGN_FRAMES_LINT_CAPABILITY);
-  producer.confirm.mockResolvedValue(page.before.frames.map(frame => frame.file));
+  producer.confirm.mockResolvedValue(confirmation(page.before.frames.map(frame => frame.file)));
   let epoch = 2;
   producer.navigation.mockImplementation(async () => {
     const next = navigation(page.before);
@@ -248,6 +249,51 @@ it.each(["personal", "organization-local", "cloud://organization/workspace"])("l
   expect(publications).toHaveBeenCalledTimes(2);
 });
 
+it("lints confirmed frames only once while the files lint reads beside them stay the same", async () => {
+  // An agent saving source files makes a cloud canvas read its page again each time.
+  const { before } = confirmsAll("personal");
+  producer.lint.mockImplementation(async (_workspace: string, _directory: string, frames: LintAsk) => lintReply(frames, "Fresh"));
+  const files = before.frames.map(frame => frame.file);
+  const settledLint = async () => {
+    await load("personal");
+    const waiting = waitingForLint("personal").length;
+    await vi.waitFor(() => expect(waitingForLint("personal")).toEqual([]));
+    return waiting;
+  };
+  expect(await settledLint()).toBe(40);
+  expect(await settledLint()).toBe(0);
+  expect(shownRows("personal")).toEqual(["frame-2.html Fresh"]);
+  // A stylesheet, a component or a style source's status changed.
+  producer.confirm.mockResolvedValue(confirmation(files, "2".repeat(64)));
+  expect(await settledLint()).toBe(40);
+  const page = await producer.navigation() as DesignWorkspaceSnapshotWire;
+  producer.navigation.mockImplementation(async () => ({ ...page, styleSourceErrors: ["app.css has an error"], preparation: { ...page.preparation!, epoch: 50 } }));
+  expect(await settledLint()).toBe(40);
+  // Only frames the engine could not lint are asked about again.
+  producer.confirm.mockResolvedValue(confirmation(files, "3".repeat(64)));
+  producer.navigation.mockImplementation(async () => ({ ...page, styleSourceErrors: ["app.css has an error"], preparation: { ...page.preparation!, epoch: 51 } }));
+  producer.lint.mockResolvedValueOnce(null);
+  expect(await settledLint()).toBe(40);
+  producer.navigation.mockImplementation(async () => ({ ...page, styleSourceErrors: ["app.css has an error"], preparation: { ...page.preparation!, epoch: 52 } }));
+  expect(await settledLint()).toBe(16);
+});
+
+it("lints every confirmed frame when the files lint reads moved between two requests", async () => {
+  const { before } = settled("personal", 300);
+  let moved = "1".repeat(64);
+  producer.confirm.mockImplementation(async (_workspace: string, _directory: string, _revision: string, frames: Array<{ file: string }>) =>
+    confirmation(frames.map(frame => frame.file), frames.length === 256 ? "1".repeat(64) : moved));
+  producer.capabilities.add(DESIGN_FRAMES_LINT_CAPABILITY);
+  producer.lint.mockImplementation(async (_workspace: string, _directory: string, frames: LintAsk) => lintReply(frames, "Fresh"));
+  await load("personal");
+  await vi.waitFor(() => expect(waitingForLint("personal")).toEqual([]));
+  expect((await load("personal")).preparation!.lintPending).toBeUndefined();
+  moved = "2".repeat(64);
+  const after = await load("personal");
+  expect(after.preparation!.lintPending).toHaveLength(before.frames.length);
+  expect(after.preparation!.lintInputs).toBeUndefined();
+});
+
 it("drops lint rows a newer read overtook, without ending that read", async () => {
   confirmsAll("personal");
   const old = deferred<void>();
@@ -257,7 +303,7 @@ it("drops lint rows a newer read overtook, without ending that read", async () =
   }).mockImplementation(async (_workspace: string, _directory: string, frames: LintAsk) => lintReply(frames, "New"));
   await load("personal");
   await vi.waitFor(() => expect(producer.lint).toHaveBeenCalledOnce());
-  const slow = deferred<string[]>();
+  const slow = deferred<ReturnType<typeof confirmation>>();
   producer.confirm.mockReturnValue(slow.promise);
   const read = load("personal");
   await vi.waitFor(() => expect(producer.confirm).toHaveBeenCalledTimes(2));
@@ -266,7 +312,7 @@ it("drops lint rows a newer read overtook, without ending that read", async () =
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(designWorkspaceSnapshotCache.peekSnapshot("personal").refreshing).toBe(true);
   expect(shownRows("personal")).toEqual(["frame-1.html Held"]);
-  slow.resolve(["frame-0.html", "frame-1.html", "frame-2.html"]);
+  slow.resolve(confirmation(["frame-0.html", "frame-1.html", "frame-2.html"], "2".repeat(64)));
   const after = await read;
   expect(designWorkspaceSnapshotCache.peekSnapshot("personal").data).toBe(after);
   expect(waitingForLint("personal")).toEqual(["frame-0.html", "frame-1.html", "frame-2.html"]);

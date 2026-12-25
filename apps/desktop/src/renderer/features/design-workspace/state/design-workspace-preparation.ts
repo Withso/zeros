@@ -1,6 +1,6 @@
 import { designBackgroundWork } from "./design-background-work";
 import { DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designCatalogOwnerSchema, designPageHashesSchema, type DesignCatalogFrame, type DesignCatalogOwner } from "@zeros/protocol/design-catalog";
-import { DESIGN_FRAMES_CONFIRM_LIMIT, designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
+import { DESIGN_FRAMES_CONFIRM_LIMIT, designPreparedFrameKey, type DesignFramesConfirmation } from "@zeros/design-runtime/frame-confirm";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
@@ -207,7 +207,7 @@ export interface DesignPreparationDeps {
     lint?: { checkedFiles: string[]; violations: DesignWorkspaceSnapshotWire["lint"]["violations"] };
   }>;
   /** Which prepared frames the engine would prepare the same again; null when it can't say. */
-  confirm?(workspaceId: string, directoryId: string, revision: string, frames: ReadonlyArray<{ file: string; key: string }>): Promise<string[] | null>;
+  confirm?(workspaceId: string, directoryId: string, revision: string, frames: ReadonlyArray<{ file: string; key: string }>): Promise<DesignFramesConfirmation | null>;
 }
 
 /** Rows the renderer's runtime audits own; source lint never replaces them. */
@@ -269,14 +269,23 @@ function confirmableFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorksp
   });
 }
 
+/** `lintInputs` is missing when they moved between two requests. */
+type Confirmation = Pick<DesignFramesConfirmation, "confirmed"> & Partial<DesignFramesConfirmation>;
+
 /** Confirmed frames are prepared again as they are. Lint also reads files their
  * identity does not cover (other stylesheets, legacy components, a main's
- * options), so their rows stay only until the background lint replaces them. */
-function applyConfirmedFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, confirmed: readonly string[]): DesignWorkspaceSnapshotWire {
+ * options): unless those are the ones of the last confirmation, rows stay only
+ * until the background lint replaces them. */
+function applyConfirmedFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire,
+  { confirmed, lintInputs }: Confirmation): DesignWorkspaceSnapshotWire {
   const checked = new Set(held.lint.checkedFiles);
+  const waiting = new Set(held.preparation?.lintPending);
+  const inputs = lintInputs && JSON.stringify([lintInputs, next.styleSources ?? [], next.styleSourceErrors ?? []]);
+  const current = inputs !== undefined && inputs === held.preparation?.lintInputs;
+  const lintPending = confirmed.filter(file => !current || waiting.has(file) || !checked.has(file));
   return { ...next, lint: withSourceLintRows(next.lint, new Set(confirmed.filter(file => checked.has(file))), held.lint.violations),
     preparation: { ...next.preparation!, current: [...new Set([...next.preparation!.current, ...confirmed])],
-      lintPending: [...new Set([...next.preparation!.lintPending ?? [], ...confirmed])] } };
+      ...(inputs ? { lintInputs: inputs } : {}), ...(lintPending.length ? { lintPending } : {}) } };
 }
 
 /** Only engine results for this exact catalog become prepared generations. */
@@ -348,9 +357,9 @@ export class DesignFramePreparation {
     try {
       const demanded = this.demand;
       if (held && demanded?.input.workspaceId === workspaceId) {
-        const confirmed = await this.confirm(workspaceId, held, next, demanded, () => isCurrent() && this.owns(demanded));
+        const answer = await this.confirm(workspaceId, held, next, demanded, () => isCurrent() && this.owns(demanded));
         if (!isCurrent()) return navigation;
-        if (confirmed.length && this.owns(demanded)) next = applyConfirmedFrames(held, next, confirmed);
+        if (answer.confirmed.length && this.owns(demanded)) next = applyConfirmedFrames(held, next, answer);
       }
       // The normal document bound caps work even if demand changes constantly.
       for (let attempted = 0; attempted < MAX_REVALIDATED_FRAMES;) {
@@ -401,20 +410,22 @@ export class DesignFramePreparation {
   /** The held frames the engine confirms. A page one batch covers is prepared
    * directly, and a request that fails confirms no more. */
   private async confirm(workspaceId: string, held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, demand: Demand,
-    current: () => boolean): Promise<string[]> {
+    current: () => boolean): Promise<Confirmation> {
     const { confirm } = this.deps;
     const frames = confirm ? confirmableFrames(held, next, demand) : [];
     const confirmed: string[] = [];
-    if (!confirm || frames.length <= BATCH_SIZE) return confirmed;
+    const inputs = new Set<string>();
+    if (!confirm || frames.length <= BATCH_SIZE) return { confirmed };
     try {
       for (let start = 0; start < frames.length; start += DESIGN_FRAMES_CONFIRM_LIMIT) {
-        const files = await this.inLane(current, () => confirm(workspaceId, next.directoryId!, next.preparation!.revision,
+        const answer = await this.inLane(current, () => confirm(workspaceId, next.directoryId!, next.preparation!.revision,
           frames.slice(start, start + DESIGN_FRAMES_CONFIRM_LIMIT)));
-        if (!files) break;
-        confirmed.push(...files);
+        if (!answer) break;
+        confirmed.push(...answer.confirmed);
+        inputs.add(answer.lintInputs);
       }
     } catch { /* These frames are prepared instead. */ }
-    return confirmed;
+    return { confirmed, lintInputs: inputs.size === 1 ? [...inputs][0] : undefined };
   }
 
   /** Revalidation shares the cold-preparation lane. A retired waiter cannot

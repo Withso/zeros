@@ -74,10 +74,10 @@ it("asks for written frames' lint rows only from an engine that negotiates desig
 });
 it.each(["local", "cloud://org/workspace"])("asks which held frames still hold only from an engine that negotiates it, for %s", async (workspaceId) => {
   const asked = { workspaceId, directoryId: input.directoryId, catalogRevision: input.catalogRevision, frames: [{ file: frame.file, key: "held" }] };
-  const value = { directoryId: input.directoryId, catalogRevision: input.catalogRevision, confirmed: [frame.file] };
+  const value = { directoryId: input.directoryId, catalogRevision: input.catalogRevision, confirmed: [frame.file], lintInputs: "d".repeat(64) };
   const capable = (result: unknown) => ({ ...client(result), supportsEngineCapability: (capability: string) => capability === DESIGN_FRAMES_CONFIRM_CAPABILITY });
   const bridge = capable(value);
-  await expect(bridgeDesignConfirmFrames(bridge as unknown as RuntimeClient, asked)).resolves.toEqual([frame.file]);
+  await expect(bridgeDesignConfirmFrames(bridge as unknown as RuntimeClient, asked)).resolves.toEqual({ confirmed: [frame.file], lintInputs: value.lintInputs });
   expect(bridge.request).toHaveBeenCalledWith({ type: "WORKSPACE_REQUEST", op: "design.frames.confirm", params: asked }, 10_000);
   for (const foreign of [{ ...value, confirmed: ["page/other.html"] }, { ...value, directoryId: "design_other" }, { ...value, catalogRevision: "c".repeat(64) }])
     await expect(bridgeDesignConfirmFrames(capable(foreign) as unknown as RuntimeClient, asked)).rejects.toThrow();

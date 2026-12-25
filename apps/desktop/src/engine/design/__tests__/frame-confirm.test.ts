@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
@@ -84,6 +84,33 @@ it("leaves out a frame saved again, removed, unknown or not remembered", async (
   expect(await confirm(before, held)).toEqual([files.main]);
   resetDesignIdentityCacheForTests();
   expect(await confirm(before, held)).toEqual([]);
+});
+
+it("names the files lint reads beside a frame's own sources by one value that changes with each of them", async () => {
+  const before = await prepare();
+  const inputs = async () => (await confirmDesignFrames(root, before.directoryId, before.catalogRevision, before.held)).lintInputs;
+  let last = await inputs();
+  expect(await inputs()).toBe(last);
+  await writeFile(path.join(root, "app.ts"), "export {};");
+  await edit(files.plain, (source) => source.replace("</body>", "<p data-oid=\"new\">New</p></body>"));
+  expect(await inputs()).toBe(last);
+  const folder = path.posix.dirname(files.plain);
+  const css = ":root { --brand: red; }";
+  await mkdir(target("components"), { recursive: true });
+  for (const change of [
+    () => writeFile(target("extra.css"), css),
+    () => writeFile(target(`${folder}/page.css`), css),
+    () => writeFile(target("components/chip.html"), HOST),
+    () => edit(files.main, (source) => source.replace("type=\"number\"", "type=\"nope\"")),
+    // Changed and changed back: rows linted in between may be wrong.
+    async () => { await writeFile(target("extra.css"), ""); await writeFile(target("extra.css"), css); },
+    () => rm(target("extra.css")),
+  ]) {
+    await change();
+    const next = await inputs();
+    expect(next).not.toBe(last);
+    last = next;
+  }
 });
 
 it("refuses a catalog or directory that is not the one asked about", async () => {

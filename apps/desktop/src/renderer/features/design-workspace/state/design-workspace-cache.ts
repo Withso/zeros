@@ -1538,15 +1538,17 @@ function lintWrittenDesignFrames(workspaceId: string): void {
     const versions = new Map(current.frames.map((frame) => [frame.file, frame.sourceVersion]));
     const held = (frame: { file: string; sourceVersion: string }) => versions.get(frame.file) === frame.sourceVersion;
     // A frame asked about at the version it still has is settled even without
-    // rows (the engine saw newer source, or could not lint it); a later write
-    // or change of it asks again. One without a version cannot be asked about.
+    // rows (the engine saw newer source, or could not lint it), but it counts
+    // as unchecked: the next write, change or refresh of it asks again. One
+    // without a version cannot be asked about.
     const settled = new Set([...frames.filter(held).map((frame) => frame.file),
       ...[...pending].filter((file) => !versions.get(file))]);
     const linted = new Set(replies.flatMap((reply) => reply?.frames ?? []).filter(held).map((frame) => frame.file));
     const lintPending = current.preparation.lintPending?.filter((file) => !settled.has(file)) ?? [];
+    const checkedFiles = current.lint.checkedFiles.filter((file) => linted.has(file) || !settled.has(file));
     const { lintPending: _pending, ...preparation } = current.preparation;
     designWorkspaceSnapshotCache.setData(workspaceId, stabilizeDesignWorkspaceSnapshot(current, { ...current,
-      lint: withSourceLintRows(current.lint, linted, replies.flatMap((reply) => reply?.violations ?? [])),
+      lint: withSourceLintRows({ ...current.lint, checkedFiles }, linted, replies.flatMap((reply) => reply?.violations ?? [])),
       preparation: { ...preparation, ...(lintPending.length ? { lintPending } : {}) } }));
     if (lintPending.length) lintWrittenDesignFrames(workspaceId);
   });

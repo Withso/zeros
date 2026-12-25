@@ -38,4 +38,8 @@ export const designFramesConfirmReplySchema = z.object({
   directoryId,
   catalogRevision: revision,
   confirmed: z.array(designFrameFileSchema).max(DESIGN_FRAMES_CONFIRM_LIMIT),
+  /** Changes with every file a frame's lint reads beside the frame's own
+   * sources. Rows linted between two equal values are still current. */
+  lintInputs: revision,
 }).strict();
+export type DesignFramesConfirmation = Pick<z.infer<typeof designFramesConfirmReplySchema>, "confirmed" | "lintInputs">;

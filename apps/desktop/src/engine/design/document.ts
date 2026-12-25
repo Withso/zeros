@@ -1542,6 +1542,20 @@ function assertPreparationCatalogUnmoved(workspacePath: string, directory: strin
     throw new DesignCatalogError("stale");
 }
 
+/** Stamps of the files a frame's lint reads beside the frame's own sources:
+ * stylesheets, whose tokens every frame may use, and component definitions. */
+async function designLintInputs(workspacePath: string, context: DesignCanvasReadContext): Promise<string> {
+  const root = designDirectory(workspacePath);
+  const definitions = await readdir(path.join(root, "components")).catch(() => []);
+  const files = new Set([...await cssSourceFiles(workspacePath, context), ...designComponentRegistry(context.canvas).files.values(),
+    ...definitions.map((name) => `components/${name}`)]);
+  const stamps = await Promise.all([...files].sort().map(async (file) => {
+    const info = await stat(path.join(root, file), { bigint: true }).catch(() => null);
+    return [file, info && `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`];
+  }));
+  return createHash("sha256").update(JSON.stringify(stamps)).digest("hex");
+}
+
 /** Which of the prepared frames a renderer holds would be prepared the same
  * again, for design.frames.confirm. It verifies the files each remembered
  * identity read and prepares nothing: a frame that changed, or that this
@@ -1550,7 +1564,7 @@ export async function confirmDesignFrames(workspacePath: string, directoryId: st
   frames: ReadonlyArray<{ file: string; key: string }>) {
   const { directory, before, context } = await openPreparationCatalog(workspacePath, catalogRevision, directoryId);
   const { canvas } = context;
-  const confirmed = await withDesignDirectoryNameLease(workspacePath, directory, () => withDesignReadScope(async () => {
+  const answer = await withDesignDirectoryNameLease(workspacePath, directory, () => withDesignReadScope(async () => {
     const pageIds = designFramePageIds(canvas);
     const identities = designFrameIdentities(workspacePath, directory);
     const root = designDirectory(workspacePath);
@@ -1569,10 +1583,10 @@ export async function confirmDesignFrames(workspacePath: string, directoryId: st
       if (metadata && designPreparedFrameKey(registeredFrameRecord(canvas, file, pageIds, identity, metadata.modifiedAt, identity.componentIdentity)) === key)
         files.push(file);
     }
-    return files;
+    return { confirmed: files, lintInputs: await designLintInputs(workspacePath, context) };
   }));
   assertPreparationCatalogUnmoved(workspacePath, directory, before);
-  return { directoryId: before.layout.manifest.id, catalogRevision, confirmed };
+  return { directoryId: before.layout.manifest.id, catalogRevision, ...answer };
 }
 
 /** Bound the batch and validate metadata on both sides. Shared CSS, fonts,
