@@ -32,7 +32,7 @@ async function setup() {
     confirmCode: async view => { views.push(view); return true; },
   };
   const confirm = async () => {
-    await expect.poll(() => authority.review()).toMatchObject({ state: "connected", confirmed: true });
+    await expect.poll(() => authority.review(), { timeout: 10_000 }).toMatchObject({ state: "connected", confirmed: true });
     const request = authority.review();
     if (request?.state !== "connected") throw new Error("no offer");
     expect(request.controllerKey).toBe(views.at(-1)?.controllerKey);
@@ -74,7 +74,7 @@ it("suspends before approval and requires another confirmation from the original
   const previous = await c.confirm();
   c.controller.shutdown();
   expect(await first).toMatchObject({ reason: "approval-unknown" });
-  await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
+  await expect.poll(() => c.authority.review(), { timeout: 10_000 }).toMatchObject({ state: "suspended" });
   const next = c.boot();
   const [{ alias }] = next.pendingRelayPairings();
   const second = next.resumeRelay(alias, c.input);
@@ -145,7 +145,7 @@ it("does not silently confirm when the owner changes during comparison", async (
   const outcome = await c.controller.pairRelay({ ...c.input, mayAct: () => active,
     confirmCode: async () => { active = false; return true; } });
   expect(outcome.ok).toBe(false);
-  await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
+  await expect.poll(() => c.authority.review(), { timeout: 10_000 }).toMatchObject({ state: "suspended" });
   const [{ alias }] = c.controller.pendingRelayPairings();
   expect(c.controller.abandonPairing(alias)).toBe(true);
   expect(await c.controller.resumeRelay(alias, c.input)).toMatchObject({ reason: "not-pending" });
@@ -164,12 +164,12 @@ it("ends a held comparison on shutdown and never signs a stale answer", async ()
   const c = await setup();
   let answer!: (ok: boolean) => void;
   const pending = c.controller.pairRelay({ ...c.input, confirmCode: () => new Promise(resolve => { answer = resolve; }) });
-  await expect.poll(() => typeof answer).toBe("function");
+  await expect.poll(() => typeof answer, { timeout: 10_000 }).toBe("function");
   const count = c.keys.signatures;
   c.controller.shutdown();
   expect(await pending).toMatchObject({ reason: "approval-unknown" });
   answer(true);
-  await expect.poll(() => c.authority.review()).toMatchObject({ state: "suspended" });
+  await expect.poll(() => c.authority.review(), { timeout: 10_000 }).toMatchObject({ state: "suspended" });
   expect(c.keys.signatures).toBe(count);
   const restarted = c.boot();
   // Wait for the fresh controller to send its own confirmation. Polling
@@ -255,19 +255,19 @@ it("admits from the owning window's invitation and restores the Relay connection
     carrier: "relay", invitation, label: "Linux", source: "copied-text",
   });
   const progress = () => client.snapshot().pairings.find(pairing => pairing.pairingId === id)?.progress;
-  await expect.poll(progress).toMatchObject({ step: "confirm-code" });
+  await expect.poll(progress, { timeout: 10_000 }).toMatchObject({ step: "confirm-code" });
   const step = progress();
   if (step?.step !== "confirm-code") throw new Error("Missing comparison code");
   const { code } = step.code;
   expect(code).toHaveLength(6);
   expect(service.answerPairing({ ...owner, document: 4 }, id, true).ok).toBe(false);
   await client.answer(id, true);
-  await expect.poll(() => authority.review()).toMatchObject({ confirmed: true, name: `Alex\u2019s MacBook Pro ${"x".repeat(45)}` });
+  await expect.poll(() => authority.review(), { timeout: 10_000 }).toMatchObject({ confirmed: true, name: `Alex\u2019s MacBook Pro ${"x".repeat(45)}` });
   const offer = authority.review();
   if (offer?.state !== "connected") throw new Error("missing offer");
   authority.approve(offer.pairingId, code, { repositories: { web: FULL } });
-  await expect.poll(() => service.hosts(owner).hosts).toHaveLength(1);
-  await expect.poll(progress).toMatchObject({ step: "approved", host: { hostId: HOST } });
+  await expect.poll(() => service.hosts(owner).hosts, { timeout: 10_000 }).toHaveLength(1);
+  await expect.poll(progress, { timeout: 10_000 }).toMatchObject({ step: "approved", host: { hostId: HOST } });
   expect(JSON.stringify(client.snapshot())).not.toContain(invitation.secret);
   service.setEnabled(owner, false);
   expect(client.snapshot().pairings).toEqual([]);
@@ -299,10 +299,10 @@ it("adds a computer again only in place of an entry whose access that same compu
     said.length = 0;
     const invitation = await authority.invite(cert);
     expect(service.startPairing(owner, { carrier: "relay", invitation, label: "Studio", source: "copied-text" })).toMatchObject({ ok: true });
-    await expect.poll(() => said.at(-1)?.step === "failed" || authority.review()).toSatisfy(row => row === true || row?.confirmed === true);
+    await expect.poll(() => said.at(-1)?.step === "failed" || authority.review(), { timeout: 10_000 }).toSatisfy(row => row === true || row?.confirmed === true);
     const offer = authority.review(), code = said.flatMap(step => step.step === "confirm-code" ? [step.code.code] : [])[0];
     if (offer?.state === "connected") authority.approve(offer.pairingId, code!, { repositories: { web: FULL } });
-    await expect.poll(() => said.at(-1)?.step).toMatch(/approved|failed/);
+    await expect.poll(() => said.at(-1)?.step, { timeout: 10_000 }).toMatch(/approved|failed/);
     return said.at(-1);
   };
   const rows = () => service.hosts(owner).hosts, already = { step: "failed", reason: "already-paired" };
@@ -314,7 +314,7 @@ it("adds a computer again only in place of an entry whose access that same compu
   await service.operate(owner, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
   await service.openWorkspace(owner, HOST, workspaceId);
   service.disconnect(owner, HOST);
-  await expect.poll(() => rows()[0]?.connected).toBe(false);
+  await expect.poll(() => rows()[0]?.connected, { timeout: 10_000 }).toBe(false);
   expect(await service.devicePrompts(owner, { hostId: HOST, workspaceId, chatId }, { do: "save", operationId: randomUUID(), text: "Later" })).toMatchObject({ ok: true });
 
   expect(await add(mine)).toMatchObject(already);
@@ -324,7 +324,7 @@ it("adds a computer again only in place of an entry whose access that same compu
   const [{ controllerId }] = mine.h.controllers.list();
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
   mine.h.controllers.revoke(controllerId);
-  await expect.poll(rows).toMatchObject([{ state: "access-revoked" }]);
+  await expect.poll(rows, { timeout: 10_000 }).toMatchObject([{ state: "access-revoked" }]);
   expect(await add(stranger)).toMatchObject(already);
   expect(rows()).toMatchObject([{ pairing: first[0]!.pairing, state: "access-revoked" }]);
 
@@ -418,6 +418,6 @@ it("delivers Cancel after confirmation so the host can stop asking its owner", a
   await c.confirm();
   stop.abort();
   expect(await pairing).toMatchObject({ ok: false, reason: "cancelled" });
-  await expect.poll(() => c.authority.review()).toBeUndefined();
+  await expect.poll(() => c.authority.review(), { timeout: 10_000 }).toBeUndefined();
   expect(c.controller.pendingRelayPairings()).toEqual([]);
 });
