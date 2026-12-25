@@ -18,7 +18,6 @@ struct WorkspaceShell: View {
     /// The sheet opens listening, from a composer's mic.
     @State private var dictating = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reads = WorkspaceReads()
 
     private func newWorkspace() {
@@ -39,118 +38,67 @@ struct WorkspaceShell: View {
         return nil
     }
 
-    /// Home's menus, over the whole screen: a tap beside their cards, also on the bars, closes them.
-    private var menus: some View {
-        ZStack {
-            if let menu = home.menu {
-                Group {
-                    switch menu.kind {
-                    case .organizations:
-                        OrganizationMenu(session: session, current: scope.key.organizationID, button: menu.button,
-                                         close: { home.menu = nil }, settings: { home.settingsOpen = true },
-                                         requestCounts: requestCounts)
-                    case .view:
-                        WorkspaceViewMenu(store: scope.workspaces, button: menu.button, close: { home.menu = nil }) {
-                            home.menu = nil
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { home.arranging = true }
-                        }
-                    }
-                }
-                .transition(MenuTransition(button: menu.button, still: reduceMotion))
-            }
+    /// Apple's bar also tells of a tap on the place you are in: Home then goes to its top.
+    private var chosen: Binding<HomePlace> {
+        Binding { place } set: { next in
+            if next == place, next == .home { home.toTop += 1 }
+            place = next
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.12), value: home.menu)
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope, state: home, place: $place, newWorkspace: newWorkspace,
-                          dictate: dictateWorkspace)
-            .navigationDestination(for: Route.self) { route in
-                if scope.authorizes(route) {
-                    switch route {
-                    case .createWorkspace:
-                        WorkspaceCreator(scope: scope) { next in
-                            // Only from the screen that asked: leaving it meanwhile keeps you where you went.
-                            guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
-                            path[path.count - 1] = next
-                            return true
-                        }
-                    case .creating:
-                        PendingSession(scope: scope) { chat in
-                            guard path.last == .creating(scope.key), scope.authorizes(.chat(chat)) else { return false }
-                            // The session takes the waiting screen's place where it stands, as one screen.
-                            var swap = Transaction()
-                            swap.disablesAnimations = true
-                            withTransaction(swap) { path[path.count - 1] = .chat(chat) }
-                            return true
-                        }
-                    case .workspace(let key):
-                        WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
-                                          open: { path.append($0) })
-                    case .chat(let key):
-                        if let store = scope.chats.store(for: key) {
-                            TranscriptScreen(store: store, workspaces: scope.workspaces,
-                                             showStatus: { sheet = .status(key.workspace) },
-                                             select: { next in
-                                guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
-                                path[path.count - 1] = .chat(next)
-                            })
-                            .id(key)
-                        }
-                    }
-                } else {
-                    WorkspaceGone {
-                        place = .home
-                        path.removeAll()
-                    }
+        TabView(selection: chosen) {
+            Tab(value: HomePlace.home) {
+                stack(.home) {
+                    WorkspaceHome(session: session, scope: scope, state: home, shown: place == .home,
+                                  newWorkspace: newWorkspace, dictate: dictateWorkspace)
                 }
-            }
-            .sheet(item: $sheet) { item in
-                switch item {
-                case .status(let key):
-                    if let row = scope.workspaces.document(key) {
-                        NavigationStack {
-                            List {
-                                LabeledContent("Workspace", value: row.title ?? row.name)
-                                LabeledContent("Repository", value: row.repository)
-                                    .accessibilityIdentifier("status-repository")
-                                switch row.state {
-                                case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
-                                case .unknown(let raw): LabeledContent("State", value: raw)
-                                }
-                                if let github = row.github, let number = github.prNumber {
-                                    LabeledContent("Pull request", value: "#\(number)")
-                                    if let state = github.prState { LabeledContent("PR state", value: state) }
-                                    if let raw = github.prUrl, let url = URL(string: raw),
-                                       url.scheme == "https", url.host != nil {
-                                        Link("View pull request", destination: url)
-                                    }
+            } label: { icon(.home) }
+            Tab(value: HomePlace.search) {
+                stack(.search) { WorkspaceSearch(scope: scope) }
+            } label: { icon(.search) }
+        }
+        .sheet(item: $sheet) { item in
+            switch item {
+            case .status(let key):
+                if let row = scope.workspaces.document(key) {
+                    NavigationStack {
+                        List {
+                            LabeledContent("Workspace", value: row.title ?? row.name)
+                            LabeledContent("Repository", value: row.repository)
+                                .accessibilityIdentifier("status-repository")
+                            switch row.state {
+                            case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
+                            case .unknown(let raw): LabeledContent("State", value: raw)
+                            }
+                            if let github = row.github, let number = github.prNumber {
+                                LabeledContent("Pull request", value: "#\(number)")
+                                if let state = github.prState { LabeledContent("PR state", value: state) }
+                                if let raw = github.prUrl, let url = URL(string: raw),
+                                   url.scheme == "https", url.host != nil {
+                                    Link("View pull request", destination: url)
                                 }
                             }
-                            .navigationTitle("Workspace status")
-                            .toolbar { Button("Done") { sheet = nil } }
                         }
+                        .navigationTitle("Workspace status")
+                        .toolbar { Button("Done") { sheet = nil } }
                     }
                 }
             }
-            // As on the board: the composer rises over Home, and sending opens the new session underneath.
-            .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
-                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
-                    guard creating, scope.authorizes(next) else { return false }
-                    creating = false
-                    path.append(next)
-                    return true
-                }
-                .presentationDragIndicator(.visible)
-            }
         }
-        .accessibilityHidden(home.menu != nil)
-        .overlay { menus }
+        // As on the board: the composer rises over Home, and sending opens the new session underneath.
+        .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
+            WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
+                guard creating, scope.authorizes(next) else { return false }
+                creating = false
+                path.append(next)
+                return true
+            }
+            .presentationDragIndicator(.visible)
+        }
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
             sheet = nil
-            home.menu = nil
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }
@@ -235,6 +183,76 @@ struct WorkspaceShell: View {
 }
 
 extension WorkspaceShell {
+    /// As on the board: icons without words, the one you are in filled. VoiceOver says the words.
+    private func icon(_ item: HomePlace) -> some View {
+        Image(item == place ? item.image + "-filled" : item.image).accessibilityLabel(item.title)
+    }
+
+    /// One of the two places with what opens over it. The bar goes there, so only the place you are in has a path.
+    private func stack(_ here: HomePlace, @ViewBuilder _ root: () -> some View) -> some View {
+        NavigationStack(path: Binding { place == here ? path : [] } set: { if place == here { path = $0 } }) {
+            root()
+                // The bar shows no title, as on the board; the name is for VoiceOver and the back button's menu.
+                .navigationTitle(here.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        AccountMenu(session: session, current: scope.key.organizationID,
+                                    settings: { home.settingsOpen = true }, requestCounts: requestCounts)
+                    }
+                }
+                // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
+                .navigationDestination(isPresented: Binding { home.settingsOpen && place == here } set: { home.settingsOpen = $0 }) {
+                    SettingsView(session: session).toolbarVisibility(.hidden, for: .tabBar)
+                }
+                .navigationDestination(for: Route.self) { route in
+                    destination(route).toolbarVisibility(.hidden, for: .tabBar)
+                }
+        }
+    }
+
+    @ViewBuilder private func destination(_ route: Route) -> some View {
+        if scope.authorizes(route) {
+            switch route {
+            case .createWorkspace:
+                WorkspaceCreator(scope: scope) { next in
+                    // Only from the screen that asked: leaving it meanwhile keeps you where you went.
+                    guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
+                    path[path.count - 1] = next
+                    return true
+                }
+            case .creating:
+                PendingSession(scope: scope) { chat in
+                    guard path.last == .creating(scope.key), scope.authorizes(.chat(chat)) else { return false }
+                    // The session takes the waiting screen's place where it stands, as one screen.
+                    var swap = Transaction()
+                    swap.disablesAnimations = true
+                    withTransaction(swap) { path[path.count - 1] = .chat(chat) }
+                    return true
+                }
+            case .workspace(let key):
+                WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
+                                  open: { path.append($0) })
+            case .chat(let key):
+                if let store = scope.chats.store(for: key) {
+                    TranscriptScreen(store: store, workspaces: scope.workspaces,
+                                     showStatus: { sheet = .status(key.workspace) },
+                                     select: { next in
+                        guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
+                        path[path.count - 1] = .chat(next)
+                    })
+                    .id(key)
+                }
+            }
+        } else {
+            WorkspaceGone {
+                place = .home
+                path.removeAll()
+            }
+        }
+    }
+
     private func routed(from old: [Route], to new: [Route]) {
         // Search's keyboard goes as a result opens: while it stands, iOS 27 brings it back with the screen, over the
         // search field.

@@ -32,19 +32,6 @@ extension View {
     func boardLine(_ style: Font.TextStyle = .subheadline) -> some View {
         modifier(BoardLine(height: style == .body ? 22 : style == .footnote ? 18 : 20, style: style))
     }
-
-    /// Apple's glass with the boards' grey on it: by itself it is darker than drawn on iOS 26 and lighter on iOS 27. Its
-    /// edge is drawn for iOS 26 only: iOS 27 gives the glass a bright one.
-    func boardGlass(_ glass: Glass = .regular, in shape: some InsettableShape) -> some View {
-        background {
-            ZStack {
-                shape.fill(ZerosColor.canvas.opacity(0.7))
-                shape.fill(ZerosColor.ink.opacity(0.075))
-                if #unavailable(iOS 27) { shape.strokeBorder(ZerosColor.ink.opacity(0.16), lineWidth: 0.5) }
-            }
-        }
-        .glassEffect(glass, in: shape)
-    }
 }
 
 extension CGFloat {
@@ -390,14 +377,11 @@ struct QuietLine: View {
 
 /// A place with nothing to show, as on the Home board: one quiet line at the same height on every screen, and at most one
 /// small button.
-struct QuietScreen: View {
+struct QuietScreen<Control: View>: View {
     let line: LocalizedStringKey
-    var button: LocalizedStringKey?
-    /// What the button asked for is under way: the loader stands in its words' place.
-    var busy = false
-    var action: () -> Void = {}
+    /// The button, or a menu that looks like one.
+    @ViewBuilder let control: () -> Control
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var since: Date?
 
     var body: some View {
         GeometryReader { space in
@@ -407,30 +391,52 @@ struct QuietScreen: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
-                if let button {
-                    Button(action: action) {
-                        Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
-                            .opacity(since == nil ? 1 : 0)
-                            .overlay { if let since { RunStream(phase: 0, since: since) } }
-                            .multilineTextAlignment(.center)
-                            // Large text can need two lines, whose corners would touch the round ends.
-                            .padding(.horizontal, typeSize.isAccessibilitySize ? 22 : 18)
-                            .padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0)
-                            .frame(minWidth: 140, minHeight: 36)
-                            .boardGlass(.regular.interactive(), in: .capsule)
-                            .padding(.vertical, 4)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
-                    .onChange(of: busy, initial: true) { _, busy in since = busy ? Date() : nil }
-                }
+                control().buttonStyle(.glass)
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
             // The board's 386 of 844 points, measured from the top of the screen; higher where large text needs the room.
             .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 386 / 844) - space.safeAreaInsets.top))
         }
+    }
+}
+
+extension QuietScreen where Control == EmptyView {
+    init(line: LocalizedStringKey) { self.init(line: line) { EmptyView() } }
+}
+
+extension QuietScreen where Control == QuietButton {
+    /// `busy`: what the button asked for is under way.
+    init(line: LocalizedStringKey, button: LocalizedStringKey, busy: Bool = false, action: @escaping () -> Void) {
+        self.init(line: line) { QuietButton(title: button, busy: busy, action: action) }
+    }
+}
+
+struct QuietButton: View {
+    let title: LocalizedStringKey
+    let busy: Bool
+    let action: () -> Void
+    /// Since when the loader stands in the words' place.
+    @State private var since: Date?
+
+    var body: some View {
+        Button(action: action) {
+            QuietButtonWords(title: title).opacity(since == nil ? 1 : 0)
+                .overlay { if let since { RunStream(phase: 0, since: since) } }
+        }
+        .disabled(busy)
+        .onChange(of: busy, initial: true) { _, busy in since = busy ? Date() : nil }
+    }
+}
+
+/// The words of a `QuietScreen`'s button, or of the menu in its place.
+struct QuietButtonWords: View {
+    let title: LocalizedStringKey
+
+    var body: some View {
+        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+            .multilineTextAlignment(.center)
+            .frame(minWidth: 112, minHeight: 28)
     }
 }
 
@@ -474,12 +480,11 @@ struct NoticePill: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .frame(minHeight: 36)
-            .boardGlass(glass, in: .capsule)
+            .glassEffect(glass, in: .capsule)
     }
 }
 
-/// The letter avatar, drawn as on the boards: the initial on a quiet grey disc. Drawn, not set as text, since a bar item
-/// caps text size and a capped letter fails the Dynamic Type audit.
+/// The letter avatar, drawn as on the boards: the initial on a quiet grey disc.
 struct AvatarDisc: View {
     let name: String
     var side: CGFloat = 34
@@ -487,10 +492,41 @@ struct AvatarDisc: View {
     var share: CGFloat = 0.44
 
     var body: some View {
-        let letter = Self.initial(name)
+        AvatarLetter(name: name, side: side, share: share).background(Color("bg4"), in: .circle)
+    }
+
+    /// The first letter of a name, as the avatar shows it; a dot for an empty name.
+    static func initial(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "·"
+    }
+
+    /// The same as a picture, since a menu's row takes only pictures.
+    static func image(_ name: String, side: CGFloat = 24) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor(Color("bg4")).setFill()
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+            let letter = NSAttributedString(string: initial(name), attributes: [
+                .font: UIFont.systemFont(ofSize: side * 0.44, weight: .semibold),
+                .foregroundColor: UIColor(ZerosColor.secondary),
+            ])
+            let bounds = letter.size()
+            letter.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
+        }
+        .withRenderingMode(.alwaysOriginal)
+    }
+}
+
+/// The avatar's letter alone, for Apple's round glass button. Drawn, not set as text, since a bar item caps text size and a
+/// capped letter fails the Dynamic Type audit.
+struct AvatarLetter: View {
+    let name: String
+    var side: CGFloat = 34
+    var share: CGFloat = 0.44
+
+    var body: some View {
+        let letter = AvatarDisc.initial(name)
         Canvas { context, size in
-            let disc = Path(ellipseIn: CGRect(origin: .zero, size: size))
-            context.fill(disc, with: .color(Color("bg4")))
             let text = context.resolve(Text(verbatim: letter)
                 .font(.system(size: size.width * share, weight: .semibold))
                 .foregroundStyle(ZerosColor.secondary))
@@ -498,53 +534,6 @@ struct AvatarDisc: View {
         }
         .frame(width: side, height: side)
         .accessibilityHidden(true)
-    }
-
-    /// The first letter of a name, as the avatar shows it; a dot for an empty name.
-    static func initial(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "·"
-    }
-}
-
-private struct BoardBottomBar<Bar: View>: ViewModifier {
-    let solid: CGFloat
-    let bar: () -> Bar
-    /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
-    @State private var bottom: CGFloat = 0
-    /// How far above the bar the list starts to fade.
-    private static var fade: CGFloat { 46 }
-
-    func body(content: Content) -> some View {
-        content
-            // iOS's own soft edge lets rows show through beside the bar's buttons; on the board nothing does.
-            .scrollEdgeEffectHidden(true, for: .bottom)
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            // At its end the last row stands clear of the fade.
-            .contentMargins(.bottom, Self.fade, for: .scrollContent)
-            // Not a safeAreaBar: on iOS 26 a text field in one takes the focus without its FocusState ever saying so.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                bar().padding(.bottom, BottomGap.of(bottom))
-                    .frame(maxWidth: .infinity)
-                    .background {
-                        VStack(spacing: 0) {
-                            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas],
-                                           startPoint: .top, endPoint: .bottom).frame(height: Self.fade + solid)
-                            ZerosColor.canvas
-                        }
-                        .padding(.top, -Self.fade)
-                        .ignoresSafeArea(edges: .bottom)
-                        .allowsHitTesting(false)
-                    }
-            }
-            .readsBottomInset(into: $bottom)
-    }
-}
-
-extension View {
-    /// The boards' bottom bar over a list: the content fades into the canvas and is gone `solid` below the bar's top, and
-    /// the bar sits 25pt from the screen's edge.
-    func boardBottomBar<Bar: View>(solid: CGFloat = 19, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
-        modifier(BoardBottomBar(solid: solid, bar: bar))
     }
 }
 

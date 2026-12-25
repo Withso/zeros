@@ -33,6 +33,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(heading(app).waitForExistence(timeout: 10))
     }
 
+    /// One of the bottom bar's tabs.
+    @MainActor private func tab(_ app: XCUIApplication, _ name: String) -> XCUIElement { app.tabBars.buttons[name].firstMatch }
+
     /// Opens the View menu, chooses down the path and closes it with a tap beside it: a choice leaves the menu open.
     @MainActor private func choose(_ app: XCUIApplication, _ path: String...) {
         app.buttons["View options"].tap()
@@ -128,9 +131,9 @@ final class LaunchTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         type("Run the parity tests", into: composer)
-        for _ in 0..<3 where !app.buttons["menu-home"].exists {
+        for _ in 0..<3 where !tab(app, "Home").isShown {
             backButton(app).tap()
-            _ = app.buttons["menu-home"].waitForExistence(timeout: 2)
+            _ = tab(app, "Home").waitForExistence(timeout: 2)
         }
         let row = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         let other = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
@@ -163,11 +166,12 @@ final class LaunchTests: XCTestCase {
         openSections()
         let first = app.buttons["section-repository:example/project"], second = app.buttons["section-repository:example/notes"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["menu-home"].isShown || app.buttons["New Workspace"].isShown)
+        XCTAssertFalse(tab(app, "Home").isShown || app.buttons["New Workspace"].isShown)
         try auditNamingIssues(app)
         let height = second.frame.midY - first.frame.midY
-        let grip = first.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0))
-        grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height)))
+        // Apple's grip stands at the row's end.
+        let grip = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.maxX - 30, dy: first.frame.midY))
+        grip.press(forDuration: 0.5, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height + 8)))
         XCTAssertTrue(eventually { second.frame.midY < first.frame.midY })
         first.tap()
         XCTAssertTrue(eventually { first.value as? String == "Hidden" })
@@ -182,71 +186,46 @@ final class LaunchTests: XCTestCase {
         XCTAssertLessThan(notes.frame.midY, project.frame.midY)
     }
 
-    /// A choice leaves the View menu's cards open, with the check on it; a card's name leads back, and a tap beside the
-    /// cards closes them, also on the bar, where it does nothing else.
+    /// A choice leaves the View menu open, with the check on it; a tap beside it closes it and does nothing else.
     @MainActor
     func testTheViewMenuStaysOpenUntilYouTapBesideIt() throws {
         let app = fixtureApp()
         app.launch()
         waitForHome(app)
         app.buttons["View options"].tap()
-        let sort = app.buttons["Sort"], filter = app.buttons["Filter"], name = app.buttons["Name"]
-        XCTAssertTrue(sort.waitForExistence(timeout: 5) && filter.exists)
-        XCTAssertFalse(heading(app).isShown, "VoiceOver reads the list behind the menu")
-        sort.tap()
+        let compact = app.buttons["Compact view"].firstMatch, name = app.buttons["Name"].firstMatch
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        compact.tap()
+        XCTAssertTrue(eventually { compact.isShown && compact.isSelected })
+        compact.tap()
+        XCTAssertTrue(eventually { compact.isShown && !compact.isSelected })
+        app.buttons["Sort"].firstMatch.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertFalse(filter.exists, "VoiceOver reads the card behind the submenu")
-        XCTAssertTrue(app.buttons["Last updated"].isSelected && !name.isSelected)
-        try auditNamingIssues(app)
+        XCTAssertTrue(app.buttons["Last updated"].firstMatch.isSelected && !name.isSelected)
         name.tap()
-        XCTAssertTrue(eventually { name.isSelected && !app.buttons["Last updated"].isSelected })
-        XCTAssertTrue(app.buttons["A to Z"].isSelected)
-        sort.tap()
-        XCTAssertTrue(filter.waitForExistence(timeout: 5))
-        XCTAssertFalse(name.exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
-        XCTAssertTrue(filter.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually { name.isShown && name.isSelected && !app.buttons["Last updated"].firstMatch.isSelected })
+        XCTAssertTrue(app.buttons["A to Z"].firstMatch.isSelected)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
         XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Settings"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["workspace-draft"].exists)
     }
 
-    /// At the largest text a card is longer than the screen. A tap on the strip under it closes the menu and chooses none
-    /// of the rows that run on below the card's edge.
-    @MainActor
-    func testATapUnderAMenuLongerThanTheScreenClosesIt() {
-        let app = fixtureApp()
-        app.launchArguments += ["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launch()
-        waitForHome(app)
-        app.buttons["View options"].tap()
-        let filter = app.buttons["Filter"].firstMatch, unread = app.buttons["Unread only"].firstMatch
-        XCTAssertTrue(filter.waitForExistence(timeout: 5))
-        filter.tap()
-        XCTAssertTrue(unread.waitForExistence(timeout: 5))
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 17)).tap()
-        XCTAssertTrue(unread.waitForNonExistence(timeout: 5), "The tap chose a hidden row")
-        XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["No workspaces match these filters"].exists)
-    }
-
-    /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
-    /// scrolled it. The menu leaves with the keyboard and inside a workspace.
+    /// The bottom bar: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
+    /// scrolled it. The bar leaves inside a workspace.
     @MainActor
     func testBottomMenuSwitchesBetweenHomeAndSearch() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
         app.launch()
         waitForHome(app)
-        var home: XCUIElement { app.shownButton("menu-home") }
-        var search: XCUIElement { app.shownButton("menu-search") }
+        let home = tab(app, "Home"), search = tab(app, "Search")
         func row(_ index: Int) -> XCUIElement {
             app.shownButton(String(format: "workspace-70000000-0000-4000-8000-%012d", index))
         }
         let project = heading(app, "repository:example/project")
         XCTAssertTrue(row(3).waitForExistence(timeout: 10))
         XCTAssertTrue(home.isSelected && !search.isSelected)
-        XCTAssertEqual([home.label, search.label], ["Home", "Search"])
         let top = project.frame.minY
         app.swipeUp()
         waitUntilStill(row(5))
@@ -257,25 +236,21 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(search.isSelected && !home.isSelected)
         XCTAssertFalse(app.buttons["New Workspace"].isShown || app.buttons["View options"].isShown)
         try auditNamingIssues(app)
-        // Search once more opens the keyboard, and the menu makes room for it.
-        search.tap()
-        let field = app.textFields["search-field"], close = app.buttons["search-close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(eventually { !home.isShown && !search.isShown })
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
         type("parity", into: field)
         XCTAssertTrue(eventually { !row(2).isShown })
         row(1).tap()
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { !home.isShown })
         backButton(app).tap()
-        // The field and the menu stand free: the keyboard stays away.
-        XCTAssertTrue(eventually { search.isHittable })
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "parity")
-        XCTAssertTrue(row(1).isShown && !row(2).isShown)
+        XCTAssertTrue(eventually { row(1).isShown && !row(2).isShown })
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
-        // The × clears the field and closes the keyboard; only the workspace just opened is recent.
-        close.tap()
+        // Cleared, only the workspace just opened is recent.
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { row(1).isShown && !row(3).isShown })
 
