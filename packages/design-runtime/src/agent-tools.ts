@@ -42,6 +42,7 @@ export function formatDesignAddress({ path, id }: DesignAddress): string {
 /** Reads what an agent wrote. Its file tools also take `./` and, below its
  * working folder, an absolute path, so an address may start with either. */
 export function parseDesignAddress(value: string, workingFolder?: string): DesignAddress | null {
+  value = value.trim();
   if (/[\p{Cc}\\]/u.test(value)) return null;
   const root = workingFolder && `${workingFolder.replace(/\/+$/, "")}/`;
   if (root && value.startsWith(root)) value = value.slice(root.length);
@@ -59,19 +60,24 @@ export function parseDesignAddress(value: string, workingFolder?: string): Desig
 
 /** The address key of every layer, from their ids in file order: authored, or
  * derived for a layer without one. The first layer with an id has it as its
- * key; a later one with the same id gets `id~2`, `id~3`, never a key another
+ * key; another one with the same id gets `id~2`, `id~3`, never a key another
  * layer already has. Derived ids and `~` keys last until the layer or its place
  * changes, so a change first saves its own id for every layer it touches. A key
- * stays one short word on one line, whatever a file has as an id. */
+ * stays one short word on one line: any other id is changed into one, and gives
+ * way to a layer that really has that id. */
 export function designLayerKeys(ids: readonly string[]): string[] {
   const words = ids.map(id => id.slice(0, DESIGN_TOOL_LIMITS.valueChars).replace(/[\s\p{C}\\]+/gu, "_") || "_");
   const taken = new Set(words);
+  const first = new Map<string, number>();
+  words.forEach((word, index) => { if (word === ids[index] && !first.has(word)) first.set(word, index); });
+  words.forEach((word, index) => { if (!first.has(word)) first.set(word, index); });
   const copies = new Map<string, number>();
-  return words.map(id => {
-    let copy = (copies.get(id) ?? 0) + 1;
-    if (copy > 1) while (taken.has(`${id}~${copy}`)) copy++;
-    copies.set(id, copy);
-    return copy === 1 ? id : `${id}~${copy}`;
+  return words.map((word, index) => {
+    if (first.get(word) === index) return word;
+    let copy = (copies.get(word) ?? 1) + 1;
+    while (taken.has(`${word}~${copy}`)) copy++;
+    copies.set(word, copy);
+    return `${word}~${copy}`;
   });
 }
 

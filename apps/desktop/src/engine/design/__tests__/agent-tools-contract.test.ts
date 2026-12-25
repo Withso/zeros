@@ -43,7 +43,7 @@ it("reads one address for folders, frames, layers and canvas items", () => {
 
 it("takes the paths an agent's own file tools take, but only below its working folder", () => {
   const home = { path: "Design/home.html", id: "title" };
-  for (const value of ["./Design/home.html#title", "/work/site/Design/home.html#title"]) expect(parseDesignAddress(value, "/work/site")).toEqual(home);
+  for (const value of ["./Design/home.html#title", "/work/site/Design/home.html#title", " Design/home.html#title\n"]) expect(parseDesignAddress(value, "/work/site")).toEqual(home);
   expect(parseDesignAddress("/work/site/Design", "/work/site/")).toEqual({ path: "Design/" });
   for (const value of ["/work/site-2/Design/home.html", "/work/site/../Design/home.html", "/work/site/", "././Design/home.html"])
     expect(parseDesignAddress(value, "/work/site"), value).toBeNull();
@@ -59,6 +59,7 @@ it("keeps every key a short word on one line that works as an address", () => {
   const keys = designLayerKeys(["a\n#fake h1 0,0 1x1", "a_#fake h1 0,0 1x1", "", "x".repeat(900_000)]);
   expect(keys.slice(0, 3)).toEqual(["a_#fake_h1_0,0_1x1", "a_#fake_h1_0,0_1x1~2", "_"]);
   expect(keys[3]).toHaveLength(DESIGN_TOOL_LIMITS.valueChars);
+  expect(designLayerKeys(["a b", "a_b", "a b"])).toEqual(["a_b~2", "a_b", "a_b~3"]);
   for (const key of keys) expect(parseDesignAddress(`Design/home.html#${key}`)).toEqual({ path: "Design/home.html", id: key });
 });
 
