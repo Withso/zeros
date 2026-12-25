@@ -1,7 +1,7 @@
 import { agentHandoverEnded } from "@zeros/protocol/agent-handover";
 import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
@@ -19,7 +19,11 @@ export interface ElsewhereTurn {
   runs(): boolean;
 }
 type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
-const UNNAMED = "Untitled", LISTED = 20, WAIT_MS = 20_000;
+const UNNAMED = "Untitled", LISTED = 20;
+/** How long a wait goes on while nobody can say how the work stands, as while the person's app starts again, and how often it looks. */
+const AWAY_MS = 60_000, AWAY_LOOK_MS = 2_000;
+/** Before the same question again, when its answer came early and said nothing new: another wait for this work can send it back. */
+const AGAIN_MS = 1_000;
 /** As the session operations name them. What ended without its result isn't done. */
 const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "working" | "needs_answer" | "error">> = {
   waiting: "working", asking: "needs_answer", queued: "working", running: "working", needs_answer: "needs_answer", done: "idle",
@@ -27,6 +31,8 @@ const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "workin
 };
 /** The chat's row reads them too (handover-presentation.ts). */
 const STOPPED: Readonly<Record<HandoutStop, string>> = { ended: "stopped", "person-since": "goes-on-for-a-person", over: "already-ended" };
+/** Only of a computer: in Cloud, all work stands in the queue for a moment, also what begins at once. */
+const queued = (state: string) => state === "queued" && { note: ELSEWHERE_QUEUED };
 const failed = ({ code, message, retryable }: HandedOverFailure) => new WorkspaceToolError(code, message, retryable);
 const refuse = (failure: HandedOverFailure | null) => { if (failure) throw failed(failure); };
 const NO_APP: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros has to be open on one of the person's devices to hand work over.", retryable: true };
@@ -53,7 +59,7 @@ export class HostElsewhere {
     switch (action.operation) {
       case "message.send": return this.send(turn, action.input.sessionId, action.input.text, action.requestId, signal);
       case "session.status": return this.status(turn, action.input.sessionId, null, 0, signal);
-      case "session.wait": return this.wait(turn, action.input.sessionId, action.input.timeoutMs ?? WAIT_MS, signal);
+      case "session.wait": return this.wait(turn, action.input.sessionId, signal);
       case "session.cancel": return this.cancel(turn, action.input.sessionId, signal);
       case "message.list": return this.messages(turn, action.input, signal);
     }
@@ -76,13 +82,13 @@ export class HostElsewhere {
     // A project in Cloud is named with its organization first. The workspace's own is what Zeros said, when it said it now.
     const sessionId = computer === CLOUD ? cloudSessionId({ organizationId: begun.organizationId ?? repository.split("/")[0]!, workspaceId: begun.workspaceId, chatId: begun.chatId })
       : remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId);
-    return { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
+    return { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null, ...(computer !== CLOUD && queued(begun.state)) };
   }
 
   private async send(turn: ElsewhereTurn, sessionId: string, text: string, requestId: string, signal?: AbortSignal) {
     const { hostId: computerId, workspaceId, id: chatId } = this.place(turn, sessionId);
     const { state } = await this.hand(turn, computerId, { kind: "chat", chat: computerId === CLOUD ? { at: "cloud", workspaceId, chatId } : { at: "computer", computerId, workspaceId, chatId } }, text, requestId, signal);
-    return { sessionId, messageId: handoverId(turn.chatId, requestId), delivery: state === "queued" ? "queued" : state === "running" ? "delivered" : "starting" };
+    return { sessionId, messageId: handoverId(turn.chatId, requestId), delivery: state === "queued" && computerId !== CLOUD ? "queued" : state === "running" ? "delivered" : "starting" };
   }
 
   /** Only sessions to which this chat's agent has handed work for this person: that work, the newest last. */
@@ -99,15 +105,15 @@ export class HostElsewhere {
       : { code: "UNAVAILABLE", retryable: true, message: news.state === "outdated" ? "Zeros on the person's device is too old to say how this work stands. They can update it." : `${name} can't be reached through the person's apps now, so nobody can say how this work stands. It may still run.` });
   }
 
-  private async status(turn: ElsewhereTurn, sessionId: string, known: HandoutStanding["state"] | null, waitMs: number, signal?: AbortSignal) {
+  private async status(turn: ElsewhereTurn, sessionId: string, known: { state: HandoverChat["state"]; standing: HandoutStanding["state"] } | null, waitMs: number, signal?: AbortSignal) {
     const { hostId, work } = this.place(turn, sessionId), { handoverId } = work.at(-1)!;
-    if (hostId === CLOUD) return this.statusInCloud(turn, sessionId, known === null ? null : "working", waitMs, signal);
-    const { state } = this.told(await this.deps.handouts.state(turn.accountId, hostId, handoverId, known, waitMs, signal), this.nameOf(turn, hostId));
-    return { sessionId, state: SESSION_STATES[state], revision: `${handoverId}:${state}`, stream: sessionId, standing: state };
+    if (hostId === CLOUD) return this.statusInCloud(turn, sessionId, known?.state ?? null, waitMs, signal);
+    const { state } = this.told(await this.deps.handouts.state(turn.accountId, hostId, handoverId, known?.standing ?? null, waitMs, signal), this.nameOf(turn, hostId));
+    return { sessionId, state: SESSION_STATES[state], revision: `${handoverId}:${state}`, stream: sessionId, standing: state, ...queued(state) };
   }
 
-  /** Cloud tells how the chat stands, not one piece of work. `standing` only says that it was asked before. */
-  private async statusInCloud(turn: ElsewhereTurn, sessionId: string, known: "working" | null, waitMs: number, signal?: AbortSignal) {
+  /** Cloud tells how the chat stands, not one piece of work: `standing` says nothing there. */
+  private async statusInCloud(turn: ElsewhereTurn, sessionId: string, known: HandoverChat["state"] | null, waitMs: number, signal?: AbortSignal) {
     const { state, revision } = this.told(await this.inCloud(turn, sessionId, { messages: false, known, waitMs }, signal), "Cloud");
     return { sessionId, state, revision, stream: sessionId, standing: "running" as const };
   }
@@ -116,14 +122,25 @@ export class HostElsewhere {
     return this.deps.handouts.read(turn.accountId, { workspaceId, chatId }, how, signal);
   }
 
-  private async wait(turn: ElsewhereTurn, sessionId: string, timeoutMs: number, signal?: AbortSignal) {
-    const end = this.deps.now() + timeoutMs;
-    for (let known: HandoutStanding["state"] | null = null; ;) {
-      const left = Math.max(0, end - this.deps.now()), status = await this.status(turn, sessionId, known, known ? Math.min(left, HANDOUT_LIMITS.holdMs) : 0, signal);
+  private async wait(turn: ElsewhereTurn, sessionId: string, signal?: AbortSignal) {
+    const { now } = this.deps, end = now() + ELSEWHERE_WAIT_MS;
+    let status = await this.status(turn, sessionId, null, 0, signal), heard = now();
+    while (elsewhereGoesOn(status) && now() < end) {
+      const asked = now(), waitMs = Math.min(end - asked, HANDOUT_LIMITS.holdMs);
+      let pause = 0;
+      try {
+        const next = await this.status(turn, sessionId, status, waitMs, signal);
+        heard = now();
+        if (next.state === status.state && next.standing === status.standing && heard - asked < waitMs) pause = AGAIN_MS;
+        status = next;
+      } catch (error) {
+        if (signal?.aborted || !(error instanceof WorkspaceToolError && error.retryable) || now() - heard >= AWAY_MS) throw error;
+        pause = AWAY_LOOK_MS;
+      }
+      if (pause) await new Promise(resolve => setTimeout(resolve, pause));
       signal?.throwIfAborted();
-      if (status.state !== "working" || this.deps.now() >= end) return { ...status, timedOut: status.state === "working" };
-      known = status.standing;
     }
+    return elsewhereWaited(status);
   }
 
   private async cancel(turn: ElsewhereTurn, sessionId: string, signal?: AbortSignal) {

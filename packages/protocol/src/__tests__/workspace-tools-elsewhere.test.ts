@@ -38,7 +38,7 @@ describe("tools for another computer", () => {
       { ...status("needs_answer"), timedOut: true, note: "The person has to answer a question there first. Tell them so, then wait again." },
       { ...status("working"), timedOut: true, note: "It still works. Wait again, or tell the person that it goes on without you." }]);
     expect(elsewhereWaited({ ...status("working"), note: ELSEWHERE_QUEUED })).toMatchObject({ timedOut: true, note: ELSEWHERE_QUEUED });
-    const run = vi.fn(async () => elsewhereWaited(status("needs_answer"))), host = backend({ run }), wait = (sessionId: string, timeoutMs?: number) => executeWorkspaceTool(host, { operation: "session.wait", input: { sessionId, timeoutMs } });
+    const run = vi.fn(async (_action: unknown) => elsewhereWaited(status("needs_answer"))), host = backend({ run }), wait = (sessionId: string, timeoutMs?: number) => executeWorkspaceTool(host, { operation: "session.wait", input: { sessionId, timeoutMs } });
     for (const sessionId of [remoteScopedId({ hostId: COMPUTER, workspaceId: COMPUTER }, "there"), "cloud:ws:there"]) expect(await wait(sessionId, 600_000), sessionId).toMatchObject({ ok: true, data: { timedOut: true, note: expect.stringContaining("Tell them so") } });
     expect(await wait("here", 600_000)).toMatchObject({ ok: false, error: { code: "USAGE" } });
     await wait("here", 7);
