@@ -7,7 +7,8 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, DESIGN_RUNTIME_STYLE_PROPERTIES, type DesignLayers, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
-import { designMeasureScript, drawDesignMeasurement, type DesignMeasurement, type DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
+import type { DesignMeasurement, DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
+import { readDesignPage } from "@zeros/design-runtime/agent-page";
 import { DESIGN_STATIC_RENDER_CSS, type DesignBatchCaptureRequest, type DesignCaptureRequest } from "@zeros/protocol/design-capture";
 import { drawDesignSheets } from "./design-capture-sheets";
 import type { PreviewHost, SheetItem } from "./design-preview";
@@ -175,10 +176,8 @@ export class ChromiumPreview implements PreviewHost {
     const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(input.html), `<style>${DESIGN_STATIC_RENDER_CSS}</style>`);
     return this.withBrowser(signal, browser => this.withPage(browser, html, { width: input.width, height: input.height }, 1, signal, false,
       async page => {
-        const measurement = await page.evaluate<DesignMeasurement>(designMeasureScript(input.styles));
-        if (!input.picture) return measurement;
         const debug = await page.context().newCDPSession(page);
-        return drawDesignMeasurement(input, measurement, (method, params) => debug.send(method, params as never));
+        return readDesignPage(input, { evaluate: script => page.evaluate(script), debug: (method, params) => debug.send(method, params as never) });
       }, input.colorScheme));
   }
 

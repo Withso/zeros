@@ -1,5 +1,5 @@
 import { chromium, type Browser } from "@playwright/test";
-import { designMeasureScript, drawDesignMeasurement, type DesignMeasurement } from "@zeros/design-runtime/agent-measure";
+import { readDesignPage } from "@zeros/design-runtime/agent-page";
 import { afterAll, beforeAll } from "vitest";
 import type { DesignMeasureHost } from "../capture-service";
 import { sanitizeDesignFrameMarkup } from "../source";
@@ -17,9 +17,8 @@ export function designTestBrowser() {
       signal.throwIfAborted();
       const page = await context.newPage();
       await page.setContent(sanitizeDesignFrameMarkup(input.html));
-      const measurement = await page.evaluate<DesignMeasurement>(designMeasureScript(input.styles));
       const debug = await context.newCDPSession(page);
-      return await drawDesignMeasurement(input, measurement, (method, params) => debug.send(method, params as never));
+      return await readDesignPage(input, { evaluate: script => page.evaluate(script), debug: (method, params) => debug.send(method, params as never) });
     } finally { await context.close(); }
   };
 
