@@ -271,10 +271,13 @@ export const workspaceToolDefinitions: Array<{
     inputSchema: { type: "object" as const, properties: { operation: { type: "string", enum: operations }, input: { type: "object" }, requestId: { type: "string" } }, required: ["operation"], additionalProperties: false } },
 ];
 
-/** The same tools with these operations to name. */
+/** An agent reads these before it knows any operation, and other tools speak of computers too. So the way there is said here. */
+const HANDING_ON = " To give work to an agent somewhere else, when the person asks for it: computer.list names their other computers, and Cloud where it " +
+  "can be reached from here, and says which take work. session.create with one of them starts it there.";
+/** The same tools with these operations to name, one of which lists the person's other computers. */
 const toolDefinitionsFor = (names: readonly string[]): typeof workspaceToolDefinitions => workspaceToolDefinitions.map(tool => {
   const { inputSchema } = tool, key = tool.name === "ListWorkspaceTools" ? "name" : "operation";
-  return { ...tool, inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, [key]: { type: "string", enum: names } } } };
+  return { ...tool, description: tool.description + HANDING_ON, inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, [key]: { type: "string", enum: names } } } };
 });
 /** Where the person has another computer: one more operation to name. */
 export const elsewhereToolDefinitions = toolDefinitionsFor([...operations, "computer.list"]);
