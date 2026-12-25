@@ -413,7 +413,7 @@ export function composeHostServices(
   const github = directory && signer && port.useGithub && process.platform !== "win32" ? new HostGithub(new HostGithubStanding({
     db, signer, hostId: options.hostId, profileId: options.profileId, now, ask: askGithubAt(directory.origin, undefined, "github-use"),
     deviceKey: id => controllers.deviceKey(id), device: key => standingDevice(controllers.device(key), directory!), repositories: () => repositories.githubCheckouts(),
-  }), { personal: () => directory!.machine?.kind === "personal", use: commands => port.useGithub!(commands) }) : null;
+  }), { personal: () => directory!.machine?.kind === "personal", use: commands => { port.useGithub!(commands); if (scripts) scripts.github = commands; } }) : null;
   if (github && detector) github.standing.onAccess = (name, token) => detector.setSource?.(name, [token]);
   const adapter = sink.adapter = new HostAdapter({
     update,

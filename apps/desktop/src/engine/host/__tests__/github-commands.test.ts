@@ -287,6 +287,17 @@ describe.skipIf(process.platform === "win32")("gh", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("a script of the repository", () => {
+  it("finds Zeros' gh and Git's settings, whichever start files its shell reads", async () => {
+    // Bash reads the first in a login shell, and the second when it takes itself for a remote login's.
+    for (const file of [".bash_profile", ".bashrc"]) writeFileSync(join(home, file), `export PATH=$PATH:${tools}/more\n`);
+    for (const [shell, how] of [["/bin/bash", "-lc"], ["/bin/bash", "-c"], ["/bin/sh", "-c"]] as const) {
+      const ran = await start(shell, [how, "command -v gh; git config --get include.path"], { env: { BASH_ENV: "", GIT_CONFIG_COUNT: "0", ...commands.script(bare()) } });
+      expect(ran.out, `${shell} ${how}`).toBe(`${join(folder(), "bin", "gh")}\n${join(folder(), "github.gitconfig")}\n`);
+    }
+  });
+});
+
 const shells = ["/bin/bash", existsSync("/bin/zsh") ? "/bin/zsh" : "/usr/bin/zsh"].filter(shell => process.platform !== "win32" && existsSync(shell));
 describe.skipIf(!shells.length).each(shells)("behind the start file that a Mac's sessions have, in %s", shell => {
   it.each([["a command", "-c"], ["a login shell", "-lc"]])("comes first, and the person's files are read once: %s", async (_, how) => {

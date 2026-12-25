@@ -12,6 +12,7 @@ import { repositoryScriptEnv, resolveSetupCommand } from "../git/setup-hooks";
 import { getWorkspaceMeta, setWorkspaceMeta } from "../git/state";
 import { resolveRepoScript, resolveRunActions } from "../settings/repo-scripts";
 import type { HostSessionTripwire } from "./agent-sessions";
+import type { HostGithubCommands } from "./github-commands";
 import { ScriptLog } from "./script-log";
 import { hostSupervisorScript } from "./supervisor-path";
 
@@ -59,6 +60,8 @@ export class HostScripts {
   private readonly timer = setInterval(() => this.recheck(), 1000);
   private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath });
   private closed = false;
+  /** `git` and `gh` on a person's own computer, for what runs outside a space. */
+  github: Pick<HostGithubCommands, "script"> | null = null;
 
   constructor(private readonly detector: HostSessionTripwire, private readonly spaces?: HostSpaces) { this.timer.unref(); }
 
@@ -142,7 +145,7 @@ export class HostScripts {
     this.detector.refresh(true);
     await this.detector.settled?.();
     if (!valid()) throw new ScriptFailure("access-changed");
-    const env = await repositoryScriptEnv({ ZEROS_WORKSPACE_ID: native, ZEROS_WORKTREE_PATH: cwd });
+    const own = await repositoryScriptEnv({ ZEROS_WORKSPACE_ID: native, ZEROS_WORKTREE_PATH: cwd });
     const { shell, args } = buildRepositoryScriptLaunch(command, false, true);
     if (!existsSync(shell)) throw new ScriptFailure("script-dependency-missing");
     const boundary = await this.boundary.prepare({ executionId: randomUUID(), actor: "repo-code-task", cwd, workspaceRoot: cwd })
@@ -163,7 +166,7 @@ export class HostScripts {
       this.running.set(key, run);
       try {
         this.save(run, "running");
-        const child = await boundary.spawn({ command: shell, args, cwd, env });
+        const child = await boundary.spawn({ command: shell, args, cwd, env: this.github?.script(own) ?? own });
         started = true;
         child.stdin?.end();
         const drained = [child.stdout, child.stderr].map(pipe => {

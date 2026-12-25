@@ -159,9 +159,14 @@ ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}
     return { ...withZshFolder({ ...out, ...(zsh && { ZDOTDIR: zsh }) }, this.bin), [PERSON_BASH_ENV]: has("BASH_ENV") ?? "", BASH_ENV: join(this.bin, BASH) };
   }
 
-  /** The same for a terminal with this shell, which gets `env` and nothing else. `args`: more for the shell. */
+  /** The same for a script of the repository, whose shell gets `env` and nothing else. */
+  script(env: Record<string, string>): Record<string, string> {
+    return { ...this.environment(env), PATH: [this.bin, env.PATH].filter(Boolean).join(delimiter) };
+  }
+
+  /** The same for a terminal with this shell. `args`: more for the shell. */
   terminal(shell: string, env: Record<string, string>): { env: Record<string, string>; args: string[] } {
-    const out: Record<string, string> = { ...this.environment(env), PATH: [this.bin, env.PATH].filter(Boolean).join(delimiter) }, name = basename(shell);
+    const out = this.script(env), name = basename(shell);
     // An interactive bash reads no BASH_ENV. This runs once in each, before its first prompt and so after the person's files.
     if (/^bash[-.\d]*$/.test(name)) out.PROMPT_COMMAND = [env.PROMPT_COMMAND, `[ -n "\${__zeros_git_front-}" ] || { __zeros_git_front=1; ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}; }`].filter(Boolean).join("\n");
     return { env: out, args: /^fish[-.\d]*$/.test(name) ? ["--init-command", `set -gx PATH ${fish(this.bin)} (string match -v -- ${fish(this.bin)} $PATH)`] : [] };
