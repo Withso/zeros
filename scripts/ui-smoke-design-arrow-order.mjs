@@ -65,6 +65,14 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await fits("home-copy");
   check("one press is one undo", true);
 
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Control+z");
+  await saved("home-copy", first);
+  await expect.poll(() => version("home-copy")).toBe(first);
+  await page.waitForTimeout(300);
+  check("undo right after a key takes it back", await order() === "heading,copy,action" && await version("home-copy") === first, await order());
+  await fits("home-copy");
+
   // The next press waits for the save of the one before.
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ArrowRight");
@@ -97,4 +105,10 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await fits("home-action");
   check("several layers go together", true);
   await shot("2-two");
+
+  await select("home-copy");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+d");
+  await expect.poll(async () => (await order()).split(",").length).toBe(4);
+  check("a copy made right after a key waits for the move", (await order()).startsWith("heading,copy,") && await page.locator("[data-sonner-toast]").count() === 0, await order());
 }
