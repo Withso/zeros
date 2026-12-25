@@ -7349,6 +7349,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     window.addEventListener("pointerover", hoverCovered, true);
     return () => window.removeEventListener("pointerover", hoverCovered, true);
   }, [hoverCovered]);
+  // Chromium does not always tell a still pointer either, so a card that
+  // comes in has what it covers looked up again.
+  useEffect(() => {
+    const surface = viewportRef.current?.closest(DESIGN_SURFACE_SELECTOR);
+    if (!surface) return;
+    const shown = new MutationObserver((changes) => {
+      if (changes.some(({ target }) => target instanceof Element && target.matches("[data-design-card]:not([data-aside])"))) hoverAtRest();
+    });
+    shown.observe(surface, { attributeFilter: ["data-aside"], subtree: true });
+    return () => shown.disconnect();
+  }, [hoverAtRest]);
 
   // Hand outlines nothing: a hover from before it goes at once, with any
   // sample still queued.
