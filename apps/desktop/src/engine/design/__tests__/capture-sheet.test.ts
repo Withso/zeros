@@ -5,6 +5,7 @@ import {
   DESIGN_CAPTURE_SHEET_LOADED_SCRIPT,
   DESIGN_CAPTURE_SHEET_READY_SCRIPT,
   designCaptureSheetDocument,
+  designCaptureSheetDocumentInTurns,
   layoutDesignCaptureSheets,
 } from "../capture-sheet";
 
@@ -54,6 +55,16 @@ it("builds a sheet of sandboxed, script-free frame documents that paint their ex
   // The readiness check stills timelines in each frame and waits for paint.
   expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("stillAuthoredTimelines");
   expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("requestAnimationFrame");
+});
+
+it("builds the same document in turns, one frame at a time", async () => {
+  const items = Array.from({ length: 3 }, (_, index) => item(`f${index}`, 1440, 900));
+  const [sheet] = layoutDesignCaptureSheets(items);
+  const input = [sheet!, new Map(items.map(entry => [entry.id, entry])), "light", 2] as const;
+  let turns = 0;
+  expect(await designCaptureSheetDocumentInTurns(async () => { turns++; }, ...input)).toBe(designCaptureSheetDocument(...input));
+  expect(turns).toBe(3);
+  await expect(designCaptureSheetDocumentInTurns(async () => { throw new Error("cancelled"); }, ...input)).rejects.toThrow("cancelled");
 });
 
 it("names another place for the batch's stylesheets when the host asks, and leaves a frame's text alone", () => {

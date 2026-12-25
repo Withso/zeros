@@ -1,7 +1,7 @@
 import type { Browser } from "playwright-core";
-import { DESIGN_CAPTURE_SHEET_LOADED_SCRIPT, designCaptureSheetDocument, layoutDesignCaptureSheets, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
+import { DESIGN_CAPTURE_SHEET_LOADED_SCRIPT, designCaptureSheetDocumentInTurns, layoutDesignCaptureSheets, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
 import type { DesignBatchCaptureRequest } from "@zeros/protocol/design-capture";
-import { cutPictures } from "./design-picture-cut";
+import { cutPictures, workSlices } from "./design-picture-cut";
 
 type Item = DesignBatchCaptureRequest["items"][number];
 export type DrawnPicture = { id: string; bytes: Uint8Array } | { id: string; error: string };
@@ -13,7 +13,7 @@ const POLICY = `default-src 'none'; script-src 'none'; style-src 'unsafe-inline'
 const STEP_MS = 20_000;
 
 async function drawSheet(browser: Browser, sheet: DesignCaptureSheet, items: ReadonlyMap<string, Item>, input: DesignBatchCaptureRequest, signal: AbortSignal) {
-  const html = designCaptureSheetDocument(sheet, items, input.colorScheme, 1, STYLESHEETS);
+  const html = await designCaptureSheetDocumentInTurns(workSlices(signal), sheet, items, input.colorScheme, 1, STYLESHEETS);
   const context = await browser.newContext({
     viewport: { width: sheet.width, height: sheet.height }, deviceScaleFactor: 1, javaScriptEnabled: false, serviceWorkers: "block",
     offline: true, acceptDownloads: false, reducedMotion: "reduce", colorScheme: input.colorScheme,

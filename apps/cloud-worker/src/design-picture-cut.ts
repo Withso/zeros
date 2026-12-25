@@ -3,12 +3,12 @@ import { crc32, deflate, inflate } from "node:zlib";
 
 const SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const pack = promisify(deflate), unpack = promisify(inflate);
-/** A full sheet is 16 MB of pixels; the worker answers agents and terminals between slices this long. */
 const SLICE_MS = 8;
 
 export interface PictureCell { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 
-function slices(signal: AbortSignal) {
+/** Pictures share the worker with agents and terminals, which it answers between slices of this work. */
+export function workSlices(signal: AbortSignal) {
   let started = performance.now();
   return async () => {
     if (performance.now() - started < SLICE_MS) return;
@@ -63,7 +63,7 @@ async function read(png: Buffer, pause: () => Promise<void>) {
 
 /** Cuts one screenshot of many frames into a PNG for each cell. */
 export async function cutPictures(png: Buffer, cells: readonly PictureCell[], signal: AbortSignal): Promise<Buffer[]> {
-  const pause = slices(signal);
+  const pause = workSlices(signal);
   const sheet = await read(png, pause);
   const pictures: Buffer[] = [];
   for (const { x, y, width, height } of cells) {
