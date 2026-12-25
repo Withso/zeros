@@ -120,9 +120,9 @@ describe("design workspace interaction wiring", () => {
     const inspector = readSection("design-inspector.tsx");
     // Opened with the request, so the runtime snapshot that follows the
     // engine's reply can restore the selection remembered for its generation.
-    expect(inspector).toContain(`beginDesignHistorySelection(workspaceId);
+    expect(inspector).toContain(`const asked = beginDesignHistorySelection(workspaceId);
       void applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)`);
-    expect(inspector).toContain("settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null);");
+    expect(inspector).toContain("settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null, asked);");
   });
 
   it("creates drawn frames and canvas text on whole canvas pixels", () => {

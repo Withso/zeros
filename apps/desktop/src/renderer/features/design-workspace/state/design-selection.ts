@@ -647,7 +647,9 @@ const HISTORY_SELECTION_MS = 5_000;
 const SELECTION_GENERATIONS_PER_FRAME = 32;
 const SELECTION_GENERATION_FRAMES = 256;
 const selectionByGeneration = new Map<string, Map<string, readonly DesignSelectionTarget[]>>();
-const historySelectionByWorkspace = new Map<string, { until: number; frame?: string; selectionEvent?: number; ownerRevision?: number }>();
+/** What was selected, and in whose tab, when an undo or redo was asked for. */
+interface DesignHistoryAsked { readonly selectionEvent?: number; readonly ownerRevision?: number }
+const historySelectionByWorkspace = new Map<string, DesignHistoryAsked & { until: number; frame: string }>();
 
 function rememberSelectionGeneration(workspaceId: string, frame: string, sourceVersion: string,
   targets: readonly DesignSelectionTarget[]): void {
@@ -681,24 +683,24 @@ export function rememberDesignEditSelection(workspaceId: string, frame: string, 
   rememberSelectionGeneration(workspaceId, frame, sourceVersion, selected);
 }
 
-/** An undo or redo is being applied; its reply names the frame it changed. */
-export function beginDesignHistorySelection(workspaceId: string): void {
+/** An undo or redo is being applied; its reply names the frame it changed.
+ * The next one can be asked for before that, so each keeps its own request. */
+export function beginDesignHistorySelection(workspaceId: string): DesignHistoryAsked {
   const view = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
-  historySelectionByWorkspace.set(workspaceId, { until: performance.now() + HISTORY_SELECTION_MS,
-    selectionEvent: view?.selectionEvent, ownerRevision: view?.ownerRevision });
+  historySelectionByWorkspace.delete(workspaceId);
+  return { selectionEvent: view?.selectionEvent, ownerRevision: view?.ownerRevision };
 }
 
 /** The engine named the frame a history step changed, or none for a step
  * that restores its own frame selection. Until a bounded deadline, the first
  * runtime snapshot of that frame at a remembered generation whose selection
  * differs restores it, whether that snapshot came before or after the reply. */
-export function settleDesignHistorySelection(workspaceId: string, frame: string | null): void {
-  if (!historySelectionByWorkspace.has(workspaceId)) return;
+export function settleDesignHistorySelection(workspaceId: string, frame: string | null, asked: DesignHistoryAsked): void {
   if (frame === null) {
     historySelectionByWorkspace.delete(workspaceId);
     return;
   }
-  historySelectionByWorkspace.set(workspaceId, { ...historySelectionByWorkspace.get(workspaceId), until: performance.now() + HISTORY_SELECTION_MS, frame });
+  historySelectionByWorkspace.set(workspaceId, { ...asked, until: performance.now() + HISTORY_SELECTION_MS, frame });
   const snapshot = designRuntimeFrameState(workspaceId, frame)?.snapshot;
   const restored = snapshot && holdsEveryLayer(snapshot) ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
   if (restored) void selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "",
