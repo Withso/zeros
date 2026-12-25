@@ -196,6 +196,51 @@ const id = randomUUID, MINUTE = 60_000;
     }
   });
 
+  describe("whose person takes a turn back", () => {
+    /** The whole chat as its workspace sends it after a change, or in parts: only the last one closes it. */
+    const history = (revision: number, messageIds: string[], closed = true) => f.cp.store.writeHistory(f.workspace.id, { messages: { chatId: "chat", replace: true, historyState: { revision },
+      rows: messageIds.map((msgId, n) => ({ msgId, kind: "text", payload: "{}", createdAt: n })), ...(closed && { digest: "d".repeat(64) }) } });
+    const state = async (handoverId: string) => {
+      const { rows: [row] } = await pool.query("SELECT returns,stop_requested_at IS NOT NULL AS withdrawn FROM agent_handovers WHERE id=$1", [handoverId]);
+      return [row.returns, row.withdrawn];
+    };
+
+    it("lets go of what that turn and the later ones handed on, and only of that", async () => {
+      const first = running.input.userMessageId, kept = await handOn();
+      await begins(kept, "one"); await turnEnds(); await turn();
+      const second = running.input.userMessageId, gone = await handOn(), unasked = await handOn();
+      await begins(gone, "two"); await turnEnds(); await turn();
+      const third = running.input.userMessageId, later = await handOn();
+      await begins(later, "three"); await turnEnds();
+      await history(0, [first, second, third]);
+      expect(await Promise.all([kept, gone, unasked, later].map(state))).toEqual([[true, false], [true, false], [true, false], [true, false]]);
+
+      await history(1, [first], false);
+      expect(await state(gone)).toEqual([true, false]);
+      await history(1, [first]);
+      expect(await Promise.all([kept, gone, unasked, later].map(state))).toEqual([[true, false], [false, false], [false, true], [false, false]]);
+      // Undo brings the messages back, and not the waiting.
+      await history(2, [first, second, third]);
+      for (const work of [kept, gone, later]) await ends(work);
+      await results.start();
+      expect((await messages()).map(({ payload }) => payload.prompt[0].text.split("\n").slice(1, 3))).toEqual([[`- ${session("one")}: completed`, ""]]);
+    });
+
+    it("keeps the work of a turn that was lost with its machine", async () => {
+      const work = await over("one");
+      await turnEnds(); await history(0, []); await results.start();
+      expect(await messages()).toHaveLength(1);
+      expect(await told(work)).toBeTruthy();
+    });
+
+    it("lets work go on that was handed on before its message was noted", async () => {
+      const work = await over("one");
+      await pool.query("UPDATE agent_handovers SET sent_by=NULL,history_revision=NULL WHERE id=$1", [work]);
+      await turnEnds(); await history(1, []);
+      expect(await state(work)).toEqual([true, false]);
+    });
+  });
+
   it("starts 50 turns in a row, and goes on when the person writes", async () => {
     const last = await over();
     await turnEnds();
