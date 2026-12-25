@@ -16,6 +16,7 @@ import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSyn
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
+import { publishedBranch, workspaceBranch } from "./published-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -294,7 +295,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
-    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces;
+    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces; uniqueBranch?: true;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
@@ -316,6 +317,7 @@ export class RealHostEnginePort implements HostEnginePort {
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
       ...(baseBranch ? { baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
+      ...(input.uniqueBranch && { uniqueBranch: true }),
     });
     this.pinWorktree(created.workspaceId, input.repositoryId);
     const branch = getWorkspaceById(created.workspaceId)?.branch;
@@ -1089,6 +1091,12 @@ export class RealHostEnginePort implements HostEnginePort {
   publishWaits(id: string) { return this.sessions?.publishWaits(id) ?? false; }
   endPublish(id: string, outcome: PublishOutcome) { return this.sessions?.endPublish(id, outcome) ?? false; }
 
+  /** `project`: where a person's own computer publishes it. Null elsewhere. */
+  async publishedBranch(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<string | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof ? (await publishedBranch(proof.path, workspaceId, project)).name : null;
+  }
+
   async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId), base = getWorkspaceById(nativeWorkspaceId)?.baseBranch;
     return proof && !proof.detached && base ? publishFacts(proof.path, base) : null;
@@ -1107,7 +1115,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -1190,13 +1198,18 @@ export class RealHostEnginePort implements HostEnginePort {
         }
         dispatched = true;
       };
+      const published = async (workspaceId: string, name: string | undefined) => {
+        const branch = name ? await publishedBranch(proof.path, workspaceId, scope?.publishes ?? null) : workspaceBranch(workspaceId);
+        return !name || branch.name === name ? branch : null;
+      };
       try {
         if (request.operation === "git.fetch" || request.operation === "git.push") {
           const root = this.repositories.recordedRoot(repositoryId);
           const publishing = scope?.publishing ?? this.publishing;
-          if (!root || !scope || !publishing || !authorize()) return null;
+          const branch = scope && await published(scope.workspaceId, request.params.branch);
+          if (!root || !scope || !publishing || !branch || !authorize()) return null;
           return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
-            () => this.stillInPlace(proof) && authorize(), beforeSpawn);
+            () => this.stillInPlace(proof) && authorize(), beforeSpawn, branch);
         }
         if (isRefChange(request)) {
           const workspaceId = hostWorkspaceId(nativeWorkspaceId);
@@ -1236,9 +1249,10 @@ export class RealHostEnginePort implements HostEnginePort {
           let result;
           if (request.operation === "git.merge") {
             if (!scope || (!scope.enrolled && (!this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })))) return null;
-            const branch = "zeros/" + scope.workspaceId;
-            result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
-              `Merge remote-tracking branch '${branch}'`, beforeSpawn);
+            const branch = await published(scope.workspaceId, request.params.branch);
+            if (!branch) return null;
+            result = await mergeIncoming(proof.path, branch.tracking, request.params,
+              `Merge remote-tracking branch '${branch.tracking.slice("refs/remotes/".length)}'`, beforeSpawn);
           } else if (request.operation === "git.continue" && request.params.kind === "merge") {
             result = await concludeMerge(proof.path, request.params, beforeSpawn);
           } else if (request.operation === "git.continue" || request.operation === "git.abort") {

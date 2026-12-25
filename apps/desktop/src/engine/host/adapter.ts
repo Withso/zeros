@@ -12,7 +12,6 @@ import type { HostGithubAccess } from "./github-access";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostGithubStanding } from "./github-standing";
 import type { PublishBinding } from "./publish-branch";
-import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { writesCommit } from "./git-author";
 import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "./git-actor";
@@ -80,7 +79,7 @@ import {
   RemoteOptionAnswerSchema, type RemotePermissionOption, type RemoteAgentProvider, type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 import {
-  checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
+  checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain, unsignedFetch,
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
@@ -172,6 +171,8 @@ export interface HostEnginePort {
   /** Whether the agent's call still waits, and its end. False: nobody waits any more. */
   publishWaits?(id: string): boolean;
   endPublish?(id: string, outcome: PublishOutcome): boolean;
+  /** The name on GitHub of the branch in this checkout. `project`: where a person's own computer publishes it, under its own name. */
+  publishedBranch?(native: string, repository: string, workspaceId: string, project: string | null): Promise<string | null>;
   publishFacts?(native: string, repository: string): Promise<PublishFacts | null>;
   commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor, listed?: GitAuthor): Promise<PublishCommit | null>;
   /** False on a host without terminals, or without the providers' own logins. */
@@ -181,7 +182,7 @@ export interface HostEnginePort {
   recheckAgents?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
   renameWorkspace?(native: string, title: string): boolean;
@@ -196,6 +197,8 @@ export interface HostEnginePort {
     baseBranch?: string; prompt?: string; agentId?: string;
     /** On a machine several people share, what this person may see: a base names nothing else. */
     seen?: SeenWorkspaces;
+    /** On a person's own computer, whose branches keep their names on GitHub. */
+    uniqueBranch?: true;
   }): Promise<{ nativeWorkspaceId: string }>;
   /**
    * What a reservation's create left behind. `complete` only with evidence the
@@ -1142,7 +1145,7 @@ export class HostAdapter {
     if (!isOperation(request.operation))
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
     if (!HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success &&
-        !(request.operation === "git.fetch" && this.deps.access && z.strictObject({ project: RemoteGithubProjectSchema }).safeParse(params).success))
+        !(request.operation === "git.fetch" && this.deps.access && unsignedFetch.safeParse(params).success))
       return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     const refused = this.refusedDevice(session);
@@ -1276,6 +1279,11 @@ export class HostAdapter {
     this.deps.port.endPublish?.(id, { state: "stopped", reason, ...more });
   }
 
+  /** The GitHub repository whose branches keep their own names from here: one of a person's own computer. */
+  private publishes(repositoryId: string): string | null {
+    return this.deps.access?.machine?.kind === "personal" ? this.deps.github?.project(repositoryId) ?? null : null;
+  }
+
   private mayPublish(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string): boolean {
     return (["commit-local", "push-publish", "read"] as const).every(capability => this.finalCheck(session, capability, target, workspaceId).ok);
   }
@@ -1317,7 +1325,9 @@ export class HostAdapter {
       this.deps.noteMissing?.(owner.controllerId, "untracked-files");
       return stop("untracked-files-not-granted");
     }
-    const pull = facts && RemotePullRequestSchema.safeParse({ head: "zeros/" + workspaceId, base: ask.base ?? facts.base, title: ask.title, body: ask.body, draft: ask.draft });
+    const head = await port.publishedBranch?.(nativeWorkspaceId, repositoryId, workspaceId, this.publishes(repositoryId));
+    if (facts && head === (ask.base ?? facts.base)) return stop("on-target");
+    const pull = facts && RemotePullRequestSchema.safeParse({ head, base: ask.base ?? facts.base, title: ask.title, body: ask.body, draft: ask.draft });
     if (!facts || !pull?.success) return stop("host-operation-failed");
     if (this.turns.get(turn.turnId) !== turn || !port.publishWaits?.(providerRequestId)) return;
     const { base, title, body, draft } = pull.data, files = facts.files, request = { project, pullRequest: pull.data,
@@ -1363,10 +1373,10 @@ export class HostAdapter {
     if (!committed) return this.endPublish(id, !allowed() ? "capability-not-granted" : this.maySend(session, workspaceId, facts) ? "host-operation-failed" : "untracked-files-not-granted");
     if (committed.state !== "committed") return this.endPublish(id, committed.state, "why" in committed ? { why: committed.why } : {});
     const here = facts.files ? { done: "committed" as const } : {};
-    const push = (expectedRemote: string | null) => ({ operation: "git.push" as const, params: { project, expectedHead: committed.head, expectedRemote, intent: consent.push } });
+    const push = (expectedRemote: string | null) => ({ operation: "git.push" as const, params: { project, branch: pullRequest.head, expectedHead: committed.head, expectedRemote, intent: consent.push } });
     const sent = await github!.transfer(scope, github!.signed(scope, consent.push, "push", pullRequest) ?? "", push(null), allowed, async (github, current) => {
       const send = async (expectedRemote: string | null) => checkoutWriteResults["git.push"].safeParse(await port.changeCheckout?.(native, repositoryId, push(expectedRemote), current,
-        { ...session, workspaceId, bindingGeneration: scope.bindingGeneration, enrolled: true, publishing: { scope, target: github } })).data;
+        { ...session, workspaceId, bindingGeneration: scope.bindingGeneration, enrolled: true, publishes: this.publishes(repositoryId), publishing: { scope, target: github } })).data;
       const first = await send(null);
       // It was published before. The host itself proves that this branch contains the commit it names.
       return first?.state === "conflict" && first.sha ? send(first.sha) : first;
@@ -2199,7 +2209,9 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutReads, operation)) {
       if (!this.deps.port.readCheckout) return refuse("not-available");
       const request = { operation, params } as CheckoutRead;
-      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId), session.controllerId, this.seesNewFiles(session, binding));
+      let value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId), session.controllerId, this.seesNewFiles(session, binding));
+      if (value && request.operation === "git.target" && request.params.published)
+        value = { ...value, published: await this.deps.port.publishedBranch?.(binding.nativeWorkspaceId, binding.repositoryId, binding.workspaceId, this.publishes(binding.repositoryId)) ?? undefined };
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       const result = checkoutReadResults[request.operation].safeParse(value);
@@ -3259,7 +3271,7 @@ export class HostAdapter {
       const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
       const change = async (current: () => boolean, publishing?: PublishBinding) =>
         this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
-          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(gitAuthor && { gitAuthor }), ...(publishing && { publishing }),
+          ...scope, ...(this.deps.access && { enrolled: true }), publishes: this.publishes(target.repositoryId), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(gitAuthor && { gitAuthor }), ...(publishing && { publishing }),
         });
       let result;
       if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {
@@ -3651,7 +3663,7 @@ export class HostAdapter {
       try {
         created = fromBranch ? await fromBranch(reservation) : await this.deps.port.createWorkspace({
           operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
-          repositoryId, ...input, ...(seen && { seen }),
+          repositoryId, ...input, ...(seen && { seen }), ...(this.deps.access?.machine?.kind === "personal" && { uniqueBranch: true as const }),
         });
       } catch (error) {
         const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);

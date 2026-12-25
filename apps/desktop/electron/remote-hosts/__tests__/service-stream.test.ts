@@ -1455,10 +1455,10 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(transfers()).toHaveLength(0);
   expect(c.controller.uncertainSends(HOST)).toEqual([]);
   ask.mockResolvedValue(true);
-  await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask);
+  await service.operate(OWNER, HOST, "git.fetch", dest, { branch: "fix-login" }, ask);
   await send();
   expect(ask).toHaveBeenCalledTimes(2);
-  expect(transfers()).toHaveLength(2);
+  expect(transfers().map(frame => frame.params)).toMatchObject([{ project, branch: "fix-login" }, push]);
   h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
   ask.mockResolvedValue(false);
   expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
@@ -1495,14 +1495,14 @@ it("signs an agent's pull request exactly as its person saw it, once they agreed
       ...(use === "pull-request" && { pullRequest: pullRequestDigest(pullRequest) }) });
   }
   expect(JSON.parse(publish.push.payload).operationId).not.toBe(JSON.parse(publish.pullRequest.payload).operationId);
-  // It shows no branch, so it signs only this workspace's own.
-  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login",
-    publish: { request: { project, pullRequest: { ...pullRequest, head: "zeros/" + crypto.randomUUID() }, files }, facts } });
+  // A branch under its own name, which the card then says.
+  const named = { ...pullRequest, head: "fix-login" };
+  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login", publish: { request: { project, pullRequest: named, files }, facts } });
   const second = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[1];
   await until(() => !!second(), "the second card");
-  expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask))
-    .toMatchObject({ ok: false, reason: "publish-refused" });
-  expect(answers()).toHaveLength(1);
+  expect(second()!.publish!.pullRequest.head).toBe("fix-login");
+  await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask);
+  expect(JSON.parse((answers()[1]!.request as { response: { publish: { pullRequest: { payload: string } } } }).response.publish.pullRequest.payload).pullRequest).toBe(pullRequestDigest(named));
   // Saying no needs no word about GitHub.
   await press({ decision: "deny" });
   expect((answers().at(-1)!.request as { response: object }).response).toEqual({ decision: "deny" });

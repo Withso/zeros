@@ -24,11 +24,11 @@ const COMMANDS: ReadonlySet<string> = new Set(["Run command", "Bash"]);
 const OVER: ReadonlySet<string> = new Set(["expired", "wrong-request"]);
 
 /** Every word that this device signs, and from what it signs: the other computer's own text could say something else. */
-function pullRequestCard({ project, pullRequest: { base, body, draft, title }, files: { committed, added, leftOut } }: RemotePublishRequest) {
+function publishCard({ project, pullRequest: { head, base, body, draft, title }, files: { committed, added, leftOut } }: RemotePublishRequest, workspaceId: string) {
   return {
     title: `Do you want to open this ${draft ? "draft " : ""}pull request?`, text: body.trim() ? `${title}\n\n${body}` : title,
     contextItems: [
-      `${committed ? `Commit ${committed} ${committed === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, `Into ${base}`,
+      `${committed ? `Commit ${committed} ${committed === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, head === `zeros/${workspaceId}` ? `Into ${base}` : `From ${head} into ${base}`,
       ...(added.count ? [`${added.count} new: ${remoteSomeFilesText(added)}`] : []), ...(leftOut.count ? [`Left out: ${remoteSomeFilesText(leftOut)}`] : []),
     ],
   };
@@ -39,7 +39,7 @@ export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHo
   const [first = "", ...contextItems] = prompt.title.split("\n");
   const cut = first.indexOf(": ");
   const name = cut < 0 ? first : first.slice(0, cut), what = cut < 0 ? undefined : first.slice(cut + 2);
-  const command = COMMANDS.has(name);
+  const command = COMMANDS.has(name), pullRequestCard = (request: RemotePublishRequest) => publishCard(request, prompt.workspaceId);
   return {
     // With choices it is Local's own card, whose rules the other computer keeps. Without, a person answers for once and starts on No.
     sessionId: chatId, nativeRequestId: prompt.requestId, allowLocalPolicies: false, ...(prompt.options ? { useOptionNames: true } : { requiresExplicitApproval: true, approveOnce: true }), contextItems,

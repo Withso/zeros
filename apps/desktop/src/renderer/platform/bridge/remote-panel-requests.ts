@@ -25,6 +25,12 @@ export interface PanelHost {
   latest(chatId: string): Promise<RemoteChatWindow>;
 }
 
+/** What the workspace merges into, and its branch's own name on GitHub. Null on a computer that doesn't say; one from before own names has no `published`. */
+export async function branchTarget(host: PanelHost): Promise<{ base: string; published?: string } | null> {
+  if (!await host.supports("git.target", 1)) return null;
+  return host.read("git.target", await host.supports("git.target", 2) ? { published: true } : {});
+}
+
 const PAGE = 200;
 /** The most a Local engine answers with at once. */
 const MESSAGE_LIMIT = 1_000;
@@ -81,10 +87,11 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
   "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
   // Not the workspace's own published branch either, which is there once somebody fetched: nothing merges into itself.
-  "git.remoteBranches": async host => ({
-    branches: (await host.read<{ names: string[] }>("git.remoteBranches")).names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length))
-      .filter(name => name !== "HEAD" && name !== `zeros/${host.target.workspaceId}`).map(name => ({ name })),
-  }),
+  "git.remoteBranches": async host => {
+    const [{ names }, target] = await Promise.all([host.read<{ names: string[] }>("git.remoteBranches"), branchTarget(host)]);
+    const hidden = ["HEAD", `zeros/${host.target.workspaceId}`, target?.published];
+    return { branches: names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length)).filter(name => !hidden.includes(name)).map(name => ({ name })) };
+  },
   "git.diff": (host, { filePath }) => diff(host, filePath),
   "messages.window": async (host, { chatId }) => {
     const { messages, opening } = await host.latest(chatIn(host, chatId));

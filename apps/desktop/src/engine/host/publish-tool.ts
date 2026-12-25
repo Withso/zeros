@@ -39,6 +39,7 @@ const REASONS: Readonly<Record<string, string>> = {
   "operation-in-progress": "A merge or rebase isn't finished here, or files still conflict. That has to be finished or aborted first.",
   "private-files-staged": "A new file is staged whose name looks like a secret. Unstage it, then ask once more.",
   "host-operation-failed": "This computer couldn't read or commit the changes in this workspace.",
+  "on-target": "This workspace is on the branch that the pull request would merge into. Switch to a branch of its own first, then ask once more.",
   "changed": "The workspace changed while the person decided. Look at it again, then ask once more.",
   "nothing": "There is nothing to commit and nothing to push.",
   "conflict": "GitHub has newer commits on this branch. The person can pull them with the Git button.",
