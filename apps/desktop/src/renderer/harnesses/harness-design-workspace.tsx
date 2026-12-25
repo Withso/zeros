@@ -1470,6 +1470,8 @@ async function main() {
   const layoutUndo: Array<{
     source: string;
     pricing?: string;
+    distant?: Map<string, string>;
+    intent?: string;
     snapshot: typeof currentWorkspaceSnapshot;
     kind?: "geometry" | "transfer";
     frame?: string;
@@ -1986,8 +1988,10 @@ async function main() {
         layoutUndo.push({
           source: currentHomeSource,
           pricing: currentPricingSource,
+          distant: new Map(performanceSources),
           snapshot: currentWorkspaceSnapshot,
           frame: String(message.params?.frame ?? "home.html"),
+          intent: (message.params?.transaction as { intent?: string } | undefined)?.intent ?? "Set styles",
         });
         layoutRedo.length = 0;
       }
@@ -2008,12 +2012,15 @@ async function main() {
           destination.push({
             source: currentHomeSource,
             pricing: currentPricingSource,
+            distant: new Map(performanceSources),
             snapshot: currentWorkspaceSnapshot,
             kind: restored.kind,
             frame: restored.frame,
+            intent: restored.intent,
           });
           currentHomeSource = restored.source;
           currentPricingSource = restored.pricing ?? currentPricingSource;
+          for (const [file, source] of restored.distant ?? []) performanceSources.set(file, source);
           currentWorkspaceSnapshot = restored.snapshot;
         }
         designShortcutOperations.push("history:confirmed");
@@ -2029,6 +2036,7 @@ async function main() {
                     beforeRevision: revision(previous),
                     afterRevision: revision(currentWorkspaceSnapshot),
                     status: "applied",
+                    intent: `${undo ? "Undo" : "Redo"}: ${restored.intent}`,
                   },
                 }
               : null,

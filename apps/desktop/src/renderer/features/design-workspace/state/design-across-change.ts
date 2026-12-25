@@ -66,6 +66,7 @@ export async function saveDesignLayersAcross(workspaceId: string, updates: reado
     });
     if (!layers.length) return null;
     let before = frame.sourceVersion;
+    const intent = `Set ${[...new Set(layers.flatMap(({ styles }) => Object.keys(styles)))].sort().join(", ")} in ${files.length} frames`;
     // No key to join it with the save before: each frame keeps every step, so
     // that undo finds the same number of them in all of the frames.
     const reply = await applyDesignEditCached(workspaceId, frame, async ({ assertCurrent }) => {
@@ -75,8 +76,7 @@ export async function saveDesignLayersAcross(workspaceId: string, updates: reado
       assertCurrent();
       return {
         schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`, actor: { kind: "human", id: "desktop" },
-        intent: `Set ${[...new Set(layers.flatMap(({ styles }) => Object.keys(styles)))].sort().join(", ")} in ${files.length} frames`,
-        createdAt: Date.now(),
+        intent, createdAt: Date.now(),
         operations: [
           ...layers.map(({ nodeId, styles }) => ({
             operationId: `styles:${crypto.randomUUID()}`, type: "node.set-styles" as const, nodeId, styles,
@@ -87,7 +87,7 @@ export async function saveDesignLayersAcross(workspaceId: string, updates: reado
       };
     });
     const after = reply.snapshot?.frames.find((saved) => saved.file === file)?.sourceVersion;
-    return after && after !== before ? { frame: file, before, after } : null;
+    return after && after !== before ? { frame: file, intent, before, after } : null;
   }));
   rememberDesignEditGroup(workspaceId, saving.then((saves) => saves.flatMap((save) => save.status === "fulfilled" && save.value ? [save.value] : [])));
   const saves = await saving;

@@ -204,7 +204,7 @@ import { designLayersAreOrdered, startDesignOrderKeys, type DesignOrderKey, type
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
-import { designSelectionFitRects, designSelectionMutationTargets, type DesignSelectionTarget } from "./design-selected-targets";
+import { designSelectionFitRects, designSelectionMutationTargets, designSelectionSpansFrames, type DesignSelectionTarget } from "./design-selected-targets";
 import {
   DESIGN_SPACING_DRAG_THRESHOLD,
   designConstraintGuidesApply,
@@ -480,6 +480,8 @@ const EMPTY_NODE_DETAILS: readonly DesignRuntimeNodeDetails[] = Object.freeze(
 );
 const EMPTY_COMPONENT_VARIANTS: Record<string, string> = Object.freeze({});
 export const EMPTY_NODE_IDS: readonly string[] = Object.freeze([]);
+/** The canvas runs 12 documents at most, and the rest is for what is on screen. */
+const MAX_ACROSS_FILES = 8;
 const EMPTY_SELECTED_TARGETS: ReturnType<typeof designWorkspaceView>["selectedTargets"] = Object.freeze([]);
 /** The origin marker keeps a constant screen size, so on a selection only a few
  * marker-widths across it stops reading as a pivot and starts covering the
@@ -1372,9 +1374,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const layersShown = newDesignTab ? layersCard !== null : view.propertiesOpen && view.layersDrawerOpen;
   const layersFrame = layersCard?.frame ?? null;
   const framesToRead = useDesignFramesToRead(active ? workspaceId : null);
+  // One card reads and changes the layers of all these frames together.
+  const acrossFiles = useMemo(() => newDesignTab && designSelectionSpansFrames(view.selectedTargets)
+    ? [...new Set(view.selectedTargets.map(({ frame }) => frame))].slice(0, MAX_ACROSS_FILES) : [], [newDesignTab, view.selectedTargets]);
   const layersOpenFiles = useMemo(
     () => [
       ...framesToRead,
+      ...acrossFiles,
       ...(currentPlayback ? [currentPlayback.file] : []),
       // Closed, Layers consumes no tree.
       ...Object.entries(layersShown ? layerDisclosures : {})
@@ -1384,7 +1390,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       ...(nestLiveFile ? [nestLiveFile] : []),
       ...(intentFile && !currentPlayback ? [intentFile] : []),
     ],
-    [agentDraftFiles, currentPlayback, framesToRead, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
+    [acrossFiles, agentDraftFiles, currentPlayback, framesToRead, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
   );
   // The internal recorded canvas draws every passive frame from its Skia
   // recording on the GPU; bitmap pictures, covers and source surfaces stay off.
@@ -1495,7 +1501,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // more frames visible than sources can admit, as a picture of its prepared
   // generation, so all of them are demanded, centre first.
   useDesignFramePreparation(workspaceId,
-    [...(selectedDescription ? [selectedDescription.file] : []), ...framesToRead, ...liveFrameFiles, ...preparationOrder],
+    [...(selectedDescription ? [selectedDescription.file] : []), ...framesToRead, ...acrossFiles, ...liveFrameFiles, ...preparationOrder],
     active, snapshot?.preparation?.epoch);
   // Preview targets and demand follow the committed camera. The painted
   // gesture camera is up to 80ms ahead; using it here retargets picture
