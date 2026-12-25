@@ -231,6 +231,8 @@ export interface HostEnginePort {
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
   busyForUpdate?(): boolean;
+  /** Whether agents left something running that an update by itself waits for. */
+  leftRunning?(): Promise<boolean>;
   /**
    * Opens a terminal running the provider's own login, while `authorized`
    * holds. "busy" while another controller signs in to that provider;
@@ -1567,6 +1569,8 @@ export class HostAdapter {
     return !this.stopping && !this.turns.size && !this.starting.size && !this.creating.size &&
       !this.deps.scripts?.busy && !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
   }
+
+  async leftRunning(): Promise<boolean> { return await this.deps.port.leftRunning?.() ?? false; }
 
   get outstandingEdits(): number {
     return this.editing.size;

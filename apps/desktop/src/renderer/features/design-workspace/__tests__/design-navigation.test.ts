@@ -7,8 +7,8 @@ vi.mock("../../../platform/bridge/active-bridge", () => ({ getActiveBridge: () =
 import { readDesignNavigation } from "../state/design-workspace-preparation";
 
 afterEach(() => { active.bridge = null; });
-function fixture(organizationId: string | null = null) {
-  const owner = { workspaceId: "local", directoryId: "design_test", organizationId, placement: "local" as const };
+function fixture(organizationId: string | null = null, workspaceId = "local", placement: "local" | "cloud" = "local") {
+  const owner = { workspaceId, directoryId: "design_test", organizationId, placement };
   const page = { id: "page", title: "Page", folder: "page", frameFiles: ["page/f0.html"], frameIds: ["f0"] };
   const snapshot: DesignWorkspaceSnapshotWire = { directoryId: owner.directoryId, protocolCapability: null, pages: [page],
     frames: [], tokens: [], assets: [], tokenSourceVersion: "tokens", lint: { workspacePath: "/local", checkedFiles: [], violations: [], healedOids: 0 } };
@@ -31,6 +31,17 @@ it.each([null, "organization-local"])("opens metadata for owner %s without sourc
   expect(result?.preparation?.descriptions).toMatchObject([{ file: "page/f0.html", preparation: "unprepared" }]);
   expect(f.request).toHaveBeenCalledTimes(1);
   expect(f.requestConnected).toHaveBeenCalledTimes(1);
+});
+it.each(["cloud://org/workspace", "cloud://org/workspace/api"])("opens the page list of cloud checkout %s from its own machine", async (key) => {
+  const f = fixture("org", key, "cloud");
+  const result = await readDesignNavigation(key);
+  expect(result?.preparation?.descriptions).toMatchObject([{ file: "page/f0.html", preparation: "unprepared" }]);
+  expect(f.requestConnected).toHaveBeenCalledTimes(1);
+});
+it.each([["cloud://org/workspace", "local"], ["local", "cloud"]] as const)("refuses for %s an answer that names a %s owner", async (key, placement) => {
+  const f = fixture("org", key, placement);
+  await expect(readDesignNavigation(key)).rejects.toThrow(/Invalid Design navigation/);
+  expect(f.requestConnected).not.toHaveBeenCalled();
 });
 it("revalidates same-revision source authority and keeps only same-owner cover pixels", async () => {
   const f = fixture();

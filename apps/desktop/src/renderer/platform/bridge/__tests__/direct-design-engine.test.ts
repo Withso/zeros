@@ -115,7 +115,7 @@ it("reports a person's Design edits on the VM as workspace activity, and never a
 /** Design ops that change nothing in the checkout. Every op the Local route handles is classified here or as an edit. */
 const NOT_EDITS = [
   "design.capture", "design.catalog.read", "design.context.capture", "design.context.create", "design.context.inspect",
-  "design.foundation.open", "design.frame", "design.frames", "design.frames.lint", "design.frames.prepare", "design.lint",
+  "design.foundation.open", "design.frame", "design.frames", "design.frames.confirm", "design.frames.lint", "design.frames.prepare", "design.lint",
   "design.listDirectories", "design.navigation.read", "design.page.select", "design.preview", "design.preview.cancel",
   "design.previewExistingDirectory", "design.projection", "design.provenance", "design.recordings.read",
   "design.recordings.render", "design.review.capture", "design.review.evidence", "design.review.file",

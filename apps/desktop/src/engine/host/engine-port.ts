@@ -864,6 +864,8 @@ export class RealHostEnginePort implements HostEnginePort {
       !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;
   }
 
+  async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
+
   async stopTurns(): Promise<void> {
     await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop(), this.spaces?.stop()]);
   }

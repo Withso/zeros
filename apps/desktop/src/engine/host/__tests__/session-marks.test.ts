@@ -91,6 +91,44 @@ describe.runIf(here)("what an agent's commands leave running", () => {
     await vi.waitFor(async () => expect(await alive(first, other)).toEqual([false, true]), 10_000);
   });
 
+  it("keeps an update by itself waiting while it runs, for at most 12 hours after the chat's last message", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+    const { sessions, turn, ended } = host(), chatId = randomUUID(), hour = 60 * 60_000;
+    expect(await sessions.leftRunning()).toBe(false);
+    const left = await turn("left", { chatId });
+    // Until its session has ended, nothing tells an agent's own programs from what it left.
+    expect(await sessions.leftRunning()).toBe(true);
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS + 1_000);
+    await vi.waitFor(() => expect(ended).toHaveLength(1));
+    expect(await sessions.leftRunning()).toBe(true);
+    await vi.advanceTimersByTimeAsync(11 * hour);
+    await turn("", { chatId });
+    await vi.advanceTimersByTimeAsync(11 * hour);
+    await vi.waitFor(() => expect(ended).toHaveLength(2));
+    expect(await sessions.leftRunning()).toBe(true);
+    await vi.advanceTimersByTimeAsync(hour);
+    expect([await sessions.leftRunning(), await alive(left)]).toEqual([false, [true]]);
+    await turn("again", { chatId });
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS + 1_000);
+    await vi.waitFor(() => expect(ended).toHaveLength(3));
+    expect(await sessions.leftRunning()).toBe(true);
+    for (const id of ours) process.kill(id, "SIGKILL");
+    await vi.waitFor(async () => expect(await sessions.leftRunning()).toBe(false), 10_000);
+  });
+
+  it("keeps it waiting three nights in a row and no longer, however often somebody writes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+    const { sessions, turn } = host(), chatId = randomUUID(), hour = 60 * 60_000, nights: boolean[] = [];
+    const night = async () => { await turn("server", { chatId }); await vi.advanceTimersByTimeAsync(4 * hour); nights.push(await sessions.leftRunning()); await vi.advanceTimersByTimeAsync(20 * hour); };
+    for (let n = 0; n < 4; n++) await night();
+    expect(nights).toEqual([true, true, true, false]);
+    // Once nothing is left, the next one counts from the start.
+    for (const id of ours) try { process.kill(id, "SIGKILL"); } catch { /* It ended. */ }
+    await vi.waitFor(async () => expect(await sessions.leftRunning()).toBe(false), 10_000);
+    await night();
+    expect(nights.at(-1)).toBe(true);
+  }, 30_000);
+
   it("ends with its workspace, before anything there is removed", async () => {
     const { sessions, turn } = host();
     const mine = await turn("mine", { workspace: "removed" }), other = await turn("other", { workspace: "stays" });

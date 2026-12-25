@@ -29,6 +29,7 @@ import { isDesignCanvasItemId, type DesignCanvasItem } from "@zeros/protocol/des
 /** What the canvas sends: an item's own fields; no id creates one. */
 export type DesignCanvasItemInput = DesignCanvasItem extends infer Item ? Item extends DesignCanvasItem
   ? Omit<Item, "id"> & { id?: string } : never : never;
+import { DESIGN_FRAMES_CONFIRM_CAPABILITY, designFramesConfirmReplySchema, designFramesConfirmSchema, type DesignFramesConfirmation } from "@zeros/design-runtime/frame-confirm";
 import { DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_COMPONENT_IDENTITY_PARAM, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designMutationCatalogSchema, designPageScopedCatalogSchema, designPreparedFrameSchema, designFramesPrepareSchema, parseDesignFramesPrepareReply, type DesignComponentIdentity, type DesignMutationCatalog, type DesignPageHashes, type DesignPageScopedCatalog } from "@zeros/protocol/design-catalog";
 import { DESIGN_SOURCE_SURFACES_CAPABILITY } from "@zeros/protocol/design-surface";
 import { DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY,
@@ -161,6 +162,25 @@ export async function bridgeDesignLintFrames(bridge: RuntimeClient, input: {
   } finally { off?.(); }
 }
 
+/** Which of the prepared frames the renderer holds the engine would prepare
+ * the same again; null when it cannot answer design.frames.confirm. */
+export async function bridgeDesignConfirmFrames(bridge: RuntimeClient, input: {
+  workspaceId: string; directoryId: string; catalogRevision: string; frames: ReadonlyArray<{ file: string; key: string }>;
+}): Promise<DesignFramesConfirmation | null> {
+  if (!bridge.supportsEngineCapability?.(DESIGN_FRAMES_CONFIRM_CAPABILITY, input.workspaceId)) return null;
+  const params = designFramesConfirmSchema.parse(input);
+  let retired = false;
+  const off = bridge.onStatusChange?.((status) => { if (status !== "connected") retired = true; });
+  try {
+    const reply = designFramesConfirmReplySchema.parse(await rawWorkspaceOp(bridge, "design.frames.confirm", params, 10_000));
+    if (retired) throw new Error("Design confirmation connection was retired.");
+    const asked = new Set(params.frames.map((frame) => frame.file));
+    if (reply.directoryId !== params.directoryId || reply.catalogRevision !== params.catalogRevision || reply.confirmed.some((file) => !asked.has(file)))
+      throw new Error("Invalid Design confirmation coverage or owner.");
+    return { confirmed: reply.confirmed, lintInputs: reply.lintInputs };
+  } finally { off?.(); }
+}
+
 export interface DesignLintViolationWire {
   ruleId: string;
   severity: "error" | "warning";
@@ -279,8 +299,11 @@ export interface DesignWorkspaceSnapshotWire {
     stalePages?: string[];
     /** The next preparation must fetch lint rows for externally changed frames. */
     relint?: string[];
-    /** Read lint separately when the write prepared a frame without it. */
+    /** Read lint separately when the write prepared a frame without it, or its
+     * rows may be older than what lint reads. */
     lintPending?: string[];
+    /** What lint read beside each frame's own sources at the last confirmation; every settled row was linted since. */
+    lintInputs?: string;
   };
   /** Absent only on older engines and pre-migration boot snapshots. */
   directoryId?: string;

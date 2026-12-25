@@ -147,6 +147,7 @@ import {
   bridgeDesignRefreshStyles,
   bridgeDesignSnapshot,
   bridgeDesignPrepareFrames,
+  bridgeDesignConfirmFrames,
   bridgeDesignLintFrames,
   bridgeDesignPreview,
   bridgeDesignMoveFrames,
@@ -653,6 +654,14 @@ export async function designPrepareFrames(workspaceId: string, directoryId: stri
   const bridge = requireBridge("prepare design frames");
   const result = await bridgeDesignPrepareFrames(bridge, { workspaceId, directoryId, catalogRevision, files, ...(lintFiles ? { lintFiles } : {}) });
   if (getActiveBridge() !== bridge) throw new Error("Design preparation owner was retired.");
+  return result;
+}
+
+export async function designConfirmFrames(workspaceId: string, directoryId: string, catalogRevision: string,
+  frames: ReadonlyArray<{ file: string; key: string }>) {
+  const bridge = requireBridge("confirm design frames");
+  const result = await bridgeDesignConfirmFrames(bridge, { workspaceId, directoryId, catalogRevision, frames });
+  if (getActiveBridge() !== bridge) throw new Error("Design confirmation owner was retired.");
   return result;
 }
 
