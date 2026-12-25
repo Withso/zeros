@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, unlinkSyn
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
 import {
   WorkspaceReplySchema, WorkspaceRequestSchema, WorkspaceScopeSchema, workspaceScopeKey,
   type DeviceHistoryCache, type DevicePrompt, type DevicePromptQueue, type HistoryOwner, type PromptHold, type WorkspaceScope,
@@ -54,7 +55,7 @@ const targetOf = ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId 
   ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
 const choice = z.string().min(1).max(128).nullable().optional();
-const prompt = draft.extend({ modeId: choice, modelId: choice });
+const prompt = draft.extend({ modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional() });
 type Prompt = z.infer<typeof prompt>;
 /** Taken back here, and their computer doesn't know yet. */
 const removed = z.array(z.strictObject({ operationId: prompt.shape.operationId, target }));

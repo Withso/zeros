@@ -5,7 +5,7 @@ import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import type { RemoteChatChoice, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
 import type { RemotePrompt } from "../../platform/bridge/remote-transcripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
@@ -20,6 +20,7 @@ import { askPillAgentName } from "../agent/ask-pill-label";
 import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
 import { textToDoc, useComposerEditor } from "../agent/composer-editor";
 import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
+import { ModelPill, PermissionToggle } from "../agent/composer-pills";
 import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
 import { isSubmittedComposerDocument } from "../agent/composer-submission";
 import { composerSendButton, composerSubmitState } from "../agent/composer-submit-action";
@@ -33,11 +34,10 @@ import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyb
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
+import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useRemoteAgents } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
-import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
-import { noAgentReady } from "./remote-model-picker";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
 
@@ -134,7 +134,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
   // A new chat starts in the mode its agent has for that.
   const choice = useMemo(() => isNew && agent ? startChoice(agent, firstChoice) : had, [agent, firstChoice, had, isNew]);
-  const choose = useCallback((change: Partial<RemoteChatChoice>) => void queues?.choose(chatId, change)
+  const choose = useCallback((change: RemoteChoiceChange) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
 
   const attempt = async (work: () => Promise<unknown> | undefined): Promise<boolean> => {
@@ -195,7 +195,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
         await startRemoteChat(chat, agent, text, dispatch);
         void sessions?.hydrateChat(chatId).catch(NOTHING);
       }
-      await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...choice });
+      await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(choice && sentChoice(agent, choice)) });
     });
     busy.current = false;
     setStarting(false);
@@ -229,7 +229,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const sendAgain = (id: string) => void attempt(async () => {
     const message = failed.find(item => item.operationId === id);
     if (!queues || !message) return;
-    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...view.choice });
+    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...(view.choice && sentChoice(agent, view.choice)) });
     await queues.act(chatId, { do: "dismiss", operationId: id });
   });
   const editAgain = (id: string) => {
@@ -275,12 +275,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const onAgents = useLatestCallback(() => void bridge?.agentLists.refresh(hostId)), onCloseFocus = useLatestCallback(() => {
     if (composerOwnsFocus({ chatId, activeChatId, composerConcealed: concealed, cardHoldsKeyboard })) composer.focus();
   });
-  const onAgent = useLatestCallback((provider: string) => {
+  const onChoose = useLatestCallback((change: RemoteChoiceChange) => isNew ? chooseForNewRemoteChat(chatId, change) : choose(change));
+  const onModel = useLatestCallback((modelId: string | null) => { if (agent) onChoose(pickedModel(agent, modelId || null)); });
+  const onSettings = useLatestCallback((changed: Parameters<typeof configuredModel>[1]): void => { if (choice) onChoose(configuredModel(choice, changed) satisfies ModelChange); });
+  /** Only a new chat's menu has other agents. */
+  const onAgent = useLatestCallback((provider: string, modelId: string | null) => {
+    const next = ready.find(row => row.provider === provider);
+    if (!next) return;
     dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: provider } });
     // Another agent has other modes and models.
-    if (provider !== agent?.provider) chooseForNewRemoteChat(chatId, null);
+    chooseForNewRemoteChat(chatId, null);
+    chooseForNewRemoteChat(chatId, pickedModel(next, modelId || null));
   });
-  const onChoose = useLatestCallback((change: Partial<RemoteChatChoice>) => isNew ? chooseForNewRemoteChat(chatId, change) : choose(change));
 
   const { selectedId, collapsed: rowsCollapsed, setCollapsed } = rowsState, saveDisabled = editingId !== null && composer.isEmpty;
   const paused = view.paused !== null, label = pausedLabel(view, host), statusMessage = waitingHere(view, host, connected, machine);
@@ -300,10 +306,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
   const asks = useMemo(() => <RemoteApprovals plan={plan} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, plan, surfaceActive]);
   const held = !connected || starting;
-  const pills = useMemo(() => agent && <>
-    {isNew && <RemoteAgentPill agents={ready} agent={agent} disabled={held} onOpen={onAgents} onCloseFocus={onCloseFocus} onChoose={onAgent} />}
-    {choice && <RemoteChatControls agent={agent} choice={choice} named={isNew} disabled={held} cycleRef={cycle} onChoose={onChoose} onOpen={onAgents} onCloseFocus={onCloseFocus} />}
-  </>, [agent, choice, held, isNew, onAgent, onAgents, onChoose, onCloseFocus, ready]);
+  const offered = useMemo(() => agent && offeredAgents(isNew ? ready : [agent]), [agent, isNew, ready]);
+  const catalog = useMemo(() => offeredCatalog(offered?.find(row => row.id === agent?.provider)?.models ?? []), [agent, offered]);
+  const pills = useMemo(() => {
+    if (!agent || !offered || !choice) return null;
+    const { model, effort, fast, speed } = shownModel(agent, choice);
+    return <>
+      <ModelPill offered={offered} agentId={agent.provider} initialize={catalog} value={model} effort={effort} fast={fast} speed={speed} active={surfaceActive} disabled={held}
+        onRefreshModels={onAgents} onCloseFocus={onCloseFocus} onChange={onModel} onSelectAgentModel={picked => onAgent(picked.agentId, picked.model)} onConfigure={(_, changed) => onSettings(changed)} />
+      {!!agent.permissionModes?.length && <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
+        disabled={held} onSelectMode={modeId => onChoose({ modeId })} cycleRef={cycle} />}
+    </>;
+  }, [agent, catalog, choice, held, offered, onAgent, onAgents, onChoose, onCloseFocus, onModel, onSettings, surfaceActive]);
   const place = useMemo((): ChatBoxPlace => ({
     queue: queueCard, beside, asks, pills, onStop: stop, stopBlocked: connected ? undefined : NOT_CONNECTED,
     instead: mayRun ? undefined : (

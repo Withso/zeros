@@ -51,10 +51,10 @@ it("makes the chat there under one id, however often it is asked", async () => {
   operate.mockResolvedValueOnce({ ok: false, reason: "uncertain" });
   await expect(createRemoteChat(id, "codex", "Fix the build", { modeId: "plan", modelId: null })).rejects.toMatchObject({ reason: "uncertain" });
   expect(isNewRemoteChat(id)).toBe(true);
-  await createRemoteChat(id, "codex", "Fix the build", { modeId: "plan", modelId: "gpt" });
+  await createRemoteChat(id, "codex", "Fix the build", { modeId: "plan", modelId: "gpt", effort: "high", speed: "fast" });
   expect(operate.mock.calls).toEqual([
     [to, "chats.upsert", { chat: { chatId, agentId: "codex", title: "Fix the build" } }], [to, "chats.upsert", { chat: { chatId, agentId: "codex", title: "Fix the build" } }],
-    [to, "AGENT_SET_MODE", { chatId, modeId: "plan" }], [to, "AGENT_SET_MODEL", { chatId, modelId: "gpt" }],
+    [to, "AGENT_SET_MODE", { chatId, modeId: "plan" }], [to, "AGENT_SET_MODEL", { chatId, modelId: "gpt", effort: "high", speed: "fast" }],
   ]);
   expect([isNewRemoteChat(id), readsFromHost(id)]).toEqual([false, true]);
 });

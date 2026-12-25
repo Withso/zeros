@@ -36,7 +36,7 @@ import {
 } from "./model-catalog";
 import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
 import type { ModelConfiguration } from "./model-preferences";
-import { AgentModelMenu, type AgentModelSelection } from "./agent-model-menu";
+import { AgentModelMenu, type AgentModelSelection, type OfferedAgent } from "./agent-model-menu";
 import { AgentIcon } from "./agent-icon";
 import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
@@ -94,6 +94,8 @@ function subscribeModelLabelOwner(listener: () => void): () => void {
 
 export function ModelPill({
   agents,
+  offered,
+  onManageOffered,
   agentsPending = false,
   organizationLocal = false,
   agentId,
@@ -114,6 +116,10 @@ export function ModelPill({
   discoveryCwd,
 }: {
   agents?: BridgeRegistryAgent[] | null;
+  /** The agents of another computer with their models, in place of `agents`.
+   *  `initialize` then holds the chat's own agent's models. */
+  offered?: readonly OfferedAgent[];
+  onManageOffered?: () => void;
   /** The workspace's registry has not answered yet, so an empty list is not "no agents". */
   agentsPending?: boolean;
   organizationLocal?: boolean;
@@ -126,11 +132,12 @@ export function ModelPill({
    *  state. Names stay curated — see model-catalog's overlayLiveCapabilities. */
   initialize: InitializeResponse | null;
   value: string | null;
-  effort: ChatEffort;
+  /** Null: as the agent starts it, on a computer that doesn't say how. */
+  effort: ChatEffort | null;
   fast: boolean;
   speed?: ChatSpeed;
   onChange: (next: string | null) => void;
-  onConfigure: (configuration: ModelConfiguration) => void;
+  onConfigure: (configuration: ModelConfiguration, changed: Partial<ModelConfiguration>) => void;
   /** Optional cloud metadata revalidation. Opens immediately with the retained
    * snapshot; the worker and control plane bound provider discovery. */
   onRefreshModels?: () => void;
@@ -189,7 +196,7 @@ export function ModelPill({
     agentId,
     activeValue,
     current?.liveRequired && agentFamily(agentId) === "codex" && !models.includes(current)
-      ? "Model" : current?.label ?? (openCode && value ? value : "Model"),
+      ? "Model" : current?.label ?? ((offered || openCode) && value ? value : "Model"),
     effort,
     fast,
     initialize, speed,
@@ -198,18 +205,20 @@ export function ModelPill({
   // If the agent family has no catalog (unknown wrapper) AND the agent
   // didn't advertise its own models either, hide the pill — a dropdown
   // with no choices is confusing.
-  if (!liveModel && !canDiscover && !((managed || openCode) && value) && models.length === 0) return null;
+  if (!offered && !liveModel && !canDiscover && !((managed || openCode) && value) && models.length === 0) return null;
 
   return (
     <AgentModelMenu
       agents={agents}
+      offered={offered}
+      onManageOffered={onManageOffered}
       agentsPending={agentsPending}
       organizationLocal={organizationLocal}
       initialize={initialize}
       value={{ agentId, model: activeValue, effort, fast, speed }}
       liveModel={liveModel}
       discoveryCwd={discoveryCwd}
-      open={open && !concealed && active}
+      open={open && !concealed && active && !(offered && disabled)}
       onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) onRefreshModels?.(); setOpen(nextOpen); }}
       redirectCrossAgent={redirectCrossAgent}
       onCloseFocus={onCloseFocus}
@@ -236,7 +245,7 @@ export function ModelPill({
           className="shrink-0"
         />
         <span className="sr-only">
-          Model: {displayLabel.model} {displayLabel.metadata.join(" ")}
+          Model: {/* "Default model" says nothing without its agent. */ activeValue === "" && offered?.find(agent => agent.id === agentId)?.name.concat(", ")}{displayLabel.model} {displayLabel.metadata.join(" ")}
         </span>
         <span
           data-model-pill-label

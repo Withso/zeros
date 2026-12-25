@@ -1451,6 +1451,8 @@ export interface AgentInitializeMetadata {
   /** Complete Codex account list for the unified menu when another cloud
    * agent is selected. Missing means unknown; it is never that agent's list. */
   cloudCodexModels?: AdvertisedModel[];
+  /** `models` is what another computer lists: all of it, by its own ids and names. Nothing of this app's catalog is mixed in. */
+  modelsElsewhere?: boolean;
   /** Compatibility for existing agent-owned metadata. Known product keys stay
    * explicitly typed above; new keys should become typed before consumers use
    * them for product behavior. */

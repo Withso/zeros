@@ -31,7 +31,7 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
-let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string | null; published?: string; front: boolean };
+let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string | null; published?: string; front: boolean; choice: object };
 const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -41,7 +41,7 @@ beforeEach(() => {
   const workspaceId = crypto.randomUUID();
   KEY = `remote://${HOST}/${workspaceId}`;
   h.chat = `remote:${HOST}:${workspaceId}:55555555-5555-4555-8555-555555555555`;
-  c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [], operated: [], refuses: false, failing: "", agents: [CLAUDE], base: "main", front: true };
+  c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [], operated: [], refuses: false, failing: "", agents: [CLAUDE], base: "main", front: true, choice: { modeId: "plan", modelId: null } };
   const answers: Record<string, () => unknown> = {
     "git.hasChanges": () => ({ changed: c.changed }), "git.status": () => ({ operation: c.operation, files: [] }),
     "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }), "git.target": () => ({ base: c.base, ...(c.published && { published: c.published }) }),
@@ -50,7 +50,7 @@ beforeEach(() => {
     accessKey: () => String(c.key), connected: () => c.connected, host: () => ({ name: "studio", organizationId: null }),
     agentLists: { subscribe: () => () => {}, view: () => lists.get(c.agents) ?? lists.set(c.agents, { agents: c.agents, checkedAt: 1 }).get(c.agents) },
     operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
-    queues: { subscribe: () => () => {}, view: () => ({ turnId: c.turnId, choice: { modeId: "plan", modelId: null } }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
+    queues: { subscribe: () => () => {}, view: () => ({ turnId: c.turnId, choice: c.choice }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
     panelHost: () => ({
       target: { hostId: HOST, workspaceId },
       publication: c.publication, supports: async (operation: string) => c.base !== null || !operation.includes("arget"), access: async () => ({ github: c.github, may: { agents: c.capabilities.includes("run-agent"), capabilities: c.capabilities } }),
@@ -241,6 +241,14 @@ it("pushes and pulls directly, and asks the agent to commit or resolve with the 
   expect(c.acts).toMatchObject([{ do: "save", text: "Commit all changes.", modeId: "plan" }, { do: "save", modeId: "plan" }]);
   expect((c.acts[1] as { text: string }).text).toMatch(/^Resolve/);
   expect(h.push).toHaveBeenCalledOnce();
+});
+
+it("commits with the chat's effort, and says that Fast is off", async () => {
+  c.agents = [{ ...CLAUDE, models: [{ id: "opus", name: "Opus", efforts: ["low"], speeds: ["fast"] }] }];
+  Object.assign(c, { changed: true, choice: { modeId: "plan", modelId: "opus", effort: "low" } });
+  useWorkspaceStore.getState().dispatch({ type: "ADD_CHAT", chat: { ...newRemoteChat(KEY), id: h.chat!, agentId: "claude" } });
+  await (await show()).press();
+  expect(c.acts).toMatchObject([{ do: "save", text: "Commit all changes.", modeId: "plan", modelId: "opus", effort: "low", speed: "off" }]);
 });
 
 it("says why it is off, and sends nothing then", async () => {

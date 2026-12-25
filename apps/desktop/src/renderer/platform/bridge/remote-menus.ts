@@ -4,7 +4,8 @@ import type { RemoteChatChoice } from "./remote-chat-queues";
 
 export const REMOTE_MENUS_KEY = "zeros:remote-menus:v1";
 const MAX_PAIRINGS = 16, MAX_CHATS = 200;
-const Saved = z.record(z.string(), z.object({ agents: RemoteAgentsListResultSchema.optional(), choices: z.array(z.tuple([z.string(), RemoteAgentChoiceSchema])) }));
+/** `settings`: saved by an app that keeps a model's efforts only from a computer that takes one. */
+const Saved = z.record(z.string(), z.object({ settings: z.literal(true).optional(), agents: RemoteAgentsListResultSchema.optional(), choices: z.array(z.tuple([z.string(), RemoteAgentChoiceSchema])) }));
 interface Menus { agents?: RemoteAgentsList; choices: Map<string, RemoteChatChoice> }
 
 /**
@@ -20,7 +21,7 @@ export class RemoteMenus {
   constructor(private readonly storage?: Pick<Storage, "getItem" | "setItem">) {
     try {
       const saved = Saved.safeParse(JSON.parse(storage?.getItem(REMOTE_MENUS_KEY) ?? "null"));
-      if (saved.success) for (const [pairing, { agents, choices }] of Object.entries(saved.data)) this.pairings.set(pairing, { ...(agents && { agents }), choices: new Map(choices) });
+      if (saved.success) for (const [pairing, { settings, agents, choices }] of Object.entries(saved.data)) this.pairings.set(pairing, { ...(agents && { agents: settings ? agents : withoutSettings(agents) }), choices: new Map(choices) });
     } catch { /* The computers answer again. */ }
   }
 
@@ -59,9 +60,13 @@ export class RemoteMenus {
   }
 
   private save(): void {
-    try { this.storage?.setItem(REMOTE_MENUS_KEY, JSON.stringify(Object.fromEntries([...this.pairings].map(([pairing, { agents, choices }]) => [pairing, { agents, choices: [...choices] }])))); }
+    try { this.storage?.setItem(REMOTE_MENUS_KEY, JSON.stringify(Object.fromEntries([...this.pairings].map(([pairing, { agents, choices }]) => [pairing, { settings: true, agents, choices: [...choices] }])))); }
     catch { /* They are still in this window. */ }
   }
 }
 
+/** The models by name alone: an earlier computer names efforts too, but takes none. */
+export const withoutSettings = (list: RemoteAgentsList): RemoteAgentsList => ({
+  ...list, agents: list.agents.map(agent => ({ ...agent, ...(agent.models && { models: agent.models.map(({ id, name }) => ({ id, name })) }) })),
+});
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
