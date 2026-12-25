@@ -25,14 +25,14 @@ afterEach(() => {
 
 type There = { state: HandoverChat["state"]; endedAt: number | null; off?: boolean } | "silent";
 function setup() {
-  const there = new Map<string, There>(), ready = { is: "now" as ReturnType<ResultsDeps["ready"]> }, answers = { tell: "delivered" as "delivered" | "not_delivered" | "unknown" };
+  const there = new Map<string, There>(), ready = { is: "now" as ReturnType<ResultsDeps["ready"]> }, answers = { tell: "delivered" as "delivered" | "not_delivered" | "unknown", on: true };
   const deps = {
     look: vi.fn(async (sessionId: string) => {
       const now = there.get(sessionId) ?? "silent";
       if (now === "silent") throw new Error("Nobody answers");
       return now;
     }),
-    ready: vi.fn(() => ready.is), tell: vi.fn(async (_chatId: string, _over: readonly { sessionId: string; status: string }[]) => answers.tell), held: vi.fn(),
+    ready: vi.fn(() => ready.is), on: vi.fn(async () => answers.on), tell: vi.fn(async (_chatId: string, _over: readonly { sessionId: string; status: string }[]) => answers.tell), held: vi.fn(),
   };
   const make = () => { const made = new ElsewhereResults(deps); onTestFinished(() => made.close()); return made; };
   let results = make();
@@ -142,6 +142,25 @@ describe("work elsewhere that is over", () => {
     await minutes(24 * 60);
     s.over(TOWER, START + MIN); await s.results.back(() => true);
     expect([s.told().length, localElsewhere("open")]).toEqual([1, []]);
+  });
+
+  it("asks once right before it goes on, and only then", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.over(TOWER); s.ready.is = "later";
+    await s.results.ended(TOWER);
+    expect(s.deps.on).not.toHaveBeenCalled();
+    s.ready.is = "now"; s.answers.on = false;
+    await s.results.idle("me");
+    expect([s.deps.on.mock.calls.length, s.told()]).toEqual([1, []]);
+    // Nothing starts where the person began to write, or pressed Stop, while Zeros was asked.
+    s.answers.on = true; s.deps.on.mockImplementationOnce(async () => { s.ready.is = "later"; return true; });
+    await s.results.idle("me");
+    s.results.started("other", "one", LAPTOP); s.over(LAPTOP); s.ready.is = "now"; s.deps.on.mockImplementationOnce(async () => { s.results.stopped("other"); return true; });
+    await s.results.ended(LAPTOP);
+    expect(s.told()).toEqual([]);
+    // What waited is told once the app is back.
+    await s.restart().back(() => true);
+    expect(s.told()).toEqual([["me", "tower completed"]]);
   });
 
   it("comes never rather than twice when nobody can say whether the turn began, and again when it surely didn't", async () => {

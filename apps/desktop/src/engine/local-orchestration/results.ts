@@ -14,6 +14,8 @@ export interface ResultsDeps {
   look(sessionId: string): Promise<{ state: HandoverChat["state"]; endedAt: number | null; off?: boolean }>;
   /** Whether that chat may go on: `later` while something works in it, `never` once the person stopped it, or it's archived or gone. */
   ready(chatId: string): "now" | "later" | "never";
+  /** Whether Zeros still lets chats go on by themselves, asked right before one does. */
+  on(): Promise<boolean>;
   /** One row and one turn for all of it. */
   tell(chatId: string, over: readonly { sessionId: string; status: string }[]): Promise<"delivered" | "not_delivered" | "unknown">;
   /** It went on that often without a person. */
@@ -57,6 +59,8 @@ export class ElsewhereResults {
   /** The way to that place is open again, or this engine has just started: an end may have been missed. */
   async back(there: (sessionId: string) => boolean): Promise<void> {
     try { await Promise.all(this.open().filter(there).map(sessionId => this.look(sessionId, false))); } finally { this.arm(); }
+    // What was over already, and couldn't be told then.
+    await Promise.all([...new Set(localElsewhere("over").filter(row => there(row.sessionId)).map(row => row.chatId))].map(chatId => this.idle(chatId)));
   }
 
   /** The chat's own turn is over. */
@@ -112,6 +116,8 @@ export class ElsewhereResults {
     if (ready === "later") return;
     if (ready === "never") return void moveLocalElsewhere({ chatId }, ["over"], "dropped");
     if (rounds >= RESULT_ROUNDS) return this.deps.held(chatId, rounds);
+    // Meanwhile the person can have written there. What a Stop ended isn't claimed any more.
+    if (!await this.deps.on() || this.closed || this.deps.ready(chatId) !== "now") return;
     const claimed = over.filter(({ requestId }) => moveLocalElsewhere({ chatId, requestId }, ["over"], "telling") === 1);
     if (!claimed.length) return;
     const outcome = await this.deps.tell(chatId, [...new Map(claimed.map(row => [row.sessionId, { sessionId: row.sessionId, status: row.status! }])).values()]).catch(() => "unknown" as const);

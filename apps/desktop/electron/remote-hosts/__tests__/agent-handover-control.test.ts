@@ -342,6 +342,19 @@ describe("the way from the engine to another computer", () => {
     expect(said).toEqual([[false, false], [false, false], [true, true], [true, false], [true, false], [true, true], [false, false]]);
   });
 
+  it("asks Zeros before a chat goes on only when it hasn't been heard for five minutes, and goes on without an answer", async () => {
+    vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+    const { hosts, cloud } = setup(), lines: { data?: unknown }[] = []; let entitled = true;
+    const control = new AgentHandoverControl({ hosts, cloud, entitled: () => entitled, any: () => {}, person: () => ({ accountId: ACCOUNT, name: null }), computerId: () => THIS, write: line => { lines.push(JSON.parse(line)); return true; } });
+    const may = async () => { await control.receive({ type: "handover.request", requestId: randomUUID(), action: "results" }); return [lines.at(-1)!.data, cloud.row.mock.calls.length]; };
+    cloud.row.mockRejectedValueOnce(new Error("No answer")); expect(await may()).toEqual([true, 1]);
+    expect(cloud.row.mock.calls[0]).toEqual([{}, 4_000]);
+    cloud.row.mockImplementationOnce(async () => { control.results(false); return null; }); expect(await may()).toEqual([false, 2]);
+    vi.advanceTimersByTime(5 * 60_000 - 1); expect(await may()).toEqual([false, 2]);
+    cloud.row.mockImplementationOnce(async () => { control.results(true); return null; }); vi.advanceTimersByTime(1); expect(await may()).toEqual([true, 3]);
+    entitled = false; vi.advanceTimersByTime(60 * 60_000); expect(await may()).toEqual([true, 3]);
+  });
+
   it("asks a computer whether this work is over once the turn there has ended, and takes its word", async () => {
     const { ask, hosts } = setup(), turnId = randomUUID(), work = randomUUID();
     const entries = [{ seq: 1, turnId, recordedAt: 5, kind: "user", text: "Test it" }, { seq: 2, turnId, recordedAt: 9, kind: "done", stopReason: "end_turn" }];
