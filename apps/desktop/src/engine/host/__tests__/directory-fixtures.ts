@@ -2,7 +2,9 @@ import { RemoteGithubRequestSchema, remoteGithubSigned, type RemoteGithubIntent,
 import { randomBytes } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import { directoryFormatFor, REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
+import type { z } from "zod";
+import { REMOTE_ADDING_CONTEXTS, RemoteAddingAnswerSchema } from "@zeros/protocol/remote-adding";
+import { directoryFormatFor, REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory, type RemoteSignedText } from "@zeros/protocol/remote-directory";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
 import { REMOTE_MACHINE_CONTEXTS } from "@zeros/protocol/remote-machines";
 import { AGENT_HANDOVER_SERVER_PATHS } from "@zeros/protocol/agent-handover-server";
@@ -23,6 +25,8 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   /** Where it serves work that agents hand over. None: it answers as Zeros does without that switch on. */
   let handovers: string | null = null;
   const handoversAsked: number[] = [];
+  /** While the computer's setup waits for a device: its number, whom to give a wish, and what it answered. */
+  const adding: { listening?: string; give?: (wish: RemoteSignedText) => void; answers: z.infer<typeof RemoteAddingAnswerSchema>[] } = { answers: [] };
   const waiting = new Set<() => void>();
   const signedBy = (key: string, use: Parameters<typeof remoteGithubSigned>[0], text: string, signature: string) => nodeRemoteCrypto.verify(key, remoteGithubSigned(use, text), signature);
   const wake = () => { for (const resume of [...waiting]) resume(); };
@@ -33,11 +37,23 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       received.push(`${request.url} ${JSON.stringify(request.headers)} ${text}`);
       const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
       if (!reachable) return void response.destroy();
+      const signedText = (context: string) => nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${context}\0${payload}`), signature);
       if (request.url === AGENT_HANDOVER_SERVER_PATHS.request || request.url === AGENT_HANDOVER_SERVER_PATHS.report) {
         if (request.url === AGENT_HANDOVER_SERVER_PATHS.request) handoversAsked.push(Date.now());
         if (!handovers) return void response.writeHead(404).end();
         const passed = await fetch(handovers + request.url, { method: "POST", headers: { "content-type": "application/json" }, body: text });
         return void response.writeHead(passed.status, { "content-type": "application/json" }).end(await passed.text());
+      }
+      if (request.url === "/v1/remote-hosts/adding") {
+        if (!signedText(REMOTE_ADDING_CONTEXTS.listen)) return void response.writeHead(401).end();
+        adding.listening = (JSON.parse(payload) as { listening: string }).listening;
+        const wish = await new Promise<RemoteSignedText | null>(resolve => { adding.give = resolve; response.once("close", () => resolve(null)); });
+        return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ wish }));
+      }
+      if (request.url === "/v1/remote-hosts/adding/answer") {
+        if (!signedText(REMOTE_ADDING_CONTEXTS.answer)) return void response.writeHead(401).end();
+        adding.answers.push(RemoteAddingAnswerSchema.parse(JSON.parse(payload)));
+        return void response.writeHead(204).end();
       }
       if (request.url === "/v1/remote-hosts/github-access") {
         const { hostId, profileId, intent } = RemoteGithubRequestSchema.parse(JSON.parse(payload));
@@ -92,7 +108,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github, named, used,
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github, named, used, adding,
     /** Answers `git` and `gh` from here on. */
     githubUse(answer: typeof use) { use = answer; },
     rooms(answer: typeof rooms) { rooms = answer; if (answer === "forgotten") wake(); },

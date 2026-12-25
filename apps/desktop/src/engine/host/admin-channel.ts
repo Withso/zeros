@@ -14,6 +14,7 @@ import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
   type ControllerSocketLocation,
 } from "../transport/remote-host";
+import type { AddingNow } from "./adding";
 import type { HostAdmin, RelayOffer } from "./admin";
 import { HostControllerError, type ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
@@ -100,6 +101,7 @@ export type HostAdminResult =
   | { ok: true; removal: WorkspaceRemovalOutcome }
   | { ok: true; invitation: unknown }
   | { ok: true; offer: RelayOffer | null }
+  | { ok: true; adding: AddingNow }
   | { ok: true; paired: { controllerId: string; grantEpoch: number } }
   | { ok: false; reason: HostAdminRefusal; message?: string };
 
@@ -170,6 +172,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     deleteBranch: z.boolean(), discardChanges: z.boolean(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("relay.invite"), mode: z.enum(["pair", "reentry"]).optional() }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.listen") }).strict(),
   z.object({ ...envelope, op: z.literal("relay.review"), invitationId: encoded(16).optional() }).strict(),
   z.object({
     ...envelope, op: z.literal("relay.approve"), organizationMachine: uuid.optional(), pairingId: uuid, code: z.string().min(6).max(7),
@@ -608,6 +611,10 @@ export class HostAdminChannel {
           const invitation = await relay.invite(request.mode ?? "pair");
           if (mac && (!this.server || !this.deps.macProjects?.())) return { ok: false, reason: "not-available" };
           return { ok: true, invitation };
+        }
+        case "relay.listen": {
+          const adding = mac ? null : this.admin.relay?.listen?.();
+          return adding ? { ok: true, adding } : { ok: false, reason: "not-available" };
         }
         case "relay.review":
           if (request.invitationId && !this.admin.relay?.inviting(request.invitationId)) return { ok: false, reason: "not-available" };
