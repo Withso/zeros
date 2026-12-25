@@ -17,6 +17,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
+import { useDesignSectionHidden } from "./design-addable-sections";
 import { DesignColorField } from "./design-color-picker";
 import {
   DesignCardRow,
@@ -374,6 +375,8 @@ export function DesignEffectsSection({
     onPreview?.(styles);
     onCommit(styles, title.toLocaleLowerCase());
   };
+
+  useDesignSectionHidden(card && !addBlocked ? { id: group, written: true, onAdd: add } : undefined, empty, title);
 
   if (card) {
     return (

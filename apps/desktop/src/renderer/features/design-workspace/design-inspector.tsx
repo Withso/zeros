@@ -179,6 +179,7 @@ import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignCardAround, designLayoutAround } from "./design-card-around";
+import { DesignAddableSections, DesignCardAdd } from "./design-addable-sections";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
   clampDesignStyleFieldValue,
@@ -4022,6 +4023,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
       <PanelHeaderActions>
+        <DesignCardAdd disabled={styleEditsDisabled || !!handed} />
         <Tooltip label="All properties" shortcut="⇧S">
           <IconButton label="All properties" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true })}>
             <StylePanel />
@@ -4251,6 +4253,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <DesignCardContext.Provider value={card}>
+    <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
       id={inspectorId}
@@ -4512,6 +4515,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         ) : null}
       </Tabs>
     </aside>
+    </DesignAddableSections>
     </DesignCardContext.Provider>
   );
 });

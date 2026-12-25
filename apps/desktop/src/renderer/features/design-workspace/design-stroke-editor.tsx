@@ -6,7 +6,7 @@
 // USED IN: DesignStyleEditor
 // ============================================
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Ellipsis, Minus, Plus } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
@@ -16,6 +16,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
+import { useDesignAddedRow, useDesignSectionHidden } from "./design-addable-sections";
 import { DesignColorField, requestDesignPaintPicker } from "./design-color-picker";
 import { useDesignStyleToken } from "./design-style-provenance";
 import {
@@ -174,12 +175,7 @@ export function DesignStrokeSection({
     ...(borderPresent(details) ? (["border"] as const) : []),
     ...(outlinePresent(details) ? (["outline"] as const) : []),
   ];
-  // An added stroke is a row at once, as in Figma, while its save lands.
-  const [adding, setAdding] = useState<{ nodeId: string; kind: StrokeKind } | null>(null);
-  const pending = adding?.nodeId === details.oid && !confirmed.includes(adding.kind) ? adding.kind : null;
-  useEffect(() => {
-    if (adding && !pending) setAdding(null);
-  }, [adding, pending]);
+  const [pending, showAdded] = useDesignAddedRow(details.oid, confirmed);
   const strokes: StrokeKind[] = pending ? (["border", "outline"] as const).filter((kind) => kind === pending || confirmed.includes(kind)) : confirmed;
   const shown = pending ? { ...details, styles: { ...details.styles, ...addedStrokeStyles(pending) } } : details;
   const clear = (kind: StrokeKind) =>
@@ -190,9 +186,8 @@ export function DesignStrokeSection({
 
   const add = () => {
     const kind: StrokeKind = strokes.includes("border") ? "outline" : "border";
-    requestDesignPaintPicker(`${kind}-color`);
-    setAdding({ nodeId: details.oid, kind });
-    void Promise.resolve(addStroke(kind)).catch(() => setAdding(null));
+    if (!card) requestDesignPaintPicker(`${kind}-color`);
+    showAdded(kind, Promise.resolve(addStroke(kind)));
   };
   const addStroke = (kind: StrokeKind) => {
     if (kind === "border") {
@@ -215,6 +210,8 @@ export function DesignStrokeSection({
       "stroke",
     );
   };
+
+  useDesignSectionHidden(card ? { id: "stroke", written: true, field: "border-width", onAdd: add } : undefined, strokes.length === 0, "Stroke");
 
   /** Moving a stroke between Inside and Outside rewrites it onto the other
    * CSS property in one transaction, keeping its weight, style and color. */
