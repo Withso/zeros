@@ -35,6 +35,12 @@ describe("the engine's line to the app for handed over work", () => {
     pipe.reset(); expect(pipe.available()).toBe(false);
   });
 
+  it("lets chats go on by themselves only while the app says so", () => {
+    const { pipe } = line(), told = (more: object) => { pipe.accept({ type: "host.handover.computers", any: true, ...more }); return pipe.resultsCome(); };
+    expect([pipe.resultsCome(), told({}), told({ results: true }), told({ results: false }), told({ results: true })]).toEqual([false, false, true, false, true]);
+    pipe.reset(); expect(pipe.resultsCome()).toBe(false);
+  });
+
   it("says that the app has to be open, and keeps nothing for later", async () => {
     const write = vi.fn(() => { throw new Error("Desktop host is unavailable."); }), pipe = new HandoverLine(write);
     await expect(pipe.send(draft, false)).rejects.toThrow("Zeros has to be open on this Mac to hand work to another computer.");

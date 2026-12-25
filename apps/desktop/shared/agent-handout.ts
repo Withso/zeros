@@ -133,7 +133,7 @@ export function handoutHandover({ beganIn, from: { workspaceId, chatId, ...sende
 }
 
 /** As much of a chat as one answer may bring: whole messages, the first one cut when it alone is too long. */
-export function handoutChat(chat: HandoverChat): HandoverChat {
+export function handoutChat({ endedAt: _endedAt, ...chat }: HandoverChat): HandoverChat {
   const messages: HandoverChat["messages"] = []; let left: number = HANDOUT_LIMITS.chatBytes;
   for (const message of chat.messages) {
     const { text, cut } = agentHandoverResult(message.text), bytes = new TextEncoder().encode(text).length;
