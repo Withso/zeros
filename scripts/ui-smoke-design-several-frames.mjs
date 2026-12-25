@@ -130,4 +130,46 @@ export async function runDesignSeveralFramesSmoke({ page, check }) {
   await expect(card).toBeVisible();
   await expect.poll(title).toBe("3 frames");
   check("the full panel shows the same rows, and gives the card back", true);
+
+  await runFramesNotOpen({ page, check });
+}
+
+/** On a large page most of the selected frames have no running document. */
+async function runFramesNotOpen({ page, check }) {
+  const card = page.locator('[data-design-card="style"]');
+  const width = card.getByRole("textbox", { name: "Width", exact: true });
+  /** What each frame's root says about its size, by how often. */
+  const roots = () => page.evaluate(() => {
+    const found = {};
+    for (let index = 0; index < 10; index++) {
+      const own = /data-zeros-frame-root[^>]*style="([^"]*)"/.exec(window.__zerosHarnessDesignSurface.lazy.source(`distant-${index}.html`))?.[1];
+      found[own] = (found[own] ?? 0) + 1;
+    }
+    return found;
+  });
+  const operations = () => page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.operations.filter((op) => /apply|move|undo/.test(op)));
+  const boxes = () => page.locator("[data-design-frame^=distant-]").evaluateAll((frames) => [...new Set(frames.slice(0, 3).map(({ style }) => style.width))].join());
+
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`${new URL(page.url()).origin}/${HARNESS}?lazyPreparation&sizedFrames&layoutGestures&newDesignTab&panelClosed`, { waitUntil: "networkidle" });
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
+  await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
+  await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setViewport(id, { zoom: 0.3, panX: -5940, panY: 200 }), ID);
+  await page.locator('[data-design-frame="distant-0.html"]').waitFor();
+  await page.evaluate(async (workspaceId) => {
+    const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+    await selectDesignTargets({ workspaceId, folder: "/fixture", targets: Array.from({ length: 10 }, (_, index) => ({ frame: `distant-${index}.html` })) });
+  }, ID);
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("s");
+  await expect(card.locator("[data-design-inspector-title]:visible")).toHaveText("10 frames");
+  await width.fill("1000");
+  await page.keyboard.press("Enter");
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(boxes).toBe("1000px");
+  await expect.poll(operations, { timeout: 20_000 }).toEqual([...Array(10).fill("design.transaction.apply"), "design.history.undo"]);
+  check("a width reaches the content of frames that aren't open, and Undo waits for it", true);
+  await expect.poll(roots).toEqual({ "width: 100%; height: 100vh;": 10 });
+  check("each root follows its frame", true);
 }
