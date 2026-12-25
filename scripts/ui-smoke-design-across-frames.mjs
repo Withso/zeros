@@ -66,11 +66,16 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   check("it has the look of texts, without place and size", /^2 layers in 2 frames Font Size .*Align .*Color/.test(await words()) && !/Width|Layout|Fill/.test(await words()), await words());
   await expect.poll(() => beside(PRICING)).toBe(12);
   check("it stands at the frame of the layer clicked last", true);
-  await expect.poll(async () => {
+  const toolsAtLayer = async () => {
     const tools = await page.locator("[data-design-selection-tools]").boundingBox(), text = await page.locator('[data-design-element-overlay="pricing-heading"]').boundingBox();
-    return tools && text && Math.abs(tools.y - text.y - text.height - 16) < 2 && Math.abs(tools.x + tools.width - text.x - text.width) < 2;
-  }).toBe(true);
+    return Boolean(tools && text && Math.abs(tools.y - text.y - text.height - 16) < 2 && Math.abs(tools.x + tools.width - text.x - text.width) < 2);
+  };
+  await expect.poll(toolsAtLayer).toBe(true);
   check("the three icons stand at that layer", true);
+  // On a slow computer the card can move after the icons have taken their place.
+  await card.evaluate((element) => { element.style.transform = "translate(540px, 170px)"; });
+  await expect.poll(async () => await toolsAtLayer() && await beside(PRICING)).toBe(12);
+  check("a card that comes to lie over them doesn't stay there", true);
   await shot("1-texts");
 
   // One value for both.

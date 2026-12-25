@@ -400,6 +400,14 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     // Floating chrome takes and gives back room without moving the camera.
     const room = new Set<Element>();
     const roomObserver = new ResizeObserver(() => { if (rest.pressed) stepAside(REST_AFTER_EDIT_MS); else settle(); });
+    // A card follows a new selection a moment later, and until then it can
+    // stand where the tools belong.
+    const cards = new Map<Node, string>();
+    const cardObserver = new MutationObserver((records) => {
+      const moved = records.filter(({ target }) => cards.get(target) !== (target as HTMLElement).style.transform);
+      for (const { target } of moved) cards.set(target, (target as HTMLElement).style.transform);
+      if (moved.length) settle();
+    });
     // Held keys, fields of the panel and a refused save paint the selection
     // without telling React.
     const painted = new Map<Element, { place: string; size: string }>();
@@ -453,11 +461,20 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       ]);
       for (const element of room) if (!chrome.has(element)) { room.delete(element); roomObserver.unobserve(element); }
       for (const element of chrome) if (!room.has(element)) { room.add(element); roomObserver.observe(element); }
+      const shown = [...chrome].filter((element): element is HTMLElement => element instanceof HTMLElement && element.matches("[data-design-card]"));
+      const same = shown.length === cards.size && shown.every((element) => cards.has(element));
+      if (!same) cardObserver.disconnect();
+      cards.clear();
+      for (const element of shown) {
+        cards.set(element, element.style.transform);
+        if (!same) cardObserver.observe(element, { attributeFilter: ["style"] });
+      }
     };
     return () => {
       stopCamera();
       stopValues();
       roomObserver.disconnect();
+      cardObserver.disconnect();
       paintObserver.disconnect();
       problemObserver.disconnect();
       watchRef.current = watchRoomRef.current = null;
