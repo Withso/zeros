@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { elsewhereToolDefinitions, executeWorkspaceTool, handedOverToolDefinitions, workspaceToolDefinitions, type WorkspaceBackend } from "../workspace-tools";
+import { remoteScopedId } from "../remote-host";
+import { ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
 
 const COMPUTER = "44444444-4444-4444-8444-444444444444";
 const backend = (extra: Partial<WorkspaceBackend> = {}): WorkspaceBackend => ({ placement: "local", writable: true, sessionId: "me", workspaceId: "ws", run: vi.fn(async () => ({ sessionId: "s", workspaceId: "ws", name: "n", agent: "claude", link: "l" })), ...extra });
@@ -17,18 +18,36 @@ describe("tools for another computer", () => {
 
   it("name the list and the start there once the person has one, and leave the rest as it was", async () => {
     const elsewhere = vi.fn(async () => ({ items: [], hasMore: false })), host = backend({ elsewhere });
-    const catalog = async (on: WorkspaceBackend) => { const reply = await executeWorkspaceTool(on, { operation: "catalog" }); return reply.ok ? (reply.data as { operations: { name: string }[] }).operations : []; };
-    const plain = await catalog(backend()), more = await catalog(host);
-    expect(more.slice(0, plain.length)).toEqual(plain);
+    const catalog = async (on: WorkspaceBackend) => { const reply = await executeWorkspaceTool(on, { operation: "catalog" }); return reply.ok ? (reply.data as { operations: { name: string; description: string }[] }).operations : []; };
+    const plain = await catalog(backend()), more = await catalog(host), others = (rows: typeof plain) => rows.filter(row => row.name !== "session.wait");
+    expect(others(more).slice(0, plain.length - 1)).toEqual(others(plain));
     expect(more.slice(plain.length).map(row => row.name)).toEqual(["computer.list", "session.create"]);
     // An agent chooses a tool by its description, before it knows any operation.
     for (const { description } of [...elsewhereToolDefinitions, ...handedOverToolDefinitions]) expect(description).toMatch(/when the person asks for it: computer\.list names their other computers.* session\.create/);
     expect(await executeWorkspaceTool(host, { operation: "computer.list" })).toMatchObject({ ok: true, data: { items: [] } });
+    // A connected computer has only sessions elsewhere.
+    const waits = (rows: typeof plain) => rows.find(row => row.name === "session.wait")!.description, here = waits(plain), there = "Waits until that work is over, at most ten minutes.";
+    expect(here).not.toMatch(/over|ten minutes/);
+    expect([waits(more), waits(await catalog(backend({ elsewhere, only: HANDED_OVER_OPERATIONS })))]).toEqual([`${here} In another place: ${there}`, there]);
+  });
+
+  it("wait for a session there until its work is over, whatever number the agent names", async () => {
+    const status = (state: WorkspaceStatus["state"]) => ({ sessionId: "s", state, revision: "1", stream: "s" });
+    expect((["idle", "error", "archived", "needs_answer", "working"] as const).map(state => elsewhereWaited(status(state)))).toEqual([
+      { ...status("idle"), timedOut: false }, { ...status("error"), timedOut: false }, { ...status("archived"), timedOut: false },
+      { ...status("needs_answer"), timedOut: true, note: "The person has to answer a question there first. Tell them so, then wait again." },
+      { ...status("working"), timedOut: true, note: "It still works. Wait again, or tell the person that it goes on without you." }]);
+    expect(elsewhereWaited({ ...status("working"), note: ELSEWHERE_QUEUED })).toMatchObject({ timedOut: true, note: ELSEWHERE_QUEUED });
+    const run = vi.fn(async (_action: unknown) => elsewhereWaited(status("needs_answer"))), host = backend({ run }), wait = (sessionId: string, timeoutMs?: number) => executeWorkspaceTool(host, { operation: "session.wait", input: { sessionId, timeoutMs } });
+    for (const sessionId of [remoteScopedId({ hostId: COMPUTER, workspaceId: COMPUTER }, "there"), "cloud:ws:there"]) expect(await wait(sessionId, 600_000), sessionId).toMatchObject({ ok: true, data: { timedOut: true, note: expect.stringContaining("Tell them so") } });
+    expect(await wait("here", 600_000)).toMatchObject({ ok: false, error: { code: "USAGE" } });
+    await wait("here", 7);
+    expect(run.mock.calls.map(([action]) => (action as unknown as { input: object }).input)).toMatchObject([{ timeoutMs: 25_000 }, { timeoutMs: 25_000 }, { sessionId: "here", timeoutMs: 7 }]);
   });
 
   it("take a start there only with what it needs, and never send it here", async () => {
-    const elsewhere = vi.fn(async () => ({ sessionId: "remote:x", workspaceId: null, name: "n", agent: "claude", link: null })), host = backend({ elsewhere });
-    expect(await create(host, start)).toMatchObject({ ok: true, data: { sessionId: "remote:x" } });
+    const elsewhere = vi.fn(async () => ({ sessionId: "remote:x", workspaceId: null, name: "n", agent: "claude", link: null, note: ELSEWHERE_QUEUED })), host = backend({ elsewhere });
+    expect(await create(host, start)).toMatchObject({ ok: true, data: { sessionId: "remote:x", note: ELSEWHERE_QUEUED } });
     expect(elsewhere).toHaveBeenCalledWith({ operation: "session.create", input: start, requestId: "one" }, undefined);
     for (const input of [{ ...start, computer: "Server" }, { ...start, urgent: true }, { ...start, workspaceId: "w", baseBranch: "main" }, { ...start, repository: undefined }]) expect(await create(host, input)).toMatchObject({ ok: false, error: { code: "USAGE" } });
     expect(await executeWorkspaceTool(host, { operation: "session.create", input: start })).toMatchObject({ ok: false, error: { code: "USAGE" } });

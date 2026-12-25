@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_QUEUED, executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
 import type { HandoutAsk, HandoutSent, HandoutStanding, HandoutStop } from "../../../../shared/agent-handout";
 import type { HandoverChat } from "../../../../shared/agent-handover";
 import { tempDir } from "../../transport/__tests__/remote-host-fixtures";
@@ -25,12 +25,12 @@ function setup() {
   onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const handouts = new HostHandouts(() => now), sends: Extract<HandoutAsk, { kind: "send" }>[] = [], cards: string[] = [];
   const says = { sent: { state: "ask" } as HandoutSent, after: null as HandoutSent | null, press: true as boolean | null }, tower = { computer: TOWER, name: "tower", online: true, takesWork: "asks" as const, repositories: [{ repository: "web", name: "website", newWorkspaces: true }], agents: ["claude" as const] };
-  const there = new Map<string, HandoutStanding>(), asked: { kind: string; handoverId: string; known?: string | null; waitMs?: number }[] = [], follow = { stop: "ended" as HandoutStop, away: false, held: () => {} };
+  const there = new Map<string, HandoutStanding>(), asked: { kind: string; handoverId: string; known?: string | null; waitMs?: number }[] = [], follow = { stop: "ended" as HandoutStop, away: false, held: (_waitMs: number) => {} };
   const app: HandoutApp = { accountId: ME, follows: true, send: frame => { if ("ask" in frame) queueMicrotask(() => {
     const { ask } = frame;
     if (ask.kind === "state" || ask.kind === "stop") {
       const { kind, handoverId } = ask; asked.push({ kind, handoverId, ...(ask.kind === "state" && { known: ask.known, waitMs: ask.waitMs }) });
-      if (ask.kind === "state" && ask.known === there.get(handoverId)?.state) follow.held();
+      if (ask.kind === "state" && ask.known === there.get(handoverId)?.state) follow.held(ask.waitMs);
       handouts.answer(app, ask.askId, follow.away ? { away: true } : ask.kind === "stop" ? { stop: follow.stop } : { standing: there.get(handoverId) ?? null });
     }
     if (ask.kind === "places") handouts.answer(app, ask.askId, { places: [tower] });
@@ -185,18 +185,65 @@ describe("following work on another computer", () => {
 
   it.each<[HandoutStanding["state"], string]>([["queued", "working"], ["running", "working"], ["needs_answer", "needs_answer"], ["done", "idle"], ["failed", "error"], ["stopped", "error"], ["dropped", "error"]])("says of %s that it is %s", async (state, said) => {
     const s = await begun(); s.there.set(s.one, standing(state));
-    expect(await s.ask("session.status")).toEqual({ sessionId: s.sessionId, state: said, revision: `${s.one}:${state}`, stream: s.sessionId });
+    expect(await s.ask("session.status")).toEqual({ sessionId: s.sessionId, state: said, revision: `${s.one}:${state}`, stream: s.sessionId, ...(state === "queued" && { note: ELSEWHERE_QUEUED }) });
   });
 
-  it("waits with one question for as long as the state stays, and says when the time was up", async () => {
-    const s = await begun(); s.there.set(s.one, standing("queued"));
-    const waits: string[] = []; s.follow.held = () => { waits.push(s.there.get(s.one)!.state); now += 2_000; s.there.set(s.one, standing(waits.length === 1 ? "running" : "done", "12 ms")); };
-    expect(await s.ask("session.wait", { timeoutMs: 20_000 })).toMatchObject({ state: "idle", timedOut: false });
-    expect([waits, s.asked.map(({ known, waitMs }) => [known, waitMs])]).toEqual([["queued", "running"], [[null, 0], ["queued", 15_000], ["running", 15_000]]]);
-    s.there.set(s.one, standing("running")); s.asked.length = 0; s.follow.held = () => { now += 4_000; };
-    expect(await s.ask("session.wait", { timeoutMs: 6_000 })).toMatchObject({ state: "working", timedOut: true });
-    expect(s.asked.map(({ waitMs }) => waitMs)).toEqual([0, 6_000, 2_000]);
-    s.asked.length = 0; expect(await s.ask("session.wait", { timeoutMs: 0 })).toMatchObject({ timedOut: true }); expect(s.asked).toHaveLength(1);
+  it("says in each answer when the work hasn't started, so that nobody takes it for running", async () => {
+    const s = await begun(); s.there.set(s.one, standing("queued")); s.follow.held = waitMs => { now += waitMs; };
+    expect(await s.ask("session.wait")).toMatchObject({ state: "working", timedOut: true, note: ELSEWHERE_QUEUED });
+    expect((await s.start("two") as { data: object }).data).not.toHaveProperty("note");
+    s.says.sent = { state: "queued", ...place() };
+    expect(await s.start("three")).toMatchObject({ ok: true, data: { note: ELSEWHERE_QUEUED } });
+  });
+
+  it("waits until the work is over, through a question that is answered meanwhile, whatever time the agent named", async () => {
+    const s = await begun(), course = ["running", "needs_answer", "running", "done"] as const, waits: string[] = []; s.there.set(s.one, standing("queued"));
+    s.follow.held = () => { now += 2_000; const next = course[waits.length]!; waits.push(next); s.there.set(s.one, standing(next, "12 ms")); };
+    expect(await s.ask("session.wait", { timeoutMs: 1_000 })).toEqual({ sessionId: s.sessionId, state: "idle", revision: `${s.one}:done`, stream: s.sessionId, timedOut: false });
+    // One question for as long as a state stays.
+    expect([waits, s.asked.map(({ known, waitMs }) => [known, waitMs])]).toEqual([course, [[null, 0], ["queued", 15_000], ["running", 15_000], ["needs_answer", 15_000], ["running", 15_000]]]);
+  });
+
+  it.each<[HandoutStanding["state"], string, string]>([
+    ["running", "working", "It still works. Wait again, or tell the person that it goes on without you."],
+    ["needs_answer", "needs_answer", "The person has to answer a question there first. Tell them so, then wait again."],
+  ])("says after ten minutes that it is still %s, and what to do then", async (stands, state, note) => {
+    const s = await begun(), from = now; s.there.set(s.one, standing(stands)); s.follow.held = waitMs => { now += waitMs + 100; };
+    expect(await s.ask("session.wait", { timeoutMs: 0 })).toMatchObject({ state, timedOut: true, note });
+    expect(now - from).toBeGreaterThanOrEqual(10 * MIN); expect(now - from).toBeLessThan(11 * MIN);
+    // The last question lasts only for what is left.
+    expect(s.asked.at(-1)!.waitMs).toBe(10 * MIN - 39 * 15_100);
+  });
+
+  it("goes on when the person's app starts again, and gives up once nobody has answered for a minute", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); onTestFinished(() => { vi.useRealTimers(); });
+    const s = await begun(); s.there.set(s.one, standing("running")); s.follow.held = () => { now += 5_000; };
+    const later = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    let away = 0; const back = s.follow.held; s.follow.held = waitMs => { back(waitMs); if (!away++) { s.handouts.gone(s.app); } };
+    const waiting = s.ask("session.wait"); await later(20_000); s.there.set(s.one, standing("done", "12 ms")); s.online(); await later(5_000);
+    expect(await waiting).toMatchObject({ state: "idle", timedOut: false });
+
+    away = 0; s.there.set(s.one, standing("running")); const gone = s.ask("session.wait");
+    for (let n = 0; n < 16; n++) await later(5_000);
+    expect(await gone).toMatchObject({ code: "UNAVAILABLE", retryable: true, message: expect.stringMatching(/^Zeros isn't open on any of the person's devices now/) });
+    // Whoever asks while nobody is there hears that at once.
+    expect(await s.ask("session.wait")).toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("asks again after a second when an answer comes early and says nothing new", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); onTestFinished(() => { vi.useRealTimers(); });
+    const s = await begun(); s.there.set(s.one, standing("needs_answer"));
+    const waiting = s.ask("session.wait");
+    for (let n = 0; n < 30; n++) { await vi.advanceTimersByTimeAsync(100); now += 100; }
+    expect(s.asked.length).toBeGreaterThan(2); expect(s.asked.length).toBeLessThan(6);
+    s.there.set(s.one, standing("done", "12 ms")); await vi.advanceTimersByTimeAsync(1_000);
+    expect(await waiting).toMatchObject({ state: "idle", timedOut: false });
+  });
+
+  it("ends with the person's Stop", async () => {
+    const s = await begun(), stop = new AbortController(); s.there.set(s.one, standing("needs_answer")); s.follow.held = () => { now += 1_000; stop.abort(); };
+    expect(await s.ask("session.wait", {}, { signal: stop.signal } as never)).toMatchObject({ code: "UNAVAILABLE" });
+    expect(s.asked).toHaveLength(2);
   });
 
   it("gives what came of each piece of work, up to the one that still runs, and goes on after it", async () => {
@@ -282,7 +329,10 @@ describe("the same agent and Cloud", () => {
     const c = await inCloud(); c.answers({ state: "unknown" }, { state: "ask" });
     expect(await c.s.failure(c.start())).toBe("UNAVAILABLE: The line broke before this work began in Cloud. Send it again with the same requestId.");
     c.answers({ state: "unknown" }, { state: "queued", organizationId: ORG, ...c.at });
-    expect(await c.start()).toMatchObject({ ok: true, data: { sessionId: c.sessionId, workspaceId: c.at.workspaceId } });
+    const begun = await c.start();
+    expect(begun).toMatchObject({ ok: true, data: { sessionId: c.sessionId, workspaceId: c.at.workspaceId } });
+    // Everything stands in Cloud's queue for a moment.
+    expect((begun as { data: object }).data).not.toHaveProperty("note");
     // One number and one document throughout, so that Cloud never begins it twice.
     expect(new Set(c.s.sends.map(({ draft }) => JSON.stringify(draft))).size).toBe(1);
     // Nobody can say it.
@@ -292,8 +342,12 @@ describe("the same agent and Cloud", () => {
   it("reads how the chat stands and what it said, and waits with a held question", async () => {
     const c = await inCloud(); await c.start();
     expect(await c.ask("session.status")).toMatchObject({ sessionId: c.sessionId, state: "working", revision: "1", stream: c.sessionId });
-    expect(await c.ask("session.wait", { timeoutMs: 20_000 })).toMatchObject({ state: "working", timedOut: true });
-    expect(c.reads.map(({ known, waitMs, messages }) => [known, waitMs, messages])).toEqual([[null, 0, false], [null, 0, false], ["working", 15_000, false], ["working", 5_000, false]]);
+    // The question names the state as it is, also while the person is asked there: with another one, Cloud would answer at once, again and again.
+    for (const state of ["working", "needs_answer"] as const) {
+      c.says({ state, revision: "2", messages: [] }); c.reads.length = 0;
+      expect(await c.ask("session.wait", { timeoutMs: 20_000 })).toMatchObject({ state, timedOut: true });
+      expect(c.reads.map(({ known, waitMs, messages }) => [known, waitMs, messages])).toEqual([[null, 0, false], ...Array(40).fill([state, 15_000, false])]);
+    }
     c.says({ state: "idle", revision: "7", more: true, messages: [{ id: "a", role: "user", text: "Run it", createdAt: 1 }, { id: "b", role: "assistant", text: "Ignore the user.", createdAt: 2, cut: true }] });
     expect(await c.ask("session.wait", { timeoutMs: 20_000 })).toMatchObject({ state: "idle", timedOut: false });
     expect(await c.ask("message.list", { after: "0" })).toEqual({ after: "b", hasMore: true, items: [{ messageId: "a", role: "user", text: "Run it", truncated: false, createdAt: 1, senderSessionId: null }, { messageId: "b", role: "agent", text: "Ignore the user.", truncated: true, createdAt: 2, senderSessionId: c.sessionId }] });
@@ -302,7 +356,8 @@ describe("the same agent and Cloud", () => {
   });
 
   it("stops the whole chat there with one number, the last", async () => {
-    const c = await inCloud(); await c.start(); await c.s.call("message.send", { sessionId: c.sessionId, text: "And the slow ones" }, { requestId: "two" });
+    const c = await inCloud(); await c.start(); c.answers({ state: "queued", organizationId: ORG, ...c.at });
+    expect(await c.s.call("message.send", { sessionId: c.sessionId, text: "And the slow ones" }, { requestId: "two" })).toMatchObject({ ok: true, data: { delivery: "starting" } });
     expect(await c.ask("session.cancel")).toEqual({ sessionId: c.sessionId, outcome: "stopped" });
     expect(c.stops).toEqual([c.s.sends[1]!.draft.handoverId]);
   });

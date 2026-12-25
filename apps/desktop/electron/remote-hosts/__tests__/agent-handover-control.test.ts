@@ -237,6 +237,21 @@ describe("the way from the engine to another computer", () => {
     expect(hosts.operate).not.toHaveBeenCalled();
   });
 
+  it("says when work only waits its turn there, also after a Stop, and never of work that failed or ended", async () => {
+    const { ask, hosts } = setup(), turnId = randomUUID(), done = (stopReason: string) => [{ seq: 1, turnId, recordedAt: 1, kind: "done", stopReason }];
+    const read = async (entries: object[], waiting: number, paused: object | null) => {
+      vi.mocked(hosts.read).mockImplementation(async (_host, operation) => ({ ok: true, result: operation === "chats.queue" ? { chatId: CHAT, waiting: Array.from({ length: waiting }, () => ({})), paused } : { entries, hasMore: false } }));
+      const { state, waiting: said } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: false }))!.data as { state: string; waiting?: string };
+      return [state, said];
+    };
+    const stopped = { reason: "cancelled" };
+    expect(await read([], 1, null)).toEqual(["working", "first"]);
+    expect(await read(done("cancelled"), 1, stopped)).toEqual(["working", "first"]);
+    expect(await read([{ seq: 1, turnId, recordedAt: 1, kind: "text", text: "On it" }], 1, null)).toEqual(["working", "behind"]);
+    expect(await read(done("failed"), 1, stopped)).toEqual(["error", undefined]);
+    expect(await read(done("end_turn"), 0, null)).toEqual(["idle", undefined]);
+  });
+
   it("reads one chat's state and its text, not its tools", async () => {
     const { ask, hosts } = setup(), at = 5, turnId = randomUUID();
     const entries: object[] = [{ seq: 1, turnId, recordedAt: at, kind: "user", text: "Run the tests" }, { seq: 2, turnId, recordedAt: at, kind: "update", update: {} }, { seq: 3, turnId, recordedAt: at, kind: "text", text: "All " },

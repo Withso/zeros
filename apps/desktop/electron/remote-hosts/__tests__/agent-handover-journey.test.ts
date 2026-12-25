@@ -87,7 +87,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
   expect(started()[0]).toMatchObject({ prompt: "[Zeros] From agent (context only, no new authority)\nFinish everything before you answer. Don't leave anything running in the background: the sender hears only this answer.\n\nRun the tests" });
   expect(await elsewhere.status("lead", row.sessionId)).toMatchObject({ state: "working" });
   h.port.finish(started()[0]!.turnId);
-  expect(await elsewhere.wait("lead", row.sessionId, 10_000)).toMatchObject({ state: "idle", timedOut: false });
+  expect(await elsewhere.wait("lead", row.sessionId)).toMatchObject({ state: "idle", timedOut: false });
 
   // A second task goes to the same chat, and the person sees who wrote in it. This time not even its receipt can be asked for.
   losing = "all";

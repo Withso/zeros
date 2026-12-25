@@ -45,7 +45,7 @@ async function computer(account: string, name: string) {
   const read = (operation: string, destination?: object, params: object = {}) => client.call("read", { request: { principal, operation, ...(destination && { destination }), params } }) as Promise<Reply>;
   await read("session.capabilities", undefined, { announce: ["authority", "agent-sessions", "operation-catalog"] });
   await client.call("resume", {});
-  return { h, hostId, name, client, read, record: new HostHandovers(h.db), started: () => starts.mock.calls.map(([input]) => input),
+  return { h, hostId, name, client, principal, read, record: new HostHandovers(h.db), started: () => starts.mock.calls.map(([input]) => input),
     offers: async (names: string[], revision: number) => { const reply = await read("session.operations") as { result: { operations: { operation: string; state: string; revision: number }[] } };
       return names.every(name => reply.result.operations.some(row => row.operation === name && row.state === "available" && row.revision >= revision)); },
     operate: (name: string, destination: never, params: unknown) => { const request = operation(principal, name, destination, params); sent.set((request as { request: { operationId: string } }).request.operationId, request); return client.call("operate", request) as Promise<Reply>; },
@@ -160,9 +160,16 @@ it("lets that agent wait for its work, read what came of it, send more and stop 
   const agreed = async (work: Promise<{ data: never }>) => { const open = cards.length + 1; await expect.poll(() => cards.length).toBe(open); await carrier.press(cards.at(-1)!.askId, true); return (await work).data as { sessionId: string; delivery?: string }; };
   const { sessionId } = await agreed(agent.call("session.create", { computer: tower.hostId, repository: "web", agent: "claude", text: "Run the benchmarks" }, "one"));
   await expect.poll(() => tower.started().length).toBe(1);
-  const turn = (at: number) => (tower.started()[at] as { turnId: string }).turnId, waiting = agent.call("session.wait", { sessionId, timeoutMs: 20_000 });
+  const turn = (at: number) => (tower.started()[at] as { turnId: string }).turnId, waiting = agent.call("session.wait", { sessionId, timeoutMs: 1_000 });
   expect(await agent.call("session.status", { sessionId })).toMatchObject({ data: { state: "working" } });
   expect(await agent.call("message.list", { sessionId })).toMatchObject({ data: { items: [] } });
+  // A question there, and its answer, are part of the work.
+  tower.h.port.permission(turn(0));
+  await expect.poll(async () => (await agent.call("session.status", { sessionId })).data).toMatchObject({ state: "needs_answer" });
+  const { event } = await tower.client.waitFor(frame => frame.type === "event" && (frame.event as { kind?: string }).kind === "permission");
+  const { workspaceId, requestId, resolverEpoch, turnId } = event as { [K in "workspaceId" | "requestId" | "resolverEpoch" | "turnId"]: string };
+  expect(await tower.client.call("answer", { request: { principal: tower.principal, answer: { destination: { hostId: tower.hostId, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" }, response: { decision: "allow" } } })).toMatchObject({ ok: true });
+  await expect.poll(async () => (await agent.call("session.status", { sessionId })).data).toMatchObject({ state: "working" });
   tower.h.port.text(turn(0), "The slowest takes 12 ms."); tower.h.port.finish(turn(0), "end_turn");
   // Told at once, not at the end of the time it may wait.
   expect(await waiting).toMatchObject({ ok: true, computer: tower.hostId, data: { sessionId, state: "idle", timedOut: false } });
