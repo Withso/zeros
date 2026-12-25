@@ -51,7 +51,7 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await shot("1-layer");
   check("a right-click selects the layer pointed at and marks it", (await selection()).layers.join() === "home-heading" &&
     await menu.locator('[data-design-menu-layer="home-heading"]').getAttribute("aria-current") === "true");
-  check("the few usual things, and the way to all of them", (await names()).join("|").includes("Copy⌘C|Duplicate⌘D|Make component|Show the code|All commands⌘K"), await names());
+  check("the few usual things, and the way to all of them", (await names()).join("|").includes("Copy⌘C|Duplicate⌘D|Hide⇧H|Make component|Show the code|All commands⌘K"), await names());
   await row(/^Duplicate/).click();
   await expect.poll(async () => (await selection()).layers.join()).toMatch(/^home-heading-copy-/);
   await expect(canvas).toBeFocused();
@@ -69,9 +69,23 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await expect(page.getByRole("dialog")).toHaveCount(0);
   check("All commands opens ⌘K", true);
 
+  // Hidden, it can't be pointed at any more: the same key brings it back.
+  const hidden = () => layer("home-heading").evaluate((element) => getComputedStyle(element).visibility === "hidden" || element.getClientRects().length === 0);
+  await rightClick(await point("home-heading"));
+  await menu.locator('[data-design-menu-layer="home-heading"]').click();
+  await expect.poll(async () => (await selection()).layers.join()).toBe("home-heading");
+  await rightClick(await point("home-heading"));
+  await row(/^Hide/).click();
+  await expect.poll(hidden).toBe(true);
+  await expect(canvas).toBeFocused();
+  await page.keyboard.press("Shift+H");
+  await expect.poll(hidden).toBe(false);
+  check("Hide takes a layer out of view, and its key brings it back", (await selection()).layers.join() === "home-heading");
+
   const label = await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').boundingBox();
   await rightClick([label.x + 12, label.y + label.height / 2]);
-  check("on a frame's name it is about the frame", (await selection()).frameSelected && (await row("Duplicate as independent frame").count()) === 1, await names());
+  check("on a frame's name it is about the frame", (await selection()).frameSelected && (await row("Duplicate as independent frame").count()) === 1 &&
+    (await names()).join("|").includes("Bring to the front]|Send to the back[") && await row(/^Hide/).count() === 0, await names());
   await close();
   await expect(canvas).toBeFocused();
 

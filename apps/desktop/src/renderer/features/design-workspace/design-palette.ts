@@ -18,6 +18,8 @@ import { designSelectableLayerTree } from "./state/design-component-bindings";
 import { designLayerDisplayName } from "./state/design-component-parts";
 import { designFramePlayback } from "./state/design-frame-playback";
 import { designFrameViews, designPresentedFrame, type DesignFrameView } from "./state/design-frame-view";
+import { designSelectionHiding } from "./state/design-hide";
+import { offeredDesignCommands } from "./state/design-offered-commands";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { selectDesignTargets } from "./state/design-selection";
 import { provideDesignPalette, type DesignPalette, type DesignPaletteEntry, type DesignPaletteIcon } from "./state/design-palette-source";
@@ -32,8 +34,9 @@ interface DesignCommand {
   shortcut: string;
   press: DesignKeys;
   /** What it needs: something, a layer, layers that stand free in one parent,
-   * those or frames, one text or one frame selected. */
-  needs?: "selection" | "layer" | "free" | "stack" | "text" | "frame";
+   * those or frames, layers with an eye in Layers, one text or one frame
+   * selected. */
+  needs?: "selection" | "layer" | "free" | "stack" | "hide" | "text" | "frame";
   first?: true;
   keywords?: readonly string[];
 }
@@ -51,6 +54,7 @@ const COMMANDS: readonly DesignCommand[] = [
   { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "free", keywords: ["wrap", "group"] },
   { id: "front", label: "Bring to the front", shortcut: "]", press: { key: "]" }, needs: "stack", keywords: ["above", "top", "order"] },
   { id: "back", label: "Send to the back", shortcut: "[", press: { key: "[" }, needs: "stack", keywords: ["below", "behind", "order"] },
+  { id: "hide", label: "Hide", shortcut: "⇧H", press: { key: "H", shift: true }, needs: "hide", keywords: ["show", "visible", "invisible", "eye"] },
   { id: "ungroup", label: "Ungroup", shortcut: "⇧⌘G", press: { key: "G", meta: true, shift: true }, needs: "layer" },
   { id: "bold", label: "Bold", shortcut: "⌘B", press: { key: "b", meta: true }, needs: "text", keywords: ["weight", "font"] },
   { id: "enter", label: "Select what is inside", shortcut: "↵", press: { key: "Enter" }, needs: "selection", keywords: ["child", "children"] },
@@ -184,11 +188,13 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
 
   const targets = view.selectedTargets, target = targets[0], targetFrame = target && byFile.get(target.frame);
   const node = target?.nodeId ? runtime?.[target.frame]?.detailsByNode[target.nodeId] : undefined;
+  const hiding = designSelectionHiding(workspaceId);
   const has = {
     selection: targets.length > 0,
     layer: Boolean(target?.nodeId),
     free: designSelectionStandsFree(workspaceId),
     stack: targets.length > 0 && (targets.every(({ nodeId }) => !nodeId) || designSelectionStandsFree(workspaceId)),
+    hide: hiding !== null,
     frame: targets.length === 1 && Boolean(target && !target.nodeId),
     text: targets.length === 1 && Boolean(node && designRuntimeLayerLabel(node) === "Text"),
   };
@@ -202,7 +208,8 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
     run();
   };
   const entries: DesignPaletteEntry[] = COMMANDS.filter(({ needs }) => !needs || has[needs]).map((command) => ({
-    id: `design:${command.id}`, group: command.needs && selected ? selected : "This page", label: command.label, shortcut: command.shortcut,
+    id: `design:${command.id}`, group: command.needs && selected ? selected : "This page",
+    label: command.id === "hide" && hiding?.hidden ? "Show" : command.label, shortcut: command.shortcut,
     keywords: command.keywords, icon: "command", first: command.first === true,
     run: () => { if (viewport.current) pressDesignKeys(viewport.current, command.press); },
   }));
@@ -226,6 +233,10 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
     keywords: ["create", "reuse", "variant"], run: () => askAgent(designCreateComponentBrief(candidate)) });
   if (openDesignSystem) entries.push({ id: "design:system", group: "This page", label: "Design system", icon: "command", first: false,
     keywords: ["tokens", "fonts", "components", "colors"], run: openDesignSystem });
+  for (const percent of [50, 200]) entries.push({ id: `design:zoom-${percent}`, group: "This page", label: `Zoom to ${percent}%`, icon: "command", first: false,
+    keywords: ["half", "double", "size"], run: onCanvas(() => zoomActions.current?.zoomTo(percent / 100)) });
+  for (const { id, label, keywords, selection, run } of offeredDesignCommands()) entries.push({
+    id: `design:${id}`, group: selection && selected ? selected : "This page", label, icon: "command", first: false, keywords, run: onCanvas(run) });
   const onPage = new Set((pages.find(({ id }) => id === view.activePageId)?.frameFiles) ?? byFile.keys());
   const warnings = (snapshot?.lint?.violations ?? []).filter(({ file }) => onPage.has(file)), warningsShown = designWarningsShown(workspaceId);
   if (warnings.length || warningsShown) entries.push({ id: "design:warnings", group: "This page", label: warningsShown ? "Hide the warnings" : "Show the warnings",

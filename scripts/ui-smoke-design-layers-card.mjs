@@ -159,6 +159,8 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await shown();
   await page.waitForTimeout(400);
   check("with nothing selected it lists every frame, at the left edge", (await rows.allInnerTexts()).some((text) => text.includes("Pricing")) && (await box(card)).x < 60);
+  const listed = await rows.count(), framesThere = await page.locator("[data-design-frame]").count();
+  check("one row each, also for the frame that stood open before", framesThere > 1 && listed === framesThere, `${listed} of ${framesThere}`);
   check("clear of the frames", (await frame()).x >= (await box(card)).right, JSON.stringify([await frame(), await box(card)]));
   await rows.filter({ hasText: "Pricing" }).first().click();
   await expect.poll(async () => (await surface(page, "read")).selectedFrame).toBe("pricing.html");

@@ -81,8 +81,8 @@ export function designSelectionPanelShortcut(event: KeyboardEvent): DesignSelect
   return !event.shiftKey && matchesShortcutLetter(event, "l") ? "layers" : null;
 }
 
-export function toggleDesignSelectionPanel(workspaceId: string, panel: DesignSelectionPanel): void {
-  if (panel === "layers") toggleDesignLayersCard(workspaceId);
+export function toggleDesignSelectionPanel(workspaceId: string, panel: DesignSelectionPanel, pageFrames?: readonly string[]): void {
+  if (panel === "layers") toggleDesignLayersCard(workspaceId, pageFrames);
   else if (panel === "style") toggleDesignStyleCard(workspaceId);
   else toggleDesignFullPanel(workspaceId);
 }

@@ -203,6 +203,22 @@ const DISTRIBUTE = [
   ["Distribute vertically", AlignVerticalDistributeCenter, { type: "distribute", axis: "y", target: "self" }],
 ] as const;
 
+/** What the rows of the full panel and its menu do with the selected layers, as
+ * commands for ⌘K. */
+export function designArrangeCommands({ details, layoutParents, frameSelected }: {
+  details: DesignRuntimeNodeDetails; layoutParents?: readonly DesignRuntimeNodeDetails[]; frameSelected?: boolean;
+}): { label: string; action: DesignLayoutAction }[] {
+  const selection = layoutParents?.length ? layoutParents : [details], { loose, blocked } = arrangementOf(selection);
+  const alone = selection.length === 1 && !frameSelected && loose.length === 1;
+  const rows = [
+    ...(alone || (loose.length > 1 && !blocked) ? [...alignActions("x"), ...alignActions("y")] : []),
+    ...(loose.length > 2 && !blocked ? DISTRIBUTE : []),
+    ...ROTATE_AND_FLIP,
+    ...(!frameSelected && selection.every((node) => node.layout?.parentId) ? [["Resize to fill", Maximize, { type: "resize-fill" }] as const] : []),
+  ];
+  return rows.map(([label, , action]) => ({ label, action }));
+}
+
 /** Which selected layers can be aligned or spread: those their parent doesn't
  * place, together in one parent. */
 function arrangementOf(selection: readonly DesignRuntimeNodeDetails[]) {

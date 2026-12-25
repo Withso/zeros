@@ -8,11 +8,12 @@ import type { MenuAnchor } from "../../shared/ui/menu-anchor";
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut,
 } from "../../shared/ui/primitives/context-menu";
-import { Braces, Check, Component, Copy, Duplicate, Frame, Image, Search, Spline, Type } from "./design-icons";
+import { Braces, BringToFront, Check, Component, Copy, Duplicate, Eye, EyeClosed, Frame, Image, Search, SendToBack, Spline, Type } from "./design-icons";
 import { designCommand, pressDesignKeys } from "./design-palette";
 import { DesignComponentSign } from "./design-component-sign";
 import type { DesignLayerLabel } from "./design-layer-label";
 import { designComponentPartHost } from "./state/design-component-parts";
+import type { DesignSelectionHiding } from "./state/design-hide";
 
 export interface DesignCanvasMenuLayer { oid: string; name: string; kind: DesignLayerLabel; instance: boolean }
 
@@ -41,15 +42,16 @@ export function designMenuTarget(input: {
 
 interface Row { label: string; Icon: ComponentType; shortcut?: string; run(): void }
 
-export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
+export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, hiding, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
   open: boolean;
   anchor: MenuAnchor;
   frame: { title: string };
   layers: readonly DesignCanvasMenuLayer[];
   /** The selected layers of the frame; none for the frame itself. */
   selected: readonly string[];
-  /** They can be wrapped in a frame. */
+  /** They can be wrapped in a frame, and change places front to back. */
   free: boolean;
+  hiding: DesignSelectionHiding | null;
   canvas: RefObject<HTMLElement>;
   /** The way from an instance to its main component. */
   main: { label: string; open(): void } | null;
@@ -61,9 +63,9 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
   onDuplicateIndependent: (() => void) | null;
 }) {
   const chosen = useRef<(() => void) | null>(null);
-  const command = (id: string, Icon: Row["Icon"]): Row => {
+  const command = (id: string, Icon: Row["Icon"], name?: string): Row => {
     const { label, shortcut, press } = designCommand(id);
-    return { label, shortcut, Icon, run: () => { if (canvas.current) pressDesignKeys(canvas.current, press); } };
+    return { label: name ?? label, shortcut, Icon, run: () => { if (canvas.current) pressDesignKeys(canvas.current, press); } };
   };
   const groups: Row[][] = [
     [
@@ -71,7 +73,9 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
       // A part of an instance is its component's, there is only the one.
       ...(selected.some((oid) => designComponentPartHost(oid) !== oid) ? [] : [command("duplicate", Duplicate)]),
       ...(onDuplicateIndependent ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
+      ...(hiding ? [command("hide", hiding.hidden ? Eye : EyeClosed, hiding.hidden ? "Show" : "Hide")] : []),
     ],
+    free || selected.length === 0 ? [command("front", BringToFront), command("back", SendToBack)] : [],
     [
       ...(main ? [{ label: main.label, Icon: Component, run: main.open }] : []),
       ...(onMakeComponent ? [{ label: "Make component", Icon: Component, run: onMakeComponent }] : []),

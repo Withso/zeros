@@ -22,6 +22,7 @@ import {
   invalidateDesignWorkspaceSnapshot,
   waitForPendingDesignEdits,
 } from "./state/design-workspace-cache";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import { triggerGitRefresh } from "../../shell/use-git-refresh-key";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 
@@ -124,6 +125,8 @@ export function DesignDirectoryPicker({
   directories: readonly string[];
   choose: (directory: string) => void;
 }) {
+  useOfferedDesignCommands(active, () =>
+    [{ id: "folder", label: "Switch Design folder", keywords: ["directory", "project", "open", "change"], run: () => setOpen(true) }]);
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
