@@ -120,11 +120,12 @@ describe("what a person's app asks the server and sends", () => {
       asks({ deviceKeys: Array.from({ length: L.deviceKeys + 1 }, () => app().deviceKey) })]).toEqual([false, false, false, false, false]);
   });
 
-  it("reads each open question whole, and of a computer it isn't paired with only the name and how many wait", () => {
-    expect([reply({}), reply({ questions: [question] }), reply({ elsewhere: [{ computer: "Build server", waiting: 2 }] })]).toEqual([true, true, true]);
+  it("reads each open question whole, and of a computer it isn't paired with only its name and the chat that waits", () => {
+    const waits = { workspaceId: NUMBER, chatId: "chat", computer: "Build server" };
+    expect([reply({}), reply({ questions: [question] }), reply({ elsewhere: [waits] })]).toEqual([true, true, true]);
     for (const wrong of [{ leftMs: 0 }, { leftMs: L.answerWithinMs + 1 }, { challenge: "short" }, { computer: "Build server" }]) expect(reply({ questions: [{ ...question, ...wrong }] })).toBe(false);
-    for (const wrong of [{ waiting: 0 }, { text: "Run the benchmarks" }, { handoverId: NUMBER }, { computer: "Build\u202eserver" }])
-      expect(reply({ elsewhere: [{ computer: "Build server", waiting: 2, ...wrong }] })).toBe(false);
+    for (const wrong of [{ workspaceId: "ws" }, { chatId: "" }, { text: "Run the benchmarks" }, { handoverId: NUMBER }, { computer: "Build\u202eserver" }])
+      expect(reply({ elsewhere: [{ ...waits, ...wrong }] })).toBe(false);
   });
 
   it("says why the computer didn't take the last answer from one of the app's keys, or null", () => {
@@ -152,7 +153,8 @@ describe("what a computer reports", () => {
     for (const end of [report({ state: "refused", challenge: null, reason: "busy" }), report({ state: "denied", challenge: null }), report({ state: "no-answer", challenge: null }),
       report({ state: "dropped", challenge: null }), report({ state: "dropped", challenge: null, chat }), report({ state: "stopped", challenge: null, stop: "ended" }),
       report({ state: "stopped", challenge: null, chat, stop: "ended" }), report({ state: "stopped", challenge: null, chat }),
-      report({ state: "running", challenge: null, chat, stop: "person-since" }), report({ state: "failed", challenge: null, chat, result: { text: "Half", cut: false } })])
+      report({ state: "running", challenge: null, chat, stop: "person-since" }), report({ state: "failed", challenge: null, chat, result: { text: "Half", cut: false } }),
+      ...(["no-access", "unanswered"] as const).map(reason => report({ state: "failed", challenge: null, chat, reason, result: { text: "Half", cut: false } })), report({ state: "refused", challenge: null, reason: "no-access" })])
       expect(fits(end), JSON.stringify(end)).toBe(true);
     expect(fits(report({ refusedAnswer: { signature: SIGNATURE, reason: "app" } }))).toBe(true);
     expect(fits({ kind: "unknown", handoverId: NUMBER })).toBe(true);
@@ -166,7 +168,8 @@ describe("what a computer reports", () => {
       report({ state: "running", challenge: null, chat, result: { text: "x", cut: false } }), report({ state: "running", challenge: null, chat, stop: "ended" }),
       report({ state: "stopped", challenge: null, stop: "person-since", chat }), report({ state: "dropped", challenge: null, stop: "person-since" }),
       report({ counter: 0 }), report({ state: "waiting" as never, challenge: null }), { ...report(), urgent: true }, report({ chat: { ...chat, computerId: SERVER } } as never),
-      report({ state: "refused", challenge: null, reason: "made-up" } as never),
+      report({ state: "refused", challenge: null, reason: "made-up" } as never), report({ state: "refused", challenge: null, reason: "unanswered" }),
+      report({ state: "failed", challenge: null, chat, reason: "busy" }), report({ state: "running", challenge: null, chat, reason: "no-access" }), report({ state: "stopped", challenge: null, chat, reason: "no-access" }),
     ]) expect(fits(wrong), JSON.stringify(wrong)).toBe(false);
   });
 

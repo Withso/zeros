@@ -2,17 +2,20 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { RemoteAttention } from "../../features/remote-hosts/remote-attention";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../features/remote-hosts/remote-workspaces-sync";
+import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
 import { type RemoteHostCommands, type RemoteHostsMessage, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { publishRemoteProject } from "../../state/remote-workspace-catalog";
 import type { ShellTab } from "../shell-tabs-model";
 import { ShellTabStrip } from "../shell-tab-strip";
-import { SidebarMachineWorkspaceRow } from "../sidebar-workspace-row";
+import { SidebarWorkspaceRow } from "../sidebar-workspace-row";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", WORKSPACE = "22222222-2222-4222-8222-222222222222", CHAT = "44444444-4444-4444-8444-444444444444";
+const NONE: string[] = [];
 const id = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
 const key = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE });
 const tabs = vi.hoisted(() => ({ list: [] as unknown[] }));
@@ -44,17 +47,15 @@ async function open({ tab = true } = {}) {
     listen: async handler => { apply = handler; return () => {}; },
   });
   const root = createRoot(document.body.appendChild(document.createElement("div")));
-  onTestFinished(() => { act(() => root.unmount()); stop(); document.body.innerHTML = ""; vi.restoreAllMocks(); });
+  onTestFinished(() => { act(() => root.unmount()); stop(); document.body.innerHTML = ""; vi.restoreAllMocks(); resetChatUnreadForTests(); });
   let sequence = 0, seq = 0, connected = true;
   const frame = (body: object) => act(async () => apply({ hostId: HOST, stream: id(90), seq: seq++, ...body } as RemoteHostsMessage));
   const order = () => ({ bootId: id(91), sequence: sequence++ });
   const watch = vi.fn(async (_hostIds: string[]) => {});
   const show = (row = true) => act(async () => root.render(createElement(TooltipProvider, { children: [
     createElement(RemoteAttention, { key: "attention", watch }), createElement(ShellTabStrip, { key: "tabs" }),
-    row && createElement(SidebarMachineWorkspaceRow, { key: "row", grouped: false, active: false, surfaceActive: true, onOpen() {}, row: {
-      key, pairing: "a", label: "boston", updatedAt: 0, mayShare: false, github: null, repository: { key: "web", name: "web" }, projectId: null,
-      machine: { hostId: HOST, pairing: "a", name: "studio", connected },
-    } }),
+    row && createElement(SidebarWorkspaceRow, { key: "row", workspace: remoteWorkspaceRow({ hostId: HOST, workspaceId: WORKSPACE }, { title: "boston", branch: "" }),
+      machine: { hostId: HOST, pairing: "a", name: "studio", connected }, repositoryLead: true, grouped: false, active: false, project: null, chatIds: NONE, onSelect() {}, onPrefetch() {} }),
   ] })));
   const connection = async (now: boolean) => {
     connected = now;
@@ -68,13 +69,15 @@ async function open({ tab = true } = {}) {
   return {
     watch, show, connection,
     event: (event: object) => frame({ kind: "event", order: order(), event: { workspaceId: WORKSPACE, chatId: CHAT, turnId: id(1), ...event } }),
+    /** The person looks at that chat. */
+    read: () => act(async () => setChatsInView([remoteScopedId({ hostId: HOST, workspaceId: WORKSPACE }, CHAT)])),
     row: () => document.querySelector("[data-active]:not([role=tab])")!, tab: () => document.querySelector("[role=tab]")!,
   };
 }
 
 const mark = (of: Element) => (of.querySelector("[data-sidebar-lead-dot=status], [data-shell-tab-mark], [aria-label=\"Agent working\"], .lucide-server")?.getAttribute("aria-label")) ?? null;
 
-it("shows work on another computer in its row and tab as Local work, until it ends", async () => {
+it("shows work on another computer in its row and tab as Local work, and that it is done until somebody looks", async () => {
   const t = await open();
   expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
   await t.event({ kind: "text", text: "On it" });
@@ -84,8 +87,14 @@ it("shows work on another computer in its row and tab as Local work, until it en
   await t.show(false);
   await t.event({ kind: "done", stopReason: "end_turn" });
   await t.show();
-  expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
+  expect([mark(t.row()), mark(t.tab())]).toEqual(["Done", "Done"]);
   expect(t.row().textContent).not.toContain("Working");
+  await t.read();
+  expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
+  // Watched to its end, or stopped: nothing to tell.
+  await t.event({ kind: "text", turnId: id(2), text: "More" });
+  await t.event({ kind: "done", turnId: id(2), stopReason: "end_turn" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
 });
 
 it("says what waits for this person, then goes on", async () => {
@@ -94,7 +103,7 @@ it("says what waits for this person, then goes on", async () => {
   await t.event({ kind: "permission", requestId: id(5), resolverEpoch: 1, expiresAt: Date.now() + 60_000, title: "Bash: ls" });
   expect([mark(t.row()), mark(t.tab())]).toEqual(["Needs approval", "Needs approval"]);
   expect(t.row().textContent).toContain("Needs approval");
-  await t.event({ kind: "done", stopReason: "end_turn" });
+  await t.event({ kind: "done", stopReason: "cancelled" });
   expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
 });
 

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
-import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
+import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
@@ -37,6 +37,12 @@ import type { HostPromptChoice } from "../agent-sessions";
 import { WorkspaceLimitReached } from "../host-directory";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
+import { hostTurnLimits } from "../turn-limits";
+
+vi.mock("../turn-limits", async load => {
+  const real = await load<typeof import("../turn-limits")>();
+  return { ...real, hostTurnLimits: vi.fn(real.hostTurnLimits) };
+});
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
@@ -285,7 +291,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -293,9 +299,9 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostAutomation.set", "hostAutomation.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
-      "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup",
+      "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -493,7 +499,7 @@ describe("host adapter", () => {
       expect(await host.adapter.operate(me, input, mode), answer).toMatchObject({ ok: false, reason: "failed", error: { code } });
     }
     // Only a mode some provider offers on a host, and a provider's own model id.
-    for (const params of [{ chatId, modeId: "bypass" }, { chatId, modeId: "accept-edits" }, { chatId, modeId: "full-access" }, { chatId }]) {
+    for (const params of [{ chatId, modeId: "dontAsk" }, { chatId, modeId: "acceptEdits" }, { chatId, modeId: "fullAccess" }, { chatId }]) {
       const { input } = request("AGENT_SET_MODE", destination, params);
       expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
     }
@@ -654,7 +660,7 @@ describe("host adapter", () => {
     const listAgents = vi.fn(async (_params: { refresh?: boolean }) => list as never);
     Object.assign(host.port, { listAgents });
     expect(await read(me, { params: { refresh: true } })).toEqual({ ok: true, result: list });
-    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true });
+    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true }, { free: false, last: expect.any(Function) });
     expect(await read(other)).toEqual({ ok: false, reason: "capability-not-granted" });
     expect(await read(me, { destination: ws(uuid(9)) })).toEqual({ ok: false, reason: "invalid-request" });
     expect(await read(me, { params: { refresh: "yes" } })).toEqual({ ok: false, reason: "invalid-params" });
@@ -2632,7 +2638,7 @@ describe("shared host turns", () => {
 
     it("starts without a question what its person always allows, for all their apps and for nobody else", async () => {
       const host = await handing();
-      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: false });
+      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: true });
       expect(await choose(host, always)).toEqual({ ok: true, result: { saved: true } });
       expect((await host.hand(host.handover())).state).toBe("started");
       expect((await host.hand(host.handover(), false, second)).state).toBe("started");
@@ -2640,6 +2646,18 @@ describe("shared host turns", () => {
       expect((await host.hand(host.handover({ startedBy: { accountId: ownerId, name: null, chat: host.handover().startedBy.chat } }), false, other)).state).toBe("ask");
       expect(await choose(host, { agents: "ask" }, second)).toMatchObject({ ok: true });
       expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("names the project of the repository that work goes to, and one press on the card lets that project in", async () => {
+      const host = await handing(), { to } = host.handover(), repositoryId = to.kind === "new-chat" ? to.projectId : "";
+      const show = async (params: object, principal = me) => { const read = await host.adapter.read(principal, { principal, operation: "hostAutomation.show", destination: { kind: "host", hostId: HOST }, params }); return read.ok ? read.result as HostAutomation : read.reason; };
+      const shown = await show({ repositoryId }) as HostAutomation;
+      expect([repositoryId === uuid(11), shown.repository]).toEqual([false, { projectId: uuid(11), revision: 3, name: "Website" }]);
+      expect([await show({}), await show({ repositoryId: "nowhere" }), await show({ repository: repositoryId })]).toMatchObject([expect.not.objectContaining({ repository: expect.anything() }), { repository: null }, "invalid-params"]);
+      expect((await host.hand(host.handover())).state).toBe("ask");
+      expect(await choose(host, automationAllowing(shown, shown.repository!.projectId, "app")!)).toEqual({ ok: true, result: { saved: true } });
+      expect((await host.hand(host.handover())).state).toBe("started");
+      expect(await chosen(host)).toMatchObject({ setting: always });
     });
 
     it("starts nothing more once it is off: what runs goes on, what waits is dropped, and an open question counts for nothing later", async () => {
@@ -2690,7 +2708,8 @@ describe("shared host turns", () => {
       expect([await hand(), await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask", "ask"]);
       await choose(host, { ...always, computers: true });
       expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
-      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => row.revision)).toEqual([2, 2]);
+      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => [row.operation, row.revision, row.state])).toEqual([
+        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 1, "available"], ["agent.handoverStop", 1, "available"]]);
     });
 
     it("lets another computer send more only to a chat in which its own work began", async () => {
@@ -3120,7 +3139,8 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first", "go", "next"]);
   });
 
-  it("queues the third chat at the device limit and retries when either other agent ends", async () => {
+  it("queues the third chat where two may be open, both waiting for an answer, and starts it when either ends", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 2 });
     const host = await sharedChat();
     const next = await createChat(host, host.workspaceId), third = await createChat(host, host.workspaceId);
     const secondTurn = await startTurn(host, host.workspaceId, next);
@@ -3134,7 +3154,8 @@ describe("shared host turns", () => {
     expect(host.port.provider.running(third)).toBe(true);
   });
 
-  it("resumes a paused backlog when a device slot comes free", async () => {
+  it("resumes a paused backlog when a place comes free", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 2 });
     const host = await sharedChat();
     for (const text of ["one","two","three"]) await host.run(host.send(me,text));
     await host.stop(me,host.turnId);

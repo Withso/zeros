@@ -607,7 +607,7 @@ describe("main owns admission", () => {
       { seq: 1, event: { kind: "update", turnId, update } },
       { seq: 2, event: { kind: "done", turnId, stopReason: "failed" } },
     ]);
-    expect(reads(sent, "session.capabilities")).toBe(1);
+    expect(reads(sent, "session.capabilities")).toBe(2);
     expect(await service.read(SECOND, HOST, "messages.window", destination, { chatId })).toMatchObject({ ok: false });
     expect(await service.read(OWNER, HOST, "messages.window", destination, { chatId })).toMatchObject({
       ok: true, result: { entries: expect.arrayContaining([expect.objectContaining({ kind: "update", update })]) },
@@ -847,7 +847,7 @@ describe("main owns admission", () => {
         return { ok: true, session };
       },
       shutdown: () => void (shutdowns += 1),
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     let identity: RemoteHostsIdentity = A;
@@ -973,7 +973,7 @@ describe("gate-off cancels admission in progress", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     const service = new RemoteHostsService({
@@ -1146,7 +1146,7 @@ describe("an authorization change being revalidated", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const service = new RemoteHostsService({ controller: () => controller, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     service.setEnabled(OWNER, true);

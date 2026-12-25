@@ -84,6 +84,15 @@ export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDeci
   return refuse(!planted ? "full-terminal-required" : "isolation-unavailable");
 }
 
+/**
+ * Whether an agent may act here without asking: for whoever gets the host
+ * account's own shell for a script, which asks nothing either.
+ */
+export function mayActFreely(facts: LaunchFacts): boolean {
+  const run = decideLaunch("run", facts);
+  return decideLaunch("agent", facts).ok && run.ok && run.shell === "full";
+}
+
 /** Whose a workspace is and who else sees it, as the host records it. */
 export interface WorkspaceSharing {
   projectId: string | null;

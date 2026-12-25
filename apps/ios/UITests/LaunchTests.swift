@@ -33,6 +33,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(heading(app).waitForExistence(timeout: 10))
     }
 
+    /// One of the bottom bar's tabs.
+    @MainActor private func tab(_ app: XCUIApplication, _ name: String) -> XCUIElement { app.tabBars.buttons[name].firstMatch }
+
     /// Opens the View menu, chooses down the path and closes it with a tap beside it: a choice leaves the menu open.
     @MainActor private func choose(_ app: XCUIApplication, _ path: String...) {
         app.buttons["View options"].tap()
@@ -63,7 +66,15 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(row(6).label.contains("ago"), row(6).label)
         XCTAssertEqual(row(6).value as? String, "1 open pull request")
         XCTAssertLessThan(project.frame.midY, row(3).frame.midY)
-        XCTAssertLessThan(row(3).frame.midY, row(1).frame.midY)
+        // The board's distances: from the bar's buttons to the first heading, and from one workspace to the next.
+        // The heading's lower edge is 22 points under its middle; its upper one is cut off at the row's.
+        XCTAssertEqual(project.frame.maxY - app.buttons["Organization"].frame.midY, 48 + 22, accuracy: 1.5)
+        XCTAssertEqual(row(1).frame.midY - row(3).frame.midY, 62, accuracy: 0.5)
+        // Pulled down far, the list keeps its first heading.
+        let place = project.frame.midY, list = app.collectionViews.firstMatch
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+        XCTAssertTrue(eventually { project.isHittable && abs(project.frame.midY - place) < 1 })
         XCTAssertEqual(project.value as? String, "8 workspaces, expanded")
         project.tap()
         XCTAssertTrue(row(3).waitForNonExistence(timeout: 5))
@@ -120,9 +131,9 @@ final class LaunchTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         type("Run the parity tests", into: composer)
-        for _ in 0..<3 where !app.buttons["menu-home"].exists {
+        for _ in 0..<3 where !tab(app, "Home").isShown {
             backButton(app).tap()
-            _ = app.buttons["menu-home"].waitForExistence(timeout: 2)
+            _ = tab(app, "Home").waitForExistence(timeout: 2)
         }
         let row = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         let other = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
@@ -155,12 +166,18 @@ final class LaunchTests: XCTestCase {
         openSections()
         let first = app.buttons["section-repository:example/project"], second = app.buttons["section-repository:example/notes"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["menu-home"].isShown || app.buttons["New Workspace"].isShown)
+        XCTAssertFalse(tab(app, "Home").isShown || app.buttons["New Workspace"].isShown)
         try auditNamingIssues(app)
         let height = second.frame.midY - first.frame.midY
-        let grip = first.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0))
-        grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height)))
-        XCTAssertTrue(eventually { second.frame.midY < first.frame.midY })
+        // Apple's grip stands at the row's end.
+        let grip = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.maxX - 30, dy: first.frame.midY))
+        for _ in 0..<3 where first.frame.midY < second.frame.midY {
+            // A busy simulator now and then takes the drag for a touch.
+            grip.press(forDuration: 0.5, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height + 8)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            _ = eventually(timeout: 2) { second.frame.midY < first.frame.midY }
+        }
+        XCTAssertLessThan(second.frame.midY, first.frame.midY)
         first.tap()
         XCTAssertTrue(eventually { first.value as? String == "Hidden" })
         app.buttons["Done"].tap()
@@ -174,51 +191,46 @@ final class LaunchTests: XCTestCase {
         XCTAssertLessThan(notes.frame.midY, project.frame.midY)
     }
 
-    /// A choice leaves the View menu's cards open, with the check on it; a card's name leads back, and a tap beside the
-    /// cards closes them, also on the bar, where it does nothing else.
+    /// A choice leaves the View menu open, with the check on it; a tap beside it closes it and does nothing else.
     @MainActor
     func testTheViewMenuStaysOpenUntilYouTapBesideIt() throws {
         let app = fixtureApp()
         app.launch()
         waitForHome(app)
         app.buttons["View options"].tap()
-        let sort = app.buttons["Sort"], filter = app.buttons["Filter"], name = app.buttons["Name"]
-        XCTAssertTrue(sort.waitForExistence(timeout: 5) && filter.exists)
-        XCTAssertFalse(heading(app).isShown, "VoiceOver reads the list behind the menu")
-        sort.tap()
+        let compact = app.buttons["Compact view"].firstMatch, name = app.buttons["Name"].firstMatch
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        compact.tap()
+        XCTAssertTrue(eventually { compact.isShown && compact.isSelected })
+        compact.tap()
+        XCTAssertTrue(eventually { compact.isShown && !compact.isSelected })
+        app.buttons["Sort"].firstMatch.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertFalse(filter.exists, "VoiceOver reads the card behind the submenu")
-        XCTAssertTrue(app.buttons["Last updated"].isSelected && !name.isSelected)
-        try auditNamingIssues(app)
+        XCTAssertTrue(app.buttons["Last updated"].firstMatch.isSelected && !name.isSelected)
         name.tap()
-        XCTAssertTrue(eventually { name.isSelected && !app.buttons["Last updated"].isSelected })
-        XCTAssertTrue(app.buttons["A to Z"].isSelected)
-        sort.tap()
-        XCTAssertTrue(filter.waitForExistence(timeout: 5))
-        XCTAssertFalse(name.exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
-        XCTAssertTrue(filter.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually { name.isShown && name.isSelected && !app.buttons["Last updated"].firstMatch.isSelected })
+        XCTAssertTrue(app.buttons["A to Z"].firstMatch.isSelected)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
         XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Settings"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["workspace-draft"].exists)
     }
 
-    /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
-    /// scrolled it. The menu leaves with the keyboard and inside a workspace.
+    /// The bottom bar: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
+    /// scrolled it. The bar leaves inside a workspace.
     @MainActor
     func testBottomMenuSwitchesBetweenHomeAndSearch() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
         app.launch()
         waitForHome(app)
-        var home: XCUIElement { app.shownButton("menu-home") }
-        var search: XCUIElement { app.shownButton("menu-search") }
+        let home = tab(app, "Home"), search = tab(app, "Search")
         func row(_ index: Int) -> XCUIElement {
             app.shownButton(String(format: "workspace-70000000-0000-4000-8000-%012d", index))
         }
         let project = heading(app, "repository:example/project")
         XCTAssertTrue(row(3).waitForExistence(timeout: 10))
         XCTAssertTrue(home.isSelected && !search.isSelected)
-        XCTAssertEqual([home.label, search.label], ["Home", "Search"])
         let top = project.frame.minY
         app.swipeUp()
         waitUntilStill(row(5))
@@ -228,26 +240,26 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(search.isSelected && !home.isSelected)
         XCTAssertFalse(app.buttons["New Workspace"].isShown || app.buttons["View options"].isShown)
-        try auditNamingIssues(app)
-        // Search once more opens the keyboard, and the menu makes room for it.
-        search.tap()
-        let field = app.textFields["search-field"], close = app.buttons["search-close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(eventually { !home.isShown && !search.isShown })
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        // The audit leaves out what stands this close to the bar.
+        for chip in ["chip-all", "chip-example/project", "chip-example/notes"] {
+            XCTAssertTrue(eventually { app.buttons[chip].readsWellOnGlass }, chip)
+        }
         type("parity", into: field)
         XCTAssertTrue(eventually { !row(2).isShown })
         row(1).tap()
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { !home.isShown })
         backButton(app).tap()
-        // The field and the menu stand free: the keyboard stays away.
-        XCTAssertTrue(eventually { search.isHittable })
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "parity")
-        XCTAssertTrue(row(1).isShown && !row(2).isShown)
+        XCTAssertTrue(eventually { row(1).isShown && !row(2).isShown })
+        XCTAssertTrue(field.isShown)
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
-        // The × clears the field and closes the keyboard; only the workspace just opened is recent.
-        close.tap()
+        // Apple's X clears the field and closes the keyboard, and only the workspace just opened is recent.
+        app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { row(1).isShown && !row(3).isShown })
 
@@ -260,6 +272,14 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         waitUntilStill(project)
         XCTAssertEqual(project.frame.minY, top, accuracy: 2)
+        // Opened with no words typed, a workspace leads back to the field too.
+        search.tap()
+        row(1).tap()
+        XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
+        backButton(app).tap()
+        XCTAssertTrue(eventually { field.isShown && row(1).isShown })
+        // Last, since it changes the text size, at which Home would lose its place.
+        try auditNamingIssues(app)
     }
 
     /// Offline, Home keeps what it read and says so; the fixture's reads still answer, as a saved copy would.
@@ -305,6 +325,62 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["New Workspace"].exists)
         try auditNamingIssues(app)
+    }
+
+    /// Pulled down, the loader takes the notice's place while the list keeps its line, since a row that comes or goes
+    /// under your finger makes the list jump. Closed again, everything is back.
+    @MainActor
+    func testPullingDownKeepsTheNoticesLine() {
+        for loads in [true, false] {
+            let app = fixtureApp()
+            app.launchArguments += ["-fixture-lists", "-fixture-view-only"] + (loads ? ["-fixture-slow-refresh"] : [])
+            app.launch()
+            waitForHome(app)
+            let notice = app.staticTexts["View only"], project = heading(app, "repository:example/project")
+            XCTAssertTrue(notice.waitForExistence(timeout: 5))
+            waitUntilStill(project)
+            let place = project.frame.midY, list = app.collectionViews.firstMatch
+            let pull = {
+                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                    .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+            }
+            if loads {
+                // The first second's reads still come.
+                for _ in 0..<3 where notice.isHittable {
+                    pull()
+                    _ = eventually(timeout: 2) { !notice.isHittable }
+                }
+                XCTAssertTrue(eventually { !notice.isHittable && abs(project.frame.midY - place - 60) < 5 })
+            } else {
+                pull()
+                XCTAssertTrue(eventually { notice.isHittable && abs(project.frame.midY - place) < 1 })
+            }
+            app.terminate()
+        }
+    }
+
+    /// Workspaces that come and go while you hold the list pulled down wait until it rests, then all of them are right.
+    @MainActor
+    func testWorkspacesThatChangeDuringAPullComeWhenTheListRests() {
+        let app = fixtureApp()
+        app.launchArguments += ["-fixture-lists", "-fixture-changed-list"]
+        app.launch()
+        waitForHome(app)
+        let project = heading(app, "repository:example/project"), list = app.collectionViews.firstMatch
+        let gone = app.buttons["workspace-70000000-0000-4000-8000-000000000007"]
+        let new = app.buttons["workspace-70000000-0000-4000-8000-000000000008"]
+        XCTAssertTrue(gone.waitForExistence(timeout: 5))
+        waitUntilStill(project)
+        let place = project.frame.midY
+        // The first second's reads are still the old list.
+        for _ in 0..<3 where !new.exists {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
+                       withVelocity: .default, thenHoldForDuration: 1)
+            _ = new.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(new.isHittable && !gone.exists)
+        XCTAssertTrue(eventually { project.isHittable && abs(project.frame.midY - place) < 1 })
     }
 
     /// A first read without an answer leaves one line and one button, with nothing to filter or write in.
@@ -1054,7 +1130,8 @@ final class LaunchTests: XCTestCase {
             case .contrast:
                 return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
                     || issue.readsWellOnGlass || behindMenu(element) || switchedOff(element)
-            case .textClipped: return insetSheet.intersects(element.frame)
+            // Apple's search field cuts its own hint at the largest sizes.
+            case .textClipped: return insetSheet.intersects(element.frame) || element.elementType == .searchField
             default: return false
             }
         }

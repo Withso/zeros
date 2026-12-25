@@ -1,6 +1,6 @@
 import { REMOTE_QUEUE_TEXT_LENGTH, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
-import { HOST_SESSION_LIMITS, type HostPromptChoice } from "./agent-sessions";
+import type { HostPromptChoice } from "./agent-sessions";
 
 export type HostSender = Pick<RemoteSender, "accountId" | "controllerId" | "operationId">;
 type Actor = Omit<HostSender, "operationId">;
@@ -39,7 +39,10 @@ export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
 type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
 type QueueHooks = {
   allowed(message: HostPrompt): boolean | "waiting";
+  /** Saved together with its drop: it may not start any more, and nobody took it out. */
+  denied?(message: HostPrompt): void;
   start(message: RunningPrompt, dispatch: (record?: () => void) => boolean): Promise<boolean>;
+  /** Whether it can start now. The next recheck asks again. */
   available?(message: HostPrompt): boolean;
   interrupted(message: RunningPrompt): void;
   publish(change: Change): void;
@@ -128,13 +131,14 @@ export class HostPromptQueue {
     return [...this.chats.values()].some(chat => chat.chatId === chatId && (chat.active ? !this.finishing.has(chat.active.turnId) : chat.waiting.length > 0 && !chat.pause));
   }
 
-  private ready(message: HostPrompt) {
+  /** Every turn that starts or runs, in all chats. */
+  open(): RunningPrompt[] {
     const active = [...this.preparing.values()];
     for (const chat of this.chats.values()) if (chat.active && !this.finishing.has(chat.active.turnId)) active.push(chat.active);
-    return active.length < HOST_SESSION_LIMITS.host &&
-      active.filter(turn => turn.sender.controllerId === message.sender.controllerId).length < HOST_SESSION_LIMITS.controller &&
-      this.hooks.available?.(message) !== false;
+    return active;
   }
+
+  private ready(message: HostPrompt) { return this.hooks.available?.(message) !== false; }
 
   close(): void { this.closed = true; }
 
@@ -262,13 +266,13 @@ export class HostPromptQueue {
           this.recovering.delete(key);
           if (chat.active) this.finishing.add(chat.active.turnId);
         }
-        for (const item of chat.waiting)
-          if (!this.hooks.allowed(item)) this.revoked.add(item.sender.operationId);
+        const denied = chat.waiting.filter(item => !this.hooks.allowed(item));
+        for (const item of denied) this.revoked.add(item.sender.operationId);
         const lost = chat.waiting.filter(item => this.revoked.has(item.sender.operationId));
         const finished = chat.active && this.finishing.has(chat.active.turnId);
         if (finished || lost.length || (!chat.active && !chat.waiting.length)) {
           this.save({ ...chat, active: finished ? undefined : chat.active, waiting: chat.waiting.filter(m => !lost.includes(m)) },
-            lost.map(message => ({ message, state: "dropped", turnId: null })));
+            lost.map(message => ({ message, state: "dropped", turnId: null })), () => { for (const message of denied) this.hooks.denied?.(message); });
           if (finished) this.finishing.delete(chat.active!.turnId);
         }
         const current = this.chats.get(key);

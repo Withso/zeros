@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -711,8 +711,8 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
   it("does not adopt the branch of another registered worktree moved onto the checkout path", async () => {
     const b = await bound();
     const original = getWorkspaceById(b.native)!.branch;
-    git(b.w.repo, "worktree", "move", b.checkout, b.moved);
-    git(b.w.repo, "worktree", "move", b.sibling, b.checkout);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.checkout, b.moved);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.sibling, b.checkout);
     git(b.checkout, "switch", "-qc", "other-worktree");
     const restarted = new RealHostEnginePort(b.w.repositories, () => {});
     expect(await restarted.diff(b.native, "a", LIMITS)).toBeNull();
@@ -1875,6 +1875,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     const state = {
       events: null as HostSessionEvents | null,
       opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>; loaded?: ProviderBinding }>,
+      /** Each session's variables with the mark by which the host finds what it leaves running. */
+      marked: [] as Record<string, string>[],
       binding: undefined as ProviderBinding | undefined,
       answers: [] as unknown[],
       cancels: 0,
@@ -1885,14 +1887,19 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       /** The options each session reports when it opens, as an ACP provider's do. */
       configOptions: undefined as AgentSessionConfigOption[] | undefined,
     };
+    const unmarked = (all: Record<string, string>) => {
+      expect(all.ZEROS_AGENT_SESSION).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{32}$/);
+      state.marked.push(all);
+      return Object.fromEntries(Object.entries(all).filter(([name]) => !/^(ZEROS_AGENT_|ZDOTDIR$|BASH_ENV$)/.test(name)));
+    };
     const gateway: HostSessionGateway = {
       async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
-        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env });
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env) });
         return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}),
           ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       async loadSession(agentId, binding, { cwd, workspaceId, cliBinary, env }) {
-        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env, loaded: binding });
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env), loaded: binding });
         return { executionId: `session-${state.opened.length}`, providerBinding: binding, ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
@@ -2028,7 +2035,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
 
   it("ends what a finished turn left open once its device may no longer run it, and nobody else's", async () => {
     const { running, fake } = await served(world());
-    const ended: string[] = [];
+    const ended: string[] = [], commands: Array<{ over?: true }> = [];
     fake.gateway.endSession = async (_agentId, sessionId) => { ended.push(sessionId); };
     try {
       const chat = async () => {
@@ -2043,6 +2050,10 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
         await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
         fake.state.events!.onSessionUpdate("claude", { sessionId, update: { sessionUpdate: "background_tasks_update", waiting: true,
           tasks: [{ taskId: "job", name: "tests", startedAt: 1, updatedAt: 1 }] } });
+        // Out of the agent's own processes, as a shell command that it leaves in the background.
+        const env = fake.state.marked[before]!, command: { over?: true } = {};
+        spawn(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", ["-c", "sleep 300; :"], { env: { ...process.env, ...env }, detached: true, stdio: "ignore" }).once("exit", () => { command.over = true; });
+        commands.push(command);
         fake.state.finish.get(sessionId)!("end_turn");
         await device.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
         return { controllerId: issued.controllerId, sessionId, close: () => device.client.close() };
@@ -2051,12 +2062,15 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(ended).toEqual([]);
       running.services.admin.revokeController(stolen.controllerId);
       await vi.waitFor(() => expect(ended).toEqual([stolen.sessionId]));
+      await vi.waitFor(() => expect(commands).toEqual([{ over: true }, {}]), 10_000);
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(ended).toEqual([stolen.sessionId]);
+      expect(commands).toEqual([{ over: true }, {}]);
       await Promise.all([stolen.close(), kept.close()]);
     } finally {
       await running.stop();
     }
+    await vi.waitFor(() => expect(commands).toEqual([{ over: true }, { over: true }]));
   });
 
   it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {
@@ -2319,7 +2333,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       scope: { hostId: HOST, profileId: PROFILE, controllerId: randomUUID(), grantEpoch: 1, repositoryId: "repo-1" },
       nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", authorize: () => allowed, mayRunCommand: () => true,
     });
-    const mode = port.setChatMode!(native, chatId, "default", () => allowed);
+    const mode = port.setChatMode!(native, chatId, "default", { authorize: () => allowed });
     const model = port.setChatModel!(native, chatId, null, () => allowed);
     allowed = false;
     expect(await Promise.all([mode, model])).toEqual(["not-available", "not-available"]);
@@ -2388,8 +2402,9 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: false, reason: "not-available" });
       const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
       for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
-      // A mode that acts without asking is no choice on a host.
-      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+      // A mode that acts without asking needs a person with the full terminal, and this host knows no people.
+      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "capability-not-granted" });
+      expect(await choose("AGENT_SET_MODE", { modeId: "dontAsk" })).toEqual({ ok: false, reason: "invalid-params" });
       expect(await choose("AGENT_SET_MODE", { modeId: "read-only" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
       // Not run since the host started: the catalog's models its program knows, until the provider lists its own.
@@ -2418,7 +2433,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
 
       const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
       expect(list).toMatchObject({ ok: true, result: { agents: [{
-        provider: "claude", permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+        provider: "claude", permissionModes: [{ id: "default", name: "Manual" }, { id: "plan", name: "Plan" }],
         models: expect.arrayContaining([{ id: "claude-opus", name: "Opus" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }]),
       }] } });
       const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
@@ -2485,16 +2500,16 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await setup.client.close();
       const { a, choose, turn, finish } = await connect(first.running);
 
-      // OpenCode has no mode a host offers, and no model list before one of its sessions opened.
-      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      // OpenCode offers no model list before one of its sessions opened.
+      expect(await choose("AGENT_SET_MODE", { modeId: "build" })).toMatchObject({ ok: true });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
 
       const started = await turn("session-1");
       const native = new HostWorkspaceBindings(hostDbOf(first.running)).get(workspaceId)!.nativeWorkspaceId;
-      // Its model is never a variable, and no mode is asked of it.
+      // Its model is never a variable, and it reads no mode there.
       expect(fake.state.opened).toEqual([{
         agentId: "opencode", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: first.runtime.executable,
-        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1" },
+        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1", ZEROS_PERMISSION_MODE: "build" },
       }]);
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" }))

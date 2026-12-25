@@ -94,6 +94,20 @@ internal class AuthWire(
         post("${config.api}/auth/android-revoke", mapOf("scope" to name), access)
     }
 
+    /** The deletion that this account waits for. Null when nothing can keep the account any more. */
+    suspend fun scheduledDeletion(access: Secret): ScheduledDeletion? =
+        request("GET", "${config.api}/v1/account/deletion", access)
+            .decoded<DeletionReply>()
+            .deletion
+            ?.takeIf { it.state == "scheduled" }
+
+    suspend fun restoreAccount(
+        access: Secret,
+        deletionId: String,
+    ) {
+        post("${config.api}/v1/account/deletion/restore", mapOf("requestId" to deletionId), access)
+    }
+
     /** Asks up to twice with one new token, because a refusal of an older one proves nothing. */
     suspend fun confirmsRevocation(access: Secret): Boolean {
         repeat(2) {

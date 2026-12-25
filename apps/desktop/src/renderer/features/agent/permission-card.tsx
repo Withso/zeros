@@ -43,8 +43,9 @@
 
 import { Kbd } from "../../shared/ui/primitives/kbd";
 import { cn } from "../../shared/ui/cn";
+import { createCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
-import { memo, useEffect, useRef, type Ref } from "react";
+import { memo, useEffect, useRef, useState, type Ref } from "react";
 import { FilePen, FileText, Terminal, Wrench } from "lucide-react";
 
 import type {
@@ -59,11 +60,6 @@ import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { Button } from "../../shared/ui/primitives/button";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { McpChatLogo } from "./mcp-chat-logo";
-
-/** Ignore card shortcuts for a beat after mount / request swap — long enough
- *  to absorb a keystroke already in flight when the card lands above the
- *  composer, short enough to be imperceptible to a user reading the prompt. */
-const KEYBOARD_ARM_MS = 250;
 
 interface PermissionCardProps {
   request: RequestPermissionRequest;
@@ -284,7 +280,7 @@ export const PermissionCard = memo(function PermissionCard({
     (request.toolCall.rawInput as { approvalKind?: string } | null)?.approvalKind === "humanCommand");
   const ownAnswers = requiresExplicitApproval && request.ownAnswers === true;
   const opts = requiresExplicitApproval
-    ? request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once")
+    ? request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once" || (request.offersAlways === true && option.kind === "allow_always"))
     : request.options;
   const allowOnce = opts.find((o) => o.kind === "allow_once");
   const allowAlways = opts.find((o) => o.kind === "allow_always");
@@ -295,7 +291,7 @@ export const PermissionCard = memo(function PermissionCard({
   const allowProject = opts.find((o) => o.kind === "allow_always_project");
   const useOptionNames = !requiresExplicitApproval && request.useOptionNames === true;
   const reject = providerRejectOption(opts, useOptionNames);
-  const allowAlwaysLabel = allowProject || writeAccessPath
+  const allowAlwaysLabel = requiresExplicitApproval && allowAlways ? allowAlways.name : allowProject || writeAccessPath
     ? "Allow for this chat"
     : command
       ? `Yes, and don't ask again for: ${command}`
@@ -340,10 +336,8 @@ export const PermissionCard = memo(function PermissionCard({
   //     the card mounts / a new request swaps in.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rejectRef = useRef<HTMLButtonElement | null>(null);
-  const armedAtRef = useRef(0);
-  useEffect(() => {
-    armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
-  }, [request]);
+  const [arming] = useState(createCardArming);
+  useEffect(() => arming.arm(), [arming, request]);
   useEffect(() => {
     const root = rootRef.current;
     if (!requiresExplicitApproval || !root || !isInFocusedPane(root)) return;
@@ -388,17 +382,17 @@ export const PermissionCard = memo(function PermissionCard({
         t !== document.documentElement &&
         !insideCard;
       if (aimedElsewhere) return;
-      const a = actionsRef.current;
+      const a = actionsRef.current, ignored = arming.tooEarly(e) || e.repeat;
       if (
         a.requiresExplicitApproval && (e.key === "Enter" || e.key === " ") &&
-        (e.repeat || performance.now() < armedAtRef.current || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
+        (ignored || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
       ) {
         // Returning alone still lets a focused button's native key activation
         // approve. Suppress that default too, including stale broad shortcuts.
         e.preventDefault();
         return;
       }
-      if (e.repeat || performance.now() < armedAtRef.current) return;
+      if (ignored) return;
       // If one of the card's own buttons is focused (keyboard Tab), let ITS
       // native Enter/Space activation fire. Applying the global mapping here
       // would resolve "Allow once" regardless of which button is focused — so a
@@ -427,7 +421,7 @@ export const PermissionCard = memo(function PermissionCard({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [arming]);
 
   if (request.mcpTool) {
     // A tool set to Ask (Cust-MCP-Chat #1): the server's logo, the action,
@@ -566,7 +560,8 @@ export const PermissionCard = memo(function PermissionCard({
         {!useOptionNames && allowAlways && (
           <PermRow
             label={allowAlwaysLabel}
-            hint="⌘↵"
+            hint={requiresExplicitApproval ? "" : "⌘↵"}
+            disabledReason={disabledReason}
             onClick={() => respondWith(allowAlways)}
           />
         )}

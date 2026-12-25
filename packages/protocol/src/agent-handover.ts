@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentHandoverState } from "./agent-handover-server";
 import { LOCAL_MODE_LEVELS, localModeRank, type LocalModeLevel } from "./local-orchestration";
 import { REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import { canonicalRemoteJson } from "./remote-host";
@@ -130,8 +131,32 @@ export const AGENT_HANDOVER_REFUSALS = {
   "without-person": "Agents have handed work on too often without a person. Say what is open and end your turn. It goes on when the person writes.",
   "too-many": "Agents from elsewhere have sent this person's 300 messages for this hour. Say what is open and end your turn. Try again later.",
   "busy": "8 chats of this work are already working there, the most at once. Do the work here, or wait until one has finished and send it again.",
+  "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
+/** What an agent hears when the place for its work has no model with the ID it named: handed over work never runs on another one.
+ * `where`: "on mac-a", or "in Cloud". `has`: the IDs in that place's own order. A long list is cut, since an app from before reads
+ * at most 1,000 characters. */
+export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
+  const say = (ids: readonly string[]) => `${agent} ${where} has no model "${model.length > 100 ? `${model.slice(0, 100)}…` : model}". It has: ${ids.join(", ")}${ids.length < has.length ? " and more" : ""}. ` +
+    "Without a model it takes its default.";
+  let shown = has.slice(0, NAMED_MODELS);
+  while (shown.length > 1 && say(shown).length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
+  return say(shown);
+}
+
+/** Why work ended without being done, in the words that its sender hears, whichever way the news came. Null: nothing to say. */
+export function agentHandoverEnded(state: AgentHandoverState, reason: AgentHandoverRefusal | null): string | null {
+  switch (state) {
+    case "refused": return reason && AGENT_HANDOVER_REFUSALS[reason];
+    case "failed": return reason === "no-access" ? "This work was ended before it was done, because the person has no access there any more."
+      : reason ? `This work was ended before it was done. ${AGENT_HANDOVER_REFUSALS[reason]}` : "This work was cut off there before it was done.";
+    case "dropped": return "This work was dropped before it began.";
+    case "stopped": return "This work was stopped before it was done.";
+    default: return null;
+  }
+}
 export type AgentHandoverDecision = { decision: "yes" } | { decision: "ask" } | { decision: "no"; reason: AgentHandoverRefusal };
 
 /** The one decision, for every destination: when it arrives, and again when it starts. A person's yes answers an `ask` and

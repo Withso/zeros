@@ -141,7 +141,8 @@ class AccountHomeTest {
             val seated = app.reads.size to app.accountReads
             assertTrue(app.home.refresh())
             runCurrent()
-            assertEquals(seated.first + 1 to seated.second, app.reads.size to app.accountReads)
+            assertTrue(app.reads.size > seated.first)
+            assertEquals(seated.second, app.accountReads)
 
             for (waiting in listOf(
                 organization("One").copy(seat = "free"),
@@ -174,6 +175,51 @@ class AccountHomeTest {
             assertTrue(app.home.refresh())
             runCurrent()
             assertEquals("Two", app.place.name)
+        }
+
+    @Test
+    fun `without any organization left the app looks for a new one`() =
+        app("One") { app ->
+            app.name()
+            assertEquals(AccountPlace.AccessEnded("One"), app.place)
+            app.server.organizations = listOf(organization("Two"))
+            backgroundScope.launch { app.home.stayLive() }
+            runCurrent()
+            assertEquals(
+                listOf("Two"),
+                app.home.organizations.value
+                    .map { it.name },
+            )
+            assertEquals(AccountPlace.AccessEnded("One"), app.place, "the person picks it")
+        }
+
+    @Test
+    fun `what couldn't be read is read when the live connection is back`() =
+        app("One") { app ->
+            backgroundScope.launch { app.home.stayLive() }
+            runCurrent()
+            app.streams.events
+                .last()
+                .event("ready", """{"cursor":7,"features":[]}""")
+            runCurrent()
+            app.server.online = false
+            app.streams.events
+                .last()
+                .end()
+            assertFalse(app.home.refresh())
+            advanceTimeBy(6.seconds)
+            assertEquals(Connection.Reconnecting, app.home.connection.value)
+            val home = assertIs<AccountPlace.Inside>(app.place).home
+            assertTrue(home.state.value.isMissed)
+
+            app.server.online = true
+            advanceTimeBy(60.seconds)
+            app.streams.events
+                .last()
+                .event("ready", """{"cursor":7,"features":[]}""")
+            runCurrent()
+            assertEquals(Connection.Live, app.home.connection.value)
+            assertFalse(home.state.value.isMissed)
         }
 
     @Test

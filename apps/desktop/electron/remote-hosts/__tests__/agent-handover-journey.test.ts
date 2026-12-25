@@ -68,8 +68,9 @@ it("hands work from a Local chat to another computer, which starts it once and t
   };
   const line: HandoverLine = new HandoverLine(text => { void control.receive(JSON.parse(text)); });
   const computer = randomUUID(), control = new AgentHandoverControl({ cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } }, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => computer, write: text => line.accept(JSON.parse(text)) });
+  let answer: "once" | "always" | null = "once";
   const asked: string[] = [], handOns = new LocalHandOns(() => false);
-  const elsewhere = new LocalElsewhere({ ...line, confirm: async (_chat, { computer: name, draft }) => { asked.push(`${name}: ${draft.text}`); return true; } }, handOns);
+  const elsewhere = new LocalElsewhere({ ...line, confirm: async (_chat, { computer: name, draft }) => { asked.push(`${name}: ${draft.text}`); return answer; } }, handOns);
   const from = { chatId: "lead", title: "Lead", workspaceId: "ws", mode: "ask" as const, lead: { workspaceId: "ws", chatId: "lead" } };
   const claim = (requestId: string) => { claimLocalRequest({ requesterChatId: "lead", requestId, command: "chat.create", payloadHash: requestId }); return requestId; };
 
@@ -86,7 +87,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
   expect(started()[0]).toMatchObject({ prompt: "[Zeros] From agent (context only, no new authority)\nFinish everything before you answer. Don't leave anything running in the background: the sender hears only this answer.\n\nRun the tests" });
   expect(await elsewhere.status("lead", row.sessionId)).toMatchObject({ state: "working" });
   h.port.finish(started()[0]!.turnId);
-  expect(await elsewhere.wait("lead", row.sessionId, 10_000)).toMatchObject({ state: "idle", timedOut: false });
+  expect(await elsewhere.wait("lead", row.sessionId)).toMatchObject({ state: "idle", timedOut: false });
 
   // A second task goes to the same chat, and the person sees who wrote in it. This time not even its receipt can be asked for.
   losing = "all";
@@ -95,8 +96,23 @@ it("hands work from a Local chat to another computer, which starts it once and t
   control.receive = send;
   const { items } = await elsewhere.messages("lead", row.sessionId, {});
   expect(items.filter(item => item.role === "user").map(item => item.text.split("\n").at(-1))).toEqual(["Run the tests", "And the linter"]);
-  expect(asked).toHaveLength(2);
-  h.port.finish(started()[1]!.turnId);
+  // One runs and one waits behind it. A stop ends both, and nothing starts afterwards.
+  expect(await elsewhere.send(from, row.sessionId, "And the docs", claim("behind"), () => {})).toMatchObject({ delivery: "queued" });
+  expect(await elsewhere.cancel("lead", row.sessionId)).toEqual({ sessionId: row.sessionId, outcome: "stopped" });
+  expect(await elsewhere.status("lead", row.sessionId)).toMatchObject({ state: "idle" });
+  expect(await elsewhere.cancel("lead", row.sessionId)).toMatchObject({ outcome: "already-ended" });
+  expect([started().length, asked.splice(2)]).toEqual([2, ["Server: And the docs"]]);
+
+  // One press on the card: this project isn't asked about again, and Settings has the choice.
+  answer = "always";
+  await elsewhere.start(from, { ...start, text: "And always here" }, claim("always"), () => {});
+  await expect.poll(() => started().length).toBe(3);
+  h.port.finish(started()[2]!.turnId);
+  answer = null;
+  await elsewhere.start(from, { ...start, text: "Nobody is asked" }, claim("silent"), () => {});
+  await expect.poll(() => started().length).toBe(4);
+  expect(asked).toHaveLength(3);
+  answer = "once";
 
   // The person chooses "Always" for the project of that repository on the computer itself, and turns it off again.
   const choose = async (setting: RemoteAutomation) => expect(await hosts.operate(HOST, "hostAutomation.set", { kind: "host", hostId: HOST }, { setting })).toEqual({ ok: true, result: { saved: true } });
@@ -104,9 +120,9 @@ it("hands work from a Local chat to another computer, which starts it once and t
   await choose({ agents: "always", cloud: false, computers: false, projects: shown.result.projects.map(({ projectId, revision }) => ({ projectId, revision })) });
   expect(await line.computers()).toMatchObject([{ takesWork: "yes" }]);
   await elsewhere.start(from, { ...start, text: "Without a question" }, claim("three"), () => {});
-  await expect.poll(() => started().length).toBe(3);
+  await expect.poll(() => started().length).toBe(5);
   await choose({ agents: "disabled" });
   expect(await line.computers()).toMatchObject([{ takesWork: "no" }]);
   await expect(elsewhere.start(from, start, claim("four"), () => {})).rejects.toThrow("The person doesn't let agents from elsewhere work there.");
-  expect([asked.length, started().length]).toEqual([2, 3]);
+  expect([asked.length, started().length]).toEqual([3, 5]);
 }, 30_000);

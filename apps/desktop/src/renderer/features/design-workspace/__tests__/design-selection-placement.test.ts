@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "../design-selection-placement";
+import {
+  designBoundsOf, designRoomForCards, designRoomForLayers, keepDesignSelectionTools, placeDesignLayersCard, placeDesignStyleCard, placeDesignSelectionTools,
+} from "../design-selection-placement";
 import { designSelectionPanelShortcut } from "../design-selection-tools";
 
 const area = { left: 8, top: 8, right: 992, bottom: 700 };
@@ -90,11 +92,99 @@ describe("designSelectionPanelShortcut", () => {
   it("answers L, S and ⇧S only without another modifier", () => {
     expect(key("l")).toBe("layers");
     expect(key("s")).toBe("style");
-    expect(key("S", { shiftKey: true })).toBe("style");
+    expect(key("S", { shiftKey: true })).toBe("properties");
     expect(key("L", { shiftKey: true })).toBeNull();
     for (const modifier of ["metaKey", "ctrlKey", "altKey", "isComposing"]) {
       expect(key("s", { [modifier]: true })).toBeNull();
       expect(key("l", { [modifier]: true })).toBeNull();
     }
+  });
+});
+
+describe("placeDesignLayersCard", () => {
+  const card = { width: 240, height: 300 };
+  it("stands left of its frame, level with the frame's top", () => {
+    expect(placeDesignLayersCard({ x: 400, y: 120, width: 300, height: 500 }, card, area)).toEqual({ x: 148, y: 120 });
+  });
+
+  it("stays in the area when the frame leaves it", () => {
+    expect(placeDesignLayersCard({ x: 100, y: -900, width: 300, height: 2000 }, card, area)).toEqual({ x: 8, y: 8 });
+    expect(placeDesignLayersCard({ x: 1400, y: 690, width: 300, height: 500 }, card, area)).toEqual({ x: 752, y: 400 });
+  });
+});
+
+describe("designRoomForLayers", () => {
+  const room = (frame: { x: number; width: number }, selection = frame) =>
+    designRoomForLayers({ y: 0, height: 100, ...frame }, { y: 0, height: 100, ...selection }, 240, area);
+
+  it("moves nothing when the card has room", () => {
+    expect(room({ x: 260, width: 300 })).toBe(0);
+    expect(room({ x: 600, width: 900 })).toBe(0);
+  });
+
+  it("moves the frame clear of the card", () => {
+    expect(room({ x: 100, width: 300 })).toBe(160);
+    expect(room({ x: 100, width: 800 }, { x: 400, width: 200 })).toBe(160);
+  });
+
+  it("moves a frame that is wider than the room when less leaves the view than the card covers", () => {
+    expect(room({ x: 60, width: 780 })).toBe(200);
+    expect(room({ x: 8, width: 984 })).toBe(0);
+  });
+
+  it("never takes the selected layer out of view", () => {
+    expect(room({ x: 60, width: 900 }, { x: 700, width: 250 })).toBe(0);
+    expect(room({ x: -500, width: 1800 }, { x: 100, width: 200 })).toBe(160);
+    expect(room({ x: -500, width: 1800 }, { x: 400, width: 200 })).toBe(0);
+    expect(room({ x: -500, width: 1800 })).toBe(0);
+  });
+});
+
+describe("designRoomForCards", () => {
+  const room = (frame: { x: number; width: number }, cards: { left: number; right: number }) =>
+    designRoomForCards({ y: 0, height: 100, ...frame }, { y: 0, height: 100, ...frame }, cards, area);
+
+  it("moves nothing when the frame and its cards are in view", () => {
+    expect(room({ x: 300, width: 300 }, { left: 240, right: 240 })).toBe(0);
+    expect(room({ x: 20, width: 300 }, { left: 0, right: 240 })).toBe(0);
+  });
+
+  it("moves the frame until both sides have room", () => {
+    expect(room({ x: 600, width: 300 }, { left: 0, right: 240 })).toBe(-160);
+    expect(room({ x: 20, width: 300 }, { left: 240, right: 240 })).toBe(240);
+  });
+
+  it("leaves a wide frame where it is for the style card alone", () => {
+    expect(room({ x: 100, width: 800 }, { left: 0, right: 240 })).toBe(0);
+    expect(room({ x: 100, width: 800 }, { left: 240, right: 240 })).toBe(160);
+  });
+});
+
+describe("placeDesignStyleCard", () => {
+  const card = { width: 240, height: 300 };
+  const frame = { x: 300, y: 100, width: 300, height: 500 };
+  it("stands right of the frame, level with the selection", () => {
+    expect(placeDesignStyleCard(frame, { x: 320, y: 220, width: 100, height: 40 }, card, area)).toEqual({ x: 612, y: 220 });
+    expect(placeDesignStyleCard(frame, { x: 320, y: 560, width: 100, height: 40 }, card, area)).toEqual({ x: 612, y: 400 });
+  });
+
+  it("goes left of a narrow frame it would else cover", () => {
+    const narrow = { ...frame, x: 660 };
+    expect(placeDesignStyleCard(narrow, { ...narrow, y: 120, height: 40 }, card, area)).toEqual({ x: 408, y: 120 });
+  });
+
+  it("stands over the end of a wide frame while that hides no more than its edge", () => {
+    const wide = { x: 100, y: 0, width: 1400, height: 900 };
+    expect(placeDesignStyleCard(wide, { x: 140, y: 200, width: 300, height: 80 }, card, area)).toEqual({ x: 752, y: 200 });
+  });
+
+  it("leaves the selection and Layers free", () => {
+    const wide = { x: 100, y: 0, width: 1400, height: 900 };
+    // The layer is where the card would be: beside it, else under it.
+    expect(placeDesignStyleCard(wide, { x: 700, y: 200, width: 200, height: 80 }, card, area)).toEqual({ x: 448, y: 200 });
+    expect(placeDesignStyleCard(wide, { x: 120, y: 100, width: 1300, height: 80 }, card, area)).toEqual({ x: 752, y: 192 });
+    const layers = { x: 160, y: 100, width: 240, height: 440 };
+    const place = placeDesignStyleCard({ ...frame, x: 412, width: 400 }, { x: 420, y: 120, width: 100, height: 40 }, card, area, layers);
+    expect(place).toEqual({ x: 752, y: 120 });
   });
 });

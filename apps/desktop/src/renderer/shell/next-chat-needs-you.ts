@@ -1,5 +1,5 @@
 import { chatUnread } from "../features/agent/chat-unread";
-import { awaitingKindOfSlot, useSessionsStore } from "../features/agent/sessions-store";
+import { awaitingKindOfChat, useSessionsStore } from "../features/agent/sessions-store";
 import { getActiveOrganizationIdSnapshot } from "../features/team/team-store";
 import type { Workspace } from "../platform/git";
 import { parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
@@ -66,8 +66,7 @@ export function nextChatNeedingYou(
 
 /** A local session parked on the user, or a cloud chat waiting on any Mac. */
 export function chatAwaitingYou(chatId: string): boolean {
-  const slot = useSessionsStore.getState().sessions[chatId];
-  if (slot && awaitingKindOfSlot(slot) !== null) return true;
+  if (awaitingKindOfChat(useSessionsStore.getState(), chatId) !== null) return true;
   let cloud: ReturnType<typeof parseCloudScopedId> = null;
   try { cloud = parseCloudScopedId(chatId); } catch { return false; }
   return cloud ? accountStreamLive()[cloud.workspaceId]?.[cloud.id]?.state === "waiting" : false;

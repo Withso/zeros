@@ -10,8 +10,10 @@ import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { nameForSetup } from "./computer-name";
 import { runCliAccount } from "../../cli-account";
 import { addStartFile, commandHere, installedLauncher } from "../../cli-name";
-import { builtPlace, isPlace, wordsHere } from "../../cli-place";
+import { builtPlace, isPlace, wordsHere, type BuiltPlace } from "../../cli-place";
 import { accountVault, openAccountVault, storedVaultKey } from "../../cli-vault";
+import { appDataDir } from "../db/paths";
+import { inspectProfileOwner } from "../profile-owner";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { agentsFound } from "./agent-cli";
 import { linuxBubblewrap } from "./bubblewrap-setting";
@@ -23,7 +25,7 @@ import { fileProblem } from "./file-problem";
 import { readHostIdentity } from "./host-db";
 import { runInternalHost } from "./internal-launch";
 import { linuxTerminalReadiness } from "./linux-workspace-shell";
-import { inviteMachine } from "./machine-invite";
+import { inviteMachine, PAIRING_ENDED } from "./machine-invite";
 import { canonicalHostPath } from "./profile";
 import { MAY_BE, runRelayHost, type RelayHostDeps } from "./relay-host";
 import { HostRepositories } from "./repositories";
@@ -50,10 +52,18 @@ const ALONE = "This computer has no systemd, so Zeros can't start by itself. It 
 const INSTALL = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh";
 const GIT_NAME = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
 const ONCE = "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.";
+/** The app looks for a computer beside it every half minute. */
+const APP_MS = 45_000;
+const EXAMPLE = "for example https://github.com/owner/repository";
 /** A host goes on trying for ever. Somebody who waits here wants to hear that it doesn't work. */
 const CONNECTING_MS = 60_000;
 
-const steps = { account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
+/** Whether the Zeros app of this channel runs here now. */
+export function appRuns(place: BuiltPlace["place"]): boolean {
+  try { return inspectProfileOwner(appDataDir(place)) !== null; } catch { return false; }
+}
+
+const steps = { app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
   init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
   terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
@@ -61,7 +71,7 @@ export type SetupDeps = Partial<SetupSteps> & {
   launcher?: string | null; out?: (line: string) => void; home?: string; cwd?: string; platform?: NodeJS.Platform;
   /** The person's typed line. Throws once they end it with Ctrl-C or Ctrl-D. */
   ask?: (question: string) => Promise<string>;
-  store?: HostUnlockStoreDeps; connectingMs?: number;
+  store?: HostUnlockStoreDeps; connectingMs?: number; appMs?: number;
 };
 /** Ended with its reason. */
 class Ended extends Error {}
@@ -105,7 +115,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   if (!place) { say(SETUP_USAGE); return args[0] === "--help" ? 0 : 2; }
   if (!deps.ask && (!process.stdin.isTTY || !process.stdout.isTTY)) { say("zeros setup asks a few questions, so it needs a terminal."); return 2; }
   try {
-    return await new Setup({ ...place, launcher: deps.launcher === undefined ? installedLauncher() : deps.launcher, say, home, platform, cwd: deps.cwd ?? process.cwd(), ask: deps.ask ?? typedLine, store: deps.store ?? {}, connectingMs: deps.connectingMs ?? CONNECTING_MS }, { ...steps, ...deps }).run() ? 0 : 1;
+    return await new Setup({ ...place, launcher: deps.launcher === undefined ? installedLauncher() : deps.launcher, say, home, platform, cwd: deps.cwd ?? process.cwd(), ask: deps.ask ?? typedLine, store: deps.store ?? {}, connectingMs: deps.connectingMs ?? CONNECTING_MS, appMs: deps.appMs ?? APP_MS }, { ...steps, ...deps }).run() ? 0 : 1;
   } catch (error) {
     if (error instanceof Said) say(`Not finished. ${AGAIN}`);
     else say(error instanceof Ended || error instanceof HostUpdatingError ? error.message : `${fileProblem(error) ?? "Something went wrong here."} ${AGAIN}`);
@@ -114,7 +124,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
 }
 
 type Place = { launcher: string | null; relay: string; lease: string; root: string; say: (line: string) => void; home: string; cwd: string; platform: NodeJS.Platform;
-  ask: (question: string) => Promise<string>; store: HostUnlockStoreDeps; connectingMs: number };
+  ask: (question: string) => Promise<string>; store: HostUnlockStoreDeps; connectingMs: number; appMs: number };
 
 class Setup {
   private root: string;
@@ -140,7 +150,10 @@ class Setup {
     const served = running && there(join(this.root, SERVICE_CONFIG_FILE)) || await this.serve();
     if (alone) say(ALONE);
     else if (linux && stays) say("This computer stays connected after you sign out.");
-    if (served && git && (!(await this.hosts())?.controllers.active || await this.yes("Connect another device?"))) await this.connect();
+    if (served && git) {
+      await this.app();
+      if (!await this.devices() || await this.yes("Connect another device?")) await this.connect();
+    }
     await this.claude();
     const notes = await this.notes(git, stays, alone);
     say(git ? "Done." : `Not finished: Git is missing. ${this.at.platform === "darwin" ? "Run xcode-select --install" : "Install it from your system's packages"}, then run zeros setup again.`);
@@ -286,10 +299,10 @@ class Setup {
       const suggested = here && !this.root.startsWith(here + sep) && !usable.some(row => row.root === here) ? here : null;
       if (usable.length) say(`Zeros uses ${usable.map(row => row.repositoryId).join(", ")} here.`);
       const typed = (await ask(usable.length ? `Another repository? A folder, an address to ${copies}, or Enter for none: `
-        : `Which repository should Zeros use here? A folder on this computer, or an address to ${copies}:${suggested ? ` [${suggested}]` : ""} `)).trim();
+        : `Which repository should Zeros use here? A folder on this computer, or an address to ${copies}, ${EXAMPLE}:${suggested ? ` [${suggested}]` : ""} `)).trim();
       if (!typed && usable.length) return;
       const chosen = chosenRepository(typed || suggested || "", home, cwd);
-      if (chosen.kind === "neither") { say(typed ? "There is no such folder, and that isn't the address of a repository." : "It needs one repository to go on."); continue; }
+      if (chosen.kind === "neither") { say(typed ? `Give a folder on this computer or an address, ${EXAMPLE}.` : "It needs one repository to go on."); continue; }
       const folder = chosen.kind === "folder" ? chosen.folder : await this.copy(chosen.source, parent);
       if (!folder) continue;
       const repositoryId = freeId(folder, new Set(known.map(row => row.repositoryId))), notes: string[] = [];
@@ -364,11 +377,23 @@ class Setup {
     }, { storedKeys: true }).catch(() => {});
     return name;
   }
+  private async devices(): Promise<number> { return (await this.hosts())?.controllers.active ?? 0; }
+  /** The Zeros app on this Mac adds a computer that it finds beside it, without a line. */
+  private async app() {
+    const { say, platform, appMs } = this.at;
+    if (platform !== "darwin" || !this.does.app() || await this.devices()) return;
+    say("Waiting for the Zeros app on this Mac…");
+    for (const from = performance.now(); performance.now() - from < appMs; await sleep(500)) if (await this.devices()) return say("The Zeros app on this Mac has it already.");
+  }
   private async connect() {
     const { say, ask } = this.at;
+    let unused = false;
     say("On your Mac, open Zeros › Settings › Machines › Add machine, and paste this line there:");
-    const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: say, prompt: ask, everything: true, name: await this.called() });
-    if (code !== 0) throw new Said();
+    const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: line => { if (line === PAIRING_ENDED) unused = true; else say(line); }, prompt: ask, everything: true, name: await this.called() });
+    if (code === 0) return;
+    if (unused && await this.devices()) return say("Nobody used the line, but a device is connected already. For another one, run zeros setup again.");
+    if (unused) say(PAIRING_ENDED);
+    throw new Said();
   }
 
   private name() {

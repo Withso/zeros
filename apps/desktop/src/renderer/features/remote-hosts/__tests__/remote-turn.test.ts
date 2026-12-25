@@ -42,7 +42,7 @@ function open() {
   const show = (chatId: string, ...messages: AgentMessage[]) => act(async () => root.render(createElement(Turn, { chatId, messages })));
   const showFrom = (leading: AgentMessage, ...messages: AgentMessage[]) =>
     act(async () => root.render(createElement(Turn, { chatId: remoteScopedId(target, CHAT), messages, leading })));
-  const cards = (...all: object[]) => act(async () => bridge.apply({ kind: "handouts", cards: all } as unknown as RemoteHostsMessage));
+  const cards = (...all: object[]) => act(async () => bridge.apply({ kind: "handouts", cards: all, elsewhere: [] } as unknown as RemoteHostsMessage));
   return { asks, cards, sync, event, show, showFrom, connection, text: () => parent.textContent };
 }
 

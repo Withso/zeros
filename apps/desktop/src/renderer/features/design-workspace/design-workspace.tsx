@@ -38,6 +38,7 @@ import { designRuntimeFrameState, useDesignRuntimeStore } from "./state/design-r
 import { markDesignHistoryPortal } from "./state/design-history-commands";
 import { clearDesignHistoryPresentation, useDesignHistoryPresentation, useDesignHistorySelection } from "./state/design-history-presentation";
 import { selectDesignFrame, selectDesignTargets } from "./state/design-selection";
+import { readDesignCardAhead } from "./design-card-around";
 import { deleteDesignFrameCached, waitForPendingDesignEdits } from "./state/design-workspace-cache";
 import {
   bindDesignWorkspacePages,
@@ -63,6 +64,10 @@ import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
 import { DesignInspector } from "./design-inspector";
+import { DesignLayersCard } from "./design-layers-card";
+import { DesignStyleCardPlace } from "./design-style-card-place";
+import { useDesignCard } from "./state/design-cards";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
 import { DesignWorkspaceSidebarPanels } from "./design-workspace-sidebar-panels";
@@ -128,8 +133,11 @@ export function DesignWorkspaceColumn({
     workspaceId ? designDirectoryTargetKeyForWorkspace(workspaceId) : null,
     { enabled: surfaceActive && designSystemOpen },
   );
+  // The new Design tab shows Layers in a card at the selected frame.
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const styleCardShown = useDesignCard(newDesignTab && !designSystemOpen ? workspaceId : null, "style") !== null;
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
-    workspaceId
+    workspaceId && !newDesignTab
       ? (state.byWorkspace[workspaceId]?.layersDrawerOpen ?? false)
       : false,
   );
@@ -448,15 +456,23 @@ export function DesignWorkspaceColumn({
   const inspectorSelection = inspectorSelectionPresented ? liveInspectorSelection : heldInspectorSelection.current.selection;
   const inspectorSettlingRef = useRef(false);
   inspectorSettlingRef.current = !inspectorSelectionPresented;
+  const readCardAheadRef = useRef<() => Promise<void> | null>(() => null);
+  readCardAheadRef.current = () => workspaceId && styleCardShown && selectedFrame && selectedNodeIds.length === 1
+    ? readDesignCardAhead({ workspaceId, frame: selectedFrame, nodeId: selectedNodeIds[0]! }) : null;
   useEffect(() => {
     if (inspectorSelectionPresented) return;
     // After the frame that paints the outline: a timer set in a frame
     // callback runs once that frame is on screen.
-    let timer = 0;
+    let timer = 0, gone = false;
+    const present = () => { if (!gone) setPresentedInspectorSelectionKey(inspectorSelectionKey); };
     const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => setPresentedInspectorSelectionKey(inspectorSelectionKey), 0);
+      timer = window.setTimeout(() => {
+        const reading = readCardAheadRef.current();
+        if (reading) void reading.then(present);
+        else present();
+      }, 0);
     });
-    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
+    return () => { gone = true; cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [inspectorSelectionKey, inspectorSelectionPresented]);
 
   // A freshly provisioned design surface is ready when its first exact-key
@@ -507,6 +523,10 @@ export function DesignWorkspaceColumn({
     [workspaceId],
   );
 
+  const cardSurface = newDesignTab && workspaceId && !designSystemOpen ? {
+    workspaceId, active: surfaceActive, zoomActionsRef,
+    frameBounds: (file: string) => designFrameViews(pageSnapshot).find((frame) => frame.file === file),
+  } : null;
 
   // --- RENDER ---
 
@@ -521,7 +541,7 @@ export function DesignWorkspaceColumn({
       data-design-saved-editing={savedEditingState === 0 ? "viewing" : savedEditingState === 1 ? "preparing" : "ready"}
       onPointerMoveCapture={(event) => {
         if (isDesignTreeSelection(event.target) || !(event.target instanceof Element) || event.target.closest(SAVED_EDITING_EXEMPT) ||
-          !event.target.closest("[data-design-frame], [data-design-floating-panel]")) return;
+          !event.target.closest("[data-design-frame], [data-design-floating-panel], [data-design-card]")) return;
         pointerInsideRef.current = true;
         savedEditing.enter();
       }}
@@ -585,6 +605,7 @@ export function DesignWorkspaceColumn({
           ) : null,
       } : null}
       panel={{
+        card: styleCardShown,
         layersExpanded,
         info: (
           workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelShown ? (
@@ -598,7 +619,7 @@ export function DesignWorkspaceColumn({
             />
           ) : null
         ),
-        layers: (
+        layers: newDesignTab ? null : (
           <DesignWorkspaceSidebarPanels
             surfaceActive={surfaceActive && panelShown}
             workspace={workspace}
@@ -631,13 +652,25 @@ export function DesignWorkspaceColumn({
             onCanvasBackgroundChange={commitCanvasBackground}
             zoomActionsRef={zoomActionsRef}
             onAskAgent={askAgent}
-            panelVisible={panelShown}
+            panelVisible={panelShown || styleCardShown}
+            card={styleCardShown}
             layersShown={layersExpanded}
-            onLayersShownChange={setLayersExpanded}
+            onLayersShownChange={newDesignTab ? undefined : setLayersExpanded}
           />
           </div>
         ),
       }}
+      cards={cardSurface && (
+        <>
+          <DesignLayersCard {...cardSurface}>
+            {(frame) => (
+              <DesignWorkspaceSidebarPanels surfaceActive={surfaceActive} workspace={workspace} folder={folder}
+                panelId={`design-layers-panel-${cardSurface.workspaceId}`} only={frame} />
+            )}
+          </DesignLayersCard>
+          <DesignStyleCardPlace {...cardSurface} />
+        </>
+      )}
       overlay={designSystemOpen ? (
         <DesignSystemView
           workspaceId={workspaceId}

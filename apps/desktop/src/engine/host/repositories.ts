@@ -5,7 +5,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readd
 import path from "node:path";
 import { localWindowsPath } from "./windows-profile";
 import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
-import { withImmediate } from "./host-db";
+import { readHostIdentity, withImmediate } from "./host-db";
 import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
 import { canonicalHostPath, within } from "./profile";
 import { HostWorkspaceRefs, type RefKind } from "./workspace-refs";
@@ -93,6 +93,7 @@ export class HostRepositories {
 
   /** The host profile these approvals belong to. */
   get profileRoot(): string { return this.protect.profileRoot; }
+  get profileId(): string | undefined { return readHostIdentity(this.db)?.profileId; }
 
   /**
    * Host administration, or a preparation its owner permitted. Stores the
@@ -282,6 +283,13 @@ export class HostRepositories {
   github(repositoryId: string) {
     const name = this.db.prepare("SELECT project FROM host_repository_github WHERE repository_id = ?").pluck().get(repositoryId);
     return RemoteGithubProjectSchema.safeParse(name).data ?? null;
+  }
+
+  /** The repositories in use here that have a GitHub name. */
+  githubCheckouts(): { project: string; gitDir: string }[] {
+    return (this.db.prepare(`SELECT project, git_dir FROM host_repositories JOIN host_repository_github USING (repository_id) WHERE retired_at IS NULL ORDER BY repository_id`)
+      .all() as { project: string; git_dir: string }[]).filter(({ project }) => RemoteGithubProjectSchema.safeParse(project).success)
+      .map(({ project, git_dir }) => ({ project, gitDir: nativePath(git_dir) }));
   }
 
   confirmGithub(repositoryId: string, project: string) {

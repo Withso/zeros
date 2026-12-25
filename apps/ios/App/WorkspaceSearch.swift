@@ -1,15 +1,12 @@
 import SwiftUI
 import ZerosCore
 
-/// Search, the root screen's second place: what you opened last until you type, then every workspace that matches. It
+/// Search, the bottom bar's second place: what you opened last until you type, then every workspace that matches. It
 /// looks through the lists this iPhone has loaded, so it works offline.
 struct WorkspaceSearch: View {
     let scope: OrganizationStores
-    let goHome: () -> Void
     @State private var query = ""
     @State private var repository: String?
-    @FocusState private var typing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let store = scope.workspaces
@@ -20,7 +17,7 @@ struct WorkspaceSearch: View {
         let rows = words.isEmpty ? store.recent(in: chosen) : store.found(words, in: chosen)
         List {
             if words.isEmpty, !rows.isEmpty {
-                Text("Recent").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+                Text("Recent").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary).boardLine()
                     .accessibilityAddTraits(.isHeader)
                     .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 4, trailing: 20))
                     .listRowSeparator(.hidden)
@@ -42,70 +39,17 @@ struct WorkspaceSearch: View {
             case .rows, .empty, .onlyArchived, .unavailable: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaBar(edge: .top, spacing: 0) {
             if !repositories.isEmpty {
                 RepositoryChips(repositories: repositories, chosen: chosen) { repository = $0 }
-                    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 2)
+                    .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
-        .boardBottomBar {
-            VStack(spacing: 10) {
-                SearchField(query: $query, typing: $typing)
-                if !typing {
-                    HomeMenu(place: .search) { place in
-                        if place == .search { typing = true } else { goHome() }
-                    }
-                }
-            }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: typing)
-        }
-        // Back from a workspace the results show whole, not behind the keyboard again.
-        .onDisappear { typing = false }
-    }
-}
-
-/// The search field, where Home has its composer. While you type it is lower, above the keyboard, with a round × beside
-/// it that clears it and closes the keyboard.
-private struct SearchField: View {
-    @Binding var query: String
-    var typing: FocusState<Bool>.Binding
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 12) {
-                Image("lucide-search").boardFont(18, relativeTo: .body).foregroundStyle(ZerosColor.secondary)
-                    .accessibilityHidden(true)
-                // Secondary, not the board's quieter grey: on the glass the quieter grey fails the contrast audit.
-                TextField("Search", text: $query,
-                          prompt: Text("Agents and workspaces…").foregroundStyle(ZerosColor.secondary))
-                    .focused(typing)
-                    .foregroundStyle(ZerosColor.ink)
-                    .tint(Color("accent"))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("search-field")
-            }
-            .padding(.horizontal, typing.wrappedValue ? 18 : 20)
-            .frame(minHeight: typing.wrappedValue ? 52 : 60)
-            .contentShape(.capsule)
-            .onTapGesture { typing.wrappedValue = true }
-            .glassEffect(.regular, in: .capsule)
-            if typing.wrappedValue {
-                Button {
-                    query = ""
-                    typing.wrappedValue = false
-                } label: {
-                    Image("lucide-x").boardFont(18, relativeTo: .body).foregroundStyle(ZerosColor.ink)
-                        .frame(width: 52, height: 52)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: .circle)
-                .accessibilityLabel("Close search")
-                .accessibilityIdentifier("search-close")
-            }
-        }
-        .padding(.horizontal, 14)
+        // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
     }
 }
 

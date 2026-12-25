@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
   SeveralLayers,
   Spline,
+  StylePanel,
   Type,
 } from "./design-icons";
 import React, {
@@ -54,6 +55,9 @@ import {
   IconButton,
   Input,
   Label,
+  PanelHeader,
+  PanelHeaderActions,
+  PanelHeaderTitle,
   ScrollArea,
   Select,
   SelectContent,
@@ -140,6 +144,8 @@ import {
   type DesignStyleOriginLabel,
 } from "./design-style-provenance";
 import {
+  DesignCardContext,
+  DesignCardRow,
   InspectorGlyph,
   InspectorSection,
   InspectorSelect,
@@ -172,6 +178,7 @@ import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesig
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
+import { DesignCardAround, designLayoutAround } from "./design-card-around";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
   clampDesignStyleFieldValue,
@@ -198,6 +205,7 @@ import {
   scrubDesignSteppedValue,
   withDesignPositionContext,
 } from "./design-style-values";
+import { designPullRange, type DesignPullRange } from "./design-value-pull";
 import { designFieldMixed, designValuesMixed } from "./design-style-mixed";
 import { dispatchDesignWorkspaceShortcut } from "./design-workspace-shortcuts";
 import {
@@ -231,6 +239,7 @@ import { designComponentDisplayTitle, designComponentIdentityLabel, designCompon
   designComponentTextLock, designMissingComponentOf, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designBindingLayerId, designBoundControlsFor, designSizeAxisControls, designControlLabels, designGatedReadPending, designRuntimeBindingsVersion, readDesignGatedBindings, subscribeDesignRuntimeBindings, designLayerBoundStyles, designMainLayerControls, designPartControls, designRuntimeBoundStyles, designSizingTargets, designWithoutBoundStyles, rememberDesignRuntimeBindings } from "./state/design-component-bindings";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { PullTrack, pullPast, pullRate, pullReach } from "../../shared/ui/primitives/pull-track";
 import type { DesignComponentOptionsTarget } from "./design-component-options";
 import {
   applyDesignEditCached,
@@ -260,7 +269,6 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { registerDesignInspectorStyle } from "./design-inspector-style";
 import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
@@ -298,6 +306,7 @@ interface InspectorEditFieldProps {
   numericValue?: string;
   icon?: DesignLayoutFieldOptions["icon"];
   shortLabel?: string;
+  row?: boolean;
   /** Static trailing unit text for unit-less presentations ("°", "%", "ms"). */
   suffix?: string;
   percentage?: boolean;
@@ -312,9 +321,14 @@ interface InspectorEditFieldProps {
    * Horizontal padding; Reset covers them too. */
   linkedProperties?: readonly string[];
   whole?: boolean;
+  /** X, Y, W, H and rotation are written from a measured number, so another
+   * unit would be lost on the way. */
+  measured?: boolean;
   /** Bounds a plain numeric value: typed, stepped or scrubbed input settles
    * on the nearest allowed value instead of failing on commit. */
   range?: { min: number; max: number };
+  /** In a row of the style card: a pull slides inside this range. */
+  pullRange?: DesignPullRange | null;
   compact?: boolean;
   /** A design token the winning declaration reads, shown as a pill in
    * place of the value while the field is unfocused and unedited. */
@@ -340,6 +354,12 @@ interface InspectorEditFieldProps {
     cancel: () => void;
   };
 }
+
+/** What a pull shows in the style card: a value with ends turns its row into a
+ * slider, one without shows a ruler that runs with the hand. */
+type InspectorPull =
+  | { kind: "slider"; from: number; value: number; min: number; max: number; past: number; leaving?: true }
+  | { kind: "ruler"; travel: number };
 
 interface InspectorFieldPresentation {
   text: string;
@@ -378,6 +398,11 @@ function inspectorFieldDraftWithUnit(text: string, unit: string): string {
  *  scrub, as opposed to an edit computed from the current details. */
 interface DesignGestureCommit {
   gesture?: boolean;
+}
+
+interface DesignLayoutCommit extends DesignGestureCommit {
+  /** The layers to lay out, where they are not the selected ones. */
+  nodeIds?: readonly string[];
 }
 
 interface DesignStylePreviewRequest {
@@ -420,10 +445,20 @@ function focusInspectorCanvasViewport(from: Element): void {
   inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
 
+/** In a row of the style card the value has the box, not the whole field. */
+const FieldValue = ({ row, children }: { row: boolean; children: React.ReactNode }) =>
+  row ? <span className="zd-card-value" data-pull-value="">{children}</span> : <>{children}</>;
+
+/** Marks that run with the hand, under a value that has no end. */
+const PullRuler = ({ travel }: { travel: number }) => (
+  <span aria-hidden="true" className="zd-pull-ruler"><i style={{ transform: `translateX(${travel % 6}px)` }} /></span>
+);
+
 export function InspectorEditField({
   numericValue,
   icon,
   shortLabel,
+  row = false,
   suffix: fieldSuffix,
   percentage,
   label,
@@ -435,7 +470,9 @@ export function InspectorEditField({
   styleProperty,
   linkedProperties,
   whole = false,
+  measured = false,
   range,
+  pullRange = null,
   compact = false,
   token,
   tokenAccepts = null,
@@ -473,6 +510,7 @@ export function InspectorEditField({
   const focusValueRef = useRef(String(value));
   const skipCommitRef = useRef(false);
   const historyStep = useDesignHistoryStep();
+  const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
   const commitIntentRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
@@ -489,6 +527,7 @@ export function InspectorEditField({
   } | null>(null);
   const arrowSequenceRef = useRef<{ start: string } | null>(null);
   const [arrowStepping, setArrowStepping] = useState(false);
+  const [pull, setPull] = useState<InspectorPull | null>(null);
   const previewFrameRef = useRef<number | null>(null);
   /** The newest value asked for while this frame's preview already left. */
   const pendingPreviewRef = useRef<string | null>(null);
@@ -526,10 +565,10 @@ export function InspectorEditField({
     : [];
 
   /** A ranged value (opacity) settles inside its range. */
-  const withinBounds = (next: string) => {
-    const parts = range ? parseDesignStyleNumericParts(next) : null;
-    if (!range || !parts) return next;
-    const bounded = Math.min(range.max, Math.max(range.min, parts.number));
+  const withinBounds = (next: string, bounds: DesignPullRange | null | undefined = range) => {
+    const parts = bounds ? parseDesignStyleNumericParts(next) : null;
+    if (!bounds || !parts) return next;
+    const bounded = Math.min(bounds.max, Math.max(bounds.min, parts.number));
     return bounded === parts.number ? next : `${bounded}${parts.unit}`;
   };
   /** A scrub or arrow press also stops at zero where CSS takes no negative;
@@ -557,10 +596,15 @@ export function InspectorEditField({
     const maths = evaluateDesignNumericExpression(next, baseline);
     if (maths && "refused" in maths)
       return maths.refused === "mixed-units" ? "Use CSS for mixed units." : `Cannot divide by zero.${kept}`;
-    const refused = styleProperty ? designStyleFieldRefusal(styleProperty, typedValue(next, baseline)) : null;
-    if (!styleProperty || refused === null) return null;
+    if (!styleProperty) return null;
+    const typed = typedValue(next, baseline);
+    const refused = designStyleFieldRefusal(styleProperty, typed);
+    const unit = measured ? parseDesignStyleNumericParts(typed)?.unit : "";
+    const lost = unit && unit !== (styleProperty === "rotate" ? "deg" : "px");
+    if (refused === null && !lost) return null;
     const field = messageField();
     const name = field ? readDesignCardField(field, styleProperty).label : label;
+    if (refused === null) return `${name} takes ${styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
     return refused === "negative" ? `${name} cannot be negative.${kept}` : `${name} does not take ${next.trim()}.${kept}`;
   };
   /** Steps a Mixed field's scrub or arrows have moved its layers. */
@@ -706,6 +750,7 @@ export function InspectorEditField({
     const baseline = baselineRef.current;
     if (requestedDraft === baseline) {
       cancelPreview();
+      setPresentedDraft(baseline);
       adoptIncomingValue();
       return;
     }
@@ -724,7 +769,7 @@ export function InspectorEditField({
       return;
     }
     const resolvedDraft = withinBounds(typedValue(requestedDraft, baseline));
-    if (resolvedDraft !== requestedDraft) setPresentedDraft(resolvedDraft);
+    setPresentedDraft(resolvedDraft);
     if (resolvedDraft === baseline) {
       cancelPreview();
       adoptIncomingValue();
@@ -767,7 +812,149 @@ export function InspectorEditField({
     }
   }, [disabled, revalidating, setPresentedDraft]);
 
-  const glyph =
+  /** Pulls the value from its name, or in the card from the number itself,
+   * where a press without a pull goes on to `onPress`. */
+  const beginScrub = (event: React.PointerEvent<HTMLElement>, onPress?: () => void) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    scrubCancelRef.current?.();
+    if (mixed && mixedSteps) {
+      event.preventDefault();
+      const originX = event.clientX;
+      let lastX = event.clientX;
+      let distance = 0;
+      let moved = false;
+      let sent = 0;
+      let fine = false;
+      mixedScrubRef.current = true;
+      const end = () => {
+        mixedScrubRef.current = false;
+        scrubCancelRef.current = null;
+        setPull(null);
+      };
+      scrubCancelRef.current = beginDesignPointerGesture({
+        target: event.currentTarget,
+        pointerId: event.pointerId,
+        cursor: "ew-resize",
+        onMove: (pointerEvent) => {
+          if (!moved && Math.abs(pointerEvent.clientX - originX) < 3) return;
+          moved = true;
+          if (inCard) setPull({ kind: "ruler", travel: pointerEvent.clientX - originX });
+          fine = pointerEvent.altKey;
+          distance += (pointerEvent.clientX - lastX) * (pointerEvent.shiftKey ? 10 : 1);
+          lastX = pointerEvent.clientX;
+          const steps = Math.round(distance);
+          if (steps === sent) return;
+          sent = steps;
+          mixedSteps.preview(steps, fine);
+        },
+        onFinish: () => {
+          end();
+          if (sent === 0) {
+            mixedSteps.cancel();
+            if (!moved) onPress?.();
+            return;
+          }
+          // Admitted now even while the layers read back, so an Undo
+          // pressed after the release reverts this scrub.
+          showMixedMessage(mixedSteps.commit(sent, fine));
+        },
+        onCancel: () => {
+          end();
+          mixedSteps.cancel();
+        },
+      });
+      return;
+    }
+    const resolvedDraft = resolveDraft(
+      draftRef.current,
+      baselineRef.current,
+    );
+    const startValue = parseDesignStyleNumericParts(resolvedDraft)
+      ? resolvedDraft
+      : (numericValue ?? resolvedDraft);
+    if (scrubDesignNumericValue(startValue, 0) === null) return;
+    event.preventDefault();
+    const scrub = {
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      startX: event.clientX,
+      startValue,
+      initialDraft: draftRef.current,
+      latestValue: startValue,
+      distance: 0,
+      moved: false,
+    };
+    scrubRef.current = scrub;
+    // The grip moves exactly as far as the hand.
+    const from = parseDesignStyleNumericParts(startValue)?.number ?? 0;
+    const bounds = inCard && row && pullRange
+      ? { min: Math.min(pullRange.min, from), max: Math.max(pullRange.max, from) }
+      : null;
+    const slide = bounds ? { ...bounds, rate: pullRate(messageField()?.clientWidth ?? 0, bounds.min, bounds.max) } : null;
+    let at = from;
+    const reach = (x: number) => slide ? pullReach(x - scrub.originX) : x - scrub.originX;
+    const letGo = () => {
+      scrubRef.current = null;
+      scrubCancelRef.current = null;
+      setPull((current) => current?.kind === "slider" ? { ...current, past: 0, leaving: true } : null);
+    };
+    const restore = () => {
+      letGo();
+      setPresentedDraft(scrub.initialDraft);
+      cancelPreview();
+    };
+    scrubCancelRef.current = beginDesignPointerGesture({
+      target: event.currentTarget,
+      pointerId: event.pointerId,
+      cursor: "ew-resize",
+      onMove: (pointerEvent) => {
+        if (!scrub.moved) {
+          if (Math.abs(pointerEvent.clientX - scrub.originX) < 3) return;
+          scrub.moved = true;
+        }
+        const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
+        const travel = reach(pointerEvent.clientX) - reach(scrub.startX);
+        scrub.startX = pointerEvent.clientX;
+        if (slide) {
+          at += travel * (pointerEvent.altKey ? 0.1 : 1) * slide.rate;
+          scrub.distance = at - from;
+        } else scrub.distance += travel * unitStep * (pointerEvent.shiftKey ? 10 : 1);
+        const next = scrubDesignSteppedValue(
+          scrub.startValue,
+          scrub.distance,
+          slide && pointerEvent.shiftKey ? unitStep * 10 : unitStep,
+        );
+        if (next === null) return;
+        const resolved = withinBounds(withinRange(next), slide);
+        if (slide) {
+          setPull({ kind: "slider", from, value: parseDesignStyleNumericParts(resolved)?.number ?? from,
+            min: slide.min, max: slide.max, past: pullPast(at, slide) });
+        } else if (inCard) setPull({ kind: "ruler", travel: pointerEvent.clientX - scrub.originX });
+        if (resolved === scrub.latestValue) return;
+        scrub.latestValue = resolved;
+        setPresentedDraft(resolved);
+        preview(resolved);
+      },
+      onFinish: () => {
+        // Merely pressing a label must not turn Hug/Fill/auto into a
+        // fixed number. Returning to the start is also a no-op.
+        if (
+          !scrub.moved ||
+          scrub.distance === 0 ||
+          scrub.latestValue === scrub.startValue
+        ) {
+          restore();
+          if (!scrub.moved) onPress?.();
+          return;
+        }
+        letGo();
+        void commitRef.current?.(scrub.latestValue);
+      },
+      onCancel: restore,
+    });
+  };
+
+  const glyph = row ? null :
     icon ?? (compact && label === "Rotation" ? ("rotation" as const) : null);
   const labelText = glyph ? null : (shortLabel ?? label);
   // Letters and glyphs sit in one square slot so values start on one line;
@@ -775,7 +962,7 @@ export function InspectorEditField({
   const letterLabel = glyph !== null || (labelText?.length ?? 0) <= 2;
   // A value written as calc() carries its own units.
   const writtenAsIs = origin.lock?.kind === "computed" && value !== valueProp;
-  const suffix = writtenAsIs
+  const suffix = writtenAsIs || (styleProperty && !presentation.unit && parseDesignStyleNumericParts(presentation.text)?.unit)
     ? null
     : (fieldSuffix ??
       (compact && styleProperty === "rotate"
@@ -805,140 +992,26 @@ export function InspectorEditField({
         data-design-theme-mark={origin.themed ? "" : undefined}
         aria-readonly={origin.lock ? true : undefined}
         data-design-layout-field={compact ? "" : undefined}
-        className="zd-field zd-inspector-field relative overflow-hidden"
+        data-design-pull={pull && !(pull.kind === "slider" && pull.leaving) ? pull.kind : undefined}
+        className={cn("zd-field zd-inspector-field relative", row ? "zd-card-field" : "overflow-hidden")}
       >
+        {pull?.kind === "slider" ? <PullTrack {...pull} onGone={() => setPull(null)} /> : null}
         <button
           type="button"
           disabled={disabled}
           tabIndex={-1}
           className={cn(
             "zd-field-label zd-field-scrub cursor-ew-resize focus-visible:outline-none disabled:cursor-default",
-            letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
+            row ? "zd-card-name" : letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
           )}
           aria-label={`Scrub ${label}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return;
-            scrubCancelRef.current?.();
-            if (mixed && mixedSteps) {
-              event.preventDefault();
-              const originX = event.clientX;
-              let lastX = event.clientX;
-              let distance = 0;
-              let moved = false;
-              let sent = 0;
-              let fine = false;
-              mixedScrubRef.current = true;
-              const end = () => {
-                mixedScrubRef.current = false;
-                scrubCancelRef.current = null;
-              };
-              scrubCancelRef.current = beginDesignPointerGesture({
-                target: event.currentTarget,
-                pointerId: event.pointerId,
-                cursor: "ew-resize",
-                onMove: (pointerEvent) => {
-                  if (!moved && Math.abs(pointerEvent.clientX - originX) < 3) return;
-                  moved = true;
-                  fine = pointerEvent.altKey;
-                  distance += (pointerEvent.clientX - lastX) * (pointerEvent.shiftKey ? 10 : 1);
-                  lastX = pointerEvent.clientX;
-                  const steps = Math.round(distance);
-                  if (steps === sent) return;
-                  sent = steps;
-                  mixedSteps.preview(steps, fine);
-                },
-                onFinish: () => {
-                  end();
-                  if (sent === 0) {
-                    mixedSteps.cancel();
-                    return;
-                  }
-                  // Admitted now even while the layers read back, so an Undo
-                  // pressed after the release reverts this scrub.
-                  showMixedMessage(mixedSteps.commit(sent, fine));
-                },
-                onCancel: () => {
-                  end();
-                  mixedSteps.cancel();
-                },
-              });
-              return;
-            }
-            const resolvedDraft = resolveDraft(
-              draftRef.current,
-              baselineRef.current,
-            );
-            const startValue = parseDesignStyleNumericParts(resolvedDraft)
-              ? resolvedDraft
-              : (numericValue ?? resolvedDraft);
-            if (scrubDesignNumericValue(startValue, 0) === null) return;
-            event.preventDefault();
-            const scrub = {
-              pointerId: event.pointerId,
-              originX: event.clientX,
-              startX: event.clientX,
-              startValue,
-              initialDraft: draftRef.current,
-              latestValue: startValue,
-              distance: 0,
-              moved: false,
-            };
-            scrubRef.current = scrub;
-            const restore = () => {
-              scrubRef.current = null;
-              scrubCancelRef.current = null;
-              setPresentedDraft(scrub.initialDraft);
-              cancelPreview();
-            };
-            scrubCancelRef.current = beginDesignPointerGesture({
-              target: event.currentTarget,
-              pointerId: event.pointerId,
-              cursor: "ew-resize",
-              onMove: (pointerEvent) => {
-                if (
-                  !scrub.moved &&
-                  Math.abs(pointerEvent.clientX - scrub.originX) < 3
-                ) return;
-                scrub.moved = true;
-                const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
-                scrub.distance +=
-                  (pointerEvent.clientX - scrub.startX) * unitStep * (pointerEvent.shiftKey ? 10 : 1);
-                scrub.startX = pointerEvent.clientX;
-                const next = scrubDesignSteppedValue(
-                  scrub.startValue,
-                  scrub.distance,
-                  unitStep,
-                );
-                if (next === null) return;
-                const resolved = withinRange(next);
-                if (resolved === scrub.latestValue) return;
-                scrub.latestValue = resolved;
-                setPresentedDraft(resolved);
-                preview(resolved);
-              },
-              onFinish: () => {
-                // Merely pressing a label must not turn Hug/Fill/auto into a
-                // fixed number. Returning to the start is also a no-op.
-                if (
-                  !scrub.moved ||
-                  scrub.distance === 0 ||
-                  scrub.latestValue === scrub.startValue
-                ) {
-                  restore();
-                  return;
-                }
-                scrubRef.current = null;
-                scrubCancelRef.current = null;
-                void commitRef.current?.(scrub.latestValue);
-              },
-              onCancel: restore,
-            });
-          }}
+          onPointerDown={(event) => beginScrub(event)}
         >
-          <Label htmlFor={id} className="pointer-events-none text-inherit">
+          <Label htmlFor={id} data-pull-name="" className="pointer-events-none text-inherit">
             {glyph ? <InspectorGlyph name={glyph} /> : labelText}
           </Label>
         </button>
+        <FieldValue row={row}>
         {tokenShown && token ? (
           <span className="flex min-w-0 flex-1 items-center pr-1">
             <DesignTokenPill
@@ -978,8 +1051,16 @@ export function InspectorEditField({
             applied ? "text-fg1" : "text-fg2",
             (suffix && !tokenShown) || showUnit ? "pr-1" : "pr-2",
           )}
-          onFocus={() => {
+          onPointerDown={(event) => {
+            // In the card the number pulls too; a press on it is there to type.
+            const input = event.currentTarget;
+            if (!inCard || disabled || origin.lock || event.ctrlKey || document.activeElement === input) return;
+            beginScrub(event, () => input.focus());
+          }}
+          onFocus={(event) => {
             setFocused(true);
+            // A small box: a click on it is there to replace the value.
+            if (inCard) event.currentTarget.select();
             historyStep.drop();
             baselineRef.current = String(value);
             focusValueRef.current = String(value);
@@ -990,16 +1071,12 @@ export function InspectorEditField({
             // declaration outright before the next digit put it back.
             const text = event.target.value;
             historyStep.drop();
-            const pastedNumeric = parseDesignStyleNumericParts(text);
-            if (
-              styleProperty &&
-              pastedNumeric?.unit &&
-              designStyleUnitOptions(
-                styleProperty,
-                pastedNumeric.unit,
-              ).includes(pastedNumeric.unit)
-            ) {
-              setPresentedDraft(text);
+            // A typed unit stays in the text, half written ("20p") or whole, and
+            // moves to its own place once the value is taken.
+            if (styleProperty && parseDesignStyleNumericParts(text)?.unit) {
+              draftRef.current = text;
+              setDraft(text);
+              setPresentation({ text, unit: null });
               return;
             }
             if (
@@ -1200,6 +1277,8 @@ export function InspectorEditField({
             </SelectContent>
           </Select>
         ) : null}
+        {pull?.kind === "ruler" ? <PullRuler travel={pull.travel} /> : null}
+        </FieldValue>
       </div>
     </div>
   );
@@ -1432,13 +1511,16 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       value={displayedValue}
       icon={options?.icon}
       shortLabel={options?.shortLabel}
+      row={options?.row}
       suffix={options?.suffix}
       percentage={options?.percentage}
       range={options?.percentage ? DESIGN_PERCENTAGE_RANGE : undefined}
+      pullRange={!options?.row ? null : options.percentage ? DESIGN_PERCENTAGE_RANGE : designPullRange(property, displayedValue, details?.rect)}
       placeholder={options?.mixed ? "Mixed" : (options?.placeholder ?? "–")}
       styleProperty={property}
       linkedProperties={options?.linkedProperties}
       whole={options?.whole}
+      measured={options?.geometry}
       compact={options?.compact}
       token={
         token
@@ -1666,6 +1748,9 @@ export function rememberDesignInspectorTab(
   }
 }
 
+/** How long the small card shows the layer before while the next reads back. */
+const DESIGN_CARD_HANDOFF_MS = 150;
+
 /** What stands in for the Style editor while details are pending: the
  * frame's own geometry only when the frame itself is selected, otherwise a
  * disabled Size until the layers' details arrive. */
@@ -1776,6 +1861,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   zoomActionsRef,
   onAskAgent,
   panelVisible = true,
+  card = false,
   layersShown = false,
   onLayersShownChange,
   selectionSettlingRef,
@@ -2185,8 +2271,19 @@ export const DesignInspector = React.memo(function DesignInspector({
   const selectionSubject: DesignSelectionSubject | null = frame && selectedNodeIds.length <= 1 && (frameSelected || selectedNodeId)
     ? { frame: frame.file, nodeId: frameSelected && !selectedNodeId ? null : selectedNodeId }
     : null;
+  // The small card is as high as its rows, so it keeps those of the layer
+  // before for the moment the next one takes to read back.
+  const [cardWaited, setCardWaited] = useState<string | null>(null);
+  const cardWaits = card && !!selectionSubject && !elementDetails && !confirmedStyleDetailsRef.current && cardWaited !== styleOwnerKey;
+  useEffect(() => {
+    if (!cardWaits) return;
+    const timer = setTimeout(() => setCardWaited(styleOwnerKey), DESIGN_CARD_HANDOFF_MS);
+    return () => clearTimeout(timer);
+  }, [cardWaits, styleOwnerKey]);
+  useEffect(() => () => setCardWaited(null), [styleOwnerKey]);
   const handed = !elementDetails && !confirmedStyleDetailsRef.current
-    ? designHandedSelectionPresentation(shownSubjectRef.current, selectionHandoff, selectionSubject)
+    ? designHandedSelectionPresentation(shownSubjectRef.current, selectionHandoff, selectionSubject) ??
+      (cardWaits && shownSubjectRef.current?.frame === selectionSubject.frame ? shownSubjectRef.current : null)
     : null;
   const presentedElementDetails = elementDetails ?? confirmedStyleDetailsRef.current?.details ?? handed?.details ?? null;
   // A handed-over panel already looks as it will once its target reads back:
@@ -2315,9 +2412,9 @@ export const DesignInspector = React.memo(function DesignInspector({
    * value a control sets: the agent changes the control on the main. A
    * computed value on a layer with no CSS tab: the agent edits its source. */
   const askAgentToChange = useCallback(
-    (properties: readonly string[]) => {
+    (properties: readonly string[], origins = fieldOriginsRef.current) => {
       const property = properties[0];
-      const lock = property ? fieldOriginsRef.current.lock(property) : null;
+      const lock = property ? origins.lock(property) : null;
       const { workspaceId: owner, frame: shown } = styleEditContextRef.current;
       const askAgent = askAgentRef.current;
       if (!askAgent || !property || !owner || !shown) return;
@@ -2953,7 +3050,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   );
 
   const commitLayoutAction = useCallback(
-    (action: DesignLayoutAction, options?: DesignGestureCommit): Promise<void> => {
+    (action: DesignLayoutAction, options?: DesignLayoutCommit): Promise<void> => {
       // As the style commit: a released gesture whose layers still read back
       // takes its save, prepared from confirmed measurements at its turn.
       const admissible = styleEditContextRef.current.active ||
@@ -2962,7 +3059,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         return Promise.resolve();
       const currentContext = styleEditContextRef.current;
       const { workspaceId, frame, stateContext } = currentContext;
-      const styleNodeIds = [...currentContext.styleNodeIds];
+      const styleNodeIds = [...(options?.nodeIds ?? currentContext.styleNodeIds)];
       if (!workspaceId || !frame || styleNodeIds.length === 0)
         return Promise.resolve();
       if (designHeldStateHolds(workspaceId, frame.file, styleNodeIds))
@@ -3399,6 +3496,8 @@ export const DesignInspector = React.memo(function DesignInspector({
               : DESIGN_FRAME_POSITION_RANGE
           }
           compact={options?.compact}
+          shortLabel={options?.shortLabel}
+          row={options?.row}
           disabled={styleEditsDisabled || !styleActive}
           revalidating={!elementDetails && !editsDisabled && styleActive}
           applied
@@ -3696,21 +3795,14 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? tabPreference.value
     : designInspectorTabForSelection(tabPreferencesRef.current, inspectorTabKey, similarTabKey);
   const inspectorTabs = designInspectorTabs(selectionKind);
-  const activeTab = designInspectorActiveTab(selectionKind, storedTab) ?? "style";
+  // The small card shows what a selection of this kind opens with.
+  const activeTab = designInspectorActiveTab(selectionKind, card ? null : storedTab) ?? "style";
   // Under the Layers tab no inspector panel is shown, so none of them edits.
   const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
   // live while whichever panel holds them is shown.
   const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
   const cssActive = shownTab === "css";
-  const turnsToStyle = inspectorTabs.includes("style") && activeTab !== "style";
-  useEffect(() => {
-    if (!workspaceId) return;
-    return registerDesignInspectorStyle(workspaceId, () => {
-      if (turnsToStyle) selectInspectorTab("style");
-      return turnsToStyle;
-    });
-  }, [selectInspectorTab, turnsToStyle, workspaceId]);
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1
@@ -3922,8 +4014,24 @@ export const DesignInspector = React.memo(function DesignInspector({
       ) : null}
     </section>
   );
+  const cardTitle = headerInner ? selectionTitle ?? selectionName
+    : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
+      ?? selectionTitle ?? selectionName;
+  const cardHead = (
+    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+      <PanelHeaderTitle data-design-inspector-title=""
+        className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
+      <PanelHeaderActions>
+        <Tooltip label="All properties" shortcut="⇧S">
+          <IconButton label="All properties" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true })}>
+            <StylePanel />
+          </IconButton>
+        </Tooltip>
+      </PanelHeaderActions>
+    </PanelHeader>
+  );
   const exportSection =
-    frame && folder && (frameSelected || selectedNodeId) ? (
+    !card && frame && folder && (frameSelected || selectedNodeId) ? (
       <InspectorSection title="Export" data-design-export-section="">
         <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active || !previewAllowed} onClick={() => void openPreview()}>
           <ExternalLink /> Open preview
@@ -3984,6 +4092,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 <DesignStyleEditor
                   key={styleOwner.key}
                   only={only}
+                  card={card}
                   boundSize={boundSize}
                   details={shownDetails ?? details}
                   livePreviewOwner={
@@ -4108,16 +4217,48 @@ export const DesignInspector = React.memo(function DesignInspector({
     : undefined;
   if (mainBoundSize) for (const name of [...mainSizeControls.width, ...mainSizeControls.height]) inPlaceRef.current.add(name);
 
+  // A shown state is about this layer, so what lies around it waits.
+  const aroundId = card && styleNodeIds.length === 1 && !frameSelected && !shownState && !holding
+    ? designLayoutAround(presentedElementDetails, frame)
+    : null;
+  const aroundPart = aroundId && workspaceId && folder && frame && presentedElementDetails ? (
+    <DesignStyleOriginLabelContext.Provider value={styleOriginLabel}>
+      <DesignTokenCatalogContext.Provider value={tokenCatalog}>
+        <DesignCardAround
+          key={`${frame.file}:${aroundId}`}
+          workspaceId={workspaceId}
+          folder={folder}
+          frame={frame}
+          parentId={aroundId}
+          selectedId={presentedElementDetails.oid}
+          frameName={aroundId === layoutRootId ? designFrameDisplayName(frame) : null}
+          originsContext={originsContext}
+          active={active}
+          disabled={styleEditsDisabled}
+          renderField={(field) => (
+            <InspectorStyleField key={field.property} workspaceId={workspaceId} frame={frame.file} active={active} originLabel={styleOriginLabel} {...field} />
+          )}
+          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow }, { nodeIds: [aroundId] })}
+          onAskAgent={askAgentToChange}
+          onSelect={() => void selectDesignTargets({ workspaceId, folder, targets: [{ frame: frame.file, ...(aroundId === layoutRootId ? {} : { nodeId: aroundId }) }] })
+            .catch((error) => toast.error("Couldn’t select that layer", { description: errorMessage(error) }))}
+        />
+      </DesignTokenCatalogContext.Provider>
+    </DesignStyleOriginLabelContext.Provider>
+  ) : null;
+
   // Width, placement, and the popover boundary belong to the floating panel
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
+    <DesignCardContext.Provider value={card}>
     <aside
       ref={inspectorRef}
       id={inspectorId}
       data-design-inspector=""
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
-      data-design-inspector-view={layersShown ? "layers" : undefined}
+      data-design-inspector-view={layersShown ? "layers" : card ? "card" : undefined}
+      data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       <Tabs
@@ -4134,10 +4275,10 @@ export const DesignInspector = React.memo(function DesignInspector({
       >
         {/* S4: the selection's header first, then the tabs. Under Layers the
             tree starts right under the tabs, with no header above them. */}
-        {layersShown ? null : inspectorSelectionHeader}
+        {layersShown ? null : card ? cardHead : inspectorSelectionHeader}
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
-        {onLayersShownChange || inspectorTabs.length > 1 ? (
+        {!card && (onLayersShownChange || inspectorTabs.length > 1) ? (
           <DesignInspectorTabs
             workspaceId={workspaceId}
             options={inspectorTabs.includes("options")}
@@ -4166,7 +4307,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           <InertTabsContent value="options" forceMount inert={optionsPanel.inert ? "" : undefined} aria-hidden={optionsPanel.ariaHidden}
             data-design-options-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
             <ScrollArea className="min-h-0 flex-1">
-              <div className="flex flex-col pb-6">
+              <div className={card ? "zd-card-rows" : "flex flex-col pb-6"}>
               {selectionKind === "instance" ? styleEditor("size", instanceBoundSize) : null}
               {optionsFrame && controlsTarget ? (
                 <DesignTokenCatalogContext.Provider value={tokenCatalog}>
@@ -4191,6 +4332,7 @@ export const DesignInspector = React.memo(function DesignInspector({
               ) : null}
               {/* Export is the frame's: an instance offers it, its parts and slots do not. */}
               {selectionKind === "instance" ? exportSection : null}
+              {optionsPanel.active ? aroundPart : null}
               </div>
             </ScrollArea>
           </InertTabsContent>
@@ -4199,7 +4341,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         <InertTabsContent value="style" forceMount inert={stylePanel.inert ? "" : undefined} aria-hidden={stylePanel.ariaHidden}
           data-design-style-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col pb-6" {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
+            <div className={card ? "zd-card-rows" : "flex flex-col pb-6"} {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
               {textLock?.kind === "option" ? (
               <p data-design-text-set-by="" className="border-border1 text-fg2 border-b px-3 py-2 text-3xxs leading-4">{textLock.message}</p>
             ) : null}
@@ -4225,7 +4367,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 </React.Suspense>
               </DesignTokenCatalogContext.Provider>
             ) : null}
-            {styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
+            {!card && styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
               <DesignStyledByLine
                 key={styleOwnerKey}
                 styledBy={defaultOrigins.styledBy}
@@ -4258,7 +4400,13 @@ export const DesignInspector = React.memo(function DesignInspector({
                 onCancelPreview={cancelCanvasBackgroundPreview}
                 onCommit={commitCanvasBackground}
               />
-            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? (
+            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? card ? (
+              <DesignCardRow label="Size">
+                {(["W", "H"] as const).map((label) => (
+                  <Input key={label} className="zd-field" aria-label={label} placeholder={label} disabled />
+                ))}
+              </DesignCardRow>
+            ) : (
               <InspectorSection title="Size" data-design-size-section="" data-design-size-pending="">
                 <div className="grid grid-cols-2 gap-2">
                   {(["W", "H"] as const).map((label) => (
@@ -4333,6 +4481,7 @@ export const DesignInspector = React.memo(function DesignInspector({
               </InspectorSection>
             ) : null}
             {exportSection}
+            {stylePanel.active ? aroundPart : null}
           </div>
           </ScrollArea>
         </InertTabsContent>
@@ -4361,5 +4510,6 @@ export const DesignInspector = React.memo(function DesignInspector({
         ) : null}
       </Tabs>
     </aside>
+    </DesignCardContext.Provider>
   );
 });

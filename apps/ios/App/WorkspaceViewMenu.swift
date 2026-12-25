@@ -1,170 +1,149 @@
 import SwiftUI
+import UIKit
 import ZerosCore
 
-/// The Mac's View menu: the order of Home's rows, which it shows, their groups and what they say, compact rows and archived
-/// workspaces, each with a Reset at its end. A choice leaves the menu open, so the list changes behind it while you try
-/// several. Saved for the account.
+/// The Mac's View menu as Apple's own menu: the order of Home's rows, which it shows, their groups and what they say, compact
+/// rows and archived workspaces, each with a Reset at its end. A choice leaves the menu open, so the list changes behind it
+/// while you try several. Saved for the account.
 struct WorkspaceViewMenu: View {
     typealias Page = WorkspaceView.Menu
     let store: WorkspaceStore
-    let button: CGRect
-    let close: () -> Void
     /// Opens Home's sections to put them in order.
     let arrange: () -> Void
-    @State private var path: [MenuCard<Page>] = []
+
+    private struct Choices: Equatable {
+        let view: WorkspaceView
+        let repositories: [String]
+        let sharesTeam: Bool
+    }
 
     var body: some View {
-        CardMenu(root: .all, path: $path, button: button, close: close) { page in
-            let view = store.homeView
-            Group {
-                if page != .all { MenuHead(title: Text(page.title), icon: page.icon) { path.removeLast() } }
-                switch page {
-                case .all: all(view)
-                case .sort: sort(view)
-                case .filter: filter()
-                case .statuses:
-                    ForEach(WorkspaceAgentStatus.allCases, id: \.self) { value(RowGroupKey.status($0).title, \.statuses, $0) }
-                case .repositories: repositories(view)
-                case .pullRequests:
-                    ForEach([nil, .draft, .open, .merged, .closed] as [PullRequestState?], id: \.self) {
-                        value(RowGroupKey.pullRequest($0).title, \.pullRequests, $0)
-                    }
-                case .owners:
-                    ForEach(WorkspaceOwner.allCases, id: \.self) { value(RowGroupKey.owner($0).title, \.owners, $0) }
-                case .group: group(view)
-                case .subgroup:
-                    ForEach([.none] + groupings.filter { $0 != .none && $0 != view.grouping }, id: \.self) {
-                        choice($0.title, $0.icon, \.subgrouping, $0)
-                    }
-                case .show: show(view)
-                }
-                reset(page)
-            }
-            .menuChecks(hasChecks(page, view))
-        }
+        StayingMenu(title: String(localized: "View options"), image: "lucide-list-filter",
+                    choices: Choices(view: store.homeView, repositories: store.filterableRepositories, sharesTeam: store.sharesTeam),
+                    menu: menu)
+            .frame(width: 36, height: 36)
     }
 
-    /// The boards keep the column for checks out of the menus that only lead on, until something in them is on.
-    private func hasChecks(_ page: Page, _ view: WorkspaceView) -> Bool {
-        switch page {
-        case .all: view.compact || view.showArchived && view.grouping != .status
-        case .filter: view.unreadOnly || view.draftOnly
-        default: true
-        }
-    }
-
-    @ViewBuilder private func all(_ view: WorkspaceView) -> some View {
-        submenu(.sort)
-        submenu(.filter)
-        submenu(.group)
-        submenu(.show)
-        MenuDivider()
-        toggle("Compact view", "lucide-rows-2", \.compact)
+    private func menu(_ shown: Choices) -> UIMenu {
+        let view = shown.view
         // Grouped by status, Archived is a group of its own.
-        if view.grouping == .status { MenuRow(title: Text("Show archived"), lead: .icon("lucide-archive")) { _ in }.disabled(true) }
-        else { toggle("Show archived", "lucide-archive", \.showArchived) }
+        let archived = view.grouping == .status ? action("Show archived", "lucide-archive", enabled: false) {}
+            : toggle("Show archived", "lucide-archive", \.showArchived, view)
+        return menu(.all, view, [
+            [sort(view), filter(shown), group(shown), show(view)],
+            [toggle("Compact view", "lucide-rows-2", \.compact, view), archived],
+        ])
     }
 
-    @ViewBuilder private func sort(_ view: WorkspaceView) -> some View {
-        choice("Last updated", "lucide-clock-4", \.sort, .updated)
-        choice("Created", "lucide-calendar-plus", \.sort, .created)
-        choice("Name", "lucide-case-sensitive", \.sort, .name)
-        MenuDivider()
-        choice(view.sort == .name ? "A to Z" : "Newest first", "lucide-arrow-down", \.reversed, false)
-        choice(view.sort == .name ? "Z to A" : "Oldest first", "lucide-arrow-up", \.reversed, true)
-        MenuDivider()
-        toggle("Needs you on top", "lucide-message-circle-question-mark", \.needsYouOnTop)
+    private func sort(_ view: WorkspaceView) -> UIMenu {
+        menu(.sort, view, [
+            [choice("Last updated", "lucide-clock-4", \.sort, .updated, view),
+             choice("Created", "lucide-calendar-plus", \.sort, .created, view),
+             choice("Name", "lucide-case-sensitive", \.sort, .name, view)],
+            [choice(view.sort == .name ? "A to Z" : "Newest first", "lucide-arrow-down", \.reversed, false, view),
+             choice(view.sort == .name ? "Z to A" : "Oldest first", "lucide-arrow-up", \.reversed, true, view)],
+            [toggle("Needs you on top", "lucide-message-circle-question-mark", \.needsYouOnTop, view)],
+        ])
     }
 
-    @ViewBuilder private func filter() -> some View {
-        submenu(.statuses)
-        submenu(.repositories)
-        submenu(.pullRequests)
-        if store.sharesTeam { submenu(.owners) }
-        MenuDivider()
-        toggle("Unread only", "lucide-mail", \.unreadOnly)
-        toggle("Has unsent draft", "lucide-pencil", \.draftOnly)
-    }
-
-    private func repositories(_ view: WorkspaceView) -> some View {
-        let organization = organization
-        return ForEach(store.filterableRepositories, id: \.self) { repository in
+    private func filter(_ shown: Choices) -> UIMenu {
+        let view = shown.view, organization = store.owner.organizationID
+        let repositories = shown.repositories.map { repository in
             let on = view.filters(repository, in: organization)
-            MenuRow(title: Text(verbatim: repository), checked: on) { _ in
-                store.change { $0.filter(repository, !on, in: organization) }
-            }
+            return action(verbatim: repository, on: on) { store.change { $0.filter(repository, !on, in: organization) } }
         }
+        var filters = [
+            menu(.statuses, view, [WorkspaceAgentStatus.allCases.map { value(RowGroupKey.status($0).title, \.statuses, $0, view) }]),
+            menu(.repositories, view, [repositories]),
+            menu(.pullRequests, view, [([nil, .draft, .open, .merged, .closed] as [PullRequestState?]).map {
+                value(RowGroupKey.pullRequest($0).title, \.pullRequests, $0, view)
+            }]),
+        ]
+        if shown.sharesTeam {
+            filters.append(menu(.owners, view, [WorkspaceOwner.allCases.map { value(RowGroupKey.owner($0).title, \.owners, $0, view) }]))
+        }
+        return menu(.filter, view, [filters, [toggle("Unread only", "lucide-mail", \.unreadOnly, view),
+                                              toggle("Has unsent draft", "lucide-pencil", \.draftOnly, view)]])
     }
 
-    @ViewBuilder private func group(_ view: WorkspaceView) -> some View {
-        ForEach(groupings, id: \.self) { choice($0.title, $0.icon, \.grouping, $0) }
-        MenuDivider()
-        if view.grouping != .none { submenu(.subgroup) }
-        MenuRow(title: Text("Reorder sections"), lead: .icon("lucide-grip-vertical")) { _ in arrange() }
-            .disabled(view.grouping == .none)
-        toggle("Hide empty groups", "lucide-eye-off", \.hideEmptyGroups)
+    private func group(_ shown: Choices) -> UIMenu {
+        let view = shown.view, groupings = WorkspaceGrouping.allCases.filter { $0 != .owner || shown.sharesTeam }
+        var more: [UIMenuElement] = [
+            action("Reorder sections", "lucide-grip-vertical", enabled: view.grouping != .none, stays: false, arrange),
+            toggle("Hide empty groups", "lucide-eye-off", \.hideEmptyGroups, view),
+        ]
+        if view.grouping != .none {
+            let others = [.none] + groupings.filter { $0 != .none && $0 != view.grouping }
+            more.insert(menu(.subgroup, view, [others.map { choice($0.title, $0.icon, \.subgrouping, $0, view) }]), at: 0)
+        }
+        return menu(.group, view, [groupings.map { choice($0.title, $0.icon, \.grouping, $0, view) }, more])
     }
 
-    @ViewBuilder private func show(_ view: WorkspaceView) -> some View {
-        MenuNote(text: "Always shown")
-        Group {
-            MenuRow(title: Text("Status"), lead: .icon("lucide-circle-dot")) { _ in }
-            MenuRow(title: Text("Pull requests"), lead: .icon("lucide-git-pull-request")) { _ in }
-            MenuRow(title: Text("Last updated"), lead: .icon("lucide-clock-4")) { _ in }
-        }
-        .disabled(true)
-        MenuDivider()
-        // A compact row has no line for it.
-        toggle("Project name", "lucide-folder-git-2", \.showProjectName).disabled(view.compact)
+    private func show(_ view: WorkspaceView) -> UIMenu {
+        menu(.show, view, title: "Always shown", [
+            [action("Status", "lucide-circle-dot", enabled: false) {},
+             action("Pull requests", "lucide-git-pull-request", enabled: false) {},
+             action("Last updated", "lucide-clock-4", enabled: false) {}],
+            // A compact row has no line for it.
+            [toggle("Project name", "lucide-folder-git-2", \.showProjectName, view, enabled: !view.compact)],
+        ])
     }
 
-    private func submenu(_ page: Page) -> some View {
-        MenuRow(title: Text(page.title), lead: .icon(page.icon), opens: true) { row in
-            path.append(MenuCard(page: page, row: row))
+    /// Its sections, `title` over the first, and what puts its choices back.
+    private func menu(_ page: Page, _ view: WorkspaceView, title: String.LocalizationValue? = nil,
+                      _ sections: [[UIMenuElement]]) -> UIMenu {
+        let organization = store.owner.organizationID
+        let reset = action("Reset", "lucide-rotate-ccw", enabled: view.changed(page, in: organization)) {
+            store.change { $0.reset(page, in: organization) }
         }
+        let children = (sections + [[reset]]).enumerated().map { index, rows in
+            UIMenu(title: index == 0 ? title.map { String(localized: $0) } ?? "" : "", identifier: .init("\(page)-\(index)"),
+                   options: .displayInline, children: rows)
+        }
+        return UIMenu(title: page == .all ? "" : String(localized: page.title), image: page == .all ? nil : UIImage(named: page.icon),
+                      identifier: .init("\(page)"), children: children)
     }
 
     // Each sets what it shows, never flips it: a change is made again on the saved copy, which may hold the opposite.
 
     /// One of several; choosing the one chosen changes nothing.
-    private func choice<Value: Equatable>(_ title: LocalizedStringKey, _ icon: String,
-                                          _ key: WritableKeyPath<WorkspaceView, Value> & Sendable, _ value: Value) -> some View {
-        MenuRow(title: Text(title), lead: .icon(icon), checked: store.homeView[keyPath: key] == value) { _ in
-            store.change { $0[keyPath: key] = value }
-        }
+    private func choice<Value: Equatable>(_ title: String.LocalizationValue, _ icon: String,
+                                          _ key: WritableKeyPath<WorkspaceView, Value>, _ value: Value,
+                                          _ view: WorkspaceView) -> UIAction {
+        action(title, icon, on: view[keyPath: key] == value) { store.change { $0[keyPath: key] = value } }
     }
 
-    private func toggle(_ title: LocalizedStringKey, _ icon: String,
-                        _ key: WritableKeyPath<WorkspaceView, Bool> & Sendable) -> some View {
-        let on = store.homeView[keyPath: key]
-        return MenuRow(title: Text(title), lead: .icon(icon), checked: on) { _ in store.change { $0[keyPath: key] = !on } }
+    private func toggle(_ title: String.LocalizationValue, _ icon: String, _ key: WritableKeyPath<WorkspaceView, Bool>,
+                        _ view: WorkspaceView, enabled: Bool = true) -> UIAction {
+        let on = view[keyPath: key]
+        return action(title, icon, on: on, enabled: enabled) { store.change { $0[keyPath: key] = !on } }
     }
 
     /// One of a filter's values, of which several can be on.
-    private func value<Value: Hashable>(_ title: String, _ key: WritableKeyPath<WorkspaceView, Set<Value>> & Sendable,
-                                        _ value: Value) -> some View {
-        let on = store.homeView[keyPath: key].contains(value)
-        return MenuRow(title: Text(verbatim: title), checked: on) { _ in
+    private func value<Value: Hashable>(_ title: String, _ key: WritableKeyPath<WorkspaceView, Set<Value>>, _ value: Value,
+                                        _ view: WorkspaceView) -> UIAction {
+        let on = view[keyPath: key].contains(value)
+        return action(verbatim: title, on: on) {
             store.change { if on { $0[keyPath: key].remove(value) } else { $0[keyPath: key].insert(value) } }
         }
     }
 
-    @ViewBuilder private func reset(_ page: Page) -> some View {
-        let organization = organization, icon = "lucide-rotate-ccw"
-        let plain = [.statuses, .repositories, .pullRequests, .owners].contains(page)
-        MenuDivider()
-        MenuRow(title: Text("Reset"), lead: plain ? nil : .icon(icon), mark: plain ? icon : nil) { _ in
-            store.change { $0.reset(page, in: organization) }
-        }
-        .disabled(!store.homeView.changed(page, in: organization))
+    private func action(_ title: String.LocalizationValue, _ icon: String, on: Bool = false, enabled: Bool = true,
+                        stays: Bool = true, _ choose: @escaping () -> Void) -> UIAction {
+        action(verbatim: String(localized: title), icon, on: on, enabled: enabled, stays: stays, choose)
     }
 
-    private var organization: String { store.owner.organizationID }
-    private var groupings: [WorkspaceGrouping] { WorkspaceGrouping.allCases.filter { $0 != .owner || store.sharesTeam } }
+    private func action(verbatim title: String, _ icon: String? = nil, on: Bool, enabled: Bool = true, stays: Bool = true,
+                        _ choose: @escaping () -> Void) -> UIAction {
+        var attributes: UIMenuElement.Attributes = stays ? .keepsMenuPresented : []
+        if !enabled { attributes.insert(.disabled) }
+        return UIAction(title: title, image: icon.flatMap { UIImage(named: $0) }, attributes: attributes,
+                        state: on ? .on : .off) { _ in choose() }
+    }
 }
 
 private extension WorkspaceView.Menu {
-    var title: LocalizedStringKey {
+    var title: String.LocalizationValue {
         switch self {
         case .all: "View options"
         case .sort: "Sort"
@@ -194,8 +173,8 @@ private extension WorkspaceView.Menu {
     }
 }
 
-extension WorkspaceGrouping {
-    var title: LocalizedStringKey {
+private extension WorkspaceGrouping {
+    var title: String.LocalizationValue {
         switch self {
         case .repository: "Repository"
         case .status: "Status"

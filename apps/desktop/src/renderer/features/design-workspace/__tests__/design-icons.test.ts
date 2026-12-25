@@ -9,6 +9,7 @@ vi.mock("../../settings/internal-features", () => ({
   useInternalFeatureActive: (feature: string) => feature === "newDesignTab" && internal.on,
 }));
 
+import { ControlIcon, type ControlIcons } from "../../../shared/ui/control-icons";
 import { DesignIconSet } from "../design-icon-set";
 import * as icons from "../design-icons";
 import { InspectorGlyph } from "../design-inspector-kit";
@@ -48,6 +49,19 @@ describe("the Design tab's icons", () => {
       "font-size", "text-indent", "word-spacing", "font-stretch"] satisfies InspectorGlyphName[])
       .filter((name) => inTab(createElement(InspectorGlyph, { name })).includes('stroke-width="1.25"'));
     expect(own).toEqual(["text-indent", "word-spacing", "font-stretch"]);
+  });
+
+  it("reach into the shared controls of the tab, and only there", () => {
+    const names = ["check", "minus", "chevron-down", "chevron-right", "chevron-up", "search", "close", "alert"] satisfies (keyof ControlIcons)[];
+    for (const name of names) {
+      const mark = createElement(ControlIcon, { name, className: "size-3.5" });
+      internal.on = false;
+      const today = renderToStaticMarkup(mark);
+      expect(inTab(mark), name).toBe(today);
+      internal.on = true;
+      expect(inTab(mark), name).not.toContain("lucide");
+      expect(renderToStaticMarkup(mark), name).toBe(today);
+    }
   });
 
   it("have one source", () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutSent } from "../../../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutPlaces, type HandoutSent } from "../../../../shared/agent-handout";
 import { HostHandouts, type HandoutApp } from "../handouts";
 
 const ME = randomUUID(), OTHER = randomUUID(), TOWER = randomUUID(), OFFICE = randomUUID(), HERE = randomUUID(), MIN = 60_000;
@@ -15,9 +15,9 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
-function open(host: HostHandouts, reaches: ReturnType<typeof row>[] | null, accountId = ME) {
+function open(host: HostHandouts, reaches: ReturnType<typeof row>[] | null, accountId = ME, follows = false) {
   const frames: HandoutFrame[] = [];
-  const app: HandoutApp = { accountId, send(frame) {
+  const app: HandoutApp = { accountId, follows, send(frame) {
     frames.push(HandoutFrameSchema.parse(frame));
     if (reaches && "ask" in frame && frame.ask.kind === "places") queueMicrotask(() => host.answer(app, frame.ask.askId, { places: reaches }));
   } };
@@ -33,6 +33,37 @@ it("only hears again what waits when it opens on the same line once more: what i
   expect(host.open(mac.app)).toMatchObject([{ askId: mac.card()!.askId, kind: "card" }]);
   mac.press(); expect(host.open(mac.app)).toEqual([]);
   mac.after(begun); expect(await done).toEqual(begun);
+});
+
+describe("work that has gone to another computer", () => {
+  const WORK = randomUUID(), done = { state: "done" as const, reason: null, chat: null, result: { text: "12 ms", cut: false } };
+
+  it("asks one app that can say it, and the next when that one can't reach it any more or its line breaks", async () => {
+    const host = new HostHandouts(), older = open(host, [row(TOWER)]), apps = [1, 2, 3].map(() => open(host, [row(TOWER)], ME, true)), theirs = open(host, [row(TOWER)], OTHER, true);
+    const news = host.state(ME, TOWER, WORK, "running", 9_000); await settle();
+    const [ask] = apps[2]!.asks("state"); expect(ask).toEqual({ askId: expect.any(String), kind: "state", computerId: TOWER, handoverId: WORK, known: "running", waitMs: 9_000 });
+    host.answer(apps[2]!.app, ask!.askId, { away: true }); await settle();
+    apps[1]!.gone(); await settle();
+    host.answer(apps[0]!.app, apps[0]!.asks("state")[0]!.askId, { standing: done });
+    expect(await news).toEqual({ state: "told", told: done });
+    expect([older, theirs].map(app => app.asks("state"))).toEqual([[], []]);
+    const stop = host.stop(ME, TOWER, WORK); await settle();
+    host.answer(apps[2]!.app, apps[2]!.asks("stop")[0]!.askId, { stop: "ended" });
+    expect(await stop).toEqual({ state: "told", told: "ended" });
+  });
+
+  it("says why nobody can tell", async () => {
+    const host = new HostHandouts(), ask = async () => { const news = host.state(ME, TOWER, WORK, null, 0); await settle(HANDOUT_LIMITS.aboutMs); return (await news).state; };
+    expect(await ask()).toBe("no-app");
+    open(host, [row(OFFICE)], ME, true); expect(await ask()).toBe("not-there");
+    open(host, [row(TOWER)]); expect(await ask()).toBe("outdated");
+    open(host, [row(TOWER)], ME, true); expect(await ask()).toBe("unknown");
+  });
+});
+
+it("still knows how work stands when a newer computer gives a reason that this one doesn't know", () => {
+  const standing = (reason: unknown) => HANDED_WORK_READS["agent.handoverState"].result.safeParse({ standing: { state: "failed", reason, chat: null, result: { text: "Half", cut: false } } });
+  expect([standing("no-access"), standing("newer")]).toMatchObject([{ success: true, data: { standing: { reason: "no-access" } } }, { success: true, data: { standing: { state: "failed", reason: null, result: { text: "Half" } } } }]);
 });
 
 describe("the document that apps build from a computer's draft", () => {
@@ -55,9 +86,32 @@ describe("what a computer asks of its person's apps", () => {
     const host = new HostHandouts();
     expect(await host.places(ME)).toBeNull();
     open(host, [row(TOWER), row(OFFICE, false)]); open(host, [row(OFFICE)]); const slow = open(host, null), theirs = open(host, [row(HERE)], OTHER);
-    const places = host.places(ME); await settle(HANDOUT_LIMITS.placesMs);
-    expect((await places)!.map(({ computer, online }) => [computer, online])).toEqual([[TOWER, true], [OFFICE, true]]);
+    const places = host.places(ME); await settle(HANDOUT_LIMITS.restMs);
+    expect((await places as HandoutPlaces).map(({ computer, online }) => [computer, online])).toEqual([[TOWER, true], [OFFICE, true]]);
     expect([slow.asks("places").length, theirs.frames]).toEqual([1, []]);
+  });
+
+  it("waits for an app that takes its time, and never takes silence for an empty list", async () => {
+    const host = new HostHandouts(), slow = open(host, null), listed = host.places(ME), sent = host.send(ME, draft(), () => true);
+    await settle(5_500);
+    for (const { askId } of slow.asks("places")) host.answer(slow.app, askId, { places: [row(TOWER)] });
+    await settle(); expect(await listed).toEqual([row(TOWER)]);
+    slow.sent(begun); expect(await sent).toEqual(begun);
+
+    const alone = new HostHandouts(), silent = open(alone, null), again = [alone.places(ME), alone.send(ME, draft(), () => true)];
+    await settle(HANDOUT_LIMITS.placesMs - 1); expect(silent.asks("places")).toHaveLength(2);
+    await settle(1); expect(await Promise.all(again)).toEqual(["silent", { state: "silent" }]);
+    // It says itself that it can't tell, and another one that knows of nothing doesn't speak for it.
+    const other = alone.places(ME); alone.answer(silent.app, silent.asks("places").at(-1)!.askId, { away: true }); expect(await other).toBe("silent");
+    // Its line breaks while it is asked.
+    const broken = new HostHandouts(), lost = open(broken, null), during = broken.places(ME); lost.gone(); expect(await during).toBe("silent");
+    const unlisted = new HostHandouts(), told = open(unlisted, null), asked = unlisted.places(ME), work = unlisted.send(ME, draft(), () => true);
+    for (const { askId } of told.asks("places")) unlisted.answer(told.app, askId, { unlisted: true });
+    expect([await asked, await work]).toEqual(["unlisted", { state: "unlisted" }]);
+    // Another app that couldn't say it leaves it open, and one that reaches a computer counts more.
+    open(unlisted, null); const mixed = unlisted.places(ME); unlisted.answer(told.app, told.asks("places").at(-1)!.askId, { unlisted: true }); await settle(HANDOUT_LIMITS.placesMs); expect(await mixed).toBe("silent");
+    open(alone, []); const both = alone.places(ME); await settle(HANDOUT_LIMITS.restMs); expect(await both).toBe("silent");
+    silent.gone(); expect(await alone.places(ME)).toEqual([]);
   });
 
   it("gives work to one app that reaches the computer, and tells what became of it", async () => {
@@ -93,7 +147,8 @@ describe("what a computer asks of its person's apps", () => {
     expect([phone.card(), mac.card(), blind.card()]).toMatchObject([{ draft: work, leftMs: 30 * MIN }, { draft: work }, undefined]);
     expect([late.waiting, stranger.waiting]).toEqual([[{ ...phone.card(), leftMs: 25 * MIN }], []]);
     expect(host.press(stranger.app, phone.card()!.askId, true)).toBe(false);
-    expect([phone.press(), mac.press()]).toEqual([true, false]);
+    expect([host.asks(work.from.chatId), host.asks("another chat")]).toEqual([true, false]);
+    expect([phone.press(), mac.press(), host.asks(work.from.chatId)]).toEqual([true, false, false]);
     expect([phone.over(), mac.over(), late.over()]).toEqual(Array(3).fill([phone.card()!.askId]));
     expect([mac.after(begun), phone.after(begun)]).toEqual([false, true]);
     expect(await done).toEqual(begun);

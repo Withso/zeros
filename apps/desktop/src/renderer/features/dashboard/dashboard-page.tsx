@@ -14,7 +14,13 @@ import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
 import { useRemoteMachines } from "../remote-hosts/remote-workspaces-sync";
-import { DashboardAgentStatusMark, useDashboardAgentStatus } from "./dashboard-agent-status";
+import { useMachineWorkspaceList } from "../remote-hosts/machine-workspaces";
+import { openRemoteWorkspace } from "../remote-hosts/open-remote-workspace";
+import { useRemoteActivity } from "../remote-hosts/remote-activity";
+import { useRemoteWorkspaceUnread } from "../agent/chat-unread";
+import { machineRows } from "../../shell/sidebar-machine-workspace";
+import { NO_SIGNAL } from "../../shell/sidebar-view-model";
+import { DashboardAgentStatusMark, dashboardAgentStatus, useDashboardAgentStatus } from "./dashboard-agent-status";
 import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { useOptionalAddProject } from "../../shell/add-project-provider";
@@ -100,6 +106,7 @@ import {
   type DashboardView,
 } from "./preferences";
 import {
+  dashboardMachineRow,
   dashboardRowBuilder,
   dashboardRowsForArchive,
   dashboardPendingLabel,
@@ -148,7 +155,7 @@ import {
   type Workspace,
 } from "../../platform/git";
 import { CONTROL_PLANE_URL } from "../team/control-plane";
-import { useActiveOrganizationContext } from "../team/team-store";
+import { getActiveOrganizationIdSnapshot, useActiveOrganizationContext } from "../team/team-store";
 import { useAuth } from "../auth/use-auth";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { isLocalDevelopment } from "../../platform/runtime";
@@ -190,8 +197,12 @@ const CARD_TITLE_CLS = "text-fg1 mt-1 truncate text-xs leading-4.5 font-medium";
 const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
 
+const openElsewhere = (key: string) => void openRemoteWorkspace(key);
+
 export function DashboardPage() {
-  const paired = useRemoteMachines().length > 0;
+  const machines = useRemoteMachines();
+  const paired = machines.length > 0;
+  const remote = useMachineWorkspaceList(undefined, openElsewhere);
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
@@ -372,6 +383,15 @@ export function DashboardPage() {
     [projects, chats, activity, projectGroupOf],
   );
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
+  // As the sidebar lists them. No row asks its computer for anything.
+  const ownerOrganizationId = getActiveOrganizationIdSnapshot();
+  const elsewhere = useMemo(
+    () =>
+      machineRows(remote, machines, me, ownerOrganizationId, projects).map((row) =>
+        dashboardMachineRow(row, toRow, projects, projectGroupOf),
+      ),
+    [remote, machines, me, ownerOrganizationId, projects, toRow, projectGroupOf],
+  );
   const agentStatusOf = useDashboardAgentStatus(workspaces, chats, active);
   const addProject = useOptionalAddProject();
   // In-flight optimistic creates as board placeholders, deduped against the real
@@ -421,8 +441,8 @@ export function DashboardPage() {
   );
 
   const allRows = useMemo(
-    () => [...rows, ...archivedRows],
-    [rows, archivedRows],
+    () => [...rows, ...elsewhere, ...archivedRows],
+    [rows, elsewhere, archivedRows],
   );
   const visibleRows = useMemo(
     () =>
@@ -431,7 +451,7 @@ export function DashboardPage() {
           dashboardRowsForArchive(allRows, preferences.archive),
           by,
           me,
-          (row) => creatorOf(row.workspace),
+          (row) => (row.machine ? (row.ownerId ?? null) : creatorOf(row.workspace)),
         ),
         repoFilter,
         query,
@@ -478,11 +498,11 @@ export function DashboardPage() {
         active={active}
         view={preferences.view}
         display={preferences.display}
-        ownerName={ownerName(row.workspace)}
+        ownerName={!row.machine ? ownerName(row.workspace) : !row.ownerId || row.ownerId === me ? "You" : memberName(roster, row.ownerId)}
         agentStatus={agentStatusOf(row.workspace)}
         rowIndex={rowIndex}
         measurement={measurement}
-        onOpen={() => openWorkspace(row.workspace)}
+        onOpen={() => (row.machine ? openElsewhere(row.workspace.path) : openWorkspace(row.workspace))}
         onArchived={revealArchived}
       />
     );
@@ -1061,7 +1081,7 @@ function DashboardCard({
   view,
   display,
   ownerName,
-  agentStatus,
+  agentStatus: listedStatus,
   rowIndex,
   measurement,
 }: {
@@ -1091,10 +1111,16 @@ function DashboardCard({
   // shows NO button rather than a possibly-wrong destructive Merge.
   const localFolder = isLocalMainWorkspace(w);
   const cloud = isCloudWorkspace(w.path);
-  const { remoteUrl } = useRepositoryRemote(w.repoRoot, row.project?.originUrl ?? null, active && view === "board" && !localFolder && !cloud);
+  const { machine } = row;
+  const remoteTurn = useRemoteActivity(w.path), remoteUnread = useRemoteWorkspaceUnread(w.path);
+  // A computer's chats usually aren't loaded here: its stream says what they do.
+  const agentStatus = machine
+    ? dashboardAgentStatus({ ...NO_SIGNAL, working: remoteTurn === "working", awaiting: remoteTurn === "working" ? null : remoteTurn, unread: remoteUnread })
+    : listedStatus;
+  const { remoteUrl } = useRepositoryRemote(w.repoRoot, row.project?.originUrl ?? null, active && view === "board" && !localFolder && !cloud && !machine);
   const probedChanges = useWorkspaceHasChanges(
-    localFolder || cloud ? null : w,
-    active && view === "board" && !localFolder && !cloud,
+    localFolder || cloud || machine ? null : w,
+    active && view === "board" && !localFolder && !cloud && !machine,
     { probeWithPr: true },
   );
   // Home is passive. A cloud card must never attach to or wake a VM for its PR action.
@@ -1203,7 +1229,7 @@ function DashboardCard({
 
   const stop = (event: React.MouseEvent) => event.stopPropagation();
   const warm = () => {
-    if (active && !cloud) prefetchWorkspaceSurface(w);
+    if (active && !cloud && !machine) prefetchWorkspaceSurface(w);
   };
   const prLink =
     w.prNumber != null && w.prUrl ? (
@@ -1224,7 +1250,7 @@ function DashboardCard({
         busy={mutating}
         actions={
           <>
-            {!localFolder && (
+            {!localFolder && !machine && (
               <Tooltip label="Archive">
                 <IconButton
                   size="compact"
@@ -1269,7 +1295,7 @@ function DashboardCard({
           )}
           <span className={CARD_BRANCH_CLS}>{row.branch}</span>
           {number && <span className={CARD_NUMBER_CLS}>{number}</span>}
-          <DashboardPlacement workspace={w} active={active} />
+          <DashboardPlacement workspace={w} machine={machine} active={active} />
           <DashboardAgentStatusMark status={agentStatus} />
           {localFolder ? (
             <Folder className="text-fg2 size-3.5" strokeWidth={1.5} />
@@ -1327,7 +1353,7 @@ function DashboardCard({
   return active ? (
     <WorkspaceContextMenu
       workspace={w}
-      onArchive={archive}
+      onArchive={machine ? undefined : archive}
       archiveDisabled={mutating}
     >
       {content}

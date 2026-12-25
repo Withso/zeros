@@ -103,6 +103,7 @@ import {
 } from "./design-layer-layout";
 import {
   collapseAllDesignLayers,
+  collapseDesignFrameLayers,
   designWorkspaceHasExpandedLayers,
   requestDesignLayerReveal,
   settleDesignLayerReveal,
@@ -127,6 +128,8 @@ interface DesignWorkspaceSidebarPanelsProps {
   panelId?: string;
   /** The panel's Layers tab is shown; a hidden tree builds no rows. */
   expanded?: boolean;
+  /** Lists one frame instead of every frame of the page. */
+  only?: string | null;
 }
 
 interface OwnedDesignWorkspaceSidebarPanelsProps {
@@ -136,6 +139,7 @@ interface OwnedDesignWorkspaceSidebarPanelsProps {
   panelId: string;
   isDesign: boolean;
   expanded: boolean;
+  only?: string | null;
 }
 
 interface LayerWindowState {
@@ -488,6 +492,7 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
   folder: folderOverride,
   panelId = "design-layers-panel",
   expanded = true,
+  only = null,
 }: DesignWorkspaceSidebarPanelsProps) {
   if (workspaceOverride && folderOverride) {
     return (
@@ -498,6 +503,7 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
         panelId={panelId}
         isDesign
         expanded={expanded}
+        only={only}
       />
     );
   }
@@ -540,6 +546,7 @@ function OwnedDesignWorkspaceSidebarPanels({
   panelId,
   isDesign,
   expanded,
+  only = null,
 }: OwnedDesignWorkspaceSidebarPanelsProps) {
   const savedEditing = useContext(DesignSavedEditingContext);
   const workspaceId = workspace?.id ?? null;
@@ -612,7 +619,11 @@ function OwnedDesignWorkspaceSidebarPanels({
     ? JSON.stringify([workspaceId, pageSnapshot?.directoryId, activePageId, ownerRevision])
     : null;
   const [rename, setRename] = useState<LayerRename | null>(null);
-  const frames = designFrameViews(pageSnapshot);
+  const pageFrames = designFrameViews(pageSnapshot);
+  const frames = useMemo(
+    () => only === null ? pageFrames : pageFrames.filter((frame) => frame.file === only),
+    [only, pageFrames],
+  );
   const componentVariants = useDesignComponentVariantStore((state) =>
     workspaceId
       ? state.byWorkspace[workspaceId]?.frames ?? EMPTY_COMPONENT_VARIANTS
@@ -766,11 +777,12 @@ function OwnedDesignWorkspaceSidebarPanels({
   ]);
   const hasExpandedLayers = useMemo(
     () =>
-      designWorkspaceHasExpandedLayers(
+      // A frame's own list stays open; only what is inside it folds.
+      only !== null ? !!disclosures[only]?.expandedNodeIds.length : designWorkspaceHasExpandedLayers(
         disclosures,
         frames.map((frame) => frame.file),
       ),
-    [disclosures, frames],
+    [disclosures, frames, only],
   );
   // One composite tab stop; arrows move among every visible row.
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
@@ -1413,7 +1425,8 @@ function OwnedDesignWorkspaceSidebarPanels({
               disabled={!hasExpandedLayers}
               onClick={() => {
                 if (!workspaceId) return;
-                collapseAllDesignLayers(workspaceId);
+                if (only === null) collapseAllDesignLayers(workspaceId);
+                else collapseDesignFrameLayers(workspaceId, only);
               }}
             >
               <ListCollapse />

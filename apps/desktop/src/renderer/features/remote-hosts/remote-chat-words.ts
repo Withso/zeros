@@ -12,14 +12,20 @@ export function pausedLabel({ paused, pausedHere }: Pick<RemoteQueueView, "pause
 export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => sender ? sender.name ?? "Another device" : "You";
 
 /** Why this device's messages are still here. */
-export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem">, host: string, connected: boolean): string | undefined {
+export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem">, host: string, connected: boolean, machine?: { reconnects?: true; paused?: true; local?: true; takenOff?: true }): string | undefined {
   if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return undefined;
-  if (!connected) return `Sends when ${host} connects`;
+  // There is nothing to press, and somebody who waits looks for a button.
+  if (!connected && machine?.takenOff) return `${host} isn’t added on this Mac any more.`;
+  if (!connected) return !machine?.reconnects && !machine?.local ? `Sends when you connect ${host} again` : machine.paused ? "Sends by itself after the pause" : `Sends by itself when ${host} is back`;
   const held = view.messages.find(message => message.held)?.held;
   if (held) return held === "pairing-changed" ? `${host} was paired again. Remove this message and send it again.` : "This workspace changed. Remove this message and send it again.";
   // Said once, beside the one that came back.
   return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem);
 }
+
+/** Why the first message of a new chat can't go yet: its computer has to make the chat. */
+export const firstWaits = (host: string, machine?: { reconnects?: true; paused?: true; local?: true }) =>
+  machine?.paused ? PAUSED_BY_ZEROS : machine?.reconnects || machine?.local ? `You can send when ${host} is back` : `Connect ${host} first`;
 
 export const refusalText = (reason: string | undefined) =>
   reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
@@ -36,10 +42,27 @@ const REFUSALS: Record<string, string> = {
   uncertain: "No answer came back. The message may have been sent.",
 };
 
+const RENAME_REFUSALS: Record<string, string> = {
+  "capability-not-granted": "You may not change names there now.",
+  "chat-not-in-workspace": "That chat isn’t there any more.",
+  "invalid-params": "That name is too long.",
+  uncertain: "No answer came back. The name may have changed.",
+};
+export const renameRefusal = (reason: string) => RENAME_REFUSALS[reason] ?? refusalText(reason);
+
+const STATUS_REFUSALS: Record<string, string> = {
+  "capability-not-granted": "You may not change the status there now.",
+  uncertain: "No answer came back. The status may have changed.",
+};
+export const statusRefusal = (reason: string) => STATUS_REFUSALS[reason] ?? refusalText(reason);
+
 /** Instead of "Offline" while Zeros has paused everybody's connections. The app connects again by itself, so nobody is asked to. */
 export const PAUSED_BY_ZEROS = "Paused by Zeros";
 export const offlineLine = (line: string, paused: boolean | undefined) => paused ? `${PAUSED_BY_ZEROS}.` : line;
+/** Only right after the app's start, before the first answer. */
+export const CONNECTING = "Connecting…";
 export const CHATS_OFFLINE = "Offline. Connect to see its chats.";
+export const CHAT_OFFLINE = "Offline. Connect to see this chat.";
 export const FILES_OFFLINE = "Offline. Connect to see its files.";
 export const CHANGES_OFFLINE = "Offline. Connect to see its changes.";
 export const FILE_OFFLINE = "Offline. Connect to see this file.";

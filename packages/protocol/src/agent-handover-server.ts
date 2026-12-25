@@ -36,7 +36,7 @@ export const AGENT_HANDOVER_SERVER_LIMITS = Object.freeze({
   offRepeatMs: 60 * 60_000,
   items: 32,
   repositories: 200,
-  /** What one app may name, and how many computers it hears of. */
+  /** What one app may name, and how many of the person's computers an agent hears of. */
   deviceKeys: 64,
   computers: 200,
   resultBytes: 64 * 1024,
@@ -126,8 +126,8 @@ export const AgentHandoverQuestionSchema = z.strictObject({
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
-  /** Computers that this app isn't paired with: where something waits, and nothing of what it says. */
-  elsewhere: z.array(z.strictObject({ computer: label, waiting: z.int().positive().max(L.items) })).max(L.computers),
+  /** What waits for an app of a computer that this one isn't paired with: which chat asks which computer, and nothing of what it says. */
+  elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });
 export type AgentHandoverQuestionsReply = z.infer<typeof AgentHandoverQuestionsReplySchema>;
 /** The first valid answer that the server gets is the one it offers. */
@@ -158,6 +158,8 @@ export const AGENT_HANDOVER_ENDS = ["done", "failed", "refused", "denied", "no-a
 const REPORTED = AGENT_HANDOVER_STATES.filter(state => state !== "waiting") as [Exclude<AgentHandoverState, "waiting">, ...Exclude<AgentHandoverState, "waiting">[]];
 const IN_CHAT: readonly AgentHandoverState[] = ["queued", "running", "needs_answer", "done", "failed"];
 const BEFORE_CHAT: readonly AgentHandoverState[] = ["asking", "refused", "denied", "no-answer"];
+/** Why a turn failed that nobody stopped, where that is known. */
+const CUT_OFF: readonly AgentHandoverRefusal[] = ["no-access", "unanswered"];
 
 /** `newWorkspaces`: whether this person's agents may start in a workspace that the computer makes for them. */
 const repositoryName = z.strictObject({ repositoryId, name: label, newWorkspaces: z.boolean() });
@@ -189,7 +191,7 @@ const handoverReport = z.strictObject({
   const wrong = (message: string) => context.addIssue({ code: "custom", message });
   if ((challenge !== null) !== (state === "asking")) wrong("A challenge comes with asking, and only then");
   if (refusedAnswer !== null && state !== "asking") wrong("A refused answer leaves the question open");
-  if ((reason !== null) !== (state === "refused")) wrong("A reason comes with refused, and only then");
+  if (state === "refused" ? !reason || reason === "unanswered" : reason && !(state === "failed" && CUT_OFF.includes(reason))) wrong("That state doesn't have this reason");
   if (IN_CHAT.includes(state) ? chat === null : BEFORE_CHAT.includes(state) && chat !== null) wrong("Only work that began has a chat");
   if (result !== null && state !== "done" && state !== "failed") wrong("A result comes when its turn ended");
   if (stop === "ended" ? state !== "stopped" : stop === "person-since" && (chat === null || state === "stopped")) wrong("That isn't what a stop did");

@@ -10,6 +10,6 @@ it("checks the same request, refusal and signature contexts as the host", async 
     if (value instanceof z.ZodType) expect(z.toJSONSchema(value)).toEqual(z.toJSONSchema(protocol[name]));
     else if (typeof value !== "function") expect(value).toEqual(protocol[name]);
   }
-  for (const kind of ["intent", "request"] as const)
+  for (const kind of ["intent", "request", "standing", "use"] as const)
     expect(mirror.remoteGithubSigned(kind, "test")).toEqual(protocol.remoteGithubSigned(kind, "test"));
 });

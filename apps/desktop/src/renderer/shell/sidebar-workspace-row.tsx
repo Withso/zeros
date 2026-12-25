@@ -42,11 +42,9 @@ import {
   ImageIcon,
   PenTool,
   Settings,
-  Users,
 } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
 
-import type { MachineWorkspace } from "./sidebar-machine-workspace";
 import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
@@ -54,6 +52,7 @@ import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-clou
 import { useCloudWorkspaceRestart, useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
+import type { RemoteMachine } from "../features/remote-hosts/remote-workspaces-sync";
 import {
   prMarkGroups,
   prMarkLayout,
@@ -66,6 +65,7 @@ import {
   SidebarPrMarks,
   SidebarRowAge,
   SidebarWorkspaceRowMeta,
+  machineAway,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
   sidebarRowLead,
@@ -73,7 +73,7 @@ import {
   sidebarStatusDot,
 } from "./sidebar-workspace-row-meta";
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
-import { useAnyChatUnread } from "../features/agent/chat-unread";
+import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   useAnyChatWorkingActivity,
@@ -104,6 +104,7 @@ import {
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { RemoteShareDialog } from "../features/remote-hosts/remote-share-dialog";
 import { NOT_CONNECTED } from "../features/remote-hosts/remote-chat-words";
+import { useRemoteChange } from "../state/use-remote-change";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
 import { openWorkspaceInNewShellTab } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
@@ -254,8 +255,8 @@ export interface SidebarWorkspaceRowProps {
   onSelect: (workspace: Workspace) => void;
   /** Warms the exact chat/tree/file destination on pointer or keyboard intent. */
   onPrefetch: (workspace: Workspace) => void;
-  /** Archives the worktree without selecting it first. */
-  onArchive: (workspace: Workspace) => void;
+  /** Archives the worktree without selecting it first. Omit where this person can't. */
+  onArchive?: (workspace: Workspace) => void;
   /** Registers the row so a programmatic selection can be revealed. */
   rowRef?: (node: HTMLDivElement | null) => void;
   /** A legacy plain folder has no repository header, so its own row carries
@@ -278,6 +279,10 @@ export interface SidebarWorkspaceRowProps {
   childCount?: number;
   childrenExpanded?: boolean;
   onToggleChildren?: () => void;
+  /** The other computer this workspace is on. What a computer can't do yet, its row doesn't show. */
+  machine?: RemoteMachine;
+  /** This person may share that workspace. */
+  mayShare?: boolean;
 }
 
 // --- ROOT COMPONENTS ---
@@ -307,6 +312,8 @@ export function SidebarWorkspaceRow({
   childCount = 0,
   childrenExpanded = false,
   onToggleChildren,
+  machine,
+  mayShare = false,
 }: SidebarWorkspaceRowProps) {
   const twoLine = !compact;
   const requestedMode = usePendingWorkspaceMode(workspace.id);
@@ -316,27 +323,24 @@ export function SidebarWorkspaceRow({
   // keeps moving only while some chat's agent actually works.
   // Another Mac's turn reaches this one only through the account stream: its chats may be unknown here.
   const liveTurn = useCloudLiveTurn(workspace.path);
+  const remoteTurn = useRemoteActivity(workspace.path);
   const cloudRow = isCloudWorkspace(workspace.path);
   const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
   const cloudAsleep = useCloudWorkspaceAsleep(cloudRow ? workspace.path : null);
   const cloudSending = useAnyChatCloudSendInFlight(activityChatIds);
   // Compact now runs outside a turn too: a compacting chat works either way.
   const compacting = useAnyChatCompacting(activityChatIds);
-  const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" || compacting ? "running" : null);
+  const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" || remoteTurn === "working" || compacting ? "running" : null);
   // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working
   // (a silent-worker stop). A wake this Mac started, or a send it still holds, is work starting.
   const working = activity !== null && (!cloudAsleep || cloudSending);
   const continueOnNewBranch = useContinueOnNewBranch(workspace);
-  const canContinue = !workspace.archivedAt && project?.isGitRepository !== false && canContinueOnNewBranch(workspace);
-  const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
+  const canContinue = !machine && !workspace.archivedAt && project?.isGitRepository !== false && canContinueOnNewBranch(workspace);
+  const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : remoteTurn === "working" ? null : remoteTurn);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);
   const dispatch = useWorkspaceDispatch();
-  const changeLines = useWorkspaceChangeLines(
-    localFolder ? null : workspace,
-    surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
-  );
   const label = workspaceLabel(workspace);
   const hasDraft = useAnyChatHasDraft(draftChatIds);
   const showDraft = hasDraft && !active;
@@ -345,14 +349,23 @@ export function SidebarWorkspaceRow({
     JSON.stringify([previewOwner, workspace.organizationId, workspace.id, workspace.path]),
     surfaceActive && !archiving && !modeSwitching,
   );
+  const changeLines = useWorkspaceChangeLines(
+    localFolder ? null : workspace,
+    // Another computer is asked while its row's details are open.
+    machine ? preview.open && machine.connected : surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
+  );
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
+  // Its chats usually aren't loaded here, so no chat id says it.
+  const remoteUnread = useRemoteWorkspaceUnread(workspace.path);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
   const runFailed = useRunFailureShown(workspace.path);
   const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
   const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
   const rename = useWorkspaceRename(workspace);
+  const renameOffline = useRemoteChange(workspace.path, "workspace.rename") === "not-connected";
   const [renaming, setRenaming] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const editingName = renaming && !!rename && !archiving;
   // Losing the right to rename, or archiving, ends the edit for good.
   if (renaming && !editingName) setRenaming(false);
@@ -364,7 +377,7 @@ export function SidebarWorkspaceRow({
     awaiting: archiving ? null : awaitingKind,
     working,
     compacting,
-    unread,
+    unread: unread || remoteUnread,
   });
   const pulls = workspacePullRequests(workspace, islandKind);
   const updatedAt = workspaceUpdatedAt(workspace, activeAt);
@@ -387,20 +400,23 @@ export function SidebarWorkspaceRow({
   // A parent's lead sits inside its child toggle; AppSidebar's list-level
   // status region announces its changes (sidebar-status-announcer.ts).
   const projectName = showProjectName && twoLine ? (workspace.project?.name ?? repositoryName ?? project?.name ?? null) : null;
+  const away = machineAway(machine);
   // unified-workspaces lists Local and cloud rows together. Compact rows carry
   // the placement beside the name; two-line rows on line 2.
-  const placementMark = compact && localWorkShowsEverywhere();
+  const placementMark = compact && (!!machine || localWorkShowsEverywhere());
+  // Cloud agents and another computer's run remotely: their loader is not local activity.
+  const localActivity = cloudRow || machine ? undefined : true;
   // One hover/focus action per row: Archive for a managed worktree, folder
   // settings for a legacy plain folder, nothing for a primary checkout.
   const action =
-    archiving || modeSwitching || editingName
+    archiving || modeSwitching || editingName || (!localFolder && !onArchive)
       ? null
       : !localFolder
         ? {
             tooltip: "Archive workspace",
             label: `Archive workspace ${label}`,
             icon: <ArchiveIcon className="size-3.5" strokeWidth={1.25} />,
-            run: () => onArchive(workspace),
+            run: () => onArchive?.(workspace),
           }
         : onOpenSettings
           ? {
@@ -475,7 +491,7 @@ export function SidebarWorkspaceRow({
         if (!surfaceActive || archiving || editingName) return;
         preview.close();
         // ⌘-click opens it in a new tab.
-        if (event.metaKey) openWorkspaceInNewShellTab(workspace.path);
+        if (event.metaKey && !machine) openWorkspaceInNewShellTab(workspace.path);
         else onSelect(workspace);
       }}
     >
@@ -490,6 +506,7 @@ export function SidebarWorkspaceRow({
         aria-label={workspaceTabDescription({
           label,
           runActionRunning,
+          machine: machine?.name,
           changeLines,
           hasDraft,
           unread,
@@ -499,8 +516,7 @@ export function SidebarWorkspaceRow({
       <span
         className={cn(SIDEBAR_WORKSPACE_CONTENT_CLS, twoLine && "h-auto items-start", archiving && "opacity-50")}
       >
-        {/* Cloud agents run remotely: their loader is not local activity. */}
-        <ActivityScope.Provider value={isCloudWorkspace(workspace.path) ? undefined : true}>
+        <ActivityScope.Provider value={localActivity}>
           {parentToggle ? (
             <IconButton
               type="button"
@@ -545,7 +561,7 @@ export function SidebarWorkspaceRow({
         )}
         {placementMark && (
           <span className="text-fg3 inline-flex shrink-0">
-            <SidebarPlacementIcon cloud={cloudRow} cloudStatus={cloudStatus} />
+            <SidebarPlacementIcon cloud={cloudRow} cloudStatus={cloudStatus} machine={!!machine} />
           </span>
         )}
         {/* The right end: Compact's PR marks, then the agent loader, else the
@@ -560,7 +576,7 @@ export function SidebarWorkspaceRow({
               hover's Archive covers, so Archive never lands on a PR control. */}
           <span className={compact && pulls.length > 0 ? COMPACT_PR_END_CLS : "contents"}>
             {endMark === "loader" ? (
-              <ActivityScope.Provider value={isCloudWorkspace(workspace.path) ? undefined : true}>
+              <ActivityScope.Provider value={localActivity}>
                 <span className={TRAILING_SLOT_CLS} data-sidebar-end-mark="loader">
                   <AgentActivityIndicator activity={activity} />
                 </span>
@@ -569,6 +585,8 @@ export function SidebarWorkspaceRow({
               <span className={TRAILING_SLOT_CLS} role="img" aria-label={statusDotLabel} data-sidebar-end-mark="dot">
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
               </span>
+            ) : compact && away ? (
+              <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0")} data-sidebar-row-time>{away}</span>
             ) : compact && sidebarCompactShowsTime({ working, statusDot: !!statusDot }) ? (
               <SidebarRowAge updatedAt={updatedAt} active={surfaceActive} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")} />
             ) : null}
@@ -578,6 +596,7 @@ export function SidebarWorkspaceRow({
         {twoLine && (
           <SidebarWorkspaceRowMeta
             workspace={workspace}
+            machine={machine}
             pulls={pulls}
             status={rowStatus}
             cloud={cloudRow}
@@ -599,7 +618,7 @@ export function SidebarWorkspaceRow({
     <Popover open={preview.open} onOpenChange={(open) => { if (!open) preview.close(); }}>
       <WorkspaceContextMenu
         workspace={workspace}
-        onArchive={() => onArchive(workspace)}
+        onArchive={onArchive && (() => onArchive(workspace))}
         archiveDisabled={archiving || modeSwitching}
         onRestart={archiving ? undefined : restartCloud?.onRestart}
         restartDisabledReason={restartCloud?.disabledReason}
@@ -608,17 +627,24 @@ export function SidebarWorkspaceRow({
         // A stopped cloud machine runs no Git until it is opened.
         continueDisabled={working || modeSwitching || cloudAsleep}
         onRename={rename && !archiving && !modeSwitching ? () => { preview.close(); setRenaming(true); } : undefined}
-        openInTab={{
+        renameDisabledReason={renameOffline ? NOT_CONNECTED : null}
+        openInTab={machine ? undefined : {
           label: "Open in new tab",
           onSelect: () => openWorkspaceInNewShellTab(workspace.path),
         }}
-        onOpenRepositorySettings={project && !localFolder
+        // Opened after the menu closes so its focus restore does not dismiss it.
+        onShare={mayShare ? () => window.setTimeout(() => setSharing(true), 0) : undefined}
+        shareDisabledReason={machine && !machine.connected ? NOT_CONNECTED : null}
+        onOpenRepositorySettings={project && !localFolder && !machine
           ? () => dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id, view: DEFAULT_REPO_SETTINGS_VIEW })
           : undefined}
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>
       {continueOnNewBranch.dialog}
+      {sharing && machine && (
+        <RemoteShareDialog workspaceKey={workspace.path} name={label} machine={machine.name} onClose={() => setSharing(false)} />
+      )}
       {preview.open && (
         <PopoverContent
           ref={preview.contentRef}
@@ -650,8 +676,9 @@ export function SidebarWorkspaceRow({
             chatIds={chatIds}
             changeLines={changeLines}
             activeAt={activeAt}
+            machine={machine}
             onSelect={() => { preview.close(); onSelect(workspace); }}
-            onArchive={() => { preview.close(); onArchive(workspace); }}
+            onArchive={() => { preview.close(); onArchive?.(workspace); }}
             onMenuOpenChange={preview.setMenuOpen}
           />
         </PopoverContent>
@@ -734,52 +761,5 @@ export function PendingSidebarWorkspaceRow({
         </span>
       </span>
     </div>
-  );
-}
-
-export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive, onOpen }: {
-  row: MachineWorkspace; grouped: boolean; active: boolean; surfaceActive: boolean; onOpen(): void;
-}) {
-  const [sharing, setSharing] = useState(false);
-  const activity = useRemoteActivity(row.key), working = activity === "working";
-  const status = sidebarRowStatus({
-    archiving: false, setupFailed: false, cloudStatus: null, unread: false, working, awaiting: working ? null : activity,
-  });
-  const statusDot = sidebarStatusDot(status);
-  const content = (
-    <div data-active={active} data-streaming={working || undefined} className={cn(SIDEBAR_WORKSPACE_ROW_CLS, SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS,
-      grouped ? SIDEBAR_WORKSPACE_GROUPED_INSET_CLS : SIDEBAR_WORKSPACE_FLAT_INSET_CLS)}>
-      <Button type="button" variant="ghost" className={SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS}
-        aria-current={active ? "page" : undefined} aria-label={`Open workspace ${row.label}, ${row.machine.name}`}
-        onClick={onOpen} />
-      <span className={cn(SIDEBAR_WORKSPACE_CONTENT_CLS, "h-auto items-start")}>
-        <span className={GLYPH_BOX_CLS} aria-hidden={!status || undefined}>
-          {working ? <AgentActivityIndicator activity="running" />
-            : statusDot ? <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} role="img" aria-label={status?.label} data-sidebar-lead-dot="status" />
-            : <span className={IDLE_DOT_CLS} data-sidebar-lead-dot="idle" />}
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-fg1 h-4.5 min-w-0 truncate">{row.label}</span>
-          <SidebarWorkspaceRowMeta workspace={{ id: row.key }} machine={row.machine} pulls={[]} status={status}
-            cloud={false} cloudStatus={null} updatedAt={row.updatedAt} active={surfaceActive} />
-        </span>
-      </span>
-    </div>
-  );
-  // Only its owner may, and only while its computer can answer.
-  if (!row.mayShare) return content;
-  return (
-    <>
-      <ContextMenu>
-        <ContextMenuTrigger asChild>{content}</ContextMenuTrigger>
-        <ContextMenuContent className="w-52">
-          <ContextMenuItem disabledReason={row.machine.connected ? null : NOT_CONNECTED} onSelect={() => window.setTimeout(() => setSharing(true), 0)}>
-            <Users />
-            <span>Share…</span>
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
-      {sharing && <RemoteShareDialog workspaceKey={row.key} name={row.label} machine={row.machine.name} onClose={() => setSharing(false)} />}
-    </>
   );
 }

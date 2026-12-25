@@ -5,6 +5,7 @@
 
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -29,6 +30,7 @@ import {
   type DesignFieldOverlaysApi,
   type DesignPickerRequest,
 } from "./design-field-overlays";
+import { DesignCardContext, useDesignPopoverSide } from "./design-inspector-kit";
 import { DesignTokenPicker, designFieldEdgeAnchor } from "./design-token-picker";
 
 // Radix HoverCard's close delay: long enough to cross from the field to the
@@ -135,6 +137,7 @@ export function DesignFieldOverlays({
 }) {
   const catalog = useDesignTokens();
   const delay = useTooltipDelay();
+  const smallCard = useContext(DesignCardContext);
   const [card, setCard] = useState<CardTarget | null>(null);
   const [picker, setPicker] = useState<DesignPickerRequest | null>(null);
   const [message, setMessage] = useState<{ field: HTMLElement; text: string; tone: DesignFieldMessageTone } | null>(null);
@@ -304,8 +307,13 @@ export function DesignFieldOverlays({
   useEffect(() => {
     const root = rootRef.current;
     if (!active || !root) return;
+    // A part with fields of another layer has overlays of its own.
+    const foreign = (target: EventTarget | null) => {
+      const owner = target instanceof Element ? target.closest("[data-design-fields-owner]") : null;
+      return owner !== null && owner !== root && root.contains(owner);
+    };
     const fieldOf = (target: EventTarget | null) =>
-      target instanceof Element ? target.closest<HTMLElement>(FIELD) : null;
+      target instanceof Element && !foreign(target) ? target.closest<HTMLElement>(FIELD) : null;
     const lockedOf = (target: EventTarget | null) => {
       const field = fieldOf(target);
       return field?.matches(LOCKED) ? field : null;
@@ -353,7 +361,8 @@ export function DesignFieldOverlays({
     const pointerOver = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
       const field = fieldOf(event.target);
-      if (!field || event.buttons !== 0) {
+      // Nothing opens by pointing in the small card, unless a value is locked.
+      if (!field || event.buttons !== 0 || (smallCard && !field.matches(LOCKED))) {
         scheduleClose();
         return;
       }
@@ -411,7 +420,7 @@ export function DesignFieldOverlays({
         if (event.key === "Enter" || event.key === " ") openNow(locked, event.target instanceof HTMLElement ? event.target : null);
         return;
       }
-      latestApiRef.current.fieldShortcut(event);
+      if (!foreign(event.target)) latestApiRef.current.fieldShortcut(event);
     };
     // The panel scrolled under an open card; a pending one checks the field
     // is still under the pointer when it opens. A long value scrolling inside
@@ -444,7 +453,7 @@ export function DesignFieldOverlays({
       clearTimers();
       setCard(null);
     };
-  }, [active, clearMessage, delay, rootRef]);
+  }, [active, clearMessage, delay, rootRef, smallCard]);
 
   return (
     <DesignFieldOverlaysContext.Provider value={api}>
@@ -581,6 +590,7 @@ const DesignStyleCardContent = React.forwardRef<
   { id, target, panel, origins, catalog, disabled, readOnly, cssAvailable, onKeep, onLeave, onClose, onReset, onUseToken, onEditInCss, onAskAgent, onOpenControls },
   ref,
 ) {
+  const popoverSide = useDesignPopoverSide();
   const { field, property } = target;
   const edge = useMemo(() => designFieldEdgeAnchor(field, panel), [field, panel]);
   const content = designStyleCardContent(readDesignCardField(field, property), origins, catalog, readOnly, { css: cssAvailable });
@@ -595,7 +605,7 @@ const DesignStyleCardContent = React.forwardRef<
         role="dialog"
         aria-label={`Where ${content.label} comes from`}
         data-design-style-card=""
-        side="left"
+        side={popoverSide}
         align="start"
         sideOffset={8}
         padding="none"

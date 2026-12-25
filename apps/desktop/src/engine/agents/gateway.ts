@@ -4297,7 +4297,7 @@ export class AgentGateway {
   private mcpApprovalBroker?: McpToolApprovals;
   private get mcpApprovals(): McpToolApprovals { return this.mcpApprovalBroker ??= new McpToolApprovals(this.events); }
   /** The question for work on another computer, in the chat whose agent wants it (local-orchestration/elsewhere.ts). */
-  confirmHandover(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<boolean> {
+  confirmHandover(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<"once" | "always" | null> {
     return this.mcpApprovals.confirm(caller, question, signal);
   }
   /** Whether agents may go on, in the chat where the person last wrote (local-orchestration/hand-ons.ts). */
@@ -5674,7 +5674,10 @@ export class AgentGateway {
     const host = this.hostPolicy;
     if (!host) return undefined;
     const excluded = [cwd, ...(workspace?.path ? [workspace.path] : []), ...(workspace?.repoRoot ? [workspace.repoRoot] : [])];
-    return (probed: string) => hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+    return (probed: string) => {
+      const front = host.pathFront?.(), own = hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+      return front ? [front, ...own.split(path.delimiter).filter(entry => entry && entry !== front)].join(path.delimiter) : own;
+    };
   }
 
   private async completeSessionSpawnEnv(
@@ -7949,7 +7952,10 @@ export class AgentGateway {
       sessionDirRoot: sessionsRoot(),
       emit: this.events,
       ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
-      ...(this.hostPolicy ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy ? { onHost: true as const } : {}),
+      ...(this.hostPolicy?.sandboxDenied ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy?.sandboxShown ? { hostSandboxShown: this.hostPolicy.sandboxShown.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy?.ownRules ? { hostOwnRules: this.hostPolicy.ownRules.bind(this.hostPolicy) } : {}),
       ...(this.cursorHost ? { cursorHost: this.cursorHost } : {}),
     };
     const adapter = entry.createAdapter(ctx);

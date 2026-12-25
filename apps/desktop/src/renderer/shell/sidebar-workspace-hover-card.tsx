@@ -1,7 +1,7 @@
 import { RemoteGitActions } from "./pr/remote-git-actions";
 import { isRemoteWorkspaceRow } from "../state/remote-destination";
 import { useEffect, useMemo } from "react";
-import { Cloud, FolderOpen, GitCommitVertical, GitPullRequest, Laptop } from "lucide-react";
+import { Cloud, FolderOpen, GitCommitVertical, GitPullRequest, Laptop, Server } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { PrPill } from "./pr/pr-pill";
@@ -12,6 +12,8 @@ import { useRepositoryRemote } from "../features/repositories/use-repository-rem
 import { formatCompactAge } from "../features/agent/format-age";
 import { useOptionalAgentSessions } from "../features/agent/sessions-hooks";
 import { useSessionsStore, useAnyChatWorking, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
+import { useRemotePreview } from "../features/remote-hosts/remote-preview";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
@@ -19,6 +21,7 @@ import { useWorkspaceStore } from "../state/store";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import { useWorkbenchAvailability } from "../state/workbench-availability";
 import { resolveCardActionKind } from "../shared/lib/workspace-card-action";
+import { cn } from "../shared/ui/cn";
 import { Button } from "../shared/ui/primitives/button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { CreatePrButton } from "./pr/create-pr-button";
@@ -28,6 +31,7 @@ import { AGENT_WORKING_REASON } from "./pr/use-agent-working";
 import { buildActionPrompt, promptActionBubble } from "./pr/pr-action-prompts";
 import { sidebarPreviewChat, sidebarPreviewText, sidebarWorkspaceDisplayId } from "./sidebar-workspace-preview";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { machineAway } from "./sidebar-workspace-row-meta";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { workspaceUpdatedAt } from "./sidebar-view-model";
 import { useCheckedOutBranch } from "./conversation/workspace-branch-label";
@@ -45,6 +49,7 @@ export function SidebarWorkspaceHoverCard({
   chatIds,
   changeLines,
   activeAt,
+  machine,
   onSelect,
   onArchive,
   onMenuOpenChange,
@@ -56,6 +61,8 @@ export function SidebarWorkspaceHoverCard({
   chatIds: readonly string[];
   changeLines: ChangeLineCounts;
   activeAt?: number;
+  /** The other computer this workspace is on. */
+  machine?: { name: string; connected: boolean; paused?: true };
   onSelect: () => void;
   onArchive: () => void;
   onMenuOpenChange: (open: boolean) => void;
@@ -70,10 +77,13 @@ export function SidebarWorkspaceHoverCard({
   const chat = useWorkspaceStore(state => sidebarPreviewChat(workspace, chatIds, state.chats, { skipUntitled: settledCloud }));
   const chatId = chat?.id;
   const sessions = useOptionalAgentSessions();
-  const preview = useSessionsStore(state => {
+  const said = useSessionsStore(state => {
     const slot = chat ? state.sessions[chat.id] : undefined;
     return slot ? sidebarPreviewText(slot.messages, { settled: settledCloud }) : "";
   });
+  // A computer's chats usually aren't loaded here.
+  const remote = useRemotePreview(paired ? workspace.path : null), remoteTurn = useRemoteActivity(workspace.path);
+  const preview = paired ? sidebarPreviewText(remote.messages, { settled: !remoteTurn }) : said;
   useEffect(() => {
     if (chatId && sessions) void sessions.hydrateChat(chatId).catch(() => {});
   }, [chatId, sessions]);
@@ -81,7 +91,7 @@ export function SidebarWorkspaceHoverCard({
   const cloudRunning = cloudStatus === "ready" || cloudStatus === "busy";
   const { availability } = useWorkbenchAvailability(workspace.path, cloud && cloudRunning);
   const branchTarget = cloud ? workspaceRepositories(workspace)[0]?.target ?? workspace.id : workspace.id;
-  const liveBranchActive = !cloud || (cloudRunning && availability.connection === "connected");
+  const liveBranchActive = paired ? !!machine?.connected : !cloud || (cloudRunning && availability.connection === "connected");
   const checkedOutBranch = useCheckedOutBranch(workspace.path, branchTarget, liveBranchActive);
   const branch = !liveBranchActive || checkedOutBranch?.data === undefined
     ? workspace.branch
@@ -99,12 +109,14 @@ export function SidebarWorkspaceHoverCard({
   const working = useAnyChatWorking(chatIds);
   const sendToChat = useSendToChat(workspace.path);
   const action = folder ? null : resolveCardActionKind(workspace, hasChanges, github);
-  const chatTitle = chat?.title.trim();
+  const away = machineAway(machine);
+  const latest = paired ? remote.chat : chat;
+  const chatTitle = latest?.title?.trim();
   const title = chatTitle && chatTitle !== "Untitled" ? chatTitle : workspaceLabel(workspace);
   const repoName = repositoryName ?? project?.name ?? workspace.repoSlug;
   const at = settledCloud
     ? workspaceUpdatedAt(workspace, activeAt)
-    : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, chat?.updatedAt ?? 0);
+    : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, latest?.updatedAt ?? 0);
   const age = formatCompactAge(at);
   const prUrl = workspace.prUrl && parsePrUrl(workspace.prUrl)?.number === workspace.prNumber
     ? workspace.prUrl : null;
@@ -134,29 +146,33 @@ export function SidebarWorkspaceHoverCard({
   return (
     <div className="flex min-w-0 flex-col gap-2" data-workspace-preview={workspace.id}>
       <div className="text-fg3 flex min-w-0 items-center gap-2 text-xs">
-        <span className="flex shrink-0 items-center gap-1 font-mono" title={workspace.id}>
+        {machine ? <span className="flex min-w-0 items-center gap-1" title={machine.name}>
+          <Server className="size-3.5 shrink-0" aria-label="Another computer" />
+          <span className="truncate">{machine.name}</span>
+          {away && <><span aria-hidden>·</span><span className="shrink-0">{away}</span></>}
+        </span> : <span className="flex shrink-0 items-center gap-1 font-mono" title={workspace.id}>
           {/* Local and cloud numbers count separately, so the number carries its placement. */}
           {unified && (cloud
             ? <Cloud className="size-3.5 shrink-0" aria-label="Cloud" />
             : <Laptop className="size-3.5 shrink-0" aria-label="This Mac" />)}
           {sidebarWorkspaceDisplayId(workspace)}
-        </span>
+        </span>}
         {(changeLines.additions > 0 || changeLines.deletions > 0) && (
           <span className="flex shrink-0 gap-1 font-mono tabular-nums" aria-label={`${changeLines.additions} lines added, ${changeLines.deletions} lines removed`}>
             <span className="text-green-text">+{changeLines.additions}</span>
             <span className="text-red-text">−{changeLines.deletions}</span>
           </span>
         )}
-        <span className="ml-auto flex min-w-0 items-center gap-1.5" title={repoName}>
+        <span className={cn("ml-auto flex min-w-0 items-center gap-1.5", machine && "max-w-1/2 shrink-0")} title={repoName}>
           {cloud && !unified && <Cloud className="size-3.5 shrink-0" aria-label="Cloud workspace" />}
           {project && <RepositoryIcon project={project} name={repoName} className={REPOSITORY_ICON_CHIP_CLS} />}
           <span className="truncate">{repoName}</span>
         </span>
       </div>
       <div className="text-fg1 line-clamp-2 break-words text-sm font-medium" title={title}>{title}</div>
-      <div className="text-fg3 truncate text-xs" title={preview || branch}>
+      {(preview || branch) && <div className="text-fg3 truncate text-xs" title={preview || branch}>
         {preview || branch}
-      </div>
+      </div>}
       {prTitle && (
         <div className="text-fg2 flex min-w-0 items-center gap-1.5 text-xs" data-workspace-preview-pr-title="">
           <GitPullRequest className="text-fg3 size-3.5 shrink-0" aria-hidden />

@@ -360,6 +360,11 @@ export interface SessionsStoreState {
    *  it too, so a turn stopped before any output was repainted as live. */
   pendingLocalTurns: Record<string, string>;
 
+  /** Chats in Cloud for which one of the person's computers asks them, through Zeros, whether it may do the agent's work.
+   *  Top-level, not a slot field: their own session knows nothing of it. */
+  askingChats: ReadonlySet<string>;
+  setAskingChats(chats: ReadonlySet<string>): void;
+
   /** Per-chat permission policies ("Always allow Bash"), loaded from
    *  localStorage at boot and persisted on every mutation. Newest last. */
   chatPolicies: Record<string, PolicyRule[]>;
@@ -574,6 +579,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
   scrollPositions: {},
   cancellingChats: new Set(),
   pendingLocalTurns: {},
+  askingChats: new Set(),
+  setAskingChats: next => set(({ askingChats }) => next.size === askingChats.size && [...next].every(id => askingChats.has(id)) ? {} : { askingChats: next }),
   // Load policies eagerly so the first request after boot can auto-respond.
   chatPolicies: loadPolicies().byChat,
 
@@ -1987,13 +1994,13 @@ export function useAnyChatAgentActivity(chatIds: readonly string[]): AgentActivi
 /** A chat tab's loader: its agent activity, at rest while the turn is parked
  *  on the user (see parkedOnUser). */
 export function useChatWorkingActivity(chatId: string | null | undefined): AgentActivity {
-  return useSessionsStore((state) => chatId ? chatWorkingActivity(state.sessions[chatId], state.pendingLocalTurns[chatId]) : null);
+  return useSessionsStore((state) => chatId ? chatWorkingActivity(state.sessions[chatId], state.pendingLocalTurns[chatId], state.askingChats.has(chatId)) : null);
 }
 
 /** A workspace square's motion: any of its chats working, where a chat parked
  *  on the user counts as resting. */
 export function useAnyChatWorkingActivity(chatIds: readonly string[]): AgentActivity {
-  return useSessionsStore((state) => combinedAgentActivity(chatIds.map((id) => workingActivity(state.sessions[id], state.pendingLocalTurns[id]))));
+  return useSessionsStore((state) => combinedAgentActivity(chatIds.map((id) => workingActivity(state.sessions[id], state.pendingLocalTurns[id], state.askingChats.has(id)))));
 }
 
 /** Whether any of these chats is compacting its context (chatCompacting). */
@@ -2101,15 +2108,16 @@ export function awaitingKindOfSlot(slot: AgentSessionState): ChatAwaitingKind {
   return slot.pendingQuestions?.length ? "input" : null;
 }
 
+/** What a chat waits for, in its own session or for one of the person's computers. */
+export function awaitingKindOfChat({ sessions, askingChats }: Pick<SessionsStoreState, "sessions" | "askingChats">, chatId: string): ChatAwaitingKind {
+  const slot = sessions[chatId], kind = slot ? awaitingKindOfSlot(slot) : null;
+  return kind !== "input" && askingChats.has(chatId) ? "approval" : kind;
+}
+
 export function useChatAwaitingKind(
   chatId: string | null | undefined,
 ): ChatAwaitingKind {
-  return useSessionsStore((s) => {
-    if (!chatId) return null;
-    const slot = s.sessions[chatId];
-    if (!slot) return null;
-    return awaitingKindOfSlot(slot);
-  });
+  return useSessionsStore((s) => chatId ? awaitingKindOfChat(s, chatId) : null);
 }
 
 /** Questions and permission gates take precedence over plan review. */
@@ -2119,9 +2127,7 @@ export function useAnyChatAwaitingKind(
   return useSessionsStore((s) => {
     let kind: ChatAwaitingKind = null;
     for (const id of chatIds) {
-      const slot = s.sessions[id];
-      if (!slot) continue;
-      const k = awaitingKindOfSlot(slot);
+      const k = awaitingKindOfChat(s, id);
       if (k === "input") return "input";
       if (k === "approval" || kind === null) kind = k;
     }

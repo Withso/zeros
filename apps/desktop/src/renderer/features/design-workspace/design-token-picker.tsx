@@ -19,6 +19,7 @@ import { DesignColorSwatch } from "./design-color-swatch";
 import {
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
 import {
   designTokenDetachHint,
@@ -314,8 +315,10 @@ export function designFieldEdgeAnchor(
     current: {
       getBoundingClientRect: () => {
         const rect = element.getBoundingClientRect();
-        const left = panel ? panel.getBoundingClientRect().left : rect.left - 12;
-        return new DOMRect(left, rect.top, 0, rect.height);
+        const side = panel?.getBoundingClientRect();
+        // Beside the small card either side may have the room.
+        const width = panel?.closest("[data-design-card]") ? side!.width : 0;
+        return new DOMRect(side ? side.left : rect.left - 12, rect.top, width, rect.height);
       },
     },
   };
@@ -358,6 +361,7 @@ export function DesignTokenPicker({
   /** The panel the picker opens beside. */
   panel?: HTMLElement | null;
 }) {
+  const popoverSide = useDesignPopoverSide();
   const [query, setQuery] = useState("");
   const edge = useMemo(() => (anchor ? designFieldEdgeAnchor(anchor, panel) : null), [anchor, panel]);
   return (
@@ -392,7 +396,7 @@ export function DesignTokenPicker({
           event.preventDefault();
           setQuery("");
         }}
-        side="left"
+        side={popoverSide}
         align="start"
         sideOffset={8}
         padding="none"

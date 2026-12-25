@@ -1,4 +1,5 @@
 // Development-only fixture: the real dock and bridge over a computer that keeps a queue in memory.
+import "./stream-render-observer";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -8,8 +9,10 @@ import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import type { RemoteChatChoice, RemotePromptAction } from "../platform/bridge/remote-chat-queues";
-import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
-import { setRemoteRouter } from "../platform/bridge/remote-router";
+import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
+import { setInternalFeatureEnabled } from "../features/settings/internal-features";
+import { acceptOrganizationSnapshot } from "../features/team/team-store";
+import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
 import { useWorkspaceStore } from "../state/workspace-store";
@@ -35,7 +38,7 @@ const there = {
 const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
 const hosts = (): RemoteHostView[] => [{
   hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
-  connected: there.connected, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32),
+  connected: there.connected, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32),
 }];
 
 function act(action: RemotePromptAction) {
@@ -110,11 +113,14 @@ const commands = {
   },
 } as unknown as RemoteHostCommands;
 
-const bridge = new RemoteHostBridge({ commands, active: () => true });
+/** The app's own start, so that the page knows its computers as the app does. */
+acceptOrganizationSnapshot({ user: { id: id(100), email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
+setInternalFeatureEnabled("remoteWorkspaces", true);
+startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
+const bridge = activeRemoteHostBridge()!;
 const announce = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });
 const chatKey = remoteScopedId(chat, CHAT);
 announce();
-setRemoteRouter(bridge);
 
 const fixture = {
   calls: there.calls,

@@ -108,7 +108,9 @@ describe("design workspace interaction wiring", () => {
     const inspector = readSection("design-inspector.tsx");
     expect(inspector).toContain("get active() { return styleActiveNow && !selectionSettlingRef?.current; },");
     expect(inspector).toContain("get editable() { return styleEditableNow && !selectionSettlingRef?.current; },");
-    expect(workspace).toContain("timer = window.setTimeout(() => setPresentedInspectorSelectionKey(inspectorSelectionKey), 0);");
+    expect(workspace).toContain("const present = () => { if (!gone) setPresentedInspectorSelectionKey(inspectorSelectionKey); };");
+    // Only the style card waits longer, for the layer around the new one.
+    expect(workspace).toMatch(/timer = window\.setTimeout\(\(\) => \{\s+const reading = readCardAheadRef\.current\(\);\s+if \(reading\) void reading\.then\(present\);\s+else present\(\);\s+\}, 0\);/);
     expect(workspace).not.toContain("useDeferredValue");
     expect(workspace).toContain("details={inspectorSelection.details}");
     expect(workspace).toContain("selectedNodeId={inspectorSelection.selectedNodeId}");

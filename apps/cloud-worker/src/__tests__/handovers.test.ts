@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { expect, it, vi } from "vitest";
+import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { CloudElsewhere, type AgentHandoverCall } from "../handovers";
 import { WorkspaceAgentTools } from "../mcp/agent-tools";
 import { WORKSPACE_TOOL_TIMEOUT_MS, type WorkspaceToolAccess } from "../mcp/workspace-tools";
@@ -43,6 +44,18 @@ it("offers the person's computers only where the turn's person has one", async (
   expect([await listed(has), await listed(none)]).toEqual([3, 1]);
   for (const work of [none.run("computer.list"), none.start()]) expect(await work).toMatchObject({ ok: false, error: { code: "USAGE" } });
   expect(none.asked).toEqual([]);
+});
+
+it("points from the list for single commands to the one for agents, only where the turn's person has a computer", async () => {
+  const targets = async (access: object) => {
+    const tools = new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: async () => undefined, diff: async () => ({ text: "", truncated: false }),
+      localCommands: { run: vi.fn(), checkout: "/tmp", targets: async () => [{ kind: "mac", name: "Laptop", platform: "darwin", shell: "posix", reachable: true, isDefault: true }] } as never,
+      coordination: () => ({ env: {}, writable: true, check: () => {}, ...access }), handovers: { call: vi.fn(), workspaceId: FROM, chatId: "chat" } });
+    return [tools.listTools().find(tool => tool.name === "ListCommandTargets")!.description, (await tools.callTool("ListCommandTargets", {}, new AbortController().signal)).content[0]!.text];
+  };
+  // Asked for "my computers", an agent looked here and said that no other one could take work.
+  for (const said of await targets({ elsewhere: {} })) expect(said).toMatch(/another of the person's computers, use CallWorkspaceTool with computer\.list\.$/);
+  for (const said of await targets({})) expect(said).not.toContain("computer.list");
 });
 
 it("lists each computer with where its agents may work, and asks only one that is there", async () => {
@@ -92,6 +105,7 @@ it.each<[string, Record<string, Answer[]>, string, RegExp, boolean?]>([
   ["a newer computer has another reason", { "/one/read": [ended("refused", { refusal: { reason: "later", message: "Its own words." } })] }, "UNAVAILABLE", /^Its own words\.$/],
   ["it ended before it began", { "/one/read": [ended("dropped")] }, "UNAVAILABLE", /^Studio didn't start this work\. Nothing runs there/],
   ["the computer never said", { "/one/read": [ended("no-answer", { mayHaveStarted: true })] }, "OUTCOME_UNKNOWN", /may have started there\. Tell the user; don't send it again\.$/],
+  ["the person lost access after their yes", { "/one/read": [ended("refused", { mayHaveStarted: true, refusal: { reason: "no-access", message: "The person may not run agents there." } })] }, "OUTCOME_UNKNOWN", /may have started there\. Tell the user; don't send it again\.$/],
   ["the computer took it and fell silent", { "/one/read": [receipt({ leftMs: 0, mayHaveStarted: true })] }, "OUTCOME_UNKNOWN", /may have started there/],
   ["the computer isn't there", { "/one/read": [receipt()], "/one/stop": [ended("stopped")] }, "UNAVAILABLE", /^Studio isn't connected right now\. Nothing was started there, so you can send this work again later under a new requestId\.$/],
   ["it comes back as the agent gives up", { "/one/read": [receipt(), ended("stopped", { revision: 3, stop: "ended" })], "/one/stop": [receipt({ revision: 2, state: "asking", stop: "asked" })] }, "UNAVAILABLE", /^Studio didn't start this work/],
@@ -135,17 +149,18 @@ it("begins and stops nothing for an execution that is no longer the current one"
 
 it("goes on in that session: sends, reads, waits and stops", async () => {
   const done = begun({ state: "done", endedAt: 7_000, result: { text: "Nothing got slower", cut: false } }), runs = begun();
-  const f = agent({ "": [begun({ state: "queued" }), begun()], "/chat": [{ handovers: [done, runs] }] });
+  const waits = begun({ state: "queued" }), f = agent({ "": [waits, waits, begun()], "/one/read": [waits, begun({ revision: 4 })], "/chat": [{ handovers: [done, runs] }] });
   const at = { sessionId: SESSION };
-  expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued" });
-  expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered" });
-  expect(f.asked.map(({ path }) => path)).toEqual(["/chat", "", "/chat", ""]);
+  expect((await f.run("message.send", { ...at, text: "And now?" }, "two")).data).toEqual({ ...at, messageId: expect.any(String), delivery: "queued", note: ELSEWHERE_QUEUED });
+  // It was in the queue for a moment only.
+  expect((await f.run("message.send", { ...at, text: "And then?" }, "three")).data).toMatchObject({ delivery: "delivered", note: ELSEWHERE_BEGUN });
+  expect((await f.run("message.send", { ...at, text: "And last?" }, "four")).data).toMatchObject({ delivery: "delivered" });
+  expect(f.asked.map(({ route }) => route)).toEqual(["/chat", "", "/one/read", "/chat", "", "/one/read", "/chat", ""]);
   expect(f.asked[1]!.body).toMatchObject({ computerId: COMPUTER, to: { kind: "chat", ...CHAT }, text: "And now?" });
   expect((await f.run("session.status", at)).data).toMatchObject({ ...at, state: "working", stream: SESSION });
   expect(f.asked.at(-1)).toEqual({ route: "/chat", path: "/chat", body: { chatId: "chat", computerId: COMPUTER, chat: CHAT } });
   expect((await f.run("message.list", at)).data).toEqual({ items: [{ messageId: done.handoverId, role: "agent", text: "Nothing got slower", truncated: false, createdAt: 7_000, senderSessionId: SESSION }], after: done.handoverId, hasMore: false });
   expect((await f.run("message.list", { ...at, after: done.handoverId })).data).toEqual({ items: [], after: done.handoverId, hasMore: false });
-  expect((await f.run("session.wait", { ...at, timeoutMs: 0 })).data).toMatchObject({ state: "working", timedOut: true });
   for (const [operation, input] of [["message.get", { ...at, messageId: "x" }], ["artifact.list", at], ["decision.list", at]] as const)
     expect(await f.run(operation, input)).toMatchObject({ error: { code: "NOT_FOUND", message: "That isn't possible with a session on another computer." } });
   const { cursor } = (await f.run("events.subscribe", at)).data;
@@ -171,20 +186,93 @@ it.each([["running", "working"], ["queued", "working"], ["needs_answer", "needs_
 it("waits for the oldest work that still runs, and ends as soon as that session does", async () => {
   const over = begun({ state: "done" }), first = begun(), second = begun({ state: "queued" }), end = (row: object) => ({ ...row, state: "done", revision: 9 });
   const f = agent({ "/chat": [{ handovers: [over, first, second] }, { handovers: [over, end(first), second] }, { handovers: [over, end(first), end(second)] }], "/one/read": [begun()] });
-  expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: "idle", timedOut: false });
+  expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 0 })).data).toMatchObject({ state: "idle", timedOut: false });
   expect(f.asked.map(({ path }) => path)).toEqual(["/chat", `/${first.handoverId}/read`, "/chat", `/${second.handoverId}/read`, "/chat"]);
-  for (const { body } of f.asked.filter(({ route }) => route === "/one/read")) expect(body).toMatchObject({ after: 3, waitMs: expect.toSatisfy((ms: number) => ms > 15_000 && ms <= 20_000) });
+  for (const { body } of f.asked.filter(({ route }) => route === "/one/read")) expect(body).toMatchObject({ after: 3, waitMs: 25_000 });
 });
+
+it("says of work that stands behind other work that it hasn't started", async () => {
+  const waits = begun({ state: "queued" }), at = { sessionId: SESSION };
+  const start = async (...answers: Answer[]) => {
+    const f = agent({ "": [waits], "/one/read": answers }), { data } = await f.start();
+    expect(f.asked.at(-1)!.body).toMatchObject({ after: 3, waitMs: 2_000 });
+    return data;
+  };
+  expect(await start(waits)).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
+  expect(await start(begun({ revision: 4 }))).toHaveProperty("note", ELSEWHERE_BEGUN);
+  // It is there, so its session is named whatever comes of the second look.
+  expect(await start(refused(429))).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
+  const look = async (...handovers: object[]) => (await agent({ "/chat": [{ handovers }] }).run("session.status", at)).data;
+  expect(await look(begun({ state: "done" }), waits)).toMatchObject({ state: "working", note: ELSEWHERE_QUEUED });
+  for (const rows of [[begun(), waits], [begun({ state: "done" })]]) expect(await look(...rows)).not.toHaveProperty("note");
+});
+
+it("asks once a second at most while the server answers at once and nothing is new", async () => {
+  let asked = 0;
+  const stop = new AbortController(), row = begun(), elsewhere = new CloudElsewhere(async path => { asked++; return path === "/chat" ? { handovers: [row] } : row; }, { workspaceId: FROM, chatId: "chat" }, () => {});
+  const waits = elsewhere.session({ operation: "session.wait", input: { sessionId: SESSION }, requestId: "" }, SESSION, stop.signal);
+  setTimeout(() => stop.abort(), 2_500);
+  await expect(waits).rejects.toMatchObject({ name: "AbortError" });
+  // Two for each time.
+  expect(asked).toBeGreaterThanOrEqual(4);
+  expect(asked).toBeLessThanOrEqual(6);
+});
+
+it("waits through a question there, and hears nothing of one that is answered meanwhile", async () => {
+  const [asks, runs, done] = [begun({ state: "needs_answer", revision: 4 }), begun({ revision: 5 }), begun({ state: "done", revision: 6 })];
+  const f = agent({ "/chat": [asks, runs, done].map(row => ({ handovers: [row] })), "/one/read": [runs, done] });
+  const { data } = await f.run("session.wait", { sessionId: SESSION });
+  expect(data).toMatchObject({ state: "idle", timedOut: false });
+  expect(data).not.toHaveProperty("note");
+  expect(f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.after)).toEqual([4, 5]);
+});
+
+it.each([["needs_answer", "The person has to answer a question there first. Tell them so, then wait again."], ["running", "It still works. Wait again, or tell the person that it goes on without you."]])(
+  "says after ten minutes what to do about work that is %s", async (state, note) => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state });
+    onTestFinished(() => clock.mockRestore());
+    const f = agent({ "/chat": [() => { now += 100; return { handovers: [row] }; }], "/one/read": [({ waitMs }) => { now += waitMs; return row; }] });
+    expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: state === "running" ? "working" : state, timedOut: true, note });
+    const held = f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.waitMs);
+    // The last one holds only for the time that is left.
+    expect([now, held.slice(0, -1).every(ms => ms === 25_000), held.at(-1)]).toEqual([600_100, true, 600_000 - 24 * 100 - 23 * 25_000]);
+  });
 
 it("stops what runs there, unless the user has written in that chat since", async () => {
   const cancel = (answers: Record<string, Answer[]>) => agent({ "/chat": [{ handovers: [begun({ state: "done" }), begun()] }], ...answers });
   const stops = cancel({ "/one/stop": [begun({ stop: "asked" })], "/one/read": [begun({ stop: "asked" }), begun({ state: "stopped", stop: "ended" })] });
   expect((await stops.run("session.cancel", { sessionId: SESSION })).data).toEqual({ sessionId: SESSION, outcome: "idle" });
   expect(stops.asked.map(({ route }) => route)).toEqual(["/chat", "/one/stop", "/one/read", "/one/read"]);
-  expect(await cancel({ "/one/stop": [begun({ stop: "person-since" })] }).run("session.cancel", { sessionId: SESSION })).toMatchObject({ error: { code: "UNAVAILABLE", message: "The user has written in that chat since, so it goes on. Only they can stop it." } });
+  expect(await cancel({ "/one/stop": [begun({ stop: "person-since" })] }).run("session.cancel", { sessionId: SESSION })).toMatchObject({ error: { code: "UNAVAILABLE", message: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." } });
   const idle = agent({ "/chat": [{ handovers: [begun({ state: "done" })] }] });
-  expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toMatchObject({ outcome: "idle" });
+  const over = { sessionId: SESSION, outcome: "idle", note: "That work had already ended. Read the chat for its answer." };
+  expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toEqual(over);
   expect(idle.asked).toHaveLength(1);
+  // It ended by itself just before the stop.
+  expect((await cancel({ "/one/stop": [begun({ state: "done" })] }).run("session.cancel", { sessionId: SESSION })).data).toEqual(over);
+});
+
+it("says why work ended that isn't done, beside what the agent there had written, and never parts the two", async () => {
+  const refusal = (reason: string) => ({ reason, message: "The server's own words." }), half = { text: "Looking.", cut: false };
+  const rows = [begun({ state: "failed", refusal: refusal("no-access"), result: half }), begun({ state: "refused", refusal: refusal("no-access") }), begun({ state: "failed", refusal: refusal("unanswered"), result: { text: "", cut: false } }),
+    begun({ state: "refused", refusal: refusal("newer") }), begun({ state: "failed", refusal: refusal("newer"), result: half }), begun({ state: "stopped" }), begun({ state: "dropped", mayHaveStarted: false }), begun({ state: "done", result: { text: "", cut: false } }), begun({ state: "dropped", mayHaveStarted: true })].map((row, endedAt) => ({ ...row, endedAt }));
+  const f = agent({ "/chat": [{ handovers: [...rows, begun()] }] }), page = async (input: object = {}) => (await f.run("message.list", { sessionId: SESSION, ...input })).data;
+  const all = await page();
+  expect(all.items.map(({ messageId, role, text }: { messageId: string; role: string; text: string }) => [rows.findIndex(row => row.handoverId === messageId), role, text])).toEqual([
+    [0, "agent", "Looking."], [0, "notice", "This work was ended before it was done, because the person has no access there any more."],
+    [1, "notice", "The person may not run agents there."],
+    [2, "notice", "This work was ended before it was done. The person didn't answer in time, so nothing was decided. Say what is open and end your turn."],
+    [3, "notice", "The server's own words."], [4, "agent", "Looking."], [4, "notice", "This work was cut off there before it was done."],
+    [5, "notice", "This work was stopped before it was done."], [6, "notice", "This work was dropped before it began."], [7, "notice", "It ended without an answer."],
+    // That computer was removed, or silent for a week. What had begun there may go on.
+    [8, "notice", "Zeros doesn't hear from that computer about this work any more. It may still run there."]]);
+  expect([all.after, all.hasMore]).toEqual([rows[8]!.handoverId, false]);
+  const first = await page({ limit: 1 });
+  expect([first.items.length, first.after, first.hasMore]).toEqual([2, rows[0]!.handoverId, true]);
+  expect((await page({ limit: 1, after: first.after })).items).toMatchObject([{ messageId: rows[1]!.handoverId, role: "notice" }]);
+  // Three pieces of the four that are left, though they fill four rows.
+  expect(await page({ limit: 3, after: rows[3]!.handoverId })).toMatchObject({ after: rows[6]!.handoverId, hasMore: true });
 });
 
 it("gives long answers a page each, and never loses one", async () => {

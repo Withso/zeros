@@ -528,6 +528,17 @@ export function collapseAllDesignLayers(workspaceId: string): void {
   useDesignLayerDisclosureStore.getState().collapseWorkspace(workspaceId);
 }
 
+/** Folds everything inside one frame and leaves the frame itself open. */
+export function collapseDesignFrameLayers(workspaceId: string, frame: string): void {
+  useDesignLayerDisclosureStore.getState().applyReveal(
+    workspaceId,
+    frame,
+    (current) => ({ ...current, expandedNodeIds: [] }),
+    (request) => request?.frame === frame && request.pendingNodeIds.length > 0
+      ? { ...request, pendingNodeIds: [] } : request,
+  );
+}
+
 export function forgetDesignLayerDisclosure(workspaceId: string): void {
   useDesignLayerDisclosureStore.getState().forgetWorkspace(workspaceId);
 }

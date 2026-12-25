@@ -29,6 +29,8 @@ const originalDirectory = process.cwd(), originalArgv = process.argv, originalEx
 let directory: string;
 let state: { tag: string; ledger: string; malformed: boolean };
 let snapshots: number;
+let readState: (route: string) => Promise<unknown>;
+let fetchState: typeof fetch;
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
@@ -50,7 +52,7 @@ beforeEach(async () => {
   state = { tag: fixture.prior, ledger: fixture.publisher, malformed: false };
   snapshots = 0;
   const { alphaAncestry, assertAlphaDestinations } = await import("./alpha-frontier");
-  const read = async (route: string) => {
+  const read = readState = async (route: string) => {
     if (route === "/git/ref/tags/alpha") return { ref: "refs/tags/alpha", object: { type: "commit", sha: state.tag } };
     const [base, head] = route.slice("/compare/".length).split("...");
     const order = [fixture.prior, fixture.publisher, fixture.source.sourceSha];
@@ -58,7 +60,7 @@ beforeEach(async () => {
       base_commit: { sha: base }, merge_base_commit: { sha: order.includes(base) ? base : fixture.prior } };
     throw new Error(`Unexpected synthetic read: ${route} (${head})`);
   };
-  const fetcher: typeof fetch = async (input, init) => {
+  const fetcher: typeof fetch = fetchState = async (input, init) => {
     expect(init?.method ?? "GET").toBe("GET");
     const url = new URL(String(input));
     if (url.pathname === "/v1/release-identity") {
@@ -79,7 +81,7 @@ beforeEach(async () => {
   };
   // Keep the real ledger, identity, ancestry and disagreement classification.
   fixture.assertCurrent.mockImplementation(async () => {
-    await assertAlphaDestinations(fixture.source, process.env, read, alphaAncestry(read), fetcher);
+    await assertAlphaDestinations(fixture.source, process.env, read, alphaAncestry(read), fetcher, async () => {});
   });
 });
 afterEach(async () => {
@@ -195,5 +197,36 @@ describe("Alpha barrier overlapping an older feed publication", () => {
       expect(process.exitCode).toBe(1);
       await expectNoAdmission();
     } finally { fixture.source.channel = "alpha"; }
+  });
+});
+
+describe("The checkpoint inside the lock right after another publication", () => {
+  const entry = async (sleep: (ms: number) => Promise<void>) => {
+    vi.stubEnv("GITHUB_JOB", "entry");
+    const { alphaAncestry, assertAlphaDestinations } = await import("./alpha-frontier");
+    return assertAlphaDestinations(fixture.source, process.env, readState, alphaAncestry(readState), fetchState, sleep);
+  };
+
+  it.each(["tag", "ledger"] as const)("reads both again while GitHub still answers with the earlier %s", async late => {
+    state = { tag: fixture.publisher, ledger: fixture.publisher, malformed: false, [late]: fixture.prior };
+    const waits: number[] = [];
+    const previous = await entry(async ms => { waits.push(ms); if (waits.length === 3) state[late] = fixture.publisher; });
+    expect(previous.releases.at(-1)?.sourceSha).toBe(fixture.publisher);
+    expect([waits, snapshots]).toEqual([[10_000, 10_000, 10_000], 4]);
+  });
+
+  it("still refuses when they stay apart, after two minutes at most", async () => {
+    const waits: number[] = [];
+    await expect(entry(async ms => { waits.push(ms); })).rejects.toThrow(/rolling tag and release ledger disagree/);
+    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(120_000);
+  });
+
+  it("refuses a newer or malformed one at once", async () => {
+    const sleep = vi.fn(async () => {});
+    state.tag = "d".repeat(40);
+    await expect(entry(sleep)).rejects.toThrow(/newer than or divergent/);
+    state = { tag: fixture.publisher, ledger: fixture.prior, malformed: true };
+    await expect(entry(sleep)).rejects.toThrow();
+    expect(sleep.mock.calls.filter(([ms]) => (ms as unknown as number) === 10_000)).toEqual([]);
   });
 });

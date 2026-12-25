@@ -1,14 +1,16 @@
+import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // Policy tests for the Zeros Local CLI service over fake engine ports and a
 // real temporary database: visibility, Local-only ownership, inheritance,
 // the caller's-turn rule, receipts, delivery, the user's Stop, waits, follows
 // and the card guard.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { RequestPermissionRequest, RequestPermissionResponse, QuestionResponse } from "@zeros/protocol/agent-events";
 import type { LocalEnvelope } from "@zeros/protocol/local-orchestration";
+import { catalogModelName } from "../../host/catalog-models";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
@@ -17,7 +19,7 @@ import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { handoverQuestion } from "../../../../shared/agent-handover";
 import { LocalOrchestrationService } from "../service";
-import type { TaskDispatch } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, type TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {
   LocalCallerScope,
   LocalCreateWorkspaceInput,
@@ -1782,18 +1784,36 @@ describe("work for another computer", () => {
     if (!ports.live.get(from)?.activeTurn) ports.setLive(from, `turn-${from}`);
     return call(scope(from), "tools", { operation, input: args }, requestId);
   };
+  /** As the agent's own tool, not from its shell. */
+  const asAgent = (operation: string, args: object = {}, signal?: AbortSignal) => {
+    if (!ports.live.get("p")?.activeTurn) ports.setLive("p", "turn-p");
+    return service.call({ ...scope("p"), surface: "tool" }, { command: "tools", args: { operation, input: args } } as never, signal);
+  };
   const data = <T,>(envelope: LocalEnvelope) => ok<{ data: T }>(envelope).data;
   const why = (envelope: LocalEnvelope) => envelope.ok ? null : [envelope.error.code, envelope.error.message];
   let elsewhere: { [K in keyof LocalElsewherePort]: ReturnType<typeof vi.fn<LocalElsewherePort[K]>> };
   beforeEach(() => {
-    elsewhere = { available: vi.fn(() => true), computers: vi.fn(async () => []), confirm: vi.fn(async () => true), read: vi.fn(async () => ({ state: "working" as const, revision: "1", messages: [] })), stop: vi.fn(async () => ({ result: "ended" as const })),
+    elsewhere = { available: vi.fn(() => true), computers: vi.fn(async () => []), confirm: vi.fn(async () => "once" as const), read: vi.fn(async () => ({ state: "working" as const, revision: "1", messages: [] })), stop: vi.fn(async () => ({ result: "ended" as const })),
       send: vi.fn(async (_draft, agreed) => agreed ? begun : { state: "ask" as const, computer: "Server", repository: "website" }) };
     ports.elsewhere = elsewhere;
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
   });
 
+  it("leaves one line in the engine's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    const broken = async (): Promise<never> => { throw new TypeError("words of a chat"); };
+    elsewhere.computers.mockImplementation(broken);
+    expect(why(await asAgent("computer.list"))).toEqual(["UNAVAILABLE", "The workspace request did not complete."]);
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=computer\.list fault=TypeError at=/)]]);
+    ports.getChat = () => { throw new RangeError("words of a chat"); };
+    expect((await call(scope("p"), "whoami")).ok).toBe(false);
+    expect(log.mock.calls.slice(1)).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=whoami fault=RangeError at=/)]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("words");
+  });
+
   it("asks the person in the sending chat, and sends the same work again with their yes", async () => {
-    expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null });
+    expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null, note: ELSEWHERE_BEGUN });
     const [[first, before], [second, after]] = elsewhere.send.mock.calls as [[Parameters<LocalElsewherePort["send"]>[0], boolean], [unknown, boolean]];
     expect([before, after, second]).toEqual([false, true, first]);
     expect(first).toMatchObject({ lead: { workspaceId: "ws_a", chatId: "p" }, from: { workspaceId: "ws_a", chatId: "p", title: "Parent", depth: 0, mode: "auto" }, handOns: 1, text: "Run the tests",
@@ -1802,16 +1822,24 @@ describe("work for another computer", () => {
     expect(chatId).toBe("p");
     // Where it goes is part of what the person agrees to: which repository, or which chat.
     expect(handoverQuestion(question, id => ({ claude: "Claude" })[id]!)).toEqual({ computer: "Server", title: "Let this agent hand work to Server?", text: "Run the tests",
-      details: ["Claude", "New workspace in website, from feature-x", "Uses the sign-in on Server"] });
+      details: ["Claude · Default model · Low", "New workspace in website, from feature-x", "Uses the sign-in on Server"] });
     await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
     elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Server", repository: "website" });
     await tool("session.create", { computer: HOST, repository: "web", workspaceId: THERE, agent: "claude", text: "More" }, "three");
-    expect(elsewhere.confirm.mock.calls.slice(1).map(([, ask]) => handoverQuestion(ask, () => "Claude").details.slice(0, 2))).toEqual([["In the chat “Tests”", "Uses the sign-in on Server"], ["Claude", "Existing workspace in website"]]);
+    expect(elsewhere.confirm.mock.calls.slice(1).map(([, ask]) => handoverQuestion(ask, () => "Claude").details.slice(0, 2))).toEqual([["In the chat “Tests”", "Uses the sign-in on Server"], ["Claude · Default model", "Existing workspace in website"]]);
     expect(JSON.stringify(first)).not.toMatch(/account/i);
+    // The model is what costs the person money: by its name where Zeros has one, and never left out.
+    const model = (model: string | null, effort: string | null = null) => handoverQuestion({ ...question, draft: { ...question.draft, to: { ...question.draft.to, model, effort } as never } }, () => "Claude", catalogModelName).details[0];
+    expect(["claude-haiku-5-5", "brand-new-1", null].map(id => model(id))).toEqual(["Claude · Haiku 5.5", "Claude · brand-new-1", "Claude · Default model"]);
+    // That computer's own name comes first, and a short word stays as it came.
+    expect(handoverQuestion({ ...question, model: "Haiku there", draft: { ...question.draft, to: { ...question.draft.to, model: "claude-haiku-5-5" } as never } }, () => "Claude", catalogModelName).details[0]).toBe("Claude · Haiku there · Low");
+    expect(model("haiku")).toBe("Claude · haiku");
+    // So does how long it thinks, when the agent chose that.
+    expect([model("claude-opus-5-5", "max"), model(null, "xhigh")]).toEqual(["Claude · Opus 5.5 · Max", "Claude · Default model · Extra High"]);
   });
 
   it("starts nothing without a yes, and says so", async () => {
-    elsewhere.confirm.mockResolvedValue(false);
+    elsewhere.confirm.mockResolvedValue(null);
     expect(why(await tool("session.create", input, "one"))).toEqual(["UNAVAILABLE", "The user didn't agree to this work on Server. Do it here, or say what is open and end your turn."]);
     expect(elsewhere.send.mock.calls.map(([, agreed]) => agreed)).toEqual([false]);
   });
@@ -1820,7 +1848,7 @@ describe("work for another computer", () => {
     const meanwhile = [() => ports.setLive("p", null), () => { ports.live.get("p")!.activeTurn!.cancelled = true; service.onHumanStop("p"); }, () => ports.setLive("p", "another-turn")];
     for (const [n, change] of meanwhile.entries()) {
       ports.setLive("p", `turn-${n}`); service.onUserMessagePersisted({ chatId: "p", messageId: `m${n}`, text: "Go on", human: true });
-      elsewhere.confirm.mockImplementationOnce(async () => { change(); return true; });
+      elsewhere.confirm.mockImplementationOnce(async () => { change(); return "once"; });
       expect((await tool("session.create", input, `ask-${n}`)).ok).toBe(false);
     }
     expect(elsewhere.send.mock.calls.filter(([, agreed]) => agreed)).toEqual([]);
@@ -1848,6 +1876,98 @@ describe("work for another computer", () => {
     expect(elsewhere.send).not.toHaveBeenCalled();
   });
 
+  describe("waiting for work elsewhere", () => {
+    const chat = (state: "idle" | "working" | "needs_answer" | "error", queued = false) => ({ state, revision: state, messages: [], ...(queued && { waiting: "first" as const }) });
+    const away = () => Promise.reject(new LocalOrchestrationError("UNAVAILABLE", "Server isn't connected right now."));
+    beforeEach(async () => {
+      await tool("session.create", input, "one");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("lasts until the work is over, whatever number the agent names, through a question that is answered meanwhile", async () => {
+      elsewhere.read.mockReset().mockResolvedValue(chat("working"));
+      let over = false;
+      const waited = asAgent("session.wait", { sessionId: remote, timeoutMs: 100 }).finally(() => { over = true; });
+      await vi.advanceTimersByTimeAsync(60_000);
+      elsewhere.read.mockResolvedValue(chat("needs_answer"));
+      await vi.advanceTimersByTimeAsync(120_000);
+      elsewhere.read.mockResolvedValue(chat("working"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(over).toBe(false);
+      elsewhere.read.mockResolvedValue(chat("idle"));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(data(await waited)).toEqual({ sessionId: remote, state: "idle", revision: "idle", stream: remote, timedOut: false });
+    });
+
+    it.each([["needs_answer", false, "The person has to answer a question there first. Tell them so, then wait again."], ["working", false, "It still works. Wait again, or tell the person that it goes on without you."],
+      ["working", true, "It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so."]] as const)("says after ten minutes what an agent can do: %s, queued %s", async (state, queued, note) => {
+      elsewhere.read.mockReset().mockResolvedValue(chat(state, queued));
+      let over = false;
+      const waited = asAgent("session.wait", { sessionId: remote }).finally(() => { over = true; });
+      await vi.advanceTimersByTimeAsync(9.9 * 60_000);
+      expect(over).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(data(await waited)).toMatchObject({ state, timedOut: true, note });
+    });
+
+    it("goes on through a line that breaks for less than a minute, and says so after that", async () => {
+      elsewhere.read.mockReset().mockResolvedValueOnce(chat("working")).mockImplementation(away);
+      const waited = asAgent("session.wait", { sessionId: remote });
+      await vi.advanceTimersByTimeAsync(50_000);
+      elsewhere.read.mockResolvedValue(chat("idle"));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(data(await waited)).toMatchObject({ state: "idle", timedOut: false });
+      elsewhere.read.mockReset().mockResolvedValueOnce(chat("working")).mockImplementation(away);
+      const lost = asAgent("session.wait", { sessionId: remote });
+      await vi.advanceTimersByTimeAsync(64_000);
+      expect(why(await lost)).toEqual(["UNAVAILABLE", "Server isn't connected right now."]);
+      // Nobody there from the beginning: said at once, as for a look.
+      elsewhere.read.mockReset().mockImplementation(away);
+      expect(why(await asAgent("session.wait", { sessionId: remote }))?.[0]).toBe("UNAVAILABLE");
+    });
+
+    it("ends with the person's Stop", async () => {
+      elsewhere.read.mockReset().mockResolvedValue(chat("needs_answer"));
+      const stop = new AbortController(), waited = asAgent("session.wait", { sessionId: remote }, stop.signal);
+      await vi.advanceTimersByTimeAsync(10_000);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await waited).ok).toBe(false);
+      const reads = elsewhere.read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(elsewhere.read).toHaveBeenCalledTimes(reads);
+    });
+
+    it("keeps a shell's own number, whose command gives up after half a minute", async () => {
+      elsewhere.read.mockReset().mockResolvedValue(chat("needs_answer"));
+      const waited = tool("session.wait", { sessionId: remote, timeoutMs: 25_000 });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(data(await waited)).toMatchObject({ state: "needs_answer", timedOut: true, note: expect.stringContaining("answer a question there") });
+    });
+
+    it("says at the start and at a look that the work only waits its turn", async () => {
+      const queued = expect.stringContaining("It hasn't started yet");
+      elsewhere.send.mockImplementation(async (_draft, agreed) => agreed ? { ...begun, state: "queued" } as never : { state: "ask" as const, computer: "Server", repository: "website" });
+      elsewhere.read.mockReset().mockResolvedValue(chat("working", true));
+      const after = async <T,>(call: Promise<LocalEnvelope>) => { await vi.advanceTimersByTimeAsync(2_000); return data<T>(await call); };
+      expect(await after(tool("session.create", input, "two"))).toMatchObject({ note: queued });
+      expect(await after(tool("message.send", { sessionId: remote, text: "And the linter" }, "three"))).toMatchObject({ delivery: "queued" });
+      // Everything stands there for a moment. Two seconds later it runs.
+      elsewhere.read.mockResolvedValue(chat("working"));
+      expect(await after(tool("session.create", input, "four"))).toHaveProperty("note", ELSEWHERE_BEGUN);
+      expect(await after(tool("message.send", { sessionId: remote, text: "And the docs" }, "five"))).toMatchObject({ delivery: "delivered" });
+      // Behind other work in the same chat it waits all the same, though that chat isn't standing still.
+      elsewhere.read.mockResolvedValue({ ...chat("working"), waiting: "behind" });
+      expect(await after(tool("message.send", { sessionId: remote, text: "And the site" }, "six"))).toMatchObject({ delivery: "queued" });
+      expect(data(await tool("session.status", { sessionId: remote }))).not.toHaveProperty("note");
+      elsewhere.read.mockResolvedValue(chat("working", true));
+      expect(data(await tool("session.status", { sessionId: remote }))).toMatchObject({ state: "working", note: queued });
+      elsewhere.read.mockResolvedValue(chat("working"));
+      expect(data(await tool("session.status", { sessionId: remote }))).not.toHaveProperty("note");
+    });
+  });
+
   it("goes on in that chat by its ID, for its own family only", async () => {
     await tool("session.create", input, "one");
     expect(data(await tool("session.status", { sessionId: remote }))).toMatchObject({ sessionId: remote, state: "working" });
@@ -1860,9 +1980,23 @@ describe("work for another computer", () => {
     const reads = elsewhere.read.mock.calls.length, sends = elsewhere.send.mock.calls.length;
     // Another family, another chat there, and what isn't part of this.
     for (const [operation, args, requestId, from] of [["session.status", { sessionId: remote }, undefined, "x"], ["message.send", { sessionId: remote, text: "Mine now" }, "three", "x"],
-      ["session.status", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["message.list", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["session.cancel", { sessionId: remote }, undefined, "p"]] as const)
+      ["session.status", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["message.list", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["session.cancel", { sessionId: remote }, undefined, "x"], ["session.cancel", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"]] as const)
       expect(code(await tool(operation, args, requestId, from)), `${operation} ${from}`).toBe("NOT_FOUND");
-    expect([elsewhere.read.mock.calls.length, elsewhere.send.mock.calls.length]).toEqual([reads, sends]);
+    expect([elsewhere.read.mock.calls.length, elsewhere.send.mock.calls.length, elsewhere.stop.mock.calls.length]).toEqual([reads, sends, 0]);
+  });
+
+  it("stops all that its family sent to that chat, by number, the newest first", async () => {
+    await tool("session.create", input, "one");
+    await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
+    const numbers = elsewhere.send.mock.calls.filter(([, agreed]) => agreed).map(([draft]) => draft.handoverId);
+    expect(new Set(numbers).size).toBe(2);
+    for (const [result, answer] of [["ended", { outcome: "stopped" }],
+      ["person-since", { outcome: "goes-on-for-a-person", note: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." }],
+      ["over", { outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." }]] as const) {
+      elsewhere.stop.mockResolvedValueOnce({ result });
+      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, ...answer });
+    }
+    expect(elsewhere.stop.mock.calls.map(([hostId, sent]) => [hostId, sent])).toEqual(Array.from({ length: 3 }, () => [HOST, [...numbers].reverse()]));
   });
 
   describe("in Cloud", () => {
@@ -1882,9 +2016,35 @@ describe("work for another computer", () => {
       expect(elsewhere.read).not.toHaveBeenCalled();
     });
 
+    it("ends with a no what may have begun there, since Cloud's answer to the first question can be lost", async () => {
+      elsewhere.confirm.mockResolvedValue(null);
+      expect(code(await tool("session.create", there, "one"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop.mock.calls).toEqual([["cloud", [elsewhere.send.mock.calls[0]![0].handoverId]]]);
+      // A computer says itself by the number whether it has begun.
+      expect(code(await tool("session.create", input, "two"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+      elsewhere.confirm.mockResolvedValue("once"); await tool("session.create", there, "three");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks for that stop until the work is there to stop, and gives up once it can't begin any more", async () => {
+      vi.useFakeTimers();
+      try {
+        elsewhere.confirm.mockResolvedValue(null); const gone = new Error("That work isn't here.");
+        // Zeros was still making its workspace when the person said no.
+        elsewhere.stop.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockResolvedValueOnce({ result: "ended" });
+        await tool("session.create", there, "late"); await vi.advanceTimersByTimeAsync(200_000);
+        const [first] = elsewhere.stop.mock.calls;
+        expect(elsewhere.stop.mock.calls).toEqual([first, first, first]);
+        elsewhere.stop.mockReset().mockRejectedValue(gone);
+        await tool("session.create", there, "never"); await vi.advanceTimersByTimeAsync(600_000);
+        expect(elsewhere.stop).toHaveBeenCalledTimes(4);
+      } finally { vi.useRealTimers(); }
+    });
+
     it("stops the last work it sent there, and says when that went on or was over", async () => {
       await tool("session.create", there, "one");
-      const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
+      const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![1][0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
       expect(data(await cancel())).toEqual({ sessionId: cloud, outcome: "stopped" });
       expect(number()).toBe(drafts()[0]);
       await tool("message.send", { sessionId: cloud, text: "And the linter" }, "two");
@@ -1900,12 +2060,36 @@ describe("work for another computer", () => {
       expect(elsewhere.stop).toHaveBeenCalledTimes(asked);
     });
 
+    it("lets Zeros hold the question for a chat that asks, too, and never asks without a pause", async () => {
+      await tool("session.create", there, "one");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        elsewhere.read.mockReset().mockResolvedValue({ state: "needs_answer", revision: "3/needs_answer", messages: [] });
+        const waited = asAgent("session.wait", { sessionId: cloud });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(elsewhere.read.mock.calls.length).toBeLessThanOrEqual(12);
+        expect(elsewhere.read.mock.calls.slice(1).every(([, , , seen]) => seen?.known === "needs_answer")).toBe(true);
+        elsewhere.read.mockResolvedValue({ state: "idle", revision: "4/idle", messages: [] });
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(data(await waited)).toMatchObject({ state: "idle", timedOut: false });
+        // Held for as long as Zeros holds one, it's one question for each stretch.
+        elsewhere.read.mockReset().mockResolvedValueOnce({ state: "needs_answer", revision: "5/needs_answer", messages: [] })
+          .mockImplementation(async () => { await new Promise(resolve => setTimeout(resolve, 25_000)); return { state: "needs_answer", revision: "", messages: [] }; });
+        const held = asAgent("session.wait", { sessionId: cloud });
+        await vi.advanceTimersByTimeAsync(74_000);
+        expect(elsewhere.read).toHaveBeenCalledTimes(4);
+        elsewhere.read.mockResolvedValue({ state: "idle", revision: "6/idle", messages: [] });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(data(await held)).toMatchObject({ state: "idle" });
+      } finally { vi.useRealTimers(); }
+    });
+
     it("waits with one question that Zeros holds, and hears nothing new without taking it for an end", async () => {
       await tool("session.create", there, "one");
       elsewhere.read.mockReset().mockResolvedValueOnce({ state: "working", revision: "3/working", messages: [] }).mockImplementationOnce(async () => { await new Promise(resolve => setTimeout(resolve, 50)); return { state: "idle", revision: "4/idle", messages: [] }; });
       expect(data(await tool("session.wait", { sessionId: cloud, timeoutMs: 5_000 }))).toMatchObject({ state: "idle", revision: "4/idle", timedOut: false });
       expect(elsewhere.read.mock.calls.map(([, , , seen]) => seen)).toEqual([{}, { known: "working" }]);
-      // The time that the agent wanted to wait ends the question, not the work.
+      // The time that a shell wants to wait ends the question, not the work.
       elsewhere.read.mockReset().mockResolvedValueOnce({ state: "working", revision: "5/working", messages: [] })
         .mockImplementation((_at, _whole, signal) => new Promise((_, reject) => { signal!.addEventListener("abort", () => reject(new Error("ended"))); }));
       expect(data(await tool("session.wait", { sessionId: cloud, timeoutMs: 100 }))).toMatchObject({ state: "working", revision: "5/working", timedOut: true });
@@ -1917,7 +2101,7 @@ describe("work for another computer", () => {
     it("tells the person whose it is, whose sign-in pays, and that nobody is asked there", async () => {
       const card = (n: number) => handoverQuestion(elsewhere.confirm.mock.calls[n]![1], () => "Claude").details, alone = "Works on its own machine in Cloud without asking";
       await tool("session.create", { ...there, baseBranch: "main", name: "Tests" }, "one");
-      expect(card(0)).toEqual(["Claude", "New workspace in web, from main · Acme", "Uses your Claude sign-in in Cloud", alone]);
+      expect(card(0)).toEqual(["Claude · Default model", "New workspace in web, from main · Acme", "Uses your Claude sign-in in Cloud", alone]);
       elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: null, owner: "Acme" });
       await tool("message.send", { sessionId: cloud, text: "And the linter" }, "two");
       expect(card(1)).toEqual(["In the chat “Tests” · Acme", "Uses your sign-in in Cloud", alone]);
@@ -1925,7 +2109,11 @@ describe("work for another computer", () => {
       elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web" });
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
       await tool("session.create", there, "three");
-      expect(card(2)).toEqual(["Claude", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+      expect(card(2)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+      // "Always" holds for their chats that ask for every step as well, so it says there what it opens.
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web", always: "web" });
+      await tool("session.create", there, "four");
+      expect(card(3)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud", alone]);
     });
 
     it("says the chat's own mode, whatever the agent says of itself", async () => {
@@ -1936,6 +2124,14 @@ describe("work for another computer", () => {
       expect(elsewhere.send.mock.calls.map(([draft]) => [draft.from.mode, draft.to.kind === "new-chat" && draft.to.mode])).toEqual([["ask", "ask"], ["ask", "ask"]]);
       expect(elsewhere.confirm).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("passes the person's \"Always\" on with the work, where the card offered it", async () => {
+    elsewhere.send.mockImplementation(async (_draft, agreed) => agreed ? begun : { state: "ask", computer: "Server", repository: "web-app", always: "Website" });
+    elsewhere.confirm.mockResolvedValueOnce("always");
+    await tool("session.create", input, "one"); await tool("session.create", input, "two");
+    expect(handoverQuestion(elsewhere.confirm.mock.calls[0]![1], () => "Claude").always).toBe("Always allow in Website");
+    expect(elsewhere.send.mock.calls.map(([, agreed, , always]) => [agreed, always ?? false])).toEqual([[false, false], [true, true], [false, false], [true, false]]);
   });
 
   it("asks the person once whether to go on when the other place has counted enough", async () => {

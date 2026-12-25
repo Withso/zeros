@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverMessage, agentHandoverStartedBy,
+  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentHandoverMessage, agentHandoverStartedBy, agentModelMissing,
   decideAgentHandover, type AgentHandover, type AgentHandoverDestination, type RemoteAutomation,
 } from "../agent-handover";
 import { WorkspaceStartedBySchema } from "../workspace-delegation";
@@ -28,6 +28,17 @@ const decide = (work: Partial<AgentHandover> = {}, here: Partial<AgentHandoverDe
   const answer = decideAgentHandover(handover(work), destination(here));
   return answer.decision === "no" ? answer.reason : answer.decision;
 };
+
+it("names the models that a place has when it doesn't have the one that was named, within what an older app reads", () => {
+  expect(agentModelMissing("Claude", "on mac-a", "haiku", ["claude-haiku-5-5", "claude-sonnet-5-6"]))
+    .toBe('Claude on mac-a has no model "haiku". It has: claude-haiku-5-5, claude-sonnet-5-6. Without a model it takes its default.');
+  const many = Array.from({ length: 21 }, (_, at) => `m${at}`);
+  expect(agentModelMissing("OpenCode", "in Cloud", "x", many)).toContain("m18, m19 and more. Without");
+  expect(agentModelMissing("OpenCode", "in Cloud", "x", many.slice(0, 20))).toContain("m18, m19. Without");
+  const long = Array.from({ length: 128 }, (_, at) => `${at}-`.padEnd(200, "x")), said = agentModelMissing("OpenCode", "on mac-a", "y".repeat(256), long);
+  expect(said.length).toBeLessThanOrEqual(900);
+  expect([said.includes(long[2]!), said.includes(long[3]!), said.includes(" and more. "), said.includes("y".repeat(101))]).toEqual([true, false, true, false]);
+});
 
 describe("a handover between agents", () => {
   it("refuses a field it doesn't know, at every level, and any other version", () => {
@@ -175,5 +186,14 @@ describe("the decision about a handover", () => {
 
   it("says why, and what to do where there is something to do", () => {
     for (const words of Object.values(AGENT_HANDOVER_REFUSALS)) expect(words).toMatch(/^[A-Z8][^\n]+\.$/);
+  });
+
+  it("says why work ended without being done, and nothing of the rest", () => {
+    expect(agentHandoverEnded("refused", "no-access")).toBe("The person may not run agents there.");
+    expect(agentHandoverEnded("failed", "no-access")).toBe("This work was ended before it was done, because the person has no access there any more.");
+    expect(agentHandoverEnded("failed", "unanswered")).toBe("This work was ended before it was done. The person didn't answer in time, so nothing was decided. Say what is open and end your turn.");
+    expect([agentHandoverEnded("failed", null), agentHandoverEnded("dropped", null), agentHandoverEnded("stopped", null)])
+      .toEqual(["This work was cut off there before it was done.", "This work was dropped before it began.", "This work was stopped before it was done."]);
+    for (const state of ["waiting", "asking", "queued", "running", "needs_answer", "done"] as const) expect(agentHandoverEnded(state, null)).toBeNull();
   });
 });

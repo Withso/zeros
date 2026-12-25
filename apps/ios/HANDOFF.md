@@ -18,7 +18,7 @@ distributed; this file says what is finished, what is still open and how work go
 
 - Sign-in: first screen, start animation, a notice for each way sign-in can end, an account waiting for its deletion,
   an organization without access, and the popup that asks for an update when a version stops working.
-- Home: every workspace in groups that fold, the Mac's View options as stacked cards, Search, pull to refresh with the
+- Home: every workspace in groups that fold, the Mac's View options in Apple's menu, Search, pull to refresh with the
   Mac's loader, repository icons, one quiet notice under the bar, and changes made elsewhere shown at once.
 - Chats: live transcript, sending through a durable queue, Stop, Send now, photos and text files, dictation, agent and
   model picker, cards for questions, approvals and plan reviews, a finished turn's changes and its pull request.
@@ -26,7 +26,8 @@ distributed; this file says what is finished, what is still open and how work go
 - Settings with sign-out of this device or of every session.
 - A start without a network opens on the saved copy.
 
-Home and Sign in follow the approved frames. The other screens follow the boards of "Zeros Design V2", page `ios`,
+Home and Sign in follow the approved frames, with Apple's own bars, menus, buttons and glass: a frame shows what stands
+where, and where Apple's part looks different, Apple's look wins. Don't draw a copy of a part iOS has. The other screens follow the boards of "Zeros Design V2", page `ios`,
 until their category is approved again.
 
 ## Open faults

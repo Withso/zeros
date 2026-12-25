@@ -3,7 +3,12 @@ import { cloudRetryAfterMs, retryableCloudRequest } from "../platform/cloud-requ
 import { parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { toast } from "../shared/ui/primitives/elements";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
+import { renameRefusal } from "../features/remote-hosts/remote-chat-words";
+import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
+import { RemoteRefusedError } from "../platform/bridge/remote-unavailable";
 import { cloudWorkspaceDocument } from "./cloud-workspace-catalog";
+import { isRemoteDestinationValue } from "./remote-destination";
+import { isNewRemoteChat } from "./remote-new-chats";
 import { useWorkspaceStore, type Action } from "./workspace-store";
 
 export type ChatEdit = { title: string } | { archived: boolean };
@@ -44,6 +49,18 @@ const actionFor = (chatId: string, change: ChatEdit): Action => "title" in chang
   ? { type: "UPDATE_CHAT_TITLE", id: chatId, title: change.title }
   : { type: change.archived ? "ARCHIVE_CHAT" : "UNARCHIVE_CHAT", id: chatId };
 
+/** Another computer keeps the name. A chat it doesn't have yet takes its name along with the first message. */
+function renameRemoteChat(dispatch: (action: Action) => void, chatId: string, title: string): void {
+  const titleNow = () => useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.title;
+  const before = titleNow();
+  dispatch({ type: "UPDATE_CHAT_TITLE", id: chatId, title });
+  if (isNewRemoteChat(chatId)) return;
+  void (activeRemoteHostBridge()?.renameChat(chatId, title) ?? Promise.reject(new RemoteRefusedError("feature-off"))).catch((error: unknown) => {
+    if (before !== undefined && titleNow() === title) dispatch({ type: "UPDATE_CHAT_TITLE", id: chatId, title: before });
+    toast.error("Couldn't rename the chat", { description: error instanceof RemoteRefusedError ? renameRefusal(error.reason) : "Try again." });
+  });
+}
+
 /** A user's rename, close (archive) or reopen of a chat. It shows at once.
  * For a cloud workspace whose document advertises chatEdits, the control plane
  * carries it, also while the VM sleeps, and a refusal reverts it. Local
@@ -53,6 +70,7 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
    * stops it in the background and archives at once through the chat mirror,
    * exactly as before; the route would refuse it as session_busy. */
   options: { busy?: boolean } = {}): void {
+  if ("title" in change && isRemoteDestinationValue(chatId)) { renameRemoteChat(dispatch, chatId, change.title); return; }
   const generation = getOrganizationStoreGeneration();
   const closing = "archived" in change && change.archived;
   const reopen = "archived" in change && !change.archived;

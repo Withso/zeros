@@ -10,12 +10,17 @@ import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { generateDeviceKey } from "../device-keys";
 import { RealHostEnginePort } from "../engine-port";
 import { EnrolledHost } from "../enrollment";
+import type { HostGitActor } from "../git-actor";
+import { HostDirectory } from "../host-directory";
 import { askHandoversAt, HANDOVER_PROBLEM_TEXT } from "../handover-requests";
 import type { ComposedHostServices } from "../serve";
 import { HostTextTurns } from "../text-turns";
 import { loopbackHandovers } from "./handover-fixtures";
 import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
+
+// A computer on which few agents run at once, so that work soon waits.
+vi.mock("../turn-limits", async load => ({ ...await load<object>(), hostTurnLimits: () => ({ running: 2, open: 4 }) }));
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -25,16 +30,17 @@ const PROMPT = agentHandoverPrompt({ text: "Run the benchmarks" });
 
 /**
  * An enrolled computer that asks a stand-in for Zeros' server for work. Its agents look, run a tool, and say how it went once the
- * test lets them finish (`go("finish")`); with `asks`, they first ask the person. `installed` asks as `zeros setup`'s program
- * does, at the Zeros it was enrolled with, which serves such work there or, with `"off"`, answers 404; it writes to `said`.
+ * test lets them finish (`go("finish")`); with `asks`, they first ask the person, who has that many milliseconds. `installed`
+ * asks as `zeros setup`'s program does, at the Zeros it was enrolled with, which serves such work there or, with `"off"`, answers 404; it writes to `said`.
  */
-async function world(options: { asks?: true; installed?: "on" | "off" } = {}) {
+async function world(options: { asks?: true | number; installed?: "on" | "off" } = {}) {
   let audience!: { hostId: string; profileId: string; hostKey: string };
   const server = await loopbackHandovers(() => audience);
   cleanups.push(() => server.close());
-  const started: string[] = [], problems: string[] = [], said: string[] = [], waiting = new Map<string, Array<() => void>>();
+  const started: string[] = [], authors: Array<HostGitActor | null | undefined> = [], problems: string[] = [], said: string[] = [], waiting = new Map<string, Array<() => void>>();
   const installed = new EnrolledHost({ say: line => said.push(line), removed: () => undefined, signal: new AbortController().signal });
   const step = (name: string, signal: AbortSignal) => new Promise<void>(resolve => {
+    if (signal.aborted) return resolve();
     signal.addEventListener("abort", () => resolve(), { once: true });
     waiting.set(name, [...waiting.get(name) ?? [], resolve]);
   });
@@ -42,6 +48,8 @@ async function world(options: { asks?: true; installed?: "on" | "off" } = {}) {
     for (const resolve of waiting.get(name) ?? []) resolve();
     waiting.delete(name);
   };
+  /** Ends the last turn as its own time limit would, with nobody's Stop. */
+  let cut: () => Promise<unknown> = async () => undefined;
   /** Making a workspace waits for this while it is set. */
   const making: { until: Promise<void> | null; asked: number } = { until: null, asked: 0 };
   const w = await peopleOnOneHost(["person", "other"], clean => cleanups.push(clean), false, {
@@ -52,7 +60,7 @@ async function world(options: { asks?: true; installed?: "on" | "off" } = {}) {
         emit({ kind: "update", turnId: input.turnId, update: { sessionUpdate: "tool_call", toolCallId: randomUUID(), title: "Benchmarks", status: "completed" } });
         if (options.asks) {
           await step("ask", input.signal);
-          emit({ kind: "question", turnId: input.turnId, providerRequestId: randomUUID(), prompt: "Which suite?" });
+          emit({ kind: "question", turnId: input.turnId, providerRequestId: randomUUID(), prompt: "Which suite?", ...(typeof options.asks === "number" && { deadline: Date.now() + options.asks }) });
           await step("answer", input.signal);
         }
         await step("finish", input.signal);
@@ -60,6 +68,8 @@ async function world(options: { asks?: true; installed?: "on" | "off" } = {}) {
         yield "pass.";
       }, emit));
       port.answer = async () => (go("answer"), true);
+      const start = port.startTurn.bind(port);
+      port.startTurn = async input => (authors.push(input.gitActor), cut = () => port.cancelTurn(input), start(input));
       const create = port.createWorkspace.bind(port);
       port.createWorkspace = async input => (making.asked++, await making.until, create(input));
       Object.assign(port, { listAgents: async () => ({ checkedAt: Date.now(), agents: [
@@ -125,7 +135,7 @@ async function world(options: { asks?: true; installed?: "on" | "off" } = {}) {
     const shown = await services().adapter.read(person, { principal: person, operation: "hostAutomation.show", destination: { kind: "host", hostId: w.hostId }, params: {} });
     return shown.ok && (shown.result as { fromServer: boolean }).fromServer;
   };
-  return { ...w, server, started, problems, said, fromCloud, go, making, services, db, workspaceId, handover, answer, asking, reaches, states, sender, choose, always, pair, restart };
+  return { ...w, server, started, authors, problems, said, fromCloud, go, cut: () => cut(), making, services, db, workspaceId, handover, answer, asking, reaches, states, sender, choose, always, pair, restart };
 }
 
 describe("work that agents hand to this computer through Zeros' server", () => {
@@ -249,29 +259,6 @@ describe("work that agents hand to this computer through Zeros' server", () => {
     expect(w.sender(work)).toBe(second.principal.controllerId);
   }, 60_000);
 
-  itDirectHost("a yes stays refused while the app may not run agents there, and the question stays open for when it may", async () => {
-    const w = await world(), work = w.handover(), { key } = w.people.person;
-    const listed = w.plane.facts.members, person = (capabilities: typeof EVERYTHING) => listed.map(member => member.accountId === w.people.person.accountId
-      ? { ...member, projects: member.projects.map(project => ({ ...project, capabilities })) } : member);
-    w.server.hand(work);
-    const challenge = await w.asking(work);
-    w.plane.publish({ members: person(["read", "edit"]) });
-    await w.heard();
-    w.server.answer(work.handoverId, w.answer(key, work, challenge));
-    await vi.waitFor(() => expect(w.states(work).at(-1)).toEqual([2, "asking", "app"]), wait);
-    w.plane.publish({ members: person(EVERYTHING) });
-    await w.heard();
-    w.server.answer(work.handoverId, w.answer(key, work, challenge));
-    await w.reaches(work, "running");
-    // Without the right before it arrives, nobody can be asked.
-    const late = w.handover();
-    w.plane.publish({ members: person(["read"]) });
-    await w.heard();
-    w.server.hand(late);
-    await w.reaches(late, "refused");
-    expect(w.states(late)).toEqual([[1, "refused", "no-access"]]);
-  }, 90_000);
-
   itDirectHost("asks when the app that let work from Cloud in can't see the workspace, and starts it for the app that said yes", async () => {
     const w = await world(), first = await w.pair("person", { ownWorkspaces: true }), work = w.handover();
     await w.choose(first.principal, w.always);
@@ -375,7 +362,7 @@ describe("what becomes of work handed over here", () => {
     const w = await world(), works = [w.handover(), w.handover(), w.handover()];
     await w.choose(w.principals.person, w.always);
     for (const work of works) w.server.hand(work);
-    // One app runs two turns at most here: the third waits.
+    // Two run at most here: the third waits.
     await vi.waitFor(() => expect(works.map(work => last(w, work)?.state).sort()).toEqual(["queued", "running", "running"]), wait);
     const waiting = works.find(work => last(w, work)!.state === "queued")!, [running, going] = works.filter(work => work !== waiting) as [AgentHandover, AgentHandover];
     w.server.offer([{ kind: "stop", handoverId: waiting.handoverId }, { kind: "stop", handoverId: running.handoverId }]);
@@ -431,7 +418,7 @@ describe("what becomes of work handed over here", () => {
     const unwatch = adapter.watchHandovers(handoverId => told.push(handoverId)), chat = { workspaceId: w.workspaceId, chatId: work.handoverId };
     w.server.hand(asked);
     await w.asking(asked);
-    expect(adapter.handoverStanding(asked.handoverId)).toEqual({ state: "asking", chat: null, result: null, personSince: false, senderStopped: false });
+    expect(adapter.handoverStanding(asked.handoverId)).toEqual({ state: "asking", chat: null, reason: null, result: null, personSince: false, senderStopped: false });
     // The person turns it off: the question ends, and nothing of it is left here.
     await w.choose(w.principals.person, { agents: "disabled" });
     await new Promise(resolve => setImmediate(resolve));
@@ -441,11 +428,11 @@ describe("what becomes of work handed over here", () => {
     w.server.hand(work);
     await w.reaches(work, "running");
     expect([new Set(told), adapter.handoverStanding(work.handoverId)]).toEqual([new Set([work.handoverId]),
-      { state: "running", chat, result: null, personSince: false, senderStopped: false }]);
+      { state: "running", chat, reason: null, result: null, personSince: false, senderStopped: false }]);
     told.length = 0;
     w.go("finish");
     await w.reaches(work, "done");
-    const done = { state: "done", chat, result: { text: "All 12 pass.", cut: false }, personSince: false, senderStopped: false };
+    const done = { state: "done", reason: null, chat, result: { text: "All 12 pass.", cut: false }, personSince: false, senderStopped: false };
     expect([new Set(told), adapter.handoverStanding(work.handoverId), await adapter.stopHandover(work.handoverId)])
       .toEqual([new Set([work.handoverId]), done, { stop: null, standing: done }]);
     unwatch();
@@ -468,7 +455,7 @@ describe("what becomes of work handed over here", () => {
     const running = [w.handover(), w.handover()];
     for (const work of running) w.server.hand(work);
     for (const work of running) await w.reaches(work, "running");
-    // One app runs two turns at most here: what comes next waits.
+    // Two run at most here: what comes next waits.
     const removed = w.handover(), archived = w.handover(), off = w.handover();
     archived.to = { ...archived.to, workspace: { kind: "existing", workspaceId: other } } as AgentHandover["to"];
     await queued(removed, archived, off);
@@ -594,7 +581,7 @@ describe("handed over work across lost messages and restarts", () => {
     w.server.offer([{ kind: "stop", handoverId: served.handoverId }]);
     await w.reaches(served, "stopped");
     w.server.offer([]);
-    expect(await w.services().adapter.stopHandover(carried.handoverId)).toEqual({ stop: "ended", standing: { state: "stopped", chat: null, result: null, personSince: false, senderStopped: true } });
+    expect(await w.services().adapter.stopHandover(carried.handoverId)).toEqual({ stop: "ended", standing: { state: "stopped", chat: null, reason: null, result: null, personSince: false, senderStopped: true } });
     const second = await w.pair("person");
     await w.restart();
     w.server.offer([{ kind: "answer", handover: served, answer: w.answer(second.key, served, challenge) }]);
@@ -696,4 +683,199 @@ describe("the program that zeros setup starts", () => {
     await vi.waitFor(() => expect(told.mock.calls.map(([, event]) => event)).toContainEqual(expect.objectContaining({ kind: "done", stopReason: "end_turn" })), wait);
     expect(w.services().adapter.hasTurnIn(w.native(w.workspaceId))).toBe(false);
   }, 60_000);
+});
+
+describe("the people for whom agents hand work over", () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  /** Their list without this person, or with these rights alone. Gives back what gives them everything again. */
+  const takeAway = async (w: World, name: "person" | "other", capabilities?: typeof EVERYTHING) => {
+    const { members } = w.plane.facts, { accountId } = w.people[name];
+    w.plane.publish({ members: members.flatMap(member => member.accountId !== accountId ? [member]
+      : capabilities ? [{ ...member, projects: member.projects.map(project => ({ ...project, capabilities })) }] : []) });
+    await w.heard();
+    return async () => {
+      w.plane.publish({ members });
+      await w.heard();
+    };
+  };
+  const inWorkspace = (work: AgentHandover, workspaceId: string): AgentHandover => ({ ...work, to: { ...work.to, workspace: { kind: "existing", workspaceId } } as AgentHandover["to"] });
+  const from = (w: World, name: "person" | "other", change: Partial<AgentHandover> = {}) => {
+    const work = w.handover(change);
+    return { ...work, startedBy: { ...work.startedBy, accountId: w.people[name].accountId } };
+  };
+  const last = (w: World, work: AgentHandover) => w.server.last(work.handoverId);
+  /** Whose name a commit of that turn gets. */
+  const author = (w: World, name: "person" | "other") => ({ accountId: w.people[name].accountId, name, email: `${name}@users.noreply.github.com` });
+  const settled = () => new Promise(resolve => setTimeout(resolve, 500));
+
+  itDirectHost("says at every stage that a person lost access, and ends nothing of anybody else's", async () => {
+    const w = await world(), { person, other } = w.principals, open = w.handover(), works = [w.handover(), w.handover(), w.handover()];
+    const theirs = inWorkspace(from(w, "other"), await w.workspace("other"));
+    w.server.hand(open);
+    const challenge = await w.asking(open);
+    await w.choose(person, w.always);
+    await w.choose(other, w.always);
+    for (const work of [...works, theirs]) w.server.hand(work);
+    await vi.waitFor(() => expect(works.map(work => last(w, work)?.state).sort()).toEqual(["queued", "running", "running"]), wait);
+    await w.reaches(theirs, "running");
+    await vi.waitFor(() => expect(w.started).toHaveLength(3), wait);
+    const queued = works.find(work => last(w, work)!.state === "queued")!, running = works.filter(work => work !== queued);
+
+    const giveBack = await takeAway(w, "person");
+    for (const work of [open, queued]) await w.reaches(work, "refused");
+    for (const work of running) await w.reaches(work, "failed");
+    expect(w.states(open)).toEqual([[1, "asking", null], [2, "refused", "no-access"]]);
+    expect(w.states(queued)).toEqual([[1, "queued", null], [2, "refused", "no-access"]]);
+    for (const work of running) {
+      expect(w.states(work)).toEqual([[1, "running", null], [2, "failed", "no-access"]]);
+      expect(last(w, work)).toMatchObject({ chat: { workspaceId: w.workspaceId, chatId: work.handoverId }, result: { text: "Looking. ", cut: false }, stop: null });
+    }
+    expect(w.states(theirs)).toEqual([[1, "running", null]]);
+
+    // Given back a little later, nothing of it goes on. What they let agents do is gone, so new work asks.
+    await giveBack();
+    expect(await w.read("person", "workspace.list")).toMatchObject({ ok: true });
+    w.server.offer([{ kind: "answer", handover: open, answer: w.answer(w.people.person.key, open, challenge) }]);
+    await settled();
+    w.server.offer([]);
+    expect([open, queued, ...running].map(work => w.states(work).length)).toEqual([2, 2, 2, 2]);
+    const again = w.handover();
+    w.server.hand(again);
+    w.server.answer(again.handoverId, w.answer(w.people.person.key, again, await w.asking(again)));
+    await w.reaches(again, "running");
+    expect(w.started).toHaveLength(4);
+
+    await w.restart();
+    const standing = (work: AgentHandover) => w.services().adapter.handoverStanding(work.handoverId);
+    expect(standing(queued)).toMatchObject({ state: "refused", reason: "no-access", result: null });
+    for (const work of running) expect(standing(work)).toMatchObject({ state: "failed", reason: "no-access", result: { text: "Looking. ", cut: false } });
+  }, 90_000);
+
+  itDirectHost("ends a question for good once its person may no longer run agents there, and asks nobody who may not when it arrives", async () => {
+    const w = await world(), work = w.handover(), { key } = w.people.person;
+    w.server.hand(work);
+    const challenge = await w.asking(work), giveBack = await takeAway(w, "person", ["read", "edit"]);
+    await w.reaches(work, "refused");
+    const late = w.handover();
+    w.server.hand(late);
+    await w.reaches(late, "refused");
+    await giveBack();
+    w.server.offer([{ kind: "answer", handover: work, answer: w.answer(key, work, challenge) }]);
+    await settled();
+    w.server.offer([]);
+    expect([w.states(work), w.states(late), w.started]).toEqual([[[1, "asking", null], [2, "refused", "no-access"]], [[1, "refused", "no-access"]], []]);
+  }, 60_000);
+
+  itDirectHost("ends a question about a colleague's workspace once they no longer share it", async () => {
+    const w = await world(), theirs = await w.workspace("other"), work = inWorkspace(w.handover(), theirs);
+    await w.share("other", theirs, "project");
+    w.server.hand(work);
+    await w.asking(work);
+    await w.share("other", theirs, "private");
+    await w.reaches(work, "refused");
+    expect(w.states(work)).toEqual([[1, "asking", null], [2, "refused", "no-access"]]);
+  }, 60_000);
+
+  itDirectHost("keeps a question open during a pause, with a list that is too old, and while its person has no app here", async () => {
+    const w = await world(), work = w.handover(), look = () => w.services().adapter.expirePending();
+    w.server.hand(work);
+    // Neither decides who may work here, not even by a list that names them no more.
+    const challenge = await w.asking(work), old = vi.spyOn(HostDirectory.prototype, "expired", "get").mockReturnValue(true), unnamed = vi.spyOn(HostDirectory.prototype, "mayRunAgents").mockReturnValue(false);
+    expect(await w.read("person", "workspace.list")).toEqual({ ok: false, reason: "directory-expired" });
+    await look();
+    old.mockRestore();
+    unnamed.mockRestore();
+    w.services().controllers.revoke(w.principals.person.controllerId);
+    await look();
+    const second = await w.pair("person"), read = () => w.services().adapter.read(second.principal, { principal: second.principal, operation: "workspace.list" });
+    w.plane.pause(true);
+    await vi.waitFor(async () => expect(await read()).toEqual({ ok: false, reason: "remote-access-paused" }), wait);
+    await look();
+    await settled();
+    expect(w.states(work)).toEqual([[1, "asking", null]]);
+    w.plane.pause(false);
+    w.server.answer(work.handoverId, w.answer(second.key, work, challenge));
+    // It looks every 30 seconds whether a pause is over.
+    await vi.waitFor(() => expect(last(w, work)?.state).toBe("running"), { timeout: 45_000, interval: 100 });
+  }, 90_000);
+
+  itDirectHost("says that nobody answered the agent's question in time, with what it had written", async () => {
+    const w = await world({ asks: 1_000 }), work = w.handover();
+    await w.choose(w.principals.person, w.always);
+    w.server.hand(work);
+    await w.reaches(work, "running");
+    w.go("ask");
+    await w.reaches(work, "needs_answer");
+    await vi.waitFor(async () => {
+      await w.services().adapter.expirePending();
+      expect(last(w, work)?.state).toBe("failed");
+    }, wait);
+    expect(w.states(work).at(-1)).toEqual([expect.any(Number), "failed", "unanswered"]);
+    expect(last(w, work)).toMatchObject({ result: { text: "Looking. ", cut: false }, stop: null });
+  }, 60_000);
+
+  itDirectHost.each(["lost the app it ran for", "ran out of its time"])("never calls work stopped that only %s", async why => {
+    const w = await world(), work = w.handover();
+    await w.choose(w.principals.person, w.always);
+    w.server.hand(work);
+    await w.reaches(work, "running");
+    await vi.waitFor(() => expect(w.started).toHaveLength(1), wait);
+    if (why.startsWith("lost")) w.services().controllers.revoke(w.principals.person.controllerId);
+    else await w.cut();
+    await w.reaches(work, "failed");
+    expect(w.states(work)).toEqual([[1, "running", null], [2, "failed", null]]);
+    expect(last(w, work)).toMatchObject({ result: { text: "Looking. ", cut: false } });
+  }, 60_000);
+
+  itDirectHost("leaves a chat alone in which a colleague wrote, and tells the sender only of its own work", async () => {
+    const w = await world(), work = w.handover();
+    await w.share("person", w.workspaceId, "project");
+    await w.choose(w.principals.person, w.always);
+    w.server.hand(work);
+    await w.reaches(work, "running");
+    expect(await w.operate("other", "AGENT_PROMPT", w.workspaceId, { chatId: work.handoverId, prompt: "Also the slow ones" })).toMatchObject({ ok: true });
+    w.server.offer([{ kind: "stop", handoverId: work.handoverId }]);
+    await vi.waitFor(() => expect(last(w, work)).toMatchObject({ state: "running", stop: "person-since" }), wait);
+    w.server.offer([]);
+    w.go("finish");
+    await w.reaches(work, "done");
+    await vi.waitFor(() => expect(w.started).toEqual([PROMPT, "Also the slow ones"]), wait);
+    w.go("finish");
+    expect(w.authors).toMatchObject([author(w, "person"), author(w, "other")]);
+    await settled();
+    expect(w.states(work)).toEqual([[1, "running", null], [2, "running", null], [3, "done", null]]);
+  }, 60_000);
+
+  itDirectHost("commits for the person who began it, also in a colleague's workspace", async () => {
+    const w = await world(), theirs = await w.workspace("other"), work = inWorkspace(w.handover(), theirs);
+    await w.share("other", theirs, "project");
+    await w.choose(w.principals.person, w.always);
+    w.server.hand(work);
+    await w.reaches(work, "running");
+    expect([last(w, work)!.chat!.workspaceId, w.authors]).toMatchObject([theirs, [author(w, "person")]]);
+  }, 60_000);
+
+  itDirectHost("keeps two people's work in one repository apart", async () => {
+    const w = await world(), apart = { workspace: { kind: "new" as const, name: null, baseBranch: null } };
+    const works = (["person", "other"] as const).map(name => { const work = from(w, name); return { ...work, to: { ...work.to, ...apart } as AgentHandover["to"] }; });
+    const [mine, theirs] = works as [AgentHandover, AgentHandover];
+    for (const work of works) w.server.hand(work);
+    const challenges = [await w.asking(mine), await w.asking(theirs)] as const;
+    // One person's yes answers nothing of the other's.
+    w.server.answer(theirs.handoverId, w.answer(w.people.person.key, theirs, challenges[1]));
+    await vi.waitFor(() => expect(w.states(theirs).at(-1)).toEqual([2, "asking", "app"]), wait);
+    w.server.answer(mine.handoverId, w.answer(w.people.person.key, mine, challenges[0]));
+    w.server.answer(theirs.handoverId, w.answer(w.people.other.key, theirs, challenges[1]));
+    for (const work of works) await w.reaches(work, "running");
+    const places = works.map(work => last(w, work)!.chat!.workspaceId), seen = async (name: "person" | "other") =>
+      (await w.must<{ workspaces: { workspaceId: string }[] }>(w.read(name, "workspace.list"))).workspaces.map(row => row.workspaceId);
+    expect(new Set(places).size).toBe(2);
+    expect([(await seen("person")).filter(id => places.includes(id)), (await seen("other")).filter(id => places.includes(id))]).toEqual([[places[0]], [places[1]]]);
+    // Another person's number says nothing of their work.
+    expect(await w.services().adapter.passedOn(randomUUID(), { ...theirs, startedBy: mine.startedBy, to: mine.to }, w.principals.person, true)).toEqual({ state: "refused", reason: "other-person" });
+    w.server.offer([{ kind: "stop", handoverId: mine.handoverId }]);
+    await w.reaches(mine, "stopped");
+    w.server.offer([]);
+    expect(last(w, theirs)?.state).toBe("running");
+  }, 90_000);
 });

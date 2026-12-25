@@ -432,10 +432,10 @@ posixOnly("workspace commands on the admin channel", () => {
     const layout = hostProfileLayout(profile);
     const bootId = randomUUID();
     const requestStop = vi.fn();
-    let idle = false, adding = false;
+    let idle = false, adding = false, left = true;
     const channel = new HostAdminChannel({
       profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, requestStop,
-      status: () => ({ bootId, profileRoot: layout.root }) as HostStatus, prepareUpdate: byItself => idle && !(byItself && adding),
+      status: () => ({ bootId, profileRoot: layout.root }) as HostStatus, prepareUpdate: byItself => idle && !(byItself && adding), leftRunning: async () => left,
     });
     await channel.start();
     const stop = (id: string) => callHostAdmin(layout.root, { op: "stop-if-idle", bootId: id }, 5_000, { prove: true });
@@ -444,14 +444,37 @@ posixOnly("workspace commands on the admin channel", () => {
       idle = true;
       expect(await stop(randomUUID())).toMatchObject({ ok: false });
       expect(requestStop).not.toHaveBeenCalled();
-      // Only an update that nobody asked for waits for a device that is being added.
-      adding = true;
-      expect(await callHostAdmin(layout.root, { op: "stop-if-idle", bootId, byItself: true }, 5_000, { prove: true })).toMatchObject({ ok: false });
+      // Only an update that nobody asked for waits for what agents left running, and for a device that is being added.
+      for (adding of [false, true]) {
+        expect(await callHostAdmin(layout.root, { op: "stop-if-idle", bootId, byItself: true }, 5_000, { prove: true })).toMatchObject({ ok: false });
+        left = false;
+      }
       expect(await stop(bootId)).toEqual({ ok: true, stopping: true });
       await vi.waitFor(() => expect(requestStop).toHaveBeenCalledTimes(1));
     } finally {
       await channel.stop();
     }
+  });
+
+  it("doesn't stop for an updater that gave up while the host still looked at what runs", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile), bootId = randomUUID(), requestStop = vi.fn();
+    let looked!: (left: boolean) => void;
+    const prepareUpdate = vi.fn(() => true);
+    const channel = new HostAdminChannel({
+      profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, requestStop, prepareUpdate,
+      status: () => ({ bootId, profileRoot: layout.root }) as HostStatus, leftRunning: () => new Promise(resolve => { looked = resolve; }),
+    });
+    await channel.start();
+    try {
+      await expect(callHostAdmin(layout.root, { op: "stop-if-idle", bootId, byItself: true }, 200)).rejects.toThrow("did not answer");
+      // It still answers others, and by then it knows that the updater has gone.
+      expect(await callHostAdmin(layout.root, { op: "status" })).toMatchObject({ ok: true });
+      looked(false);
+      expect(await callHostAdmin(layout.root, { op: "status" })).toMatchObject({ ok: true });
+      expect([prepareUpdate.mock.calls.length, requestStop.mock.calls.length]).toEqual([0, 0]);
+    } finally { await channel.stop(); }
   });
 
   it("takes requests that prove the token, as on Windows, and refuses a reply without the proof", async () => {
@@ -881,7 +904,7 @@ posixOnly("zeros host pairing review and repositories", () => {
     const computer = process.platform === "darwin" ? "Mac" : "computer";
     const yes = await pair("read edit terminal", "yes");
     expect(yes.seen.slice(-4)).toEqual([
-      "Allow a full terminal?", `"Studio Mac" could run any command as you, use the network and read every file on this ${computer}.`,
+      "Allow a full terminal?", `"Studio Mac" could run any command as you, use the network and read every file on this ${computer}. Its agents could do the same without asking.`,
       "Type yes to allow a full terminal, or press Enter to keep it limited: ", "Allowed a full terminal.",
     ]);
     expect(yes.listed).toMatchObject({ fullTerminal: true });

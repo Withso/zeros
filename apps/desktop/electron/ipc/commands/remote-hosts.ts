@@ -27,9 +27,10 @@ import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
 import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
-import { AgentHandoverControl } from "../../remote-hosts/agent-handover-control";
+import { AgentHandoverControl, handoverAlways } from "../../remote-hosts/agent-handover-control";
 import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
+import { CloudQuestions } from "../../remote-hosts/cloud-questions";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
 import { attachHandovers } from "../../sidecar";
 import { getAppSetting, setAppSetting } from "./app";
@@ -115,7 +116,15 @@ const handouts = new HandoutCarrier({
   control: handovers, person, hosts: { list: () => service.handoverHosts().list(), read: (...input) => service.handoverHosts().read(...input) },
   offers: host => service.handoverHosts().asks(host), owners: () => service.handoverHosts().owners(),
   cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
+  log: line => console.warn(`[remote-hosts] ${line}`),
 });
+
+const cloudQuestions = new CloudQuestions({
+  seat: () => service.cloudSeat(), request: accountRequest, sign: (...input) => service.signHandover(...input), changed: () => service.tellHandouts(),
+  always: handover => handoverAlways(service.handoverHosts(), handover, "server"),
+});
+/** The app's stream to Zeros says that something waits for this person, or it opened. */
+export function remoteQuestionsHeard(opened: boolean): void { cloudQuestions.heard(opened); }
 
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
@@ -133,7 +142,7 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },
@@ -529,8 +538,8 @@ export const remoteHostsAnswer: CommandHandler = (args, event) => {
   return service.answer(caller, hostId, answer, response, githubQuestion(caller));
 };
 export const remoteHostsHandout: CommandHandler = (args, event) => {
-  const { askId, yes } = parsed(HandoutArgs, args);
-  return service.pressHandout(callerOf(event), askId, yes);
+  const { askId, yes, always } = parsed(HandoutArgs, args);
+  return service.pressHandout(callerOf(event), askId, yes, always);
 };
 export const remoteHostsPending: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);

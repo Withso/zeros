@@ -11,7 +11,7 @@ const SavedChatsSchema = z.object({ chats: z.array(z.object({
 /** As main keeps them: `name` is what the sidebar showed. */
 const NamedWorkspaceSchema = z.object({
   workspaceId: z.string(), name: z.string(), repository: z.object({ repositoryId: z.string(), name: z.string() }).strict(), github: z.string().nullable(),
-  projectId: z.string().nullable().optional(), updatedAt: z.number(),
+  projectId: z.string().nullable().optional(), status: z.string().optional(), updatedAt: z.number(),
 }).strict();
 export type NamedWorkspace = z.infer<typeof NamedWorkspaceSchema>;
 const NamedHostsSchema = z.object({ hosts: z.array(z.object({
@@ -24,6 +24,8 @@ const NAME_LENGTH = 512;
 type SavedChat = z.infer<typeof SavedChatsSchema>["chats"][number];
 
 export interface RemoteWorkspaceListRow extends Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository" | "access"> {
+  /** Where the work there stands, as the computer last said. */
+  status?: string;
   pairing: string;
   /** `owner/name`, where the computer's owner named it. */
   github: string | null;
@@ -40,12 +42,13 @@ export interface RemoteWorkspaceListRow extends Pick<RemoteWorkspaceView, "key" 
 /** What a computer says of a repository through any workspace of it. */
 export type RemoteRepositorySource = Pick<NamedWorkspace, "github" | "projectId">;
 type Listed = Omit<RemoteWorkspaceListRow, "saved" | "organizationId" | "pairing"> & RemoteRepositorySource;
-interface Host { pairing: string; rows?: Listed[]; reading?: Promise<void>; again?: boolean }
+/** `asked`: what it offers, on this connection. A name that moves reads the rows again, not that. */
+interface Host { pairing: string; offers?: ReadonlySet<string>; asked?: boolean; rows?: Listed[]; reading?: Promise<void>; again?: boolean }
 
 const none: readonly RemoteWorkspaceListRow[] = [];
 
-const nameOf = ({ workspaceId, title, branch, repository, github, projectId, updatedAt }: Listed): NamedWorkspace =>
-  ({ workspaceId, name: (title || branch).slice(0, NAME_LENGTH), repository, github, ...(projectId !== undefined && { projectId }), updatedAt });
+const nameOf = ({ workspaceId, title, branch, repository, github, projectId, status, updatedAt }: Listed): NamedWorkspace =>
+  ({ workspaceId, name: (title || branch).slice(0, NAME_LENGTH), repository, github, ...(projectId !== undefined && { projectId }), ...(status && { status: status.slice(0, NAME_LENGTH) }), updatedAt });
 
 /**
  * The workspaces of every paired computer for the sidebar: as each computer
@@ -65,6 +68,8 @@ export class RemoteWorkspaceRows {
     hosts(): Iterable<RemoteHostView>;
     connected(hostId: string): boolean;
     list(hostId: string): Promise<RemoteWorkspaceView[]>;
+    /** The operations it announces. */
+    offers(hostId: string): Promise<ReadonlySet<string>>;
     source(row: RemoteWorkspaceView): Promise<RemoteRepositorySource>;
     updatedAt(hostId: string, workspaceId: string): number;
     saved(): Promise<unknown>;
@@ -93,7 +98,11 @@ export class RemoteWorkspaceRows {
     for (const [hostId, { pairing }] of this.hosts) if (paired.get(hostId)?.pairing !== pairing) this.hosts.delete(hostId);
     this.show();
     if (!this.listeners.size) return;
-    for (const hostId of changed) void this.refresh(hostId);
+    for (const hostId of changed) {
+      const host = this.hosts.get(hostId);
+      if (host) host.asked = false;
+      void this.refresh(hostId);
+    }
     void this.refreshSaved();
   }
 
@@ -107,6 +116,28 @@ export class RemoteWorkspaceRows {
     if (!this.listeners.size) return;
     void this.refresh(hostId);
     void this.refreshSaved();
+  }
+
+  /** The repository of a workspace whose computer offers this, as it said when it was last connected here. */
+  offered(hostId: string, workspaceId: string, operation: string): string | null {
+    const host = this.hosts.get(hostId);
+    return host?.offers?.has(operation) && host.rows?.find(row => row.workspaceId === workspaceId)?.repository.repositoryId || null;
+  }
+
+  /** The computer took this name. */
+  renamed(hostId: string, workspaceId: string, title: string): void {
+    this.took(hostId, workspaceId, { title });
+  }
+
+  /** The computer took what somebody said of a workspace. */
+  took(hostId: string, workspaceId: string, said: { title: string } | { status: string }): void {
+    const host = this.hosts.get(hostId);
+    if (!host?.rows) return;
+    host.rows = host.rows.map(row => row.workspaceId === workspaceId ? { ...row, ...said } : row);
+    // A list on its way may still say the old one.
+    if (host.reading) host.again = true;
+    this.keep(hostId);
+    this.show();
   }
 
   /** Someone works there now. */
@@ -146,7 +177,10 @@ export class RemoteWorkspaceRows {
   }
 
   private async read(hostId: string, host: Host): Promise<void> {
-    const listed = await this.deps.list(hostId);
+    // Kept by itself: its list may fail where this came, and it is asked only once.
+    const offering = host.asked ? undefined : this.deps.offers(hostId).then(offers => { host.offers = offers; }, () => { host.asked = false; });
+    host.asked = true;
+    const [listed] = await Promise.all([this.deps.list(hostId), offering]);
     const before = new Map<string, { updatedAt: number }>((host.rows ?? this.namedOf(hostId)?.workspaces)?.map(row => [row.workspaceId, row]));
     const known = new Map((host.rows ?? this.namedOf(hostId)?.workspaces)?.map(({ repository, github, projectId }) => [repository.repositoryId, { github, projectId }]));
     const asked = new Map<string, Promise<RemoteRepositorySource>>();
@@ -155,8 +189,8 @@ export class RemoteWorkspaceRows {
       if (!asked.has(repositoryId)) asked.set(repositoryId, this.deps.source(row).catch(() => known.get(repositoryId) ?? { github: null }));
     }
     const seenAt = this.deps.now();
-    const rows = await Promise.all(listed.map(async ({ key, workspaceId, title, branch, repository, access }) => ({
-      key, hostId, workspaceId, title, branch, repository, ...(access && { access }), seenAt, ...await asked.get(repository.repositoryId)!,
+    const rows = await Promise.all(listed.map(async ({ key, workspaceId, title, branch, status, repository, access }) => ({
+      key, hostId, workspaceId, title, branch, status, repository, ...(access && { access }), seenAt, ...await asked.get(repository.repositoryId)!,
       updatedAt: Math.max(this.deps.updatedAt(hostId, workspaceId), before.get(workspaceId)?.updatedAt ?? 0),
     })));
     if (this.hosts.get(hostId) !== host || !this.deps.connected(hostId)) return;
@@ -212,7 +246,7 @@ export class RemoteWorkspaceRows {
       }
       for (const row of named?.workspaces ?? []) {
         const chats = chatsOf(row.workspaceId), branch = saved.find(chat => chat.workspaceId === row.workspaceId)?.workspace.branch ?? "";
-        rows.push({ ...nameOnly(row, named!.savedAt), branch, saved: chats, updatedAt: Math.max(row.updatedAt, chats[0]?.updatedAt ?? 0) });
+        rows.push({ ...nameOnly(row, named!.savedAt), branch, ...(row.status && { status: row.status }), saved: chats, updatedAt: Math.max(row.updatedAt, chats[0]?.updatedAt ?? 0) });
       }
       const shown = new Set(named?.workspaces.map(row => row.workspaceId));
       for (const workspaceId of new Set(saved.map(chat => chat.workspaceId))) {

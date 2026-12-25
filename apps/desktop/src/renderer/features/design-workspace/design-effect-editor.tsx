@@ -11,6 +11,7 @@ import { Blur, Box, DropShadow, InnerShadow, Minus, Plus, RotateCcw, TextShadow 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import {
+  Button,
   Popover,
   PopoverAnchor,
   PopoverContent,
@@ -18,12 +19,14 @@ import {
 } from "../../shared/ui/primitives";
 import { DesignColorField } from "./design-color-picker";
 import {
+  DesignCardRow,
   InspectorIconButton,
   InspectorSection,
   InspectorSelect,
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
 import {
   designBlurAdd,
@@ -300,6 +303,8 @@ const EFFECT_KINDS: readonly { value: DesignEffectKind; label: string }[] = [
 interface DesignEffectsSectionProps {
   /** Shadows and blurs are two sections over the same effect properties. */
   group: DesignEffectGroup;
+  /** One row of the small card per effect, and none without one. */
+  card?: boolean;
   details: DesignRuntimeNodeDetails;
   textLayer: boolean;
   disabled?: boolean;
@@ -312,6 +317,7 @@ interface DesignEffectsSectionProps {
 
 export function DesignEffectsSection({
   group,
+  card = false,
   details,
   textLayer,
   disabled,
@@ -369,6 +375,20 @@ export function DesignEffectsSection({
     onCommit(styles, title.toLocaleLowerCase());
   };
 
+  if (card) {
+    return (
+      <>
+        {entries.map((entry) => (
+          <EffectRow key={entry.id} card group={group} entry={entry} state={state} textLayer={textLayer} disabled={disabled}
+            onPreview={onPreview} onCancelPreview={onCancelPreview} onCommit={(styles, label) => onCommit(settle(styles), label)} />
+        ))}
+        {(group === "shadow" ? [["Shadow", "box-shadow", raw.boxShadow, state.boxShadow], ["Text shadow", "text-shadow", raw.textShadow, state.textShadow]] as const
+          : [["Filter", "filter", raw.filter, state.filter], ["Backdrop", "backdrop-filter", raw.backdropFilter, state.backdropFilter]] as const)
+          .map(([label, property, shown, value]) => shown
+            ? <React.Fragment key={property}>{renderField(label, property, value, { row: true })}</React.Fragment> : null)}
+      </>
+    );
+  }
   return (
     <InspectorSection
       title={title}
@@ -476,6 +496,7 @@ function RawEffectRow({
 }
 
 function EffectRow({
+  card = false,
   group,
   entry,
   state,
@@ -485,6 +506,7 @@ function EffectRow({
   onCancelPreview,
   onCommit,
 }: {
+  card?: boolean;
   group: DesignEffectGroup;
   entry: DesignEffectEntry;
   state: DesignEffectsState;
@@ -494,6 +516,7 @@ function EffectRow({
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string>, label: string) => void;
 }) {
+  const popoverSide = useDesignPopoverSide();
   const [open, setOpen] = useState(false);
   const label = designEffectLabel(entry, textLayer);
   const EffectIcon = entry.kind === "inner-shadow" ? InnerShadow : entry.kind !== "drop-shadow" ? Blur
@@ -510,13 +533,14 @@ function EffectRow({
   const commitShadow = (shadow: DesignShadowValue) =>
     onCommit(designEffectsUpdateShadow(state, entry, shadow), label);
 
-  return (
-    <div
-      className="relative grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-1"
-      data-design-effect={entry.kind}
-    >
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
+  const editor = (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        {card ? (
+          <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label={`Edit ${label.toLocaleLowerCase()}`}>
+            {entry.shadow ? `${entry.shadow.blur}` : `${entry.radius ?? 0}`}
+          </Button>
+        ) : (
           <InspectorIconButton
             label={`Edit ${label.toLocaleLowerCase()}`}
             tooltip={`${label} settings`}
@@ -524,55 +548,65 @@ function EffectRow({
           >
             <EffectIcon />
           </InspectorIconButton>
-        </PopoverTrigger>
-        <InspectorPopoverAnchor />
-        <PopoverContent
-          data-design-popover=""
-          onOpenAutoFocus={focusDesignPopoverSurface}
-          side="left"
-          align="start"
-          sideOffset={8}
-          padding="none"
-          className="w-60"
-          onEscapeKeyDown={(event) => {
-            if (keepDesignPopoverWhileEditing(event)) return;
-            onCancelPreview?.();
-          }}
-        >
-          <div className="zd-popover">
-            <div className="zd-popover-header">
-              <span className="zd-popover-title">{label}</span>
-            </div>
-            {blur ? (
-              <EffectNumberField
-                label="B"
-                name={`${label} radius`}
-                value={entry.radius ?? 0}
-                minimum={0}
-                suffix="px"
-                disabled={disabled}
-                onCancelPreview={onCancelPreview}
-                onPreview={(radius) =>
-                  onPreview?.(designEffectsUpdateBlur(entry, radius))
-                }
-                onCommit={(radius) =>
-                  onCommit(designEffectsUpdateBlur(entry, radius), label)
-                }
-              />
-            ) : entry.shadow ? (
-              <ShadowSettings
-                label={label}
-                shadow={entry.shadow}
-                spread={entry.property === "box-shadow"}
-                disabled={disabled}
-                onPreview={previewShadow}
-                onCancelPreview={onCancelPreview}
-                onCommit={commitShadow}
-              />
-            ) : null}
+        )}
+      </PopoverTrigger>
+      <InspectorPopoverAnchor />
+      <PopoverContent
+        data-design-popover=""
+        onOpenAutoFocus={focusDesignPopoverSurface}
+        side={popoverSide}
+        align="start"
+        sideOffset={8}
+        padding="none"
+        className="w-60"
+        onEscapeKeyDown={(event) => {
+          if (keepDesignPopoverWhileEditing(event)) return;
+          onCancelPreview?.();
+        }}
+      >
+        <div className="zd-popover">
+          <div className="zd-popover-header">
+            <span className="zd-popover-title">{label}</span>
           </div>
-        </PopoverContent>
-      </Popover>
+          {blur ? (
+            <EffectNumberField
+              label="B"
+              name={`${label} radius`}
+              value={entry.radius ?? 0}
+              minimum={0}
+              suffix="px"
+              disabled={disabled}
+              onCancelPreview={onCancelPreview}
+              onPreview={(radius) =>
+                onPreview?.(designEffectsUpdateBlur(entry, radius))
+              }
+              onCommit={(radius) =>
+                onCommit(designEffectsUpdateBlur(entry, radius), label)
+              }
+            />
+          ) : entry.shadow ? (
+            <ShadowSettings
+              label={label}
+              shadow={entry.shadow}
+              spread={entry.property === "box-shadow"}
+              disabled={disabled}
+              onPreview={previewShadow}
+              onCancelPreview={onCancelPreview}
+              onCommit={commitShadow}
+            />
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+  if (card) return <DesignCardRow label={label}>{editor}</DesignCardRow>;
+
+  return (
+    <div
+      className="relative grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-1"
+      data-design-effect={entry.kind}
+    >
+      {editor}
       <InspectorSelect
         label={`${label} type`}
         value={entry.kind}
@@ -801,6 +835,7 @@ function DesignTransformEditor({
   onCancelPreview?: () => void;
   onCommit: (value: string) => void;
 }) {
+  const popoverSide = useDesignPopoverSide();
   const [transform, setTransform] = useState(() => parseDesignTransform(value));
   const [rawTransform, setRawTransform] = useState(value || "none");
   const skipRawCommitRef = useRef(false);
@@ -873,7 +908,7 @@ function DesignTransformEditor({
     <PopoverContent
       data-design-popover=""
       onOpenAutoFocus={focusDesignPopoverSurface}
-      side="left"
+      side={popoverSide}
       align="start"
       sideOffset={8}
       padding="none"

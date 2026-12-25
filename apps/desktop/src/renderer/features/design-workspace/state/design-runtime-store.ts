@@ -16,6 +16,7 @@ import type {
 } from "@zeros/protocol/design-runtime";
 import { create } from "zustand";
 
+import { designFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
 import { noteDesignHeldReplyRefused } from "./design-held-state";
 
 const MAX_WORKSPACES = 32;
@@ -137,6 +138,18 @@ function touchOrder(
   limit: number,
 ): string[] {
   return [...order.filter((candidate) => candidate !== key), key].slice(-limit);
+}
+
+/** A live document publishes its frame once, so frames seen after it push out
+ * only frames without one. */
+function touchFrameOrder(workspaceId: string, order: readonly string[], frame: string): string[] {
+  const next = touchOrder(order, frame, Number.POSITIVE_INFINITY);
+  let over = next.length - MAX_FRAMES_PER_WORKSPACE;
+  return next.filter((file) => {
+    if (over <= 0 || file === frame || designFrameRuntime(workspaceId, file)) return true;
+    over -= 1;
+    return false;
+  }).slice(-MAX_FRAMES_PER_WORKSPACE);
 }
 
 function keepKeys<T>(
@@ -517,11 +530,7 @@ function updateWorkspace(
   };
   const currentFrame = currentWorkspace.frames[frame] ?? emptyFrame(now);
   const nextFrame = update(currentFrame, now);
-  const frameOrder = touchOrder(
-    currentWorkspace.frameOrder,
-    frame,
-    MAX_FRAMES_PER_WORKSPACE,
-  );
+  const frameOrder = touchFrameOrder(workspaceId, currentWorkspace.frameOrder, frame);
   const frames = keepKeys(
     { ...currentWorkspace.frames, [frame]: nextFrame },
     frameOrder,

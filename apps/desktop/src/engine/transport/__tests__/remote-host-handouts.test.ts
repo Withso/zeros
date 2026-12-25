@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteCapability } from "@zeros/protocol/remote-host";
-import { HandoutFrameSchema, type HandoutDraft } from "../../../../shared/agent-handout";
+import { handoutHandover, HandoutFrameSchema, type HandoutDraft } from "../../../../shared/agent-handout";
+import { HostHandovers, type HandoverStanding } from "../../host/handovers";
 import type { HostMember } from "../../host/workspace-access";
-import { admitted, FULL, HOST, settle, startHarness, tempDir } from "./remote-host-fixtures";
+import { admitted, FULL, HOST, operation, settle, startHarness, tempDir } from "./remote-host-fixtures";
 
 const ME = randomUUID(), OTHER = randomUUID(), TOWER = randomUUID();
 const COMMAND: RemoteCapability[] = [...new Set<RemoteCapability>([...FULL, "read", "edit", "terminal", "run-agent"])];
@@ -21,7 +22,7 @@ async function world() {
     projects: () => [{ projectId: "project", revision: 1, name: "Web" }],
     member: (id): HostMember | undefined => accounts.has(id) ? { accountId: accounts.get(id)!, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: may.get(id) ?? COMMAND } : undefined,
     launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
-    sharing: () => undefined,
+    sharing: () => ({ projectId: "project", owner: ME, visibility: "project", sharedWith: [], creator: { accountId: ME, device: ME } }),
   } });
   onTestFinished(async () => { await h.transport.stop(); h.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const app = async (accountId = ME, live = true) => {
@@ -112,4 +113,62 @@ it("tells an app nothing more once its person may start no agents here", async (
   w.may.set(app.controllerId, ["read", "edit"]);
   void w.handouts.send(ME, draft(), () => true); await settle(50);
   expect(app.client.frames.filter(frame => frame.type === "handout")).toEqual([]);
+});
+
+it("tells how work stands, and stops it, only for the computer and the person that sent it", async () => {
+  let state: HandoverStanding["state"] = "running"; const watching = new Set<(id: string) => void>(), looked: string[] = [], w = await world();
+  const standing = () => ({ state, reason: null, chat: null, result: state === "done" ? { text: "12 ms", cut: false } : null, personSince: false, senderStopped: false }), stop = vi.spyOn(w.adapter, "stopHandover").mockImplementation(async () => ({ stop: "ended", standing: standing() }));
+  vi.spyOn(w.adapter, "handoverStanding").mockImplementation(id => { looked.push(id); return standing(); });
+  vi.spyOn(w.adapter, "watchHandovers").mockImplementation(changed => { watching.add(changed); return () => { watching.delete(changed); }; });
+  const work = handoutHandover(draft(), ME, TOWER)!, { handoverId } = work, mac = await w.app(), theirs = await w.app(OTHER);
+  new HostHandovers(w.db).arrive(work, 1);
+  const ask = (app: typeof mac, change: object = {}) => app.read("agent.handoverState", { handoverId, from: TOWER, known: null, waitMs: 0, ...change });
+  expect(await ask(mac)).toEqual({ ok: true, result: { standing: { state: "running", reason: null, chat: null, result: null } } });
+  const nothing = { ok: true, result: { standing: null } };
+  expect([await ask(theirs), await ask(mac, { from: randomUUID() }), await ask(mac, { handoverId: randomUUID() })]).toEqual([nothing, nothing, nothing]);
+  expect([await theirs.read("agent.handoverStop", { handoverId, from: TOWER }), await mac.read("agent.handoverStop", { handoverId, from: randomUUID() })]).toEqual(Array(2).fill({ ok: true, result: { stop: null } }));
+  expect(stop).not.toHaveBeenCalled();
+  // Held until it is another state, and at once when it is one already.
+  const held = ask(mac, { known: "running", waitMs: 15_000 }); await vi.waitFor(() => expect(watching.size).toBe(1));
+  looked.length = 0;
+  for (const tell of [...watching]) { tell(randomUUID()); tell(handoverId); }
+  expect([watching.size, looked]).toEqual([1, [handoverId]]);
+  state = "done"; for (const tell of [...watching]) tell(handoverId);
+  expect([await held, watching.size]).toEqual([{ ok: true, result: { standing: { state: "done", reason: null, chat: null, result: { text: "12 ms", cut: false } } } }, 0]);
+  expect(await ask(mac, { known: "running", waitMs: 15_000 })).toMatchObject({ result: { standing: { state: "done" } } });
+  expect(await ask(mac, { known: "done", waitMs: 20 })).toMatchObject({ result: { standing: { state: "done" } } });
+  const halt = () => mac.read("agent.handoverStop", { handoverId, from: TOWER });
+  expect(await halt()).toEqual({ ok: true, result: { stop: "ended" } });
+  stop.mockResolvedValueOnce({ stop: "person-since", standing: null }); expect(await halt()).toEqual({ ok: true, result: { stop: "person-since" } });
+  // Its end was on its way: a moment later it was over already.
+  stop.mockResolvedValueOnce(null).mockResolvedValueOnce({ stop: null, standing: null }); expect(await halt()).toEqual({ ok: true, result: { stop: "over" } });
+  w.may.set(mac.controllerId, ["read", "edit"]);
+  expect(await ask(mac)).toMatchObject({ ok: false, reason: "capability-not-granted" });
+});
+
+it("asks only an app that says it can how work stands", async () => {
+  const w = await world(), mac = await w.app(), older = await w.app(), id = randomUUID();
+  await mac.read("handout.open", { follows: true }); await older.open();
+  const news = w.handouts.state(ME, TOWER, id, null, 0);
+  for (const app of [mac, older]) await app.read("handout.answer", { askId: (await app.next("ask")).ask.askId, answer: { places: [tower] } });
+  const { ask } = await mac.next("ask"); expect(ask).toMatchObject({ kind: "state", handoverId: id, computerId: TOWER });
+  await mac.read("handout.answer", { askId: ask.askId, answer: { standing: null } });
+  expect(await news).toEqual({ state: "told", told: null });
+  expect(older.client.frames.filter(frame => frame.type === "handout")).toHaveLength(1);
+});
+
+it("lets nothing out for somebody who may run no agents any more, though another app of theirs says yes", async () => {
+  const w = await world(), first = await w.app(), second = await w.app(), repository = { kind: "repository", hostId: HOST, repositoryId: "web" };
+  const change = async (name: string, destination: object, params: object) => { const reply = await first.client.call("operate", operation(first.principal as never, name, destination as never, params)) as { ok: boolean; result: Record<string, string> }; expect(reply).toMatchObject({ ok: true }); return reply.result; };
+  const { workspaceId } = await change("workspace.create", repository, {}), at = { kind: "workspace", hostId: HOST, workspaceId }, chatId = randomUUID();
+  await change("chats.upsert", at, { chat: { chatId } });
+  const { turnId } = await change("AGENT_PROMPT", at, { chatId, prompt: "go" }), input = { computer: TOWER, repository: "web", agent: "claude", text: "Run the benchmarks" };
+  await second.open();
+  const work = w.port.handing!.call(turnId!, "CallWorkspaceTool", { operation: "session.create", input, requestId: "one" }, new AbortController().signal);
+  await second.read("handout.answer", { askId: (await second.next("ask")).ask.askId, answer: { places: [tower] } });
+  await second.read("handout.answer", { askId: (await second.next("ask")).ask.askId, answer: { sent: { state: "ask" } } });
+  const { askId } = (await second.next("ask")).ask;
+  w.may.set(first.controllerId, ["read", "edit"]);
+  expect(await second.read("handout.press", { askId, yes: true })).toEqual({ ok: true, result: { go: false } });
+  expect((await work).content).toMatchObject([{ text: expect.stringContaining("This turn is over") }]);
 });

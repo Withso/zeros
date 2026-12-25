@@ -1,0 +1,112 @@
+import { mkdir } from "node:fs/promises";
+import { expect } from "@playwright/test";
+
+const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", WORKSPACE = "22222222-2222-4222-8222-222222222222", ME = "33333333-3333-4333-8333-333333333333";
+const CHATS = [["44444444-4444-4444-8444-444444444444", "Read the logs"], ["55555555-5555-4555-8555-555555555555", "Fix the login"]];
+
+/** The app's real window, started again and again, with a stand-in for main and for a computer that answers when the test says so. */
+export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
+  const errors = [], dir = process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR;
+  page.on("pageerror", error => errors.push(error.message));
+  if (dir) await mkdir(dir, { recursive: true });
+  const shot = name => dir && page.screenshot({ path: `${dir}/remote-return-${name}.png` });
+  let role = "developer";
+  const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+  await page.route("https://api.example.test/**", route => {
+    const { pathname } = new URL(route.request().url());
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (pathname === "/v1/me") return route.fulfill({ status: 200, headers, json: { user: { id: ME, email: "a@example.test", displayName: "Ada", staffRole: role }, teams: [],
+      organizations: [{ id: ME.replace(/3/g, "6"), slug: "personal", name: "Personal", logo: null, role: "owner", isPersonal: true, isDefault: true, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }] } });
+    return route.fulfill({ status: 404, headers, json: {} });
+  });
+  await page.addInitScript(({ HOST, WORKSPACE, ME, CHATS }) => {
+    // How the next start goes: when the computer answers, if ever, and what this device kept of it.
+    const plan = JSON.parse(globalThis.localStorage.getItem("test:plan") ?? '{"after":0,"kept":false}'), listeners = new Set();
+    globalThis.localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: true }));
+    let connected = plan.after === 0, state = null, begun = false;
+    const hosts = () => [{ hostId: HOST, name: "studio", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, carrier: "relay", lastSeen: 1, repositoryLabels: { web: "web" }, connected, state, reconnects: true, savesHistory: true,
+      grant: { repositories: { web: ["read", "edit", "run-agent"] } }, pairing: "a".repeat(32), organizationId: null }];
+    const say = () => { for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: hosts() }); };
+    // From the app's first question on: how long the window itself takes to load doesn't count.
+    const begin = () => {
+      begun = true;
+      if (plan.after > 0) setTimeout(() => { connected = true; say(); }, plan.after);
+      if (plan.after < 0) setTimeout(() => { state = "unreachable"; say(); }, 1_500);
+    };
+    const ok = result => ({ ok: true, result }), repository = { repositoryId: "web", name: "web" }, row = { workspaceId: WORKSPACE, branch: "zeros/login", title: "Login page", status: "ready", repository };
+    const chats = CHATS.map(([chatId, title], n) => ({ chatId, title, agentId: "codex", updatedAt: n + 1 }));
+    const reads = {
+      "workspace.list": () => ({ workspaces: [row] }), "workspace.get": () => row, "chats.list": () => ({ chats }),
+      "messages.window": ({ chatId }) => ({ chatId, entries: [], hasOlder: false }),
+    };
+    const scope = { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE, hostId: HOST, profileId: WORKSPACE, deviceId: WORKSPACE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" };
+    const kept = { list: { chats: [CHATS[1]].map(([chatId, title]) => ({ hostId: HOST, workspaceId: WORKSPACE, chatId, savedAt: 1, workspace: { title: "Login page", branch: "zeros/login", repository }, chat: { title, agentId: "codex", updatedAt: 2 }, github: null, organizationId: null })) },
+      workspaces: { hosts: [{ hostId: HOST, organizationId: null, savedAt: 1, workspaces: [{ workspaceId: WORKSPACE, name: "Login page", repository, github: null, updatedAt: 2 }] }] } };
+    const commands = {
+      remote_hosts_feature: ({ enabled }) => ({ enabled }), remote_hosts_list: () => { if (!begun) begin(); return { enabled: true, hosts: hosts() }; }, remote_hosts_mac_access: () => null,
+      remote_hosts_connect: () => ({ ok: connected }), remote_hosts_open_workspace: () => connected ? ok({ scope }) : { ok: false, reason: "not-connected" },
+      remote_hosts_read: ({ operation, params }) => !connected ? { ok: false, reason: "not-connected" } : reads[operation] ? ok(reads[operation](params)) : { ok: false, reason: "not-available" },
+      remote_hosts_history: ({ do: kind }) => kept[kind] && plan.kept ? ok(kept[kind]) : { ok: false, reason: "not-available" },
+      remote_hosts_prompts: () => ok({ prompts: [], failed: [], deviceId: WORKSPACE }), remote_hosts_pairings: () => ok({ pairings: [], pending: [] }), remote_hosts_resync: () => ok(), remote_hosts_pending: () => ok({ requests: [] }), remote_hosts_uncertain: () => ok({ sends: [], unreadable: 0, pairing: "a" }),
+      keychain_get: () => null, app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
+      auth_get_access_token: () => ({ access_token: "synthetic" }), auth_get_session_user: () => ({ sub: "fixture", accountId: ME, sessionId: "s", email: "a@example.test", name: "Ada", provider: "workos" }),
+    };
+    globalThis.__ZEROS_NATIVE__ = {
+      on: (name, listener) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
+      invoke: async (name, args = {}) => { if (!commands[name]) throw new Error(`${name} is unavailable`); return globalThis.structuredClone(commands[name](args) ?? null); },
+    };
+  }, { HOST, WORKSPACE, ME, CHATS });
+  const plan = next => page.evaluate(plan => globalThis.localStorage.setItem("test:plan", JSON.stringify(plan)), next);
+  const tab = page.locator("[data-title-bar] [role=tab]").first();
+
+  await page.goto(`${harnessBase}/harness-app-window.html`, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Open workspace Login page, studio" }).click({ timeout: 30_000 });
+  await expect(tab).toHaveText("Login page");
+  await page.getByRole("button", { name: "Fix the login" }).click();
+  await page.getByText("Read the logs").click();
+  await expect(page.getByRole("button", { name: "Read the logs" })).toBeVisible();
+  await shot("before");
+  await page.waitForTimeout(600);
+  const saved = await page.evaluate(() => JSON.stringify({ ...globalThis.localStorage }));
+  check("No title and no name of another computer in the plain settings", !/Login page|Read the logs|Fix the login|studio/.test(saved));
+  check("Which chat was open is kept", saved.includes(CHATS[0][0]));
+  const seen = () => page.evaluate(() => { const tab = globalThis.document.querySelector("[data-title-bar] [role=tab]"), { x, width } = tab.getBoundingClientRect(); return { name: tab.textContent, selected: tab.ariaSelected, x, width, id: tab.dataset.shellTabId }; });
+  const shown = await seen(), header = name => page.getByRole("button", { name, exact: true });
+
+  await plan({ after: 5_000, kept: false });
+  await page.reload();
+  await expect(tab).toHaveText("Connecting…", { timeout: 20_000 });
+  await expect(header("Chat")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Connecting…" }).first()).toBeVisible();
+  const early = await seen();
+  await shot("connecting");
+  check("The tab stands at once, in its place and selected, and says that it connects", early.selected === "true" && early.id === shown.id && early.x === shown.x);
+  await expect(tab).toHaveText("Login page", { timeout: 20_000 });
+  await expect(header("Read the logs")).toBeVisible();
+  await shot("answered");
+  check("Once the computer answers it is the same chat, and no tab has moved", JSON.stringify({ ...(await seen()), name: "" }) === JSON.stringify({ ...early, name: "" }));
+
+  await plan({ after: -1, kept: true });
+  await page.reload();
+  await expect(tab).toHaveText("Login page", { timeout: 20_000 });
+  await expect(page.getByText("Offline. Connect to see this chat.")).toBeVisible();
+  await shot("kept");
+  await header("Chat").click();
+  await expect(page.getByText("Fix the login")).toBeVisible();
+  check("Without an answer the names come from what this device kept", true);
+  await page.keyboard.press("Escape");
+
+  await plan({ after: -1, kept: false });
+  await page.reload();
+  await expect(tab).toHaveText("Offline", { timeout: 20_000 });
+  await shot("offline");
+  check("Without either it says Offline", true);
+
+  role = null;
+  await page.reload();
+  await expect(tab).not.toHaveText(/Connecting|Offline|Login/, { timeout: 20_000 });
+  await expect.poll(() => page.evaluate(host => JSON.stringify({ ...globalThis.localStorage }).includes(host), HOST)).toBe(false);
+  await shot("refused");
+  check("An account that may no longer use other computers sees and keeps nothing of them", true);
+  check("No errors in the window", !errors.length);
+}

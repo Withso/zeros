@@ -971,6 +971,19 @@ export interface McpToolApproval {
   account?: string;
 }
 
+export interface PermissionRule { toolName: string; ruleContent?: string }
+
+export interface HostPermissionFacts {
+  /** What "for this project" would save. */
+  rules?: PermissionRule[];
+  /** Whether the action stays in the agent's own sandbox, for an agent that has one and says so. */
+  contained?: boolean;
+  /** The agent itself reads the command as one that only shows files. */
+  reads?: true;
+  /** "Always" stands for a rule of the agent's own that would outlast the chat. */
+  outlastsChat?: true;
+}
+
 export interface RequestPermissionRequest {
   sessionId: SessionId;
   /** Exact native resolver owner, preserved across cloud conversation aliases. */
@@ -1008,10 +1021,15 @@ export interface RequestPermissionRequest {
   approveOnce?: boolean;
   /** A question of Zeros' own that takes `requiresExplicitApproval`: its two answers keep their names. Only Zeros sets it. */
   ownAnswers?: boolean;
+  /** With `requiresExplicitApproval`: Zeros keeps an "Always allow" of its own for this card, under the option's name. Only Zeros
+   * sets it. Older clients don't show that choice. */
+  offersAlways?: boolean;
   /** A tool set to Ask in Customize, asked by Zeros rather than the agent.
    * The card names the server and tool and shows the call's arguments
    * (`toolCall.rawInput`). Older clients show the ordinary card. */
   mcpTool?: McpToolApproval;
+  /** Only for a remote host, which keeps what a person allows for longer and never sends this on. */
+  host?: HostPermissionFacts;
   /** Vendor correlation id (SDK control request_id / Codex RequestId).
    *  Used by the renderer to dedupe a replayed request on reconnect — the
    *  SDK re-arms in-flight requests on initialize and the adapter mints a
@@ -1146,7 +1164,8 @@ export interface QuestionAnswer {
 export type QuestionOutcome =
   | { outcome: "answered"; answers: QuestionAnswer[] }
   | { outcome: "declined" }
-  | { outcome: "dismissed" };
+  /** `unanswerable`: nobody could be shown the question, so asking again is no use. */
+  | { outcome: "dismissed"; unanswerable?: true };
 
 export interface QuestionResponse {
   outcome: QuestionOutcome;

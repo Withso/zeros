@@ -1,7 +1,7 @@
 import SwiftUI
 import ZerosCore
 
-/// Search's repository chips: All, then each repository. The chosen one sits on a light fill; each keeps a 44pt target
+/// Search's repository chips on Apple's glass: All, then each repository. The chosen one is lighter; each keeps a 44pt target
 /// around its 40pt chip.
 struct RepositoryChips: View {
     let repositories: [String]
@@ -10,7 +10,7 @@ struct RepositoryChips: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 chip(String(localized: "All"), repository: nil, id: "chip-all")
                 ForEach(repositories, id: \.self) { repository in
                     chip(repository.repositoryName, repository: repository, id: "chip-" + repository)
@@ -28,10 +28,11 @@ struct RepositoryChips: View {
             Text(verbatim: title).font(.callout).lineLimit(1).fixedSize()
                 .foregroundStyle(selected ? ZerosColor.ink : ZerosColor.secondary)
                 .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                // The rows run through under the chips, so each one needs its own glass to stay readable.
+                .glassEffect(selected ? .regular.tint(ZerosColor.ink.opacity(0.12)).interactive() : .regular.interactive(),
+                             in: .capsule)
                 .frame(minHeight: 44)
-                .background {
-                    if selected { Capsule().fill(ZerosColor.ink.opacity(0.12)).padding(.vertical, 2) }
-                }
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
@@ -52,6 +53,8 @@ struct WorkspaceRowLink: View {
     let row: CloudWorkspaceDocument
     /// The repository's logo at the row's end, where no heading names the repository.
     var showsRepository = false
+    /// Home's first row, where no heading stands above it.
+    var first = false
     @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var leadWidth = 20.0
@@ -109,6 +112,7 @@ struct WorkspaceRowLink: View {
                             Text(verbatim: row.project?.name ?? row.repository.repositoryName)
                                 .font(.subheadline).foregroundStyle(ZerosColor.quiet)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                .boardLine()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,6 +122,7 @@ struct WorkspaceRowLink: View {
         }
         .padding(.leading, 14).padding(.trailing, 20).padding(.vertical, view.compact ? 0 : 9)
         .frame(minHeight: 44)
+        .homeFirstRow(first)
         .contentShape(.rect)
     }
 
@@ -131,6 +136,7 @@ struct WorkspaceRowLink: View {
                     .accessibilityHidden(true)
             }
         }
+        .boardLine(.body)
     }
 
     private func details(_ state: RowState) -> some View {
@@ -151,6 +157,7 @@ struct WorkspaceRowLink: View {
         }
         .font(.subheadline).foregroundStyle(ZerosColor.quiet)
         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        .boardLine()
     }
 
     /// What VoiceOver adds to the words it sees: a compact row's state or age, the pull requests, and the repository.

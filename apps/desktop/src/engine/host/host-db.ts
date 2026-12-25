@@ -1280,6 +1280,98 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_handovers ADD COLUMN stopped_at INTEGER;
     `,
   },
+  {
+    version: 30,
+    name: "work that agents here hand to other computers",
+    sql: `
+      -- One row for each piece of work, by its number and in the order it went out. Its text is never here.
+      CREATE TABLE host_sent_work (
+        handover_id  TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        -- SHA-256 of where it goes and its text: the same number never stands for other work.
+        digest       TEXT NOT NULL CHECK (length(digest) = 64),
+        account_id   TEXT NOT NULL,
+        chat_id      TEXT NOT NULL,
+        computer_id  TEXT NOT NULL,
+        -- The rest of its document, so that asking again sends the same one.
+        numbers      TEXT NOT NULL CHECK (json_valid(numbers)),
+        sent_at      INTEGER NOT NULL,
+        -- Where it began there.
+        workspace_id TEXT,
+        to_chat_id   TEXT,
+        declined     INTEGER NOT NULL DEFAULT 0 CHECK (declined IN (0, 1)),
+        CHECK ((workspace_id IS NULL) = (to_chat_id IS NULL))
+      );
+      CREATE INDEX host_sent_work_chat ON host_sent_work (chat_id);
+      CREATE INDEX host_sent_work_sent ON host_sent_work (sent_at);
+    `,
+  },
+  {
+    version: 31,
+    name: "why handed over work ended",
+    sql: `
+      -- Nobody stopped it and it isn't done: its person lost access, didn't answer in time, or its turn was cut off otherwise.
+      ALTER TABLE host_handovers ADD COLUMN cut_off TEXT CHECK (cut_off IN ('no-access', 'unanswered', 'other'));
+      -- Where it would begin, so that its question ends once the person may not run agents there any more.
+      ALTER TABLE host_handovers ADD COLUMN goal TEXT CHECK (goal IS NULL OR json_valid(goal));
+    `,
+  },
+  {
+    version: 32,
+    name: "GitHub for git and gh in a person's name",
+    sql: `
+      -- A person's word for one repository, as their device signed it. Zeros' server decides at each use whether it still counts.
+      CREATE TABLE host_github_standing (
+        project    TEXT PRIMARY KEY COLLATE NOCASE,
+        device_key TEXT NOT NULL CHECK (length(device_key) = 43),
+        payload    TEXT NOT NULL CHECK (json_valid(payload)),
+        signature  TEXT NOT NULL,
+        signed_at  INTEGER NOT NULL,
+        answer     TEXT
+      );
+    `,
+  },
+  {
+    version: 33,
+    name: "the permission mode each person last chose for an agent",
+    sql: `
+      CREATE TABLE host_person_modes (
+        account_id TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        mode_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, provider)
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 34,
+    name: "what people allowed their agents for longer than once",
+    sql: `
+      CREATE TABLE host_kept_approvals (
+        approval_id   TEXT PRIMARY KEY,
+        account_id    TEXT NOT NULL,
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        provider      TEXT NOT NULL,
+        -- Only in this chat, whose workspace is named too. Without them, in the whole repository.
+        workspace_id  TEXT,
+        chat_id       TEXT,
+        rule          TEXT NOT NULL CHECK (json_valid(rule)),
+        -- What it allows, as the person sees it when they look.
+        shown         TEXT NOT NULL,
+        -- The device they said it on.
+        controller_id TEXT NOT NULL,
+        kept_at       INTEGER NOT NULL,
+        CHECK ((workspace_id IS NULL) = (chat_id IS NULL))
+      );
+      CREATE INDEX host_kept_approvals_of ON host_kept_approvals (account_id, repository_id, provider);
+      -- It lasts no longer than the full terminal of that device, which ends with the device, the workspace of its chat, or the repository.
+      CREATE TRIGGER host_kept_approvals_consent AFTER DELETE ON host_device_consents WHEN OLD.consent = 'full-terminal'
+        BEGIN DELETE FROM host_kept_approvals WHERE controller_id = OLD.controller_id; END;
+      CREATE TRIGGER host_kept_approvals_workspace AFTER INSERT ON remote_workspace_retirements
+        BEGIN DELETE FROM host_kept_approvals WHERE workspace_id = NEW.workspace_id; END;
+      CREATE TRIGGER host_kept_approvals_repository AFTER UPDATE OF retired_at ON host_repositories WHEN NEW.retired_at IS NOT NULL
+        BEGIN DELETE FROM host_kept_approvals WHERE repository_id = NEW.repository_id; END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

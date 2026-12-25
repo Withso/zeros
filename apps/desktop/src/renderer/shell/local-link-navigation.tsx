@@ -26,7 +26,8 @@ import { useBridge, useBridgeStatus } from "../platform/bridge/use-bridge";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { readLocalLinkSnapshot } from "../platform/local-link-snapshot";
 import { onLocalNavigation, type LocalNotificationLink, type NavigationLink, type RemoteNavigationLink } from "../platform/local-links";
-import { openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { openRemoteLink, openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { isLocalDevelopment } from "../platform/runtime";
 import { toast } from "../shared/ui/primitives/elements";
 import { resolveLocalLinkDestination } from "../state/local-link-navigation";
@@ -200,6 +201,8 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
     link: WorkspaceNavigationLink;
     navigationVersion: number;
   } | null>(null);
+  const [there, setThere] = useState<{ destination: string; navigationVersion: number } | null>(null);
+  const computers = useInternalFeatureActive("remoteWorkspaces");
   // One identity, so a sessions or access change does not retire a read.
   const openWorkspace = useLatestCallback(useOpenWorkspace());
   const bridge = useBridge();
@@ -227,7 +230,8 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
       }
       if (link.kind === "remote") {
         setPending(null);
-        void openRemoteWorkspace(link.destination);
+        if (!link.fromLink) void openRemoteWorkspace(link.destination);
+        else setThere({ destination: link.destination, navigationVersion: useWorkspaceStore.getState().navigationVersion ?? 0 });
         return;
       }
       setPending({
@@ -250,6 +254,20 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
       stop?.();
     };
   }, []);
+
+  // A computer link waits for the account and its computers to be known, and for nothing else.
+  useEffect(() => {
+    if (!there || accessPending) return;
+    let current = true;
+    const wanted = () => current && (useWorkspaceStore.getState().navigationVersion ?? 0) === there.navigationVersion;
+    const over = () => setThere((value) => (value === there ? null : value));
+    if (computers) void openRemoteLink(there.destination, wanted).finally(over);
+    else {
+      if (wanted()) toast.info("That chat or workspace couldn't be found.");
+      over();
+    }
+    return () => { current = false; };
+  }, [there, accessPending, computers]);
 
   // A cloud link reads the control plane, so bridge changes never retire it.
   useEffect(() => {

@@ -185,11 +185,11 @@ class LiveConnectionTest {
         }
 
     @Test
-    fun `it is away until both connections are open, but not for a socket the server doesn't offer`() =
+    fun `it is away while it lacks a connection it had, but not for a socket the server doesn't offer`() =
         runTest {
             val app = app()
             app.run()
-            assertTrue(app.live.isAway.value)
+            assertFalse(app.live.isAway.value)
             app.ready()
             assertTrue(app.live.isAway.value)
             app.frame("""{"type":"ready","state":"live","features":["live-v1"]}""")
@@ -197,6 +197,9 @@ class LiveConnectionTest {
             app.socket.end()
             runCurrent()
             assertTrue(app.live.isAway.value)
+            app.running.cancel()
+            app.run()
+            assertTrue(app.live.isAway.value, "on screen again, it is still without them")
 
             val without = app()
             without.run()

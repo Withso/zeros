@@ -49,6 +49,7 @@ import { closeShellTabsForWorkspace, openShellWorkspace, type ReopenTabs } from 
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
 import { forgetDesignLayerDisclosure } from "../features/design-workspace/state/design-layer-disclosure";
+import { forgetDesignCards } from "../features/design-workspace/state/design-cards";
 import { forgetDesignRuntimeWorkspace } from "../features/design-workspace/state/design-runtime-store";
 import { forgetDesignFramePreviews } from "../features/design-workspace/state/use-design-frame-previews";
 import { forgetDesignReviewCache } from "./read-caches";
@@ -265,6 +266,7 @@ function detachWorkspaceRuntimeState(
   forgetDesignReviewCache(workspace.id);
   // Layer disclosure names runtime nodes that just went away with the frames.
   forgetDesignLayerDisclosure(workspace.id);
+  forgetDesignCards(workspace.id);
 }
 
 /** If we just archived/deleted the workspace whose chat is the active target,

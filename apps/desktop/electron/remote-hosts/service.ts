@@ -7,9 +7,10 @@ import { openHostReader } from "./workspace-reader";
 import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
-import { selectedSsh } from "./paired-hosts";
+import { LOCAL_LABEL, selectedSsh } from "./paired-hosts";
 import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
+import { logHungUp, type HungUp } from "./connection-log";
 import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,7 +22,8 @@ import type {
 } from "./controller";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { HandoverHosts } from "./agent-handover-control";
-import type { HandoutCard } from "../../shared/agent-handout";
+import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere } from "../../shared/agent-handout";
+import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import type { PairedHost } from "./paired-hosts";
@@ -82,6 +84,8 @@ export interface RemoteHostView {
   unconfirmed?: true;
   /** An administrator took this person's access there. It stays so until they add the computer again. */
   noAccess?: true;
+  /** This device was taken off the person's own computer. Adding it again is the only way back. */
+  takenOff?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
   /** Zeros has paused everybody's connections. The app connects this one again by itself, so it ends with the pause. */
@@ -164,8 +168,8 @@ export type RemoteHostsEvent =
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
-  /** Everything that agents on connected computers now ask this person to let them hand on. */
-  | { kind: "handouts"; cards: readonly HandoutCard[] }
+  /** Everything that agents on connected computers and in Cloud now ask this person to let them hand on. */
+  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[] }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
     /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
@@ -235,9 +239,10 @@ const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | nu
   !!a && !!b && a.account === b.account && a.session === b.session;
 /** How the host lists this app; a person sees it in `zeros devices`. */
 const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
-/** What the app speaks on every connection. A host takes a list of at most eight. */
+/** What the app speaks on every connection. The first eight go out alone, so a host from before `questions` still takes them. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
   "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
+  "questions", "agent-modes", "permission-options",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
@@ -291,7 +296,7 @@ export interface RemoteHostsServiceDeps {
   now?: () => number;
   /** What this device calls itself to a computer it asks to be added to. */
   deviceName?: () => Promise<string>;
-  /** The name `zeros setup` offered for this computer. A separate host on it is shown under that name, not its saved "This Mac". */
+  /** The name `zeros setup` offers for this computer. A separate host on it is shown under that name until Zeros says which one its person chose. */
   setupName?: () => string | undefined;
   /**
    * Fetches a host's SSH keys for the owner to confirm. Never defaulted:
@@ -308,6 +313,8 @@ export interface RemoteHostsServiceDeps {
   hostsChanged?: (any: boolean | null) => void;
   /** Carries work between the person's computers for agents on them. */
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
+  /** What the person's computers ask about work of an agent in Cloud. */
+  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "has" | "press" | "seated" | "listed">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -448,7 +455,7 @@ export class RemoteHostsService {
    * notice that what came earlier is no longer valid.
    */
   private readonly shown = new Map<string, string>();
-  private readonly handouts = new Map<string, HandoutCard>();
+  private readonly handouts = new Map<string, ComputerHandoutCard>();
   /** The pairing of each computer whose connection dropped, while the window keeps what it shows of it. */
   private readonly kept = new Map<string, string>();
   private readonly history = new SavedHistory({
@@ -658,13 +665,12 @@ export class RemoteHostsService {
           this.registerSignIn(hostId);
           void this.names.confirmed(hostId, at).catch(() => {});
         } else if (listed.has(hostId)) {
-          if (standing.gone.includes(hostId)) void this.turnedAway(hostId);
-          this.endAccess(controller, hostId);
+          this.endAccess(controller, hostId, standing.gone.includes(hostId) ? "person" : "device");
           continue;
         }
         if (standing.gone.includes(hostId)) {
           controller.clearHistory(hostId);
-          void this.turnedAway(hostId);
+          void this.turnedAway(hostId, "person");
           this.dropAll(hostId);
         } else if (standing.projects[hostId]) {
           const removed = await this.names.outside(hostId, standing.projects[hostId]);
@@ -728,13 +734,27 @@ export class RemoteHostsService {
     this.emitFrom(generation, { kind: "access-back", hostId });
   }
 
-  /** Turned away at the door, as after a removal while the app was closed. Said only where this device still showed something. */
-  private async turnedAway(hostId: string): Promise<void> {
+  private takenOff(hostId: string): boolean {
+    const controller = this.current(), alias = controller?.paired().find(host => host.hostId === hostId)?.pairingAlias;
+    return alias !== undefined && controller!.takenOff.aliases().includes(alias);
+  }
+
+  private setTakenOff(hostId: string, on: boolean): void {
+    const controller = this.current(), paired = controller?.paired() ?? [], alias = paired.find(host => host.hostId === hostId)?.pairingAlias;
+    if (!controller || alias === undefined || this.takenOff(hostId) === on) return;
+    try { controller.takenOff.set(alias, on, paired.map(host => host.pairingAlias)); } catch { return; /* Said by the next answer. */ }
+    this.publish();
+  }
+
+  /** Turned away, as after a removal while the app was closed. `who`: whom, where the answer says so. On the person's own
+   * computer it is always this device alone. An administrator's removal is said only where this device still showed something. */
+  private async turnedAway(hostId: string, who?: "person" | "device"): Promise<void> {
     const { generation } = this, asked = this.asking.has(hostId), shown = this.names.known(hostId).length > 0 || [...this.opened.keys()].some(key => key.startsWith(`${hostId}/`));
     let organization = this.organizations.get(hostId);
     if (organization === undefined) organization = (await this.names.list(list => list.hostId === hostId ? list : null).catch(() => []))[0]?.organizationId;
-    if (organization === null || this.generation !== generation || this.sessions.has(hostId)) return;
-    this.lostAccess(hostId, shown && !asked);
+    if (this.generation !== generation || this.sessions.has(hostId) || this.hasNoAccess(hostId)) return;
+    if (organization === null || who === "device") return this.setTakenOff(hostId, true);
+    if (who === "person") this.lostAccess(hostId, shown && !asked);
   }
 
   /** The window lets go of every workspace it knows there. */
@@ -886,7 +906,7 @@ export class RemoteHostsService {
     if (!enabled) {
       if (!this.owner) return { enabled: false };
       if (!this.owns(caller)) return { enabled: false, reason: "not-authorized" };
-      this.invalidate(true);
+      this.invalidate(true, "turned-off");
       return { enabled: false };
     }
     const identity = this.deps.identity();
@@ -897,12 +917,13 @@ export class RemoteHostsService {
       if (!this.localOnly || identity === null) return { enabled: true };
       if (this.deps.authorizer.entitled(identity)) {
         this.localOnly = false;
+        this.deps.cloudQuestions?.seated();
         this.keepLocal();
         this.reconnect();
         return { enabled: true };
       }
       if (this.deps.authorizer.decided?.(identity) === false) return { enabled: true, reason: "entitlement-unknown" };
-      this.invalidate(true);
+      this.invalidate(true, "not-entitled");
       return { enabled: false, reason: "not-entitled" };
     }
     if (!caller.appWindow || identity === null) return { enabled: false, reason: "not-authorized" };
@@ -917,7 +938,7 @@ export class RemoteHostsService {
         this.keepLocal();
         return { enabled: true, reason: "entitlement-unknown" };
       }
-      if (unknown) this.invalidate(false);
+      if (unknown) this.invalidate(false, "not-entitled");
       return { enabled: false, reason: unknown ? "entitlement-unknown" : "not-entitled" };
     }
     this.admit(caller, identity, false);
@@ -929,7 +950,7 @@ export class RemoteHostsService {
 
   private admit(caller: RemoteHostsCaller, identity: RemoteHostsIdentity, localOnly: boolean): void {
     // An older document of the app window, or an older account, is replaced, never shared.
-    if (this.owner) this.invalidate(false);
+    if (this.owner) this.invalidate(false, "window-ended");
     this.owner = { contents: caller.contents, document: caller.document, account: identity.account, session: identity.session };
     this.localOnly = localOnly;
     this.history.start();
@@ -1123,17 +1144,17 @@ export class RemoteHostsService {
 
   /** The owner's window started a new document or is gone. */
   contentsEnded(contents: number): void {
-    if (this.owner?.contents === contents) this.invalidate(false);
+    if (this.owner?.contents === contents) this.invalidate(false, "window-ended");
   }
 
   /** Main's active account or session changed: an owner that is no longer the one main holds ends. */
   accountChanged(): void {
-    if (this.owner && !this.ownerCurrent()) this.invalidate(true);
+    if (this.owner && !this.ownerCurrent()) this.invalidate(true, "account-changed");
   }
 
   /** The account's authorization changed and main read it again: an owner no longer entitled loses the feature. */
   reauthorize(): void {
-    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true, "not-entitled");
   }
 
   /**
@@ -1166,7 +1187,7 @@ export class RemoteHostsService {
     if (!suspension || suspension.token !== token) return;
     this.suspension = null;
     try {
-      if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+      if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true, "not-entitled");
       else {
         this.publish();
         this.deliverHeldPairings();
@@ -1175,7 +1196,7 @@ export class RemoteHostsService {
       // Released even when the host list can't be published: each waiter checks the generation and owner itself.
       suspension.release();
     }
-    if (this.deps.handouts) this.tellHandouts();
+    this.tellHandouts();
     for (const hostId of this.sessions.keys()) {
       void this.prompts.connected(hostId);
       // Nothing could be shown meanwhile.
@@ -1195,7 +1216,7 @@ export class RemoteHostsService {
    */
   sessionRetired(retired: RemoteHostsIdentity): void {
     this.retiring.delete(identityKey(retired));
-    if (sameIdentity(this.owner, retired)) this.invalidate(true);
+    if (sameIdentity(this.owner, retired)) this.invalidate(true, "account-changed");
     else this.accountChanged();
   }
 
@@ -1222,7 +1243,7 @@ export class RemoteHostsService {
     const identity = this.deps.identity();
     if (!identity) return;
     this.retiring.add(identityKey(identity));
-    if (sameIdentity(this.owner, identity)) this.invalidate(true);
+    if (sameIdentity(this.owner, identity)) this.invalidate(true, "account-changed");
   }
 
   /**
@@ -1239,8 +1260,9 @@ export class RemoteHostsService {
    * now, so an immediate re-enable starts fresh under a new generation.
    * Pairings, keys, pins and uncertain-send notices are the controller's and stay.
    */
-  private invalidate(tell: boolean): void {
+  private invalidate(tell: boolean, why: Extract<HungUp, "turned-off" | "not-entitled" | "window-ended" | "account-changed">): void {
     const owner = this.owner;
+    if (this.sessions.size) logHungUp(null, why);
     this.generation += 1;
     this.owner = null;
     const suspension = this.suspension;
@@ -1270,6 +1292,7 @@ export class RemoteHostsService {
       run.stop.abort();
     }
     this.deps.hostsChanged?.(null);
+    this.deps.cloudQuestions?.seated();
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
@@ -1332,24 +1355,31 @@ export class RemoteHostsService {
     this.watchExpiry();
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts });
     this.deps.hostsChanged?.(hosts.length > 0);
+    this.deps.cloudQuestions?.seated();
   }
 
   /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
-  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners"> & { asks(hostId: string): Promise<boolean> } {
+  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners"> & { asks: HandoutCarrierDeps["offers"] } {
     const as = <T>(run: (caller: RemoteHostsCaller) => Promise<T>) => { const caller = this.ownerCaller(); return caller ? run(caller) : Promise.resolve(refuse("feature-off")); };
-    const offers = async (hostId: string, names: readonly string[], revision: number) => {
+    /** What it offers. An older one has no such list. Null: it can't be read now, which says nothing. */
+    const offers = async (hostId: string) => {
       const reply = await as(caller => this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}));
-      const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result) : null;
-      return !!catalog?.success && names.every(name => catalog.data.operations.some(row => row.operation === name && row.state === "available" && row.revision >= revision));
+      if (!reply.ok && reply.reason !== "not-available") return null;
+      const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result).data : undefined;
+      return (names: readonly string[], revision: number) => !!catalog && names.every(name => catalog.operations.some(row => row.operation === name && row.state === "available" && row.revision >= revision));
     };
+    const work = ["agent.handover", "agent.handoverApart"];
     return {
       list: () => {
         const caller = this.ownerCaller();
         return caller ? this.hosts(caller).hosts.map(({ hostId, name, connected, grant, repositoryLabels }) => ({ hostId, name, online: connected, repositories: grant.repositories, labels: repositoryLabels })) : [];
       },
-      takes: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 1),
-      carries: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 2),
-      asks: hostId => offers(hostId, ["handout.open", "handout.press", "handout.answer"], 1),
+      takes: async hostId => (await offers(hostId))?.(work, 1) ?? null,
+      carries: async hostId => (await offers(hostId))?.(work, 2) ?? null,
+      asks: async hostId => {
+        const has = await offers(hostId);
+        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3) } : null : undefined;
+      },
       owners: async () => {
         const { owner } = this;
         return owner ? this.deps.registrations?.owners?.(this.current()?.paired() ?? [], { account: owner.account, session: owner.session }) : undefined;
@@ -1363,7 +1393,7 @@ export class RemoteHostsService {
 
   /** Where {@link HandoutCarrier} shows its questions: in the chat that asks. */
   readonly handoutCards = {
-    show: (card: HandoutCard) => {
+    show: (card: ComputerHandoutCard) => {
       this.handouts.set(card.askId, card);
       this.tellHandouts();
       this.deps.notices?.handout(card);
@@ -1377,13 +1407,24 @@ export class RemoteHostsService {
     },
   };
 
-  private tellHandouts(): void {
-    this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values()] });
+  tellHandouts(): void {
+    const { handouts, cloudQuestions } = this.deps;
+    if (handouts || cloudQuestions)
+      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [] });
   }
 
+  /** Whom an answer to a question from Zeros is signed as. */
+  cloudSeat(): CloudSeat | null {
+    const { owner } = this, controller = this.current();
+    return owner && !this.localOnly ? { account: owner.account, session: owner.session, computers: (controller?.paired() ?? []).map(host =>
+      ({ hostId: host.hostId, name: this.nameOf(host), deviceKey: host.controllerKey, labels: controller!.repositoryLabels(host.hostId) })) } : null;
+  }
+  signHandover: ConstructorParameters<typeof CloudQuestions>[0]["sign"] = async (...input) => await this.current()?.handoverAnswer(...input) ?? null;
+
   /** What the person pressed on such a card. */
-  async pressHandout(caller: RemoteHostsCaller, askId: string, yes: boolean): Promise<RemoteCallResult> {
-    return this.refusal(caller) ?? { ok: true, result: await this.deps.handouts?.press(askId, yes) ?? "over" };
+  async pressHandout(caller: RemoteHostsCaller, askId: string, yes: boolean, always = false): Promise<RemoteCallResult> {
+    const { handouts, cloudQuestions } = this.deps;
+    return this.refusal(caller) ?? { ok: true, result: await (cloudQuestions?.has(askId) ? cloudQuestions.press(askId, yes, always) : handouts?.press(askId, yes)) ?? "over" };
   }
 
   /** What the window lets go of has nothing a replay could go on from: it would ask for a second connection. */
@@ -1397,18 +1438,21 @@ export class RemoteHostsService {
     }
   }
 
+  /** Beside the app's own Local workspaces, which are "This Mac" too. */
+  private nameOf({ carrier, label }: PairedHost): string {
+    return carrier === "local" && label === LOCAL_LABEL ? (this.deps.setupName ?? offeredComputerName)() ?? label : label;
+  }
+
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
-    const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases();
-    const here = (this.deps.setupName ?? offeredComputerName)();
+    const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases(), takenOff = controller.takenOff.aliases();
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
       return {
         hostId: host.hostId,
-        // Beside the app's own Local workspaces, which are "This Mac" too.
-        name: host.carrier === "local" ? here ?? host.label : host.label,
+        name: this.nameOf(host),
         hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
         ...(host.carrier !== "ssh"
           ? { carrier: host.carrier, sshKeyFingerprint: null }
@@ -1429,6 +1473,7 @@ export class RemoteHostsService {
         ...(this.expired(host.hostId) && { expired: true as const }),
         ...(this.unconfirmed(host.hostId) && { unconfirmed: true as const }),
         ...(noAccess.includes(host.pairingAlias) && { noAccess: true as const }),
+        ...(takenOff.includes(host.pairingAlias) && { takenOff: true as const }),
         ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
         // One on this Mac has no such mark: keepLocal connects it again by itself.
         ...((reconnects.includes(host.pairingAlias) || host.carrier === "local") && !connected && status.reading?.cause === "remote-access-paused" && { paused: true as const }),
@@ -1529,18 +1574,25 @@ export class RemoteHostsService {
     const { registrations } = this.deps, { owner } = this, controller = this.current();
     const host = controller?.paired().find(entry => entry.hostId === hostId);
     if (!registrations || !owner || !controller || !host) return;
-    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input));
+    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input), name => {
+      try { if (controller.nameLocal(host.pairingAlias, name) && this.current() === controller) this.publish(); } catch { /* Said again at the next start. */ }
+    });
     if (outcome === "listed" || outcome === "held") this.setListed(controller, host.pairingAlias);
     if (outcome === "listed") {
       try { controller.listed.register(owner.session, host.pairingAlias, controller.paired().map(entry => entry.pairingAlias)); } catch { /* Registered again at the next start. */ }
+      this.deps.cloudQuestions?.listed();
     }
     return outcome;
   }
 
-  /** Once for each sign-in: Zeros removes this device from its computers when that sign-in is signed out from elsewhere. */
+  /**
+   * Once for each sign-in: Zeros removes this device from its computers when that sign-in is signed out from elsewhere.
+   * And until this Mac's own computer has its name.
+   */
   private registerSignIn(hostId: string): void {
-    const { owner } = this, controller = this.current(), alias = controller?.paired().find(entry => entry.hostId === hostId)?.pairingAlias;
-    if (this.deps.registrations && owner && controller && alias !== undefined && !controller.listed.registered(owner.session, alias)) void this.registerDevice(hostId);
+    const { owner } = this, controller = this.current(), host = controller?.paired().find(entry => entry.hostId === hostId);
+    if (this.deps.registrations && owner && controller && host && (!controller.listed.registered(owner.session, host.pairingAlias) || (host.carrier === "local" && host.label === LOCAL_LABEL)))
+      void this.registerDevice(hostId);
   }
 
   private setListed(controller: RemoteHostController, alias: string): void {
@@ -1555,14 +1607,13 @@ export class RemoteHostsService {
     const standing = await registrations.standing([host], { account: owner.account, session: owner.session }).catch(() => undefined);
     if (!standing || standing.confirmed.includes(hostId) || this.generation !== generation || this.sessions.has(hostId) ||
         !controller.paired().some(entry => entry.pairingAlias === host.pairingAlias)) return false;
-    if (standing.gone.includes(hostId)) void this.turnedAway(hostId);
-    this.endAccess(controller, hostId);
+    this.endAccess(controller, hostId, standing.gone.includes(hostId) ? "person" : "device");
     return true;
   }
 
-  private endAccess(controller: RemoteHostController, hostId: string): void {
+  private endAccess(controller: RemoteHostController, hostId: string, who?: "person" | "device"): void {
     controller.accessRevoked(hostId);
-    this.accessEnded(hostId, { state: "access-revoked" });
+    this.accessEnded(hostId, { state: "access-revoked" }, who);
     this.tries.get(hostId)?.stop.abort();
     this.tries.delete(hostId);
     this.publish();
@@ -1696,6 +1747,7 @@ export class RemoteHostsService {
       session.watch(this.watched.has(hostId));
       this.kept.delete(hostId);
       this.setOverdue(hostId, false);
+      this.setTakenOff(hostId, false);
       if (!session.enrolled) {
         this.organizations.set(hostId, null);
         this.history.unenrolled(hostId);
@@ -1727,12 +1779,12 @@ export class RemoteHostsService {
   }
 
   /** A host that turned the person away isn't tried by itself again. Refused for good, the window also lets go of every workspace it opened there. */
-  private accessEnded(hostId: string, reading: RemoteHostStateReading): void {
+  private accessEnded(hostId: string, reading: RemoteHostStateReading, who?: "person" | "device"): void {
     if (remoteHostRefused(reading)) this.setReconnects(hostId, false);
     const { state, cause } = reading;
     if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
-    if (cause === "not-a-member") void this.turnedAway(hostId);
+    void this.turnedAway(hostId, who ?? (cause === "not-a-member" ? "person" : undefined));
     this.dropAll(hostId);
   }
 

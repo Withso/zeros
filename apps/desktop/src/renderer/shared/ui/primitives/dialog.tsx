@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { IconButton } from "./icon-button";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { MENU_SURFACE_RADIUS } from "@/renderer/shared/ui/menu-surface";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 
@@ -50,7 +51,7 @@ const DialogCloseButton = React.forwardRef<
       {...props}
       className={cn("-my-0.5 -mr-1.5", className)}
     >
-      <X />
+      <ControlIcon name="close" />
     </IconButton>
   </DialogPrimitive.Close>
 ));

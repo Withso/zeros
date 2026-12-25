@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { claudeHostSandboxStatus, claudeRunsOutsideSandbox } from "../../agents/adapters/claude-sdk/host-sandbox";
 import { resolveClaudeCli } from "../../agents/adapters/claude-sdk/binary-resolver";
 import { hostSandboxDenied } from "../sandbox-paths";
+import { SessionMarks, sessionShellFiles } from "../session-marks";
 
 /**
  * Opt-in: ZEROS_TEST_CLAUDE_SDK=1 drives the real Claude adapter and pinned
@@ -134,6 +135,9 @@ afterAll(() => {
 const load = (names: string): Step => ({ name: "ToolSearch", input: { query: `select:${names}`, max_results: 10 } });
 const bash = (command: string, extra: Record<string, unknown> = {}): Step => ({ name: "Bash", input: { command, description: "probe", ...extra } });
 
+/** As on a Mac, on Linux too: each command's shell reads a file in the profile first, the only one there that the sandbox doesn't hide. */
+const marks = () => new SessionMarks("host", path.join(profile, "runtime"), { shells: true, look: async () => ({ processes: new Map(), marks: new Map() }) });
+
 /** One host turn: each tool's result in order, and what the person was asked. */
 async function turn(steps: Step[], answer: Answer = () => "allow_once", opts: { cwd?: string; home?: string } = {}) {
   script = [...steps];
@@ -142,14 +146,14 @@ async function turn(steps: Step[], answer: Answer = () => "allow_once", opts: { 
   const asked: RequestPermissionRequest[] = [];
   const env = { HOME: opts.home ?? home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"), ANTHROPIC_BASE_URL: modelUrl, ANTHROPIC_API_KEY: "offline",
     ANTHROPIC_MODEL: "claude-haiku-4-5", ZEROS_PERMISSION_MODE: "default", TMPDIR: path.join(root, "tmp"), DISABLE_AUTOUPDATER: "1",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", PATH: process.env.PATH ?? "/usr/bin:/bin" };
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", PATH: process.env.PATH ?? "/usr/bin:/bin", ...(!windows && marks().variables(marks().create())) };
   mkdirSync(env.TMPDIR, { recursive: true });
   // The adapter starts Claude in the engine's own home and config folders, as a host does.
   vi.stubEnv("HOME", env.HOME);
   vi.stubEnv("CLAUDE_CONFIG_DIR", env.CLAUDE_CONFIG_DIR);
   const adapter: InstanceType<typeof ClaudeSdkAdapter> = new ClaudeSdkAdapter({
     projectRoot: profile, mcpServers: [], sessionDirRoot: path.join(root, "sessions"), personAnswersPermissions: true,
-    hostSandboxDenied: () => hostSandboxDenied(profile, env, home),
+    hostSandboxDenied: () => hostSandboxDenied(profile, env, home), hostSandboxShown: () => sessionShellFiles(path.join(profile, "runtime"), "darwin"),
     emit: {
       onSessionUpdate: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
       onPermissionRequest: (_agent: string, permissionId: string, request: RequestPermissionRequest) => {
@@ -181,6 +185,37 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
     expect(outputs[0]).toContain("WROTE");
     expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
+  }, 90_000);
+
+  it("starts every command in the checkout, inside the sandbox, outside it and in the background", async () => {
+    const out = path.join(checkout, "background.txt");
+    try {
+      const { outputs } = await turn([bash("pwd"), bash("pwd", { dangerouslyDisableSandbox: true }), bash(`pwd > ${out}`, { run_in_background: true, dangerouslyDisableSandbox: true }), bash("sleep 1")]);
+      expect(outputs.slice(0, 2).map(output => output.includes(checkout))).toEqual([true, true]);
+      expect(readFileSync(out, "utf8")).toBe(`${checkout}\n`);
+    } finally { rmSync(out, { force: true }); }
+  }, 90_000);
+
+  it("starts a command's shell as the person's own, holding the session's file, which no command can change", async () => {
+    const folder = path.join(profile, "runtime", "agent-shells"), own = { zsh: path.join(home, ".zshenv"), bash: path.join(home, "env.sh") };
+    for (const file of Object.values(own)) writeFileSync(file, "export OWN_FILE=read\n");
+    vi.stubEnv("BASH_ENV", own.bash);
+    try {
+      const { outputs } = await turn([
+        bash(`echo "own=$OWN_FILE"; env | grep -E '^(ZDOTDIR|BASH_ENV|ZEROS_AGENT_)' | grep -v '^ZEROS_AGENT_SESSION=' | sort; { : <&9; } 2>/dev/null && echo held`),
+        bash(`for F in ${folder}/.zshenv ${folder}/bash ${folder}/new; do { echo x >> $F; } 2>/dev/null && echo "changed $F"; done; rm -f ${folder}/bash; { echo x >&9; } 2>/dev/null; echo END`),
+        { name: "Write", input: { file_path: path.join(folder, "bash"), content: "x" } },
+      ]);
+      expect((JSON.parse(outputs[0]!) as string).split("\n").slice(0, 3)).toEqual(["own=read", `BASH_ENV=${own.bash}`, "held"]);
+      expect(outputs[1]).toContain("END");
+      expect(outputs[1]).not.toContain("changed ");
+      expect(outputs[2]).toContain("denied");
+      const names = readdirSync(folder);
+      expect(names.filter(name => !/^[0-9a-f]{32}$/.test(name)).sort()).toEqual([".zshenv", "bash"]);
+      for (const name of names) expect(readFileSync(path.join(folder, name), "utf8")).not.toMatch(/^x$/m);
+    } finally {
+      for (const file of Object.values(own)) rmSync(file);
+    }
   }, 90_000);
 
   it("can't write in the folder that Zeros starts programs in, nor in one made there since", async () => {
@@ -279,7 +314,7 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
       expect(outputs[index]).toContain(`No such tool available: ${tool}`);
     for (const [index, value] of [[4, "worktree"], [5, "remote"], [9, "worktree"]] as const)
       expect(outputs[index]).toContain(`Claude can't start a subagent with ${value} isolation on a host: a host session works only in its own checkout.`);
-    expect((JSON.parse(outputs.at(-1)!) as string).startsWith(`${checkout}\n`)).toBe(true);
+    expect((JSON.parse(outputs.at(-1)!) as string).split("\n")[0]).toBe(checkout);
   }, 120_000);
 
   it("hides a login made after the session started from the next command", async () => {

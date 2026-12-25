@@ -16,12 +16,15 @@ import {
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
+import { RemoteMenus } from "../../platform/bridge/remote-menus";
 import { myUserId } from "../../platform/team-sharing-state";
+import { openRemoteWorkspaceKeys } from "../../state/remote-workspace-catalog";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats } from "./open-remote-workspace";
-import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
+import { noteChatsFinished } from "../agent/chat-unread";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
+import { isInternalFeatureActive, useInternalFeatureActive, useInternalFeatureRefused } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
 
@@ -39,7 +42,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
   history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
-  handout: (askId, yes) => nativeInvoke<CallResult>("remote_hosts_handout", { askId, yes }),
+  handout: (askId, yes, always) => nativeInvoke<CallResult>("remote_hosts_handout", { askId, yes, ...(always && { always }) }),
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
   resync: hostId => nativeInvoke<CallResult>("remote_hosts_resync", { hostId }),
   uncertain: hostId => nativeInvoke<CallResult>("remote_hosts_uncertain", { hostId }),
@@ -86,7 +89,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
 };
 
 /** `local`: a separate host on this Mac itself, which the app attaches without asking. */
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess"> & { local?: true };
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess" | "takenOff"> & { local?: true };
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 const machineListeners = new Set<() => void>();
@@ -113,6 +116,8 @@ export async function disconnectMachine(machine: RemoteMachine): Promise<{ ok: b
   return activeRemoteHostBridge()?.disconnect(machine.hostId);
 }
 
+const savedHere = () => { try { return globalThis.localStorage; } catch { return undefined; } };
+
 const endedToast = (hostId: string) => `remote-access:${hostId}`;
 
 /**
@@ -124,13 +129,15 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   let live = true;
   const bridge = new RemoteHostBridge({
     commands: runtime.commands,
+    menus: new RemoteMenus(savedHere()),
     active: () => live && runtime.active(),
+    chatFinished: chatKey => noteChatsFinished([chatKey]),
     hostsChanged(listed) {
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
       retainCreates(new Set(hosts.map(host => host.hostId)));
-      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, carrier }) =>
-        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }),
+      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, takenOff, carrier }) =>
+        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }), ...(takenOff && { takenOff }),
           ...(carrier === "local" && { local: true as const }) }));
       for (const listener of machineListeners) listener();
     },
@@ -142,6 +149,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     const { type, kinds = [], workspaceIds = [] } = (frame ?? {}) as { type?: string; kinds?: string[]; workspaceIds?: string[] };
     if (type === "DB_CHANGED" && kinds.includes("workspaces")) for (const key of workspaceIds) void nameRemoteChats(bridge, key);
   });
+  let unlist = () => {};
+  if (openRemoteWorkspaceKeys().length) unlist = bridge.rows.subscribe(() => { if (!nameSavedRemoteWorkspaces(bridge)) unlist(); });
   let unlisten: (() => void) | null = null;
   const told = new Set<string>();
   const untell = (hostId: string) => { told.delete(hostId); toast.dismiss(endedToast(hostId)); };
@@ -204,6 +213,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (timer !== null) clearTimeout(timer);
     live = false;
     unname();
+    unlist();
     bridge.close();
     pairing.close();
     setRemoteRouter(null);
@@ -245,5 +255,8 @@ export function RemoteWorkspacesSync() {
     }
     return startRemoteWorkspaces();
   }, [active]);
+  // At a start the role isn't known yet. Only a no takes away what was open.
+  const refused = useInternalFeatureRefused("remoteWorkspaces");
+  useEffect(() => { if (refused) forgetRemoteWorkspaces(); }, [refused]);
   return active && isElectron() ? createElement(MachinePermissionPrompt) : null;
 }

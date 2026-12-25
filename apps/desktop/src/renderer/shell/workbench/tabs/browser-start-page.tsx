@@ -22,7 +22,7 @@ import { useBrowserOriginFavicon } from "../../../features/browser/browser-tab-f
 import { BrowserBottomCard, BrowserBottomCardLayer } from "../../../features/browser/browser-bottom-card";
 import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
 import { useBrowserNotice } from "../../../features/browser/browser-notice-store";
-import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { previewUnavailable } from "../../../platform/cloud-workspace-access";
 import { useWorkspaceStore } from "../../../state/store";
 import { workbenchScopeKey } from "../../../state/workspace-store";
 import { cn } from "../../../shared/ui/cn";
@@ -67,13 +67,13 @@ export interface BrowserStartPageProps {
 
 /** The empty state of every Browser tab: the workspace's local servers. */
 export function BrowserStartPage({ scope, active, onOpen, agent, navRef }: BrowserStartPageProps) {
-  const cloud = isCloudWorkspace(scope);
+  const unavailable = previewUnavailable(scope);
   return (
     <div className="bg-bg1 absolute inset-0">
-      {cloud ? (
+      {unavailable ? (
         <StartPageColumn intro={<StartPageIntro agent={agent} />}>
           <EmptyCard
-            title="Previews aren’t available in cloud workspaces yet"
+            title={unavailable}
             description="Open the workspace on your Mac to preview localhost."
           />
         </StartPageColumn>

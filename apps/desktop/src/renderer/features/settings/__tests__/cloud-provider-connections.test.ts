@@ -465,7 +465,7 @@ describe("one-step organization provider connection", () => {
     const form = dialog();
     expect(form.props.open).toBe(true);
     expect(elements(form.props.children).filter(element => element.type === "p").map(element => text(element.props.children)))
-      .toContain("Stored encrypted for your cloud sessions in this organization until you disconnect.");
+      .toContain("Stored encrypted for your cloud sessions in this organization until you remove it.");
     expect(text(form.props.children)).not.toMatch(/Allow all models|Allowed models|Includes future models/);
     expect(elements(form.props.children).some(element => element.type === Checkbox)).toBe(false);
     expect(submit().props.children).toBe("Connect");

@@ -22,6 +22,7 @@ import {
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { isRemoteDestinationValue, remoteFolderForChatId } from "./remote-destination";
+import { rememberRemotePlaces, restoredRemoteChats } from "./remote-workspace-catalog";
 import type { Workspace as GitWorkspace, WorkspaceRepository } from "../platform/git";
 import { selectedRepository } from "./workspace-repositories";
 import { setSetting } from "../platform/settings";
@@ -375,7 +376,7 @@ export type Action =
 const persistedUiState = loadPersistedUiState();
 
 const persistedDrafts = loadPersistedDrafts();
-const bootChats = loadCachedChatsForBoot().map(chat => migratePersistedChat(chat));
+const bootChats = [...loadCachedChatsForBoot().map(chat => migratePersistedChat(chat)), ...restoredRemoteChats()];
 const persistedActiveChatId =
   "activeChatId" in persistedUiState
     ? (persistedUiState.activeChatId ?? null)
@@ -526,6 +527,14 @@ function initialPendingWorkspaceValidation(): string | null {
   return folder;
 }
 
+/** Another computer's chats arrive with its own answer, never with a list of Local's or Cloud's. */
+function initialPendingChatHydration(): string | null {
+  const folder = bootChats.find(chat => chat.id === bootActiveChatId)?.folder ||
+    cloudFolderForChatId(bootActiveChatId) ||
+    persistedUiState.newAgentFolder || persistedUiState.lastWorkspaceFolder || null;
+  return isRemoteDestinationValue(folder) ? null : folder;
+}
+
 /** Bounded so a long session never grows it without limit. */
 function retireDraftChats(state: WorkspaceState, chatIds: readonly string[]): readonly string[] | undefined {
   if (!chatIds.length) return state.retiredDraftChatIds;
@@ -568,10 +577,7 @@ const initialState: WorkspaceState = {
   lastWorkspaceFolder: persistedUiState.lastWorkspaceFolder ?? null,
   lastWorkspaceByRepoRoot: initialWorkspaceByRepoRoot(),
   pendingWorkspaceValidationFolder: initialPendingWorkspaceValidation(),
-  pendingChatHydrationFolder:
-    bootChats.find(chat => chat.id === bootActiveChatId)?.folder ||
-    cloudFolderForChatId(bootActiveChatId) ||
-    persistedUiState.newAgentFolder || persistedUiState.lastWorkspaceFolder || null,
+  pendingChatHydrationFolder: initialPendingChatHydration(),
   pendingLinkedChatId: null,
   activeChatByFolder: persistedUiState.activeChatByFolder ?? {},
   projectGeneration: 0,
@@ -2614,6 +2620,7 @@ rememberLegacySideChats(useWorkspaceStore.getState());
 useWorkspaceStore.subscribe((s, prev) => {
   if (s.chats !== prev.chats || s.workbenchByScope !== prev.workbenchByScope) rememberLegacySideChats(s);
   if (s.chats !== prev.chats) pruneLiveEditDrafts(new Set(s.chats.map(chat => chat.id)));
+  if (s.chats !== prev.chats || s.lastWorkspaceFolder !== prev.lastWorkspaceFolder) rememberRemotePlaces(s.chats);
   if (
     s.activePage !== prev.activePage ||
     s.workspaceListFilter !== prev.workspaceListFilter ||

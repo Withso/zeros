@@ -87,7 +87,7 @@ function fixtureController() {
       return { ok: true, session: { closed: false, close: () => {}, watch: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
     },
     shutdown: () => {},
-    noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+    noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
   } as unknown as RemoteHostController;
   return { state, controller };
 }
@@ -237,6 +237,8 @@ describe("remote_hosts_* arguments", () => {
       // Only main speaks to a computer about work that it hands on.
       [remoteHostsRead, { hostId: HOST, operation: "handout.open", destination: { kind: "host", hostId: HOST }, params: {} }],
       [remoteHostsRead, { hostId: HOST, operation: "handout.press", destination: { kind: "host", hostId: HOST }, params: { askId: CHAT, yes: true } }],
+      [remoteHostsRead, { hostId: HOST, operation: "agent.handoverState", destination: { kind: "host", hostId: HOST }, params: { handoverId: CHAT, from: HOST, known: null, waitMs: 0 } }],
+      [remoteHostsRead, { hostId: HOST, operation: "agent.handoverStop", destination: { kind: "host", hostId: HOST }, params: { handoverId: CHAT, from: HOST } }],
       // A prompt with a file is refused whole, never sent without it.
       [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action: { do: "save", operationId: CHAT, text: "look", attachments: [{ path: "a.png" }] } }],
       [remoteHostsOperate, { hostId: HOST, operation: "AGENT_PROMPT", destination, params: { chatId: CHAT, prompt: "look", attachments: [{ path: "a.png" }] } }],
@@ -758,7 +760,7 @@ describe("remote_hosts_* Add a Mac", () => {
       },
       forget: (hostId: string) => void calls.forgot.push(hostId),
       shutdown: () => {},
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     setRemoteHostsServiceForTests(new RemoteHostsService({
       controller: () => controller,

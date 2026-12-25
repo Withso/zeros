@@ -1,8 +1,9 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, onTestFinished, vi } from "vitest";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
-import { repoKey, engineRuntimeDir, worktreeSeedPath, worktreeSeedsRoot } from "../paths";
+import { CHANNELS } from "../../runtime";
+import { appDataDir, repoKey, engineRuntimeDir, worktreeSeedPath, worktreeSeedsRoot, zerosDataDir } from "../paths";
 
 // Guards the ".zeros retirement" contract: the engine's runtime files
 // (engine.json / busy) resolve to the app-data dir keyed per repo, NEVER into
@@ -53,4 +54,18 @@ describe("engine runtime paths", () => {
     expect(seed).toBe(path.join("/tmp/zeros-data", "worktrees", repoKey(wt), "workspace.json"));
     expect(seed.startsWith(wt)).toBe(false); // never inside the served worktree
   });
+});
+
+it.each(["darwin", "win32", "linux"] as const)("gives a program beside an app the folder that the app itself takes (%s)", platform => {
+  const real = process.platform;
+  onTestFinished(() => { vi.unstubAllEnvs(); Object.defineProperty(process, "platform", { value: real }); });
+  Object.defineProperty(process, "platform", { value: platform });
+  for (const name of ["ZEROS_DATA_DIR", "ZEROS_DEV", "ZEROS_INSTANCE", "ZEROS_LOCAL_DEVELOPMENT", "ZEROS_RUNTIME_MODE"]) vi.stubEnv(name, undefined);
+  for (const channel of CHANNELS) {
+    vi.stubEnv("ZEROS_CHANNEL", channel);
+    const own = zerosDataDir();
+    vi.stubEnv("ZEROS_CHANNEL", undefined); vi.stubEnv("ZEROS_DATA_DIR", "/elsewhere");
+    expect([channel, appDataDir(channel)]).toEqual([channel, own]);
+    vi.stubEnv("ZEROS_DATA_DIR", undefined);
+  }
 });

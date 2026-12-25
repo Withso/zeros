@@ -23,14 +23,15 @@ export const ALPHA_PROOF_RECHECK_MS = 10 * 60_000;
 
 /** Reusable publishers retain the original push/main parent. Counters are
  * authenticated as well as source, path and attempt; no other run can supply
- * a build or a version. */
+ * a build or a version. While another job of it waits for a runner, GitHub
+ * calls the running parent `queued`. */
 export async function authenticatedAlphaParent(env: NodeJS.ProcessEnv, read: Read, options: { waiting?: boolean } = {}) {
   const candidate = releaseSource(env), run = await read(`/actions/runs/${env.GITHUB_RUN_ID}`);
   requireCheck(await automaticAlpha(candidate, env, async () => run) && run.name === "Release (alpha)" &&
     counter.safeParse(env.GITHUB_RUN_NUMBER).success && run.run_number === Number(env.GITHUB_RUN_NUMBER) &&
-    (run.status === "in_progress" || options.waiting === true && run.status === "waiting") && run.conclusion === null,
+    (["queued", "in_progress"].includes(run.status) || options.waiting === true && run.status === "waiting") && run.conclusion === null,
   "Automatic Alpha parent identity or current attempt is invalid");
-  return run as { id: number; run_attempt: number; run_number: number; status: "in_progress" | "waiting" };
+  return run as { id: number; run_attempt: number; run_number: number; status: "queued" | "in_progress" | "waiting" };
 }
 
 function producerJob(kind: Kind, jobs: any[], env: NodeJS.ProcessEnv) {
@@ -56,7 +57,7 @@ function producerJob(kind: Kind, jobs: any[], env: NodeJS.ProcessEnv) {
 async function buildSnapshot(kind: Kind, env: NodeJS.ProcessEnv, read: Read): Promise<ProducerProof | false> {
   // A job awaiting its environment marks the live parent `waiting`. That is
   // not ready yet, never a trust failure; terminal states still refuse.
-  const live = async () => (await authenticatedAlphaParent(env, read, { waiting: true })).status === "in_progress";
+  const live = async () => (await authenticatedAlphaParent(env, read, { waiting: true })).status !== "waiting";
   const run = await authenticatedAlphaParent(env, read, { waiting: true });
   if (run.status === "waiting") return false;
   // This endpoint authenticates carried successes; never search filter=all or
@@ -144,6 +145,6 @@ export async function validateAlphaBuildMetadata(metadata: unknown, proof: unkno
     requireCheck(producer && producer.id === recorded.producerId, "Alpha metadata's recorded attempt has no matching successful producer");
     const run = await authenticatedAlphaParent(env, read, { waiting: true });
     requireCheck(Date.now() < deadline, "Release readiness timed out; no downstream publication is authorized");
-    return run.status === "in_progress" ? value : false;
+    return run.status !== "waiting" ? value : false;
   }, { attempts: 60, timeoutMs: ALPHA_PROOF_RECHECK_MS, ...options });
 }

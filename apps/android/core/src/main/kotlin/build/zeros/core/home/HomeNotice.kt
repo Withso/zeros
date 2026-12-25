@@ -33,7 +33,7 @@ public enum class HomeNotice {
             connection: Connection,
             isViewOnly: Boolean,
         ): HomeNotice? {
-            val hasList = state.content == HomeContent.Rows || state.content == HomeContent.Empty
+            val hasList = state.content != HomeContent.Loading && state.content != HomeContent.Unavailable
             return when {
                 hasList && connection == Connection.Offline -> Offline
                 hasList && connection == Connection.Reconnecting -> Reconnecting

@@ -97,12 +97,15 @@ export class RemoteChatQueues {
     /** `before`: what this device sent before Stop and may not have left it yet. */
     stop(chatKey: string, turnId: string, before: readonly string[]): Promise<unknown>;
     choose(chatKey: string, change: Partial<RemoteChatChoice>): Promise<unknown>;
+    /** What a chat had when its computer last answered, also before the app's start. */
+    lastChoice?(chatKey: string): RemoteChatChoice | undefined;
+    keepChoice?(chatKey: string, choice: RemoteChatChoice | undefined): void;
   }) {}
 
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set(), saving: new Set() };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), choice: this.deps.lastChoice?.(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set(), saving: new Set() };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -118,6 +121,12 @@ export class RemoteChatQueues {
   /** The same object until something in it changes. Undefined until this device's own messages were read. */
   view(chatKey: string): RemoteQueueView | undefined {
     return this.chats.get(chatKey)?.view;
+  }
+
+  /** What was chosen for the chat, as far as this device knows, also before its own messages were read. */
+  choice(chatKey: string): RemoteChatChoice | undefined {
+    const chat = this.chats.get(chatKey);
+    return chat?.view ? chat.view.choice : chat?.choice ?? this.deps.lastChoice?.(chatKey);
   }
 
   /** The turn that runs there, also before this device's own messages were read. */
@@ -244,8 +253,11 @@ export class RemoteChatQueues {
     return chat.reading ??= (async () => {
       while (chat.again) {
         chat.again = false;
-        const host = await this.deps.waiting(chatKey).catch(() => null);
-        if (!chat.again && this.deps.connected(chat.hostId)) this.show(chat, { host: host ?? undefined, choice: host?.choice });
+        const host = await this.deps.waiting(chatKey).catch(() => undefined);
+        if (chat.again || !this.deps.connected(chat.hostId)) continue;
+        // Without an answer nobody knows whether the choice moved.
+        this.show(chat, { host: host ?? undefined, ...(host !== undefined && { choice: host?.choice }) });
+        if (host !== undefined) this.deps.keepChoice?.(chatKey, host?.choice);
       }
     })().finally(() => { chat.reading = undefined; });
   }

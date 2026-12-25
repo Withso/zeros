@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../db";
-import { setChatWorkspaceResolver, upsertChat } from "../../db/chats";
+import { getChat, setChatWorkspaceResolver, upsertChat } from "../../db/chats";
 import { upsertChatMessagesBulk } from "../../db/messages";
 import { projectForRoot, removeRepoByRoot, renameRepoByRoot, upsertRepoByRoot } from "../../db/projects";
 import { getWorkspaceByPath, insertWorkspace, setWorkspaceRemoteRestricted, updateWorkspace } from "../../git/state";
@@ -558,6 +558,17 @@ it("offers a Local permission once across devices and keeps the original questio
     expect(await answer(question!, { text: "Green" })).toMatchObject({ ok: true });
     expect(ports.answerQuestion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "question" }),
       { outcome: { outcome: "answered", answers: [{ questionId: "q", selectedOptionIds: ["green"] }] } });
+    cards.splice(0, 1, { id: "several", turnId: "local", chatId: a.chat.id, executionId: "session", agentId: "opencode", type: "question",
+      question: { sessionId: "session", nativeRequestId: "native-2", blocking: true, questions: [
+        { id: "q", prompt: "Which?", options: [{ id: "green", label: "Green" }, { id: "red", label: "Red" }], multiSelect: true }, { id: "r", prompt: "Why?", options: [], allowOther: true },
+      ] } });
+    await sync();
+    const [several] = await pending();
+    expect(several).toMatchObject({ kind: "question", questions: [{ prompt: "Which?", several: true, other: false }, { prompt: "Why?", choices: [], other: true }] });
+    expect(await answer(several!, { answers: [{ choices: [0] }] })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await answer(several!, { answers: [{ choices: [0, 1] }, { choices: [], text: "Both" }] })).toMatchObject({ ok: true });
+    expect(ports.answerQuestion).toHaveBeenLastCalledWith(expect.objectContaining({ id: "several" }),
+      { outcome: { outcome: "answered", answers: [{ questionId: "q", selectedOptionIds: ["green", "red"] }, { questionId: "r", selectedOptionIds: [], freeText: "Both" }] } });
   } finally { await close(); }
 });
 
@@ -768,5 +779,29 @@ it("tells a device that has a workspace open once a chat in it was named, and no
     upsertChat({ ...a.chat, title: "Fix the login" });
     for (let n = 0; n < 3; n += 1) await second();
     expect(told).toHaveBeenCalledExactlyOnceWith(a.canonicalId);
+    // Renamed in this Mac's own window.
+    told.mockClear();
+    updateWorkspace(a.id, { title: "Login" });
+    for (let n = 0; n < 3; n += 1) await second();
+    expect(told).toHaveBeenCalledExactlyOnceWith(a.canonicalId);
+  } finally { await close(); }
+});
+
+it("takes a chat's new name from a paired device and tells its own window, but no workspace's", async () => {
+  const { host, a, identity, principal, ports, close } = await servedMac(), chatsChanged = vi.fn();
+  Object.assign(ports, { chatsChanged });
+  const send = (operation: string, params: Record<string, unknown>) => {
+    const input = { operationId: randomUUID(), principal, operation, destination: { kind: "workspace" as const, hostId: identity.hostId, workspaceId: a.canonicalId } };
+    return host.adapter.operate(principal, { ...input, payloadDigest: createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex") }, params);
+  };
+  try {
+    const [chat] = await host.port.listChats(a.id), before = getChat(a.chat.id)!;
+    expect(await send("chats.rename", { chatId: chat!.chatId, title: "Fix the login" })).toMatchObject({ ok: true });
+    expect(getChat(a.chat.id)).toEqual({ ...before, title: "Fix the login", updatedAt: expect.any(Number) });
+    expect(chatsChanged).toHaveBeenCalledExactlyOnceWith([a.chat.id]);
+    expect(await send("chats.rename", { chatId: randomUUID(), title: "Nobody's" })).toMatchObject({ ok: false });
+    expect(await send("workspace.rename", { title: "Login" })).toMatchObject({ ok: false, reason: "not-available" });
+    const state = (name: string) => host.adapter.operationCatalog().operations.find(row => row.operation === name)?.state;
+    expect([state("chats.rename"), state("workspace.rename")]).toEqual(["available", "unavailable"]);
   } finally { await close(); }
 });
