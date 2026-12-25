@@ -110,6 +110,36 @@ it("writes one line for each push or fetch that stops, with its step, reason and
   expect(f.lines.join("\n")).not.toMatch(new RegExp([f.secret, f.project, f.scope.workspaceId, f.scope.controllerId, f.operationId, "https?:"].join("|")));
 });
 
+it("stops waiting for the access to a new workspace's base in time, and says so in one line", async () => {
+  const f = fixture(), standing = { access: () => new Promise<never>(() => {}), projects: () => [f.project] }, given = { ...standing, access: async () => ({ state: "token" as const, token: f.secret, expiresAt: Date.now() + 60_000 }) };
+  expect(await f.access.fetchStanding("web", standing, () => true, Date.now() + 50, f.run)).toEqual({ refusal: "github-unavailable" });
+  expect(await f.access.fetchStanding("other", given, () => true, Date.now() + 5_000, f.run)).toEqual({ result: true });
+  f.run.mockRejectedValueOnce(new TransferStopped("github-unreachable", "fetch", "timeout"));
+  await f.access.fetchStanding("other", given, () => true, Date.now() + 5_000, f.run);
+  expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at access: github-unavailable (timeout) after 0 s", "GitHub fetch for a new workspace stopped at fetch: github-unreachable (timeout) after 0 s"]);
+});
+
+it("lets the next workspaces of a repository begin at once for an hour after a fetch that ended at its limit", async () => {
+  const f = fixture(), standing = { projects: () => [f.project], access: vi.fn(async () => ({ state: "token" as const, token: f.secret, expiresAt: Date.now() + 3 * 3_600_000 })) };
+  const start = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(start), fetch = (repository = "web") => f.access.fetchStanding(repository, standing, () => true, Date.now() + 30_000, f.run);
+  // What ended by itself is tried again.
+  for (const [reason, detail] of [["github-unreachable", "refused"], ["github-denied", "http 403"]] as const) { f.run.mockRejectedValueOnce(new TransferStopped(reason, "connect", detail)); await fetch(); }
+  expect(f.lines).toHaveLength(2);
+  f.run.mockRejectedValueOnce(new TransferStopped("github-unreachable", "fetch", "timeout"));
+  await fetch();
+  f.run.mockClear(); standing.access.mockClear();
+  clock.mockReturnValue(start + 3_600_000 - 1);
+  expect(await fetch()).toEqual({ refusal: "github-unavailable" });
+  expect([f.run.mock.calls.length, standing.access.mock.calls.length, f.lines.slice(2)]).toEqual([0, 0, [
+    "GitHub fetch for a new workspace stopped at fetch: github-unreachable (timeout) after 0 s",
+    "GitHub fetch for a new workspace left out: the last one ended at its limit",
+  ]]);
+  expect(await fetch("other")).toEqual({ result: true });
+  clock.mockReturnValue(start + 3_600_000);
+  expect(await fetch()).toEqual({ result: true });
+  expect(await fetch()).toEqual({ result: true });
+});
+
 it("writes a line when a pull request isn't opened, and none when it is", async () => {
   const f = fixture(), pull = { head: "zeros/" + f.scope.workspaceId, base: "main", title: "Fix", body: "", draft: false };
   const at = Date.now(), seconds = vi.spyOn(Date, "now").mockReturnValueOnce(at).mockReturnValue(at + 2_500);

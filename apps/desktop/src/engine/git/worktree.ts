@@ -533,6 +533,13 @@ async function resolveWorktreeBase(
   return resolveDefaultWorktreeBase(input, unborn, remote);
 }
 
+/** The branch a host-mode workspace begins from when nobody named one. */
+export async function offlineDefaultBranch(repoRoot: string, remote: string): Promise<string | null> {
+  const { baseBranch, baseBranchExplicit } = resolveRepoGit(repoRoot);
+  return (baseBranchExplicit ? baseBranch : null) ??
+    (await repoHasRemote(repoRoot, remote) ? await detectRemoteDefaultBranch(repoRoot, remote, { offline: true }) : null) ?? baseBranch;
+}
+
 /** Host mode: the base comes from refs already in the repository. Nothing is
  * fetched or probed over the network, and the chosen commit must exist. */
 async function resolveOfflineWorktreeBase(
@@ -545,11 +552,7 @@ async function resolveOfflineWorktreeBase(
     const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
     base = { baseRef: input.baseBranch, baseBranch: selected?.branch ?? input.baseBranch };
   } else {
-    const { baseBranch: settingBase, baseBranchExplicit } = resolveRepoGit(input.repoRoot);
-    const hasRemote = await repoHasRemote(input.repoRoot, remote);
-    const def = (baseBranchExplicit ? settingBase : null) ??
-      (hasRemote ? await detectRemoteDefaultBranch(input.repoRoot, remote, { offline: true }) : null) ??
-      settingBase;
+    const hasRemote = await repoHasRemote(input.repoRoot, remote), def = await offlineDefaultBranch(input.repoRoot, remote);
     if (hasRemote && def && (await refExists(input.repoRoot, `refs/remotes/${remote}/${def}`))) {
       base = { baseRef: `${remote}/${def}`, baseBranch: def };
     } else if (def && (await refExists(input.repoRoot, `refs/heads/${def}`))) {

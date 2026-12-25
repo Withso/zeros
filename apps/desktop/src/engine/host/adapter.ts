@@ -124,6 +124,8 @@ export const HOST_DIFF_LIMITS = Object.freeze({ maxBytes: 256 * 1024, maxFiles: 
  * is flagged and read with `workspace.list`, `chats.list` or `messages.window`.
  */
 export const HOST_SNAPSHOT_LIMITS = Object.freeze({ maxBytes: 4 * 1024 * 1024, chatsPerWorkspace: 200, transcriptEntries: 50 });
+/** How long a new workspace waits for GitHub. */
+export const BASE_LIMIT_MS = 30_000;
 /** Room kept for the transport's envelope (result id, boot id and cursor). */
 const SNAPSHOT_ENVELOPE_BYTES = 4 * 1024;
 /** How many times a snapshot is collected again when chat or workspace membership changed during collection. */
@@ -191,6 +193,8 @@ export interface HostEnginePort {
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
+  /** Fetches the branch that a workspace with this base would begin from, until `until`. */
+  fetchBase?(repository: string, baseBranch: string | undefined, target: Extract<PublishBinding["target"], { kind: "github" }>, authorized: () => boolean, until: number): Promise<void>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
   renameWorkspace?(native: string, title: string): boolean;
@@ -1715,7 +1719,7 @@ export class HostAdapter {
   }
 
   idleForUpdate(): boolean {
-    return !this.stopping && !this.turns.size && !this.starting.size && !this.creating.size &&
+    return !this.stopping && !this.turns.size && !this.starting.size && !this.creating.size && !this.bases.size &&
       !this.deps.scripts?.busy && !this.deps.archives?.busy && !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
   }
 
@@ -3086,7 +3090,9 @@ export class HostAdapter {
     try {
       let workspaceId = destination ?? known?.workspace_id ?? null;
       if (!workspaceId) {
+        await this.freshBase(repositoryId, from.data.baseBranch, () => this.finalCheck(session, "create-workspace", place, null).ok);
         halted();
+        this.assertAccess(session, "create-workspace", place, null);
         workspaceId = await this.create(operationId, repositoryId, from.data, this.seenIn(session, repositoryId));
         handovers.made(handoverId, workspaceId);
       }
@@ -3376,7 +3382,10 @@ export class HostAdapter {
     if (isHandover(operation)) return this.takeHandover(operationId, params as HandoverParams, target, session, workspaceId, this.passing.has(operationId));
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
-      return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>, this.seenIn(session, target.repositoryId)) };
+      const input = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>;
+      await this.freshBase(target.repositoryId, input.baseBranch, () => this.finalCheck(session, "create-workspace", target, null).ok);
+      this.assertAccess(session, capability, target, workspaceId);
+      return { workspaceId: await this.create(operationId, target.repositoryId, input, this.seenIn(session, target.repositoryId)) };
     }
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
@@ -3896,6 +3905,24 @@ export class HostAdapter {
 
   private assertAdministersSignIns(session: RemotePrincipal): void {
     if (!this.administersSignIns(session)) throw new HostFailure("sign-in-administrators-only");
+  }
+
+  /** What begins at the same moment shares one fetch, and a repository has only one at a time: two can refuse each other the ref. */
+  private readonly bases = new Map<string, { base: string | undefined; done: Promise<void> }>();
+
+  /** A new workspace begins from what GitHub has now, where this computer has access of its own. Without it, or without an answer in
+   * time, it begins from what is here, and the log says why. */
+  private async freshBase(repositoryId: string, base: string | undefined, allowed: () => boolean): Promise<void> {
+    const { port, github } = this.deps, until = Date.now() + BASE_LIMIT_MS;
+    for (let other = this.bases.get(repositoryId); other; other = this.bases.get(repositoryId)) {
+      await other.done;
+      if (other.base === base || Date.now() >= until) return;
+    }
+    if (!github || !port.fetchBase) return;
+    const done = github.fetchStanding(repositoryId, this.standingFor(repositoryId), allowed, until, (target, current) => port.fetchBase!(repositoryId, base, target, current, until))
+      .then(() => undefined, () => undefined).finally(() => { this.bases.delete(repositoryId); });
+    this.bases.set(repositoryId, { base, done });
+    await done;
   }
 
   /**

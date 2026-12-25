@@ -3107,7 +3107,9 @@ export class RemoteHostSession {
       delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
     if (operation === "workspace.archive") this.controller.noteArchived(request.destination);
-    const timeout = LONG_OPERATIONS.has(operation) ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    // A computer first asks GitHub what a new workspace begins from, for up to 30 s.
+    const timeout = LONG_OPERATIONS.has(operation) ? GIT_TRANSFER_TIMEOUT_MS
+      : request.destination.kind === "repository" ? this.options.timeoutMs * 3 : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
