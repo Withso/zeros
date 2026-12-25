@@ -1372,6 +1372,24 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN DELETE FROM host_kept_approvals WHERE repository_id = NEW.repository_id; END;
     `,
   },
+  {
+    version: 35,
+    name: "the effort and speed a waiting message was sent with",
+    sql: `
+      -- NULL is as its provider starts the model.
+      ALTER TABLE host_prompt_queue ADD COLUMN effort TEXT;
+      ALTER TABLE host_prompt_queue ADD COLUMN speed TEXT CHECK (speed IN ('fast', 'ultrafast'));
+      DROP TRIGGER host_prompt_queue_fixed;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.effort IS NOT OLD.effort OR NEW.speed IS NOT OLD.speed
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

@@ -30,6 +30,7 @@ export function hostGateways(make: (open: boolean) => HostSessionGateway): HostS
     }),
     setMode: (agent, id, mode) => of(id).setMode(agent, id, mode),
     setModel: (agent, id, model) => of(id).setModel(agent, id, model),
+    updateConfig: (agent, id, env) => of(id).updateConfig(agent, id, env),
     currentAgentInitialize: async agent => await closed.currentAgentInitialize(agent) ?? await open?.currentAgentInitialize(agent) ?? null,
     prompt: (agent, id, prompt, turnId) => of(id).prompt(agent, id, prompt, turnId),
     ...(closed.steer && { steer: (agent, id, prompt, current) => of(id).steer!(agent, id, prompt, current) }),

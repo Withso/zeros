@@ -58,6 +58,8 @@ import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
 import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import { askedSettings, type HostModelAsk, type HostModelSettings } from "./model-settings";
+import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
@@ -110,10 +112,13 @@ export const hostChatBindings: HostSessionBindings = {
  * the provider's exact mode id (`lastModeId`) and the model. Only the host
  * writes them; nothing a controller sends with a chat does.
  */
+const chatModel = ({ modelId, effort, speed }: { modelId: string | null } & HostModelSettings) =>
+  ({ model: modelId, effort: effort ?? "", fast: !!speed, speed });
+
 export const hostChatChoices: HostChatChoices = {
   get(chatId) {
     const chat = getChat(chatId);
-    return { modeId: chat?.lastModeId ?? null, modelId: chat?.model ?? null };
+    return { modeId: chat?.lastModeId ?? null, modelId: chat?.model ?? null, ...(chat && askedSettings({}, { effort: chat.effort, speed: chatSpeed(chat.speed, chat.fast) })) };
   },
   set(chatId, choice) {
     const folder = getChat(chatId)?.folder;
@@ -123,8 +128,7 @@ export const hostChatChoices: HostChatChoices = {
       if (!existing) throw new HostEnginePortError("The chat is gone.");
       return {
         ...existing,
-        ...(choice.modeId !== undefined ? { lastModeId: choice.modeId } : {}),
-        ...(choice.modelId !== undefined ? { model: choice.modelId } : {}),
+        ...("modeId" in choice ? { lastModeId: choice.modeId } : chatModel(choice)),
         updatedAt: Date.now(),
       };
     });
@@ -187,7 +191,7 @@ export class RealHostEnginePort implements HostEnginePort {
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly setChatMode?: HostEnginePort["setChatMode"];
-  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }) => Promise<"saved" | "invalid" | "not-available">;
   private github: HostGithubCommands | null = null;
   useGithub(commands: HostGithubCommands | null): void {
     this.github = commands;
@@ -256,9 +260,9 @@ export class RealHostEnginePort implements HostEnginePort {
         const provider = await this.sessionChatProvider(native, chatId);
         return provider ? chooser.chooseMode(chatId, provider, modeId, rights) : "not-available";
       };
-      this.setChatModel = async (native, chatId, modelId, authorize) => {
+      this.setChatModel = async (native, chatId, modelId, ask) => {
         const provider = await this.sessionChatProvider(native, chatId);
-        return provider ? chooser.chooseModel(chatId, provider, modelId, authorize) : "not-available";
+        return provider ? chooser.chooseModel(chatId, provider, modelId, ask) : "not-available";
       };
     }
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
@@ -763,12 +767,10 @@ export class RealHostEnginePort implements HostEnginePort {
         agentId,
         agentName: agentName ?? existing?.agentName ?? agentId,
         // The mode and model the host saved for the chat stay: a rename doesn't change them.
-        model: existing ? existing.model : chat.choice?.modelId ?? null,
-        effort: existing?.effort ?? "",
+        ...(existing ? { model: existing.model, effort: existing.effort, fast: existing.fast, speed: existing.speed } : chatModel(chat.choice ?? { modelId: null })),
         permissionMode: existing?.permissionMode ?? "default",
         lastModeId: existing ? existing.lastModeId : chat.choice?.modeId ?? null,
         prePlanModeId: existing?.prePlanModeId ?? null,
-        fast: existing?.fast ?? false,
         additionalDirectories: [],
         title: chat.title ?? existing?.title ?? "",
         createdAt: existing?.createdAt ?? now,
@@ -786,7 +788,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean },
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean; speeds?: true },
     { free, last }: NonNullable<Parameters<NonNullable<HostEnginePort["listAgents"]>>[1]> = { free: false, last: () => null }): Promise<RemoteAgentsList> {
     const list = await agents.list(params);
     const sessions = this.sessions;
@@ -795,7 +797,8 @@ export class RealHostEnginePort implements HostEnginePort {
         return row.allowed ? { ...row, allowed: false, unavailable: [...row.unavailable, "not-allowed" as const] } : row;
       }
       const modes = hostModes(row.provider, free), startModeId = firstMode(row.provider, free, last(row.provider));
-      const models = params.models ? await sessions.models(row.provider) : null;
+      const listed = params.models ? await sessions.models(row.provider) : null;
+      const models = params.speeds ? listed : listed?.map(({ speeds: _, ...model }) => model);
       return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}) };
     }));
     return { ...list, agents: rows };

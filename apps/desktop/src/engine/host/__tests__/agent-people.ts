@@ -32,7 +32,7 @@ export async function agentWorld(names: readonly ("ada" | "ben")[] = ["ada", "be
     cancel: async (_agent, id) => running.get(id)?.("cancelled"), endSession: async () => {},
     answerPermission: (_id, response) => { answers.push(response); return true; }, answerQuestion: () => true,
     steer: async (_agent, id, prompt) => { steered.push(id); void prompt; return "steered" as never; },
-    setMode: async (_agent, _id, modeId) => { modes.push(modeId); }, setModel: async () => {}, currentAgentInitialize: async () => null, dispose: async () => {},
+    setMode: async (_agent, _id, modeId) => { modes.push(modeId); }, setModel: async () => {}, updateConfig: async () => {}, currentAgentInitialize: async () => null, dispose: async () => {},
   };
   const w = await peopleOnOneHost(names, clean => cleanups.push(clean), false, {
     createPort: (repositories, emit) => new RealHostEnginePort(repositories, emit, Date.now, null, undefined, undefined, undefined,

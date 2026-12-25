@@ -1315,10 +1315,9 @@ it.each(["personal", "organization"] as const)("allows agent choices and the log
   const { chatId } = await turnOf(host, principal, id);
   const terminalId = randomUUID(), signInId = randomUUID();
   const check = (...args: unknown[]) => expect((args.at(-1) as () => boolean)()).toBe(true);
-  const choice = async (...args: unknown[]) => { check(...args); return "saved"; };
-  const modeChoice = async (...args: unknown[]) => { check((args.at(-1) as { authorize: () => boolean }).authorize); return "saved"; };
+  const choice = async (...args: unknown[]) => { check((args.at(-1) as { authorize: () => boolean }).authorize); return "saved"; };
   Object.assign(host.port, {
-    setChatMode: modeChoice, setChatModel: choice,
+    setChatMode: choice, setChatModel: choice,
     signIn: async (...args: unknown[]) => { check(...args); return { terminalId }; },
     signInEnded: (id: string) => id === terminalId ? Promise.resolve() : null,
     signInLink: async (...args: unknown[]) => { check(...args); return { signInId, expiresAt: Date.now() + 60_000 }; },
