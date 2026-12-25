@@ -6,6 +6,8 @@ function Install-Zeros {
   $ErrorActionPreference = 'Stop'
   $from = 'https://github.com/Withso/zeros/releases/download/zeros-alpha'
   $key = 'AAAAC3NzaC1lZDI1NTE5AAAAIElJ1+pbNxBP3OdQkhPUfgOUSOOcvF/j+Hdfk1JW1One' # gitleaks:allow
+  # A second one that counts as well, for the day when the first one has to go. Alpha has none.
+  $spare = ''
   $work = $null
   $because = 'Something went wrong.'
   # It runs in the person's own window: `exit` would close that.
@@ -97,7 +99,7 @@ function Install-Zeros {
     $index = $list.Substring(0, $at)
     [IO.File]::WriteAllBytes("$work\index", $latin.GetBytes($index))
     [IO.File]::WriteAllBytes("$work\index.sig", $latin.GetBytes($list.Substring($at)))
-    [IO.File]::WriteAllBytes("$work\allowed", $latin.GetBytes("zeros ssh-ed25519 $key`n"))
+    [IO.File]::WriteAllBytes("$work\allowed", $latin.GetBytes((-join ($key, $spare | Where-Object { $_ } | ForEach-Object { "zeros ssh-ed25519 $_`n" }))))
     # From the file itself: PowerShell can put a mark of its own before what it hands to another program.
     $check = New-Object Diagnostics.ProcessStartInfo([IO.Path]::Combine($env:SystemRoot, 'System32\cmd.exe'), "/d /s /c `"`"$verifier`" -Y verify -f allowed -I zeros -n zeros-host-release -s index.sig < index >nul 2>nul`"")
     $check.WorkingDirectory = $work
