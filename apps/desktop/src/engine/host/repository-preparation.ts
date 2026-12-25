@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type Database from "better-sqlite3";
@@ -10,6 +10,7 @@ import { hostGitEnvironment } from "../git/host-git-environment";
 import { cloneSshEnvironment, manageCloneKey, personalHost, selectedCloneKey } from "./clone-key";
 import { withImmediate } from "./host-db";
 import { groupWriteIsTrusted } from "./private-group";
+import { moveToFreeName } from "./move-folder";
 import { killTree } from "./process-tree";
 import { canonicalHostPath, within } from "./profile";
 import type { HostRepositories } from "./repositories";
@@ -302,14 +303,9 @@ export class HostRepositoryPreparations {
     this.record(row);
     const root = path.join(row.folder, row.repository_id);
     try {
-      // POSIX renames over an empty folder without a word: making it first proves the name was free.
-      // Windows refuses to rename onto anything.
-      if (process.platform !== "win32") mkdirSync(root);
-      else if (lstatSync(root, { throwIfNoEntry: false })) throw Object.assign(new Error(), { code: "EEXIST" });
-      renameSync(checkout, root);
+      moveToFreeName(checkout, root);
     } catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
-      if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       // What is there is someone else's: it is no longer among what this clone may remove.
       row.state = "cloning";
       this.record(row);
