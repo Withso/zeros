@@ -535,7 +535,7 @@ const STYLE_ORIGINS_HOME_SOURCE = `<!doctype html>
   <body>
     <main data-oid="home-main" data-zeros-frame-root>
       <div data-oid="home-send" class="btn btn--primary h-7 px-2.5 gap-1.5 composer-send" style="border-radius: 8px"><span data-oid="home-send-label">Send</span></div>
-      <div data-oid="home-services" class="btn"><span data-oid="home-cancel-label">Cancel</span></div>
+      <div data-oid="home-cancel" class="btn"><span data-oid="home-cancel-label">Cancel</span></div>
       <div data-oid="home-retry" class="btn legacy"><span data-oid="home-retry-label">Retry</span></div>
       <div data-oid="home-badge" class="btn missing"><span data-oid="home-badge-label">Badge</span></div>
       <p data-oid="home-note" style="margin: 0">This text takes its colour from the page.</p>

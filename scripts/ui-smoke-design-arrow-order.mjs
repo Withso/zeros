@@ -109,8 +109,9 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await select("home-copy");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Control+d");
-  await expect.poll(async () => (await order()).split(",").length).toBe(4);
-  check("a copy made right after a key waits for the move", (await order()).startsWith("heading,copy,") && await page.locator("[data-sonner-toast]").count() === 0, await order());
+  // The copy shows at once, beside the layer that is still on its way.
+  await expect.poll(order).toMatch(/^heading,copy,copy-copy-[^,]+,action$/);
+  check("a copy made right after a key waits for the move", await page.locator("[data-sonner-toast]").count() === 0, await order());
 
   // A grid whose first layer stands in a cell of its own, the next in a column.
   await open();
@@ -125,10 +126,11 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await expect(layer("home-hero")).toHaveCSS("display", "grid");
   await fits("home-heading");
   await canvas.focus();
-  const x = (await layer("home-heading").boundingBox()).x;
+  const x = (await layer("home-heading").boundingBox()).x, resting = await version("home-heading");
   await page.keyboard.press("ArrowRight");
   await expect.poll(async () => (await layer("home-heading").boundingBox()).x).toBeGreaterThan(x);
   check("a layer with a cell of its own is pushed by pixels", await order() === "heading,copy,action", await written("home-heading"));
+  await saved("home-heading", resting);
   await select("home-copy");
   const inColumn = await version("home-copy");
   await page.keyboard.press("ArrowRight");
