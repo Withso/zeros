@@ -73,8 +73,9 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,
-  /** `published`: the branch's own name on GitHub. From then on a fetch, a push and a merge take it as `branch`. */
-  'git.target': 2,
+  /** 2: `published`, the branch's own name on GitHub. From then on a fetch, a push and a merge take it as `branch`.
+   * 3: `tracking`, how far it and the workspace are apart, and whether agents there can push it. */
+  'git.target': 3,
   /** `path`: one file's change, so a large file never hides another. */
   'git.diff': 2,
   /** `offset` and `limit`; `includeUntracked`, only for a device its owner allowed them. */
