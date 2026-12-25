@@ -1,7 +1,7 @@
 import SwiftUI
 import ZerosCore
 
-/// Search's repository chips: All, then each repository. The chosen one sits on a light fill; each keeps a 44pt target
+/// Search's repository chips on Apple's glass: All, then each repository. The chosen one is lighter; each keeps a 44pt target
 /// around its 40pt chip.
 struct RepositoryChips: View {
     let repositories: [String]
@@ -10,7 +10,7 @@ struct RepositoryChips: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 chip(String(localized: "All"), repository: nil, id: "chip-all")
                 ForEach(repositories, id: \.self) { repository in
                     chip(repository.repositoryName, repository: repository, id: "chip-" + repository)
@@ -28,10 +28,11 @@ struct RepositoryChips: View {
             Text(verbatim: title).font(.callout).lineLimit(1).fixedSize()
                 .foregroundStyle(selected ? ZerosColor.ink : ZerosColor.secondary)
                 .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                // The rows run through under the chips, so each one needs its own glass to stay readable.
+                .glassEffect(selected ? .regular.tint(ZerosColor.ink.opacity(0.12)).interactive() : .regular.interactive(),
+                             in: .capsule)
                 .frame(minHeight: 44)
-                .background {
-                    if selected { Capsule().fill(ZerosColor.ink.opacity(0.12)).padding(.vertical, 2) }
-                }
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
