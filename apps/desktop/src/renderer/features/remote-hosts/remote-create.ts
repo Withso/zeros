@@ -14,6 +14,7 @@ import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import type { RemoteContinuedBranch } from "@zeros/protocol/remote-host-github";
 import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { agentReason } from "./offered-agents";
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
@@ -331,12 +332,11 @@ export class RemoteCreateFlow {
         if (!this.admitted()) return { ok: false, reason: "not-available" };
       } else if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
       if (name === "workspace" && !empty) {
-        // The host's allowed flag includes session support. A login alone cannot make a provider selectable.
         const list = await this.ops.agents!(hostId, { refresh: true }).catch(error => error instanceof RemoteRefusedError && error.reason === "no-space" ? error.reason : null);
         if (list === "no-space") return { ok: false, reason: list };
         const row = list?.agents.find(agent => agent.provider === agentId);
-        if (!row?.allowed || !row.runtime?.supported || row.unavailable.length ||
-            (row.signIn !== "signed-in" && row.signIn !== "configured") || !this.live() || !this.admitted()) return unavailable;
+        // The same rule as in the box above: an agent whose program that computer still brings can begin too.
+        if (!row || agentReason(row) || !this.live() || !this.admitted()) return unavailable;
       }
     }
     if (retryId !== undefined) return this.ops.retry(hostId, retryId);

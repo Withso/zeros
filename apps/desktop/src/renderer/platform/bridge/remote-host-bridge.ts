@@ -579,7 +579,7 @@ export class RemoteHostBridge implements RemoteRouter {
     connected: hostId => this.connectedHost(hostId),
     read: async hostId => {
       const operations = await this.deps.commands.operations(hostId), sets = takesRevision(operations, "agents.list", 2);
-      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }), ...(takesRevision(operations, "agents.list", 3) && { coming: true as const }) });
+      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }) });
       return sets ? list : withoutSettings(list);
     },
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
@@ -1414,8 +1414,10 @@ export class RemoteHostBridge implements RemoteRouter {
     return result;
   }
 
-  async agents(hostId: string, params: z.input<typeof RemoteAgentsListParamsSchema> = {}): Promise<RemoteAgentsList> {
-    const query = RemoteAgentsListParamsSchema.safeParse(params);
+  /** Each answer also says which programs that computer still brings, where it can: without that an agent it only has to fetch looks missing. */
+  async agents(hostId: string, params: Omit<z.input<typeof RemoteAgentsListParamsSchema>, "coming"> = {}): Promise<RemoteAgentsList> {
+    const comes = takesRevision(await this.deps.commands.operations(hostId), "agents.list", 3);
+    const query = RemoteAgentsListParamsSchema.safeParse({ ...params, ...(comes && { coming: true }) });
     if (!query.success) throw new RemoteRefusedError("invalid-params");
     const deliver = await this.prepareRead("agents.list", hostId, undefined, query.data);
     return deliver();
