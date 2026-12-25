@@ -1860,9 +1860,21 @@ describe("work for another computer", () => {
     const reads = elsewhere.read.mock.calls.length, sends = elsewhere.send.mock.calls.length;
     // Another family, another chat there, and what isn't part of this.
     for (const [operation, args, requestId, from] of [["session.status", { sessionId: remote }, undefined, "x"], ["message.send", { sessionId: remote, text: "Mine now" }, "three", "x"],
-      ["session.status", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["message.list", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["session.cancel", { sessionId: remote }, undefined, "p"]] as const)
+      ["session.status", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["message.list", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"], ["session.cancel", { sessionId: remote }, undefined, "x"], ["session.cancel", { sessionId: `remote:${HOST}:${THERE}:${HOST}` }, undefined, "p"]] as const)
       expect(code(await tool(operation, args, requestId, from)), `${operation} ${from}`).toBe("NOT_FOUND");
-    expect([elsewhere.read.mock.calls.length, elsewhere.send.mock.calls.length]).toEqual([reads, sends]);
+    expect([elsewhere.read.mock.calls.length, elsewhere.send.mock.calls.length, elsewhere.stop.mock.calls.length]).toEqual([reads, sends, 0]);
+  });
+
+  it("stops all that its family sent to that chat, by number, the newest first", async () => {
+    await tool("session.create", input, "one");
+    await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
+    const numbers = elsewhere.send.mock.calls.filter(([, agreed]) => agreed).map(([draft]) => draft.handoverId);
+    expect(new Set(numbers).size).toBe(2);
+    for (const [result, outcome] of [["ended", "stopped"], ["person-since", "goes-on-for-a-person"], ["over", "already-ended"]] as const) {
+      elsewhere.stop.mockResolvedValueOnce({ result });
+      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, outcome });
+    }
+    expect(elsewhere.stop.mock.calls.map(([hostId, sent]) => [hostId, sent])).toEqual(Array.from({ length: 3 }, () => [HOST, [...numbers].reverse()]));
   });
 
   describe("in Cloud", () => {
@@ -1884,7 +1896,7 @@ describe("work for another computer", () => {
 
     it("stops the last work it sent there, and says when that went on or was over", async () => {
       await tool("session.create", there, "one");
-      const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
+      const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![1][0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
       expect(data(await cancel())).toEqual({ sessionId: cloud, outcome: "stopped" });
       expect(number()).toBe(drafts()[0]);
       await tool("message.send", { sessionId: cloud, text: "And the linter" }, "two");

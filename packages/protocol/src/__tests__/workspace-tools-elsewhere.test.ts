@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { elsewhereToolDefinitions, executeWorkspaceTool, workspaceToolDefinitions, type WorkspaceBackend } from "../workspace-tools";
+import { elsewhereToolDefinitions, executeWorkspaceTool, handedOverToolDefinitions, workspaceToolDefinitions, type WorkspaceBackend } from "../workspace-tools";
 
 const COMPUTER = "44444444-4444-4444-8444-444444444444";
 const backend = (extra: Partial<WorkspaceBackend> = {}): WorkspaceBackend => ({ placement: "local", writable: true, sessionId: "me", workspaceId: "ws", run: vi.fn(async () => ({ sessionId: "s", workspaceId: "ws", name: "n", agent: "claude", link: "l" })), ...extra });
@@ -21,7 +21,8 @@ describe("tools for another computer", () => {
     const plain = await catalog(backend()), more = await catalog(host);
     expect(more.slice(0, plain.length)).toEqual(plain);
     expect(more.slice(plain.length).map(row => row.name)).toEqual(["computer.list", "session.create"]);
-    expect(JSON.stringify(elsewhereToolDefinitions)).toContain("computer.list");
+    // An agent chooses a tool by its description, before it knows any operation.
+    for (const { description } of [...elsewhereToolDefinitions, ...handedOverToolDefinitions]) expect(description).toMatch(/when the person asks for it: computer\.list names their other computers.* session\.create/);
     expect(await executeWorkspaceTool(host, { operation: "computer.list" })).toMatchObject({ ok: true, data: { items: [] } });
   });
 

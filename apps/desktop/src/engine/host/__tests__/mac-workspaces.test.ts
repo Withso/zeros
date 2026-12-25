@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../db";
-import { setChatWorkspaceResolver, upsertChat } from "../../db/chats";
+import { getChat, setChatWorkspaceResolver, upsertChat } from "../../db/chats";
 import { upsertChatMessagesBulk } from "../../db/messages";
 import { projectForRoot, removeRepoByRoot, renameRepoByRoot, upsertRepoByRoot } from "../../db/projects";
 import { getWorkspaceByPath, insertWorkspace, setWorkspaceRemoteRestricted, updateWorkspace } from "../../git/state";
@@ -779,5 +779,29 @@ it("tells a device that has a workspace open once a chat in it was named, and no
     upsertChat({ ...a.chat, title: "Fix the login" });
     for (let n = 0; n < 3; n += 1) await second();
     expect(told).toHaveBeenCalledExactlyOnceWith(a.canonicalId);
+    // Renamed in this Mac's own window.
+    told.mockClear();
+    updateWorkspace(a.id, { title: "Login" });
+    for (let n = 0; n < 3; n += 1) await second();
+    expect(told).toHaveBeenCalledExactlyOnceWith(a.canonicalId);
+  } finally { await close(); }
+});
+
+it("takes a chat's new name from a paired device and tells its own window, but no workspace's", async () => {
+  const { host, a, identity, principal, ports, close } = await servedMac(), chatsChanged = vi.fn();
+  Object.assign(ports, { chatsChanged });
+  const send = (operation: string, params: Record<string, unknown>) => {
+    const input = { operationId: randomUUID(), principal, operation, destination: { kind: "workspace" as const, hostId: identity.hostId, workspaceId: a.canonicalId } };
+    return host.adapter.operate(principal, { ...input, payloadDigest: createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex") }, params);
+  };
+  try {
+    const [chat] = await host.port.listChats(a.id), before = getChat(a.chat.id)!;
+    expect(await send("chats.rename", { chatId: chat!.chatId, title: "Fix the login" })).toMatchObject({ ok: true });
+    expect(getChat(a.chat.id)).toEqual({ ...before, title: "Fix the login", updatedAt: expect.any(Number) });
+    expect(chatsChanged).toHaveBeenCalledExactlyOnceWith([a.chat.id]);
+    expect(await send("chats.rename", { chatId: randomUUID(), title: "Nobody's" })).toMatchObject({ ok: false });
+    expect(await send("workspace.rename", { title: "Login" })).toMatchObject({ ok: false, reason: "not-available" });
+    const state = (name: string) => host.adapter.operationCatalog().operations.find(row => row.operation === name)?.state;
+    expect([state("chats.rename"), state("workspace.rename")]).toEqual(["available", "unavailable"]);
   } finally { await close(); }
 });

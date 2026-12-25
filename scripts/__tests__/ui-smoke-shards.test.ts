@@ -38,6 +38,7 @@ const originalOrder = [
   "create-source-tooltip-escape",
   "workbench-status",
   "simulator-tab",
+  "chat-redraws",
   "context-gauge",
   "remote-chat-dock",
   "remote-return",

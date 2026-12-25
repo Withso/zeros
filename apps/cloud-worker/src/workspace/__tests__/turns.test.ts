@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TurnInfo } from "@zeros/protocol/turns";
@@ -166,6 +166,22 @@ describe("cloud recorded turn changes", () => {
     expect(store.turnRecord("chat", "opening")!.files.map(file => file.path)).toEqual([".context/shared/plan.md"]);
     const { preSnapshot, postSnapshot } = store.turnRecord("chat", "opening")!;
     for (const snapshot of [preSnapshot, postSnapshot]) expect(await git("ls-tree", "-r", "--name-only", snapshot!, "--", ".context")).toBe(".context/shared/plan.md");
+  });
+
+  it("sees a change of the same length in the moment Git last looked at the file", async () => {
+    const { root, git, store, begin, tool, finish } = await setup();
+    // At the very end of a second: a time that is rounded up instead of down belongs to the next one.
+    const file = join(root, "plan.txt"), moment = Math.floor(Date.now() / 1_000) - 10 + 0.9997;
+    // Only whole seconds and the length tell the two apart, as on a disk whose clock moves in steps.
+    await git("config", "core.checkStat", "minimal"); await git("config", "core.trustctime", "false");
+    await writeFile(file, "v1\n"); await utimes(file, moment, moment);
+    await git("add", "plan.txt"); await git("commit", "-m", "plan");
+    await utimes(join(root, ".git", "index"), moment, moment);
+    await begin();
+    await writeFile(file, "v2\n"); await utimes(file, moment, moment);
+    await tool("chat", "edit", "edit", { changes: [{ path: "plan.txt" }] });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files.map(({ path, additions, deletions }) => [path, additions, deletions])).toEqual([["plan.txt", 1, 1]]);
   });
 
   it("retains worker-owned summaries through stale imports and drops unrecorded claims", async () => {

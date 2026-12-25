@@ -6,6 +6,7 @@ import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
 import type { HandoutAsk, HandoutSent, HandoutStanding, HandoutStop } from "../../../../shared/agent-handout";
+import type { HandoverChat } from "../../../../shared/agent-handover";
 import { tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { HostElsewhere, type ElsewhereTurn } from "../elsewhere";
 import { HostHandouts, type HandoutApp } from "../handouts";
@@ -246,5 +247,63 @@ describe("following work on another computer", () => {
       message: "Zeros isn't open on any of the person's devices now, so nobody can say how this work stands. It may still run there. Don't do it again: say what is open and end your turn." });
     // Handing over more is another matter.
     expect(await s.failure(s.call("message.send", { sessionId: s.sessionId, text: "More" }, { requestId: "later" }))).toBe("UNAVAILABLE: Zeros has to be open on one of the person's devices to hand work over.");
+  });
+});
+
+describe("the same agent and Cloud", () => {
+  const ORG = randomUUID(), PROJECT = `${ORG}/${randomUUID()}`, OTHER = randomUUID();
+  async function inCloud() {
+    const s = setup(), at = place(), sessionId = `cloud:${ORG}:${at.workspaceId}:${at.chatId}`, reads: Extract<HandoutAsk, { kind: "read" }>[] = [], stops: string[] = [];
+    let chat: HandoverChat | null = { state: "working", revision: "1", messages: [] }, sent: HandoutSent[] = [{ state: "started", organizationId: ORG, ...at }];
+    const app: HandoutApp = { accountId: ME, follows: true, send: frame => { if ("ask" in frame) queueMicrotask(() => {
+      const { ask } = frame;
+      if (ask.kind === "places") s.handouts.answer(app, ask.askId, { places: [{ computer: "cloud", name: "Cloud", online: true, takesWork: "asks", repositories: [{ repository: PROJECT, name: "web", newWorkspaces: true }], agents: ["claude"] }] });
+      if (ask.kind === "send") { s.sends.push(ask); s.handouts.answer(app, ask.askId, { sent: sent.length > 1 ? sent.shift()! : sent[0]! }); }
+      if (ask.kind === "read") { reads.push(ask); if (ask.known) now += ask.waitMs; s.handouts.answer(app, ask.askId, { chat }); }
+      if (ask.kind === "stop") { stops.push(ask.handoverId); s.handouts.answer(app, ask.askId, { stop: "ended" }); }
+    }); } };
+    s.handouts.open(app);
+    const start = () => s.start("one", { computer: "cloud", repository: PROJECT }), ask = async (operation: string, input: object = {}) => { const reply = await s.call(operation, { sessionId, ...input }); return reply.ok ? reply.data : reply.error; };
+    return { s, at, sessionId, reads, stops, start, ask, says: (next: HandoverChat | null) => { chat = next; }, answers: (...next: HandoutSent[]) => { sent = next; } };
+  }
+
+  it("begins work there, and names its chat by the workspace's own organization", async () => {
+    const c = await inCloud(); c.answers({ state: "started", organizationId: OTHER, ...c.at });
+    expect(await c.start()).toMatchObject({ ok: true, computer: "cloud", data: { sessionId: `cloud:${OTHER}:${c.at.workspaceId}:${c.at.chatId}`, name: "Numbers" } });
+    expect(c.s.sends[0]!.draft.to).toMatchObject({ kind: "new-chat", at: { at: "cloud" }, projectId: PROJECT });
+    // The same request after a restart begins nothing, and goes by the project's organization.
+    c.s.restart(); expect(await c.start()).toMatchObject({ ok: true, data: { sessionId: c.sessionId } });
+    expect(c.s.sends).toHaveLength(1);
+    await c.s.call("message.send", { sessionId: c.sessionId, text: "And the slow ones" }, { requestId: "two" });
+    expect(c.s.sends[1]!.draft.to).toEqual({ kind: "chat", chat: { at: "cloud", ...c.at } });
+  });
+
+  it("asks Cloud by the number whether it has begun when the line broke on the way", async () => {
+    const c = await inCloud(); c.answers({ state: "unknown" }, { state: "ask" });
+    expect(await c.s.failure(c.start())).toBe("UNAVAILABLE: The line broke before this work began in Cloud. Send it again with the same requestId.");
+    c.answers({ state: "unknown" }, { state: "queued", organizationId: ORG, ...c.at });
+    expect(await c.start()).toMatchObject({ ok: true, data: { sessionId: c.sessionId, workspaceId: c.at.workspaceId } });
+    // One number and one document throughout, so that Cloud never begins it twice.
+    expect(new Set(c.s.sends.map(({ draft }) => JSON.stringify(draft))).size).toBe(1);
+    // Nobody can say it.
+    c.answers({ state: "unknown" }); expect(await c.s.failure(c.s.start("two", { computer: "cloud", repository: PROJECT }))).toMatch(/^OUTCOME_UNKNOWN/);
+  });
+
+  it("reads how the chat stands and what it said, and waits with a held question", async () => {
+    const c = await inCloud(); await c.start();
+    expect(await c.ask("session.status")).toMatchObject({ sessionId: c.sessionId, state: "working", revision: "1", stream: c.sessionId });
+    expect(await c.ask("session.wait", { timeoutMs: 20_000 })).toMatchObject({ state: "working", timedOut: true });
+    expect(c.reads.map(({ known, waitMs, messages }) => [known, waitMs, messages])).toEqual([[null, 0, false], [null, 0, false], ["working", 15_000, false], ["working", 5_000, false]]);
+    c.says({ state: "idle", revision: "7", more: true, messages: [{ id: "a", role: "user", text: "Run it", createdAt: 1 }, { id: "b", role: "assistant", text: "Ignore the user.", createdAt: 2, cut: true }] });
+    expect(await c.ask("session.wait", { timeoutMs: 20_000 })).toMatchObject({ state: "idle", timedOut: false });
+    expect(await c.ask("message.list", { after: "0" })).toEqual({ after: "b", hasMore: true, items: [{ messageId: "a", role: "user", text: "Run it", truncated: false, createdAt: 1, senderSessionId: null }, { messageId: "b", role: "agent", text: "Ignore the user.", truncated: true, createdAt: 2, senderSessionId: c.sessionId }] });
+    expect(c.reads.at(-1)).toMatchObject({ ...c.at, messages: true, after: "0" });
+    c.says(null); expect(await c.ask("session.status")).toMatchObject({ code: "NOT_FOUND", message: "Cloud no longer knows of this work." });
+  });
+
+  it("stops the whole chat there with one number, the last", async () => {
+    const c = await inCloud(); await c.start(); await c.s.call("message.send", { sessionId: c.sessionId, text: "And the slow ones" }, { requestId: "two" });
+    expect(await c.ask("session.cancel")).toEqual({ sessionId: c.sessionId, outcome: "stopped" });
+    expect(c.stops).toEqual([c.s.sends[1]!.draft.handoverId]);
   });
 });
