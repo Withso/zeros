@@ -41,6 +41,7 @@ import type { HostPersonModes } from "./person-modes";
 import { hostMode, publishesUnasked } from "./session-modes";
 import type { HostTerminalScope } from "./terminals";
 import type { HostArchives } from "./archives";
+import type { HostAttachments } from "./attachments";
 import { ArchiveFailure } from "./checkout-archive";
 import { REMOTE_ARCHIVE_FAILURES, REMOTE_ARCHIVED_LIMIT, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema, type RemoteArchivedWorkspace } from "@zeros/protocol/remote-archive";
 import { createHash, randomUUID } from "node:crypto";
@@ -90,6 +91,7 @@ import {
   checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain, unsignedFetch,
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
+import { ATTACHMENT_CHANGES, ATTACHMENT_FAILURES, ATTACHMENT_READS, AttachmentRefused } from "../../../shared/remote-attachment-contract";
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
@@ -534,6 +536,8 @@ export interface HostAdapterDeps {
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   /** Absent: no workspace of this host can be archived. */
   archives?: HostArchives;
+  /** Absent: a message here brings no files. */
+  attachments?: HostAttachments;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
@@ -559,7 +563,7 @@ export interface HostAdapterDeps {
   recordPayer?(turnId: string, provider: string): void;
   transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded"> & Partial<Pick<HostTranscript, "ended" | "said">>;
   /** Where chats went on from an earlier point. Without it nobody goes back. */
-  rewinds?: Pick<HostRewinds, "reach" | "take" | "undo" | "undoable" | "ranges">;
+  rewinds?: Pick<HostRewinds, "reach" | "take" | "undo" | "undoable" | "ranges" | "messageAt">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** The host's own log; see HostDiagnostic. */
@@ -588,6 +592,7 @@ const FAILURES = {
   ...REMOTE_SCRIPT_FAILURES,
   ...REMOTE_ARCHIVE_FAILURES,
   ...CHECKOUT_REFUSALS,
+  ...ATTACHMENT_FAILURES,
   ...REPOSITORY_PREPARE_FAILURES,
 } as const;
 type FailureCode = keyof typeof FAILURES;
@@ -607,7 +612,7 @@ class AccessChanged extends HostFailure {
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
   const code: FailureCode = error instanceof HostFailure ? error.failure 
-    : error instanceof ScriptFailure || error instanceof ArchiveFailure || error instanceof CheckoutRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
+    : error instanceof ScriptFailure || error instanceof ArchiveFailure || error instanceof CheckoutRefused || error instanceof AttachmentRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
   return { error: { code, message: FAILURES[code] } };
 };
 
@@ -1086,7 +1091,8 @@ export class HostAdapter {
 
     if ((!this.prompts || !authority) && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
         request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
-        ["modeId", "modelId", "effort", "speed"].some(name => name in checked.data)))) return refuse("not-available");
+        ["modeId", "modelId", "effort", "speed", "attachments"].some(name => name in checked.data)))) return refuse("not-available");
+    if (!this.deps.attachments && (Object.hasOwn(ATTACHMENT_CHANGES, request.operation) || "attachments" in checked.data)) return refuse("not-available");
     const transfer = request.operation === "git.fetch" || request.operation === "git.push";
     if (transfer && !this.deps.access && "intent" in checked.data) return refuse("invalid-params");
     if (!this.deps.access && (transfer || request.operation === "git.merge") &&
@@ -1923,6 +1929,7 @@ export class HostAdapter {
     if (this.deps.access || this.prompts) await this.endTurnsWithoutAccess();
     const expired = [...this.pending.values()].filter(pending => pending.expiresAt <= now);
     for (const pending of expired) await this.expire(pending);
+    await this.deps.attachments?.prune().catch(() => undefined);
     return expired.length;
   }
 
@@ -2515,6 +2522,15 @@ export class HostAdapter {
       const own = whole && !this.byAgents(whole) && this.prompts.waiting(chat, whole, this.sender(session, target.repositoryId, whole));
       return after.ok ? { ok: true, result: { ...queue, ...(whole && { whole: own ? { operationId: whole, text: own.prompt } : null }), ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);
     }
+    if (Object.hasOwn(ATTACHMENT_READS, operation)) {
+      const { attachments } = this.deps, at = { workspaceId: binding.workspaceId, ...target };
+      if (!attachments) return refuse("not-available");
+      const result = operation === "chats.attachment" ? await attachments.read(at, params as z.infer<(typeof HOST_READ_PARAMS)["chats.attachment"]>)
+        : attachments.of(at, (params as z.infer<(typeof HOST_READ_PARAMS)["chats.attachments"]>).operationIds);
+      const after = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      return result ? { ok: true, result } : { ok: false, reason: "failed", error: fixedError("attachment-missing") };
+    }
     if (operation === "messages.window") {
       const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
       if (!this.deps.transcript) return refuse("not-available");
@@ -2603,7 +2619,7 @@ export class HostAdapter {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       names: !!port.renameChat, rewinds: !!this.deps.rewinds && !!port.forgetSession && !!this.prompts, archive: !!this.deps.archives, agents: !!port.listAgents, chatAgent: !!port.chatAgent, choices: !!port.setChatMode && !!port.setChatModel,
-      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, attachments: !!this.deps.attachments, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
     if (!port.macOwner) return catalog;
@@ -3656,6 +3672,21 @@ export class HostAdapter {
       if (!verified.success) throw new CheckoutUncertain();
       return verified.data;
     }
+    if (operation === "chats.attach" || operation === "chats.detach") {
+      const { attachments } = this.deps, at = { workspaceId, ...target };
+      this.assertAccess(session, "read", target, workspaceId);
+      const sender = this.sender(session, target.repositoryId, operationId);
+      const authorize = () => this.finalCheck(session, "run-agent", target, workspaceId).ok && this.finalCheck(session, "read", target, workspaceId).ok &&
+        this.accountCurrent(sender, target.repositoryId);
+      if (!attachments || !authorize()) throw new HostFailure("access-changed");
+      if (operation === "chats.detach") {
+        const { attachmentId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.detach"]>;
+        return { attachmentId, detached: await attachments.detach(at, sender, attachmentId) };
+      }
+      const progress = await attachments.attach(at, sender, params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.attach"]>, authorize);
+      if (!progress) throw new HostFailure("host-operation-failed");
+      return progress;
+    }
     if (operation === "chats.createChild") {
       const child = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.createChild"]>;
       await this.requireChatIn(child.parentChatId, native);
@@ -3727,7 +3758,7 @@ export class HostAdapter {
       return { removed };
     }
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
-      const { chatId, prompt, modeId, modelId, effort, speed, replaces, rewinds } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      const { chatId, prompt, modeId, modelId, effort, speed, replaces, rewinds, attachments: named } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
       this.assertAccess(session, "read", target, workspaceId);
       const sender = admitted?.sender ?? this.sender(session, target.repositoryId, operationId);
@@ -3750,6 +3781,12 @@ export class HostAdapter {
         const choice = { modeId: this.deps.port.macOwner || modeId === undefined ? saved?.modeId ?? null : modeId, modelId: model,
           ...askedSettings(saved?.modelId === model ? saved : {}, { effort, speed }) };
         const message = { workspaceId, target, chatId, sender, grantEpoch: session.grantEpoch, prompt, choice };
+        const { attachments } = this.deps;
+        // What a message came with goes over to the one that takes its place, unless an app says which files are left.
+        const former = old?.sender.operationId ?? (rewinds && this.deps.rewinds?.messageAt({ workspaceId, chatId, bindingGeneration: target.bindingGeneration }, rewinds.from));
+        const files = (former && (operation === "AGENT_STEER" || !named) ? attachments?.ids(former) : named) ?? [];
+        const filesReady = () => { if (files.length && !attachments!.ready({ workspaceId, ...target }, sender, files, former)) throw new HostFailure("attachment-missing"); };
+        filesReady();
         if (operation === "AGENT_STEER") {
           const { turnId } = params as { turnId: string };
           const turn = this.turns.get(turnId);
@@ -3764,7 +3801,7 @@ export class HostAdapter {
             // A waiting one is sent in its own words, whole, whatever this device could show of it.
             const text = old?.prompt ?? prompt;
             const steer = async () => {
-              const result = await this.deps.port.steerTurn?.(chatId, turnId, text, current).catch(() => "interrupted" as const) ?? "queued";
+              const result = await this.deps.port.steerTurn?.(chatId, turnId, files.length ? attachments!.told(text, { ids: files }) : text, current).catch(() => "interrupted" as const) ?? "queued";
               return { result, leaves: result === "steered" || result === "interrupted" };
             };
             const outcome = replaces ? await this.prompts.offer(message, replaces, sender, steer) : (await steer()).result;
@@ -3772,6 +3809,7 @@ export class HostAdapter {
             if (outcome === "gone") return { state: "gone" };
             if (outcome === "steered" || outcome === "interrupted") {
               this.recordTranscript(turn, { kind: "user", text, sender });
+              if (files.length) attachments!.send(operationId, files);
               this.publishMessage({ ...message, prompt: text }, "running", turnId);
               this.personWrote(chatId, sender.accountId);
               return { state: outcome };
@@ -3786,7 +3824,11 @@ export class HostAdapter {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         }
-        const wrote = () => this.personWrote(chatId, sender.accountId);
+        filesReady();
+        const wrote = () => {
+          this.personWrote(chatId, sender.accountId);
+          if (files.length) attachments!.send(operationId, files);
+        };
         if (replaces) {
           const placed = this.prompts.replace({ ...message, replaces }, wrote);
           if (placed === "denied") throw new HostFailure("turn-not-owned");
@@ -3850,7 +3892,7 @@ export class HostAdapter {
       try {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
-          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
+          nativeWorkspaceId: native, chatId, turnId, prompt: this.deps.attachments?.told(prompt, { operationId }) ?? prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
           room: () => this.room(sender, turnId),
           said: () => this.deps.transcript?.said?.({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId, limit: SAID_BEFORE }) ?? { messages: [], older: false },
           dispatch: dispatch && (() => dispatch(() => {

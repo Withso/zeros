@@ -22,6 +22,7 @@ import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
+import { answersAttachment, ATTACHMENT_CHANGES, ATTACHMENT_READS } from "../../shared/remote-attachment-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES, unsignedFetch } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
@@ -510,6 +511,8 @@ const OPERATION_RESULTS = {
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
+  "chats.attach": ATTACHMENT_CHANGES["chats.attach"].result,
+  "chats.detach": ATTACHMENT_CHANGES["chats.detach"].result,
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
   "workspace.setStatus": z.strictObject({ workspaceId: uuid, status: z.string() }),
@@ -575,6 +578,8 @@ const READ_RESULTS = {
   "workspace.access": RemoteWorkspaceAccessSchema,
   "chats.queue": RemoteChatQueueSchema,
   "chats.agent": RemoteChatAgentSchema,
+  "chats.attachments": ATTACHMENT_READS["chats.attachments"].result,
+  "chats.attachment": ATTACHMENT_READS["chats.attachment"].result,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
@@ -2121,6 +2126,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "chats.historyChanges":
     case "chats.queue":
       return asked.chatId === (result as { chatId: string }).chatId;
+    case "chats.attach":
+      return answersAttachment.piece(params, result);
+    case "chats.detach":
+      return (params as { attachmentId: string }).attachmentId === (result as { attachmentId: string }).attachmentId;
+    case "chats.attachments":
+      return answersAttachment.files(params, result);
+    case "chats.attachment":
+      return answersAttachment.read(params, result);
     case "hostAgents.install":
       return (result as { provider: string }).provider === (params as { provider: string }).provider;
     case "hostAgents.allow": {
