@@ -217,6 +217,19 @@ function claudeSettingSources(boundary?: PreparedBoundary, host = false): Claude
 }
 
 /**
+ * Says yes for a person who chose Bypass during a turn. A hook and not the permission callback: Claude goes on applying every deny and ask
+ * rule after a hook's yes, an organization's among them, and the callback isn't told of a rule that covers one part of a command.
+ */
+function claudeBypassHook(state: { bypassHolds?: boolean; permissionMode: ClaudeMode }): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    hooks: [async (input) =>
+      input.hook_event_name === "PreToolUse" && state.bypassHolds && state.permissionMode === "bypass" && !/^(ExitPlanMode|AskUserQuestion)$/i.test(input.tool_name)
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }
+        : {}],
+  };
+}
+
+/**
  * Asks before any command Claude would run outside a host's sandbox, even one
  * an allow rule covers: Claude Code 2.1.341 applies a rule, such as one in the
  * account's settings, to a command's retry outside the sandbox too.
@@ -870,6 +883,9 @@ interface SdkSession {
    *  truly bypass even after a live setPermissionMode("bypassPermissions").
    *  Crossing the bypass boundary in either direction requires a new query. */
   queryAllowsBypass: boolean;
+  /** The person chose Bypass in the middle of a turn and stayed in it. Claude
+   *  itself can't enter it there, so until the next query a hook says yes. */
+  bypassHolds?: boolean;
   /** Skill names reported by the most recent `system/init` (or a mid-session
    *  `reloadSkills()` refresh). The SDK returns skills + commands in ONE merged
    *  `supportedCommands()` list with no per-entry flag, but carries the skill
@@ -3159,6 +3175,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       this.permissionModeRevisions.set(state, revision);
       const stillCurrent = () => this.sessions.get(opts.sessionId) === state && this.permissionModeRevisions.get(state) === revision;
       state.permissionMode = mode;
+      state.bypassHolds = false;
+      let forbidden = false;
       // Apply live to an alive query (the SDK supports mid-session mode
       // changes — a per-turn-spawn adapter can't do this). This does NOT
       // interrupt the current turn; it changes the gate for subsequent
@@ -3173,8 +3191,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           appliedId = applied;
           claudeApplied = applied;
         }
-      } catch {
+      } catch (error) {
         if (!stillCurrent()) return;
+        // Settings can forbid Bypass, an organization's among them. Any other
+        // refusal only says that this query was built without it.
+        forbidden = mode === "bypass" && /disabled by settings|is on hold/i.test(error instanceof Error ? error.message : String(error));
         // A LIVE query can reject "auto": the classifier is MODEL-GATED
         // ("Cannot set permission mode to auto: auto mode unavailable for
         // this model" — e.g. Haiku, verified on CLI 2.1.170/2.1.186).
@@ -3209,9 +3230,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // every pending request for this session; the blocked turn then
       // proceeds instead of hanging until the response timeout. Only once the
       // person has stayed in it: passing it on the way to another mode is no yes.
-      if (mode === "bypass" && state.pendingPermissions.size > 0) {
+      // From then on it holds for the rest of this turn as well.
+      if (state.permissionMode === "bypass" && state.query && !forbidden) {
         const release = setTimeout(() => {
           if (!stillCurrent()) return;
+          state.bypassHolds = true;
           for (const [permissionId, resolve] of state.pendingPermissions) {
             // Native once-only gates and plans still need their own deliberate decision.
             if (resolve.requiresExplicitApproval) continue;
@@ -4898,7 +4921,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // remains untouched. A loop wake clears its now-fired timer before the
       // new turn starts.
       hooks: {
-        ...(host ? { PreToolUse: host.hooks } : {}),
+        // A host answers for its own chats, by the rights of the person whose turn it is.
+        ...(host ? { PreToolUse: host.hooks } : state.permissionMode !== "bypass" ? { PreToolUse: [claudeBypassHook(state)] } : {}),
         ...(fullAccessQuestions ? { PreToolUse: [...(host?.hooks ?? []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
           hooks: [async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};
