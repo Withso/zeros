@@ -5,8 +5,8 @@ import type { RemoteChatChoice } from "./remote-chat-queues";
 export const REMOTE_MENUS_KEY = "zeros:remote-menus:v1";
 const MAX_PAIRINGS = 16, MAX_CHATS = 200;
 /** `settings`: saved by an app that keeps a model's efforts only from a computer that takes one. */
-const Saved = z.record(z.string(), z.object({ settings: z.literal(true).optional(), agents: RemoteAgentsListResultSchema.optional(), choices: z.array(z.tuple([z.string(), RemoteAgentChoiceSchema])) }));
-interface Menus { agents?: RemoteAgentsList; choices: Map<string, RemoteChatChoice> }
+const Saved = z.record(z.string(), z.object({ settings: z.literal(true).optional(), files: z.boolean().optional(), agents: RemoteAgentsListResultSchema.optional(), choices: z.array(z.tuple([z.string(), RemoteAgentChoiceSchema])) }));
+interface Menus { files?: boolean; agents?: RemoteAgentsList; choices: Map<string, RemoteChatChoice> }
 
 /**
  * What each computer last answered the menus of a message box with, so that a
@@ -21,16 +21,24 @@ export class RemoteMenus {
   constructor(private readonly storage?: Pick<Storage, "getItem" | "setItem">) {
     try {
       const saved = Saved.safeParse(JSON.parse(storage?.getItem(REMOTE_MENUS_KEY) ?? "null"));
-      if (saved.success) for (const [pairing, { settings, agents, choices }] of Object.entries(saved.data)) this.pairings.set(pairing, { ...(agents && { agents: settings ? agents : withoutSettings(agents) }), choices: new Map(choices) });
+      if (saved.success) for (const [pairing, { settings, files, agents, choices }] of Object.entries(saved.data)) this.pairings.set(pairing, { files, ...(agents && { agents: settings ? agents : withoutSettings(agents) }), choices: new Map(choices) });
     } catch { /* The computers answer again. */ }
   }
 
   agents(pairing: string): RemoteAgentsList | undefined { return this.pairings.get(pairing)?.agents; }
+  /** Whether it takes files with a message. */
+  files(pairing: string): boolean { return !!this.pairings.get(pairing)?.files; }
   choice(pairing: string, chatKey: string): RemoteChatChoice | undefined { return this.pairings.get(pairing)?.choices.get(chatKey); }
 
   keepAgents(pairing: string, agents: RemoteAgentsList): void {
     if (same(this.agents(pairing), agents)) return;
     this.used(pairing).agents = agents;
+    this.save();
+  }
+
+  keepFiles(pairing: string, files: boolean): void {
+    if (files === this.files(pairing)) return;
+    this.used(pairing).files = files;
     this.save();
   }
 
@@ -60,7 +68,7 @@ export class RemoteMenus {
   }
 
   private save(): void {
-    try { this.storage?.setItem(REMOTE_MENUS_KEY, JSON.stringify(Object.fromEntries([...this.pairings].map(([pairing, { agents, choices }]) => [pairing, { settings: true, agents, choices: [...choices] }])))); }
+    try { this.storage?.setItem(REMOTE_MENUS_KEY, JSON.stringify(Object.fromEntries([...this.pairings].map(([pairing, { files, agents, choices }]) => [pairing, { settings: true, files, agents, choices: [...choices] }])))); }
     catch { /* They are still in this window. */ }
   }
 }

@@ -28,7 +28,12 @@ export class RemoteChatDrafts {
 
   get(chatKey: string): RemoteDraft | undefined { return this.drafts.get(chatKey); }
 
-  /** `files`: those that lie on the other computer already. */
+  /** Whether a box holds this file, as far as this window has shown it. `except`: the chat whose own box changes just now. */
+  names(attachmentId: string, except?: string): boolean {
+    return [...this.drafts].some(([chatKey, { files }]) => chatKey !== except && files?.some(file => file.attachmentId === attachmentId));
+  }
+
+  /** `files`: those in the box. One that never got to its computer is asked for again when the box shows it. */
   set(chatKey: string, text: string, files?: readonly MessageFile[]): void {
     const draft = draftOf(text, files);
     if (JSON.stringify(draft) === JSON.stringify(this.get(chatKey) ?? NONE)) return;

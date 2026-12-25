@@ -11,7 +11,9 @@ const person = (n: number, name: string | null) => ({ accountId: id(100 + n), co
 type OwnMessage = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; files?: { attachmentId: string; name: string; mimeType: string; size: number }[] };
 const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state }) as OwnMessage;
 
-type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice; waitsForOthers?: true };
+type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice; waitsForOthers?: true; files?: Record<string, NonNullable<OwnMessage["files"]>> };
+const PLAN = { attachmentId: id(400), name: "plan.png", mimeType: "image/png", size: 3 };
+
 function setup(change: Partial<There> = {}, hasQueue = true) {
   const at: There = { connected: true, prompts: [], waiting: [], paused: null, turn: null, ...change };
   const prompts = vi.fn(async (_chat: string, _action: RemotePromptAction): Promise<unknown> => ({ prompts: at.prompts, failed: [], deviceId: DEVICE }));
@@ -21,12 +23,13 @@ function setup(change: Partial<There> = {}, hasQueue = true) {
   const choose = vi.fn(async (_chat: string, change: RemoteChoiceChange) => { at.choice = changedChoice(at.choice!, change); });
   const whole = vi.fn(async (_chat: string, _operationId: string): Promise<string | null> => null);
   const keepBack = vi.fn(async (_chat: string, _operationId: string, keep: boolean) => keep);
-  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, whole, keepBack, resume, turn: () => at.turn, stop, choose });
+  const files = vi.fn(async (_chat: string, ids: readonly string[]) => new Map(ids.flatMap(asked => at.files?.[asked] ? [[asked, at.files[asked]]] : [])));
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, whole, files, keepBack, resume, turn: () => at.turn, stop, choose });
   const listener = vi.fn();
   const leave = queues.subscribe(CHAT, listener);
   const shown = () => queues.view(CHAT)?.messages.map(message => `${message.text} (${message.sender ? message.sender.name : "me"}, ${message.state})`);
   const settled = () => vi.waitFor(() => expect(queues.view(CHAT)).toBeDefined());
-  return { at, prompts, waiting, whole, keepBack, resume, stop, choose, queues, listener, leave, shown, settled };
+  return { at, prompts, waiting, whole, files, keepBack, resume, stop, choose, queues, listener, leave, shown, settled };
 }
 
 it("shows what waits there in its order, this device's own with its whole text, and what is still only here after it", async () => {
@@ -78,11 +81,12 @@ it("has the computer keep a message back before anybody changes it, and says whe
   await vi.waitFor(() => expect(w.shown()).toHaveLength(2));
   const [there, here] = w.queues.view(CHAT)!.messages;
   w.whole.mockResolvedValueOnce("from my other Mac, all of it");
-  expect(await w.queues.beginChange(CHAT, there!)).toBe("from my other Mac, all of it");
-  expect([await w.queues.beginChange(CHAT, here!), w.whole.mock.calls.length, w.keepBack.mock.calls]).toEqual(["mine 2", 1, [[CHAT, id(1), true], [CHAT, id(2), true]]]);
+  expect(await w.queues.beginChange(CHAT, there!)).toEqual({ text: "from my other Mac, all of it", files: [] });
+  expect([await w.queues.beginChange(CHAT, here!), w.whole.mock.calls.length, w.keepBack.mock.calls]).toEqual([{ text: "mine 2", files: [] }, 1, [[CHAT, id(1), true], [CHAT, id(2), true]]]);
   // A file alone has no words.
   w.whole.mockResolvedValueOnce("");
-  expect(await w.queues.beginChange(CHAT, there!)).toBe("");
+  w.files.mockResolvedValueOnce(new Map([[id(1), [PLAN]]]));
+  expect(await w.queues.beginChange(CHAT, there!)).toEqual({ text: "", files: [PLAN] });
   w.keepBack.mockRejectedValueOnce(new RemoteRefusedError("turn-not-owned"));
   expect(await w.queues.beginChange(CHAT, there!)).toBeNull();
   // It started meanwhile, and this list hears of that.
@@ -95,6 +99,12 @@ it("has the computer keep a message back before anybody changes it, and says whe
   w.whole.mockRejectedValueOnce(new Error("lost"));
   await expect(w.queues.beginChange(CHAT, there!)).rejects.toThrow("lost");
   expect(w.keepBack.mock.calls).toEqual([[CHAT, id(1), true], [CHAT, id(1), false]]);
+  // Nor its files, which a change without them would take away.
+  w.keepBack.mockClear();
+  w.whole.mockResolvedValueOnce("from my other Mac, all of it");
+  w.files.mockRejectedValueOnce(new Error("no files"));
+  await expect(w.queues.beginChange(CHAT, there!)).rejects.toThrow("no files");
+  expect(w.keepBack.mock.calls).toEqual([[CHAT, id(1), true], [CHAT, id(1), false]]);
 });
 
 it("reads the list again when a change or a removal came too late", async () => {
@@ -104,6 +114,20 @@ it("reads the list again when a change or a removal came too late", async () => 
   w.prompts.mockRejectedValueOnce(new RemoteRefusedError("superseded"));
   await expect(w.queues.act(CHAT, { do: "change", operationId: id(1), text: "other" })).rejects.toMatchObject({ reason: "superseded" });
   expect(w.shown()).toEqual([]);
+});
+
+it("shows with which files a message of somebody else waits, and still shows it when nobody answers for them", async () => {
+  const plan = PLAN, notes = { ...plan, attachmentId: id(401), name: "notes.md" };
+  const w = setup({
+    waiting: [{ sender: person(1, "Priya"), text: "look", cut: false }, { sender: person(2, "Tom"), text: "go on", cut: false }, { sender: { ...person(3, null), controllerId: DEVICE }, text: "mine 3", cut: false }],
+    prompts: [{ ...own(3, "waiting"), files: [notes] }], files: { [id(1)]: [plan], [id(3)]: [plan] },
+  });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.messages.map(message => message.files)).toEqual([[plan], undefined, [notes]]));
+  expect(w.files).toHaveBeenCalledWith(CHAT, [id(1), id(2), id(3)]);
+  w.files.mockRejectedValue(new Error("no answer"));
+  w.queues.event(CHAT, { kind: "queue" });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.messages.map(message => message.files)).toEqual([undefined, undefined, [notes]]));
+  expect(w.shown()).toHaveLength(3);
 });
 
 it("reads the host again on each event, and at most once more for a burst of them", async () => {
@@ -331,7 +355,7 @@ it("keeps a message that starts until its row can be in the chat, whoever wrote 
 
 it("shows the choice from before the app's start, keeps it when an answer is lost, and saves what the host says", async () => {
   const at = { connected: false, waiting: vi.fn(async (): Promise<RemoteChatQueue | null> => { throw new Error("no answer"); }) }, plan = { modeId: "plan", modelId: null }, keepChoice = vi.fn();
-  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts: async () => ({ prompts: [], failed: [], deviceId: DEVICE }), waiting: at.waiting, whole: async () => null, keepBack: async () => false,
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts: async () => ({ prompts: [], failed: [], deviceId: DEVICE }), waiting: at.waiting, whole: async () => null, files: async () => new Map(), keepBack: async () => false,
     resume: async () => {}, turn: () => null, stop: async () => {}, choose: async () => {}, lastChoice: () => plan, keepChoice });
   expect(queues.choice(CHAT)).toEqual(plan);
   queues.subscribe(CHAT, () => {});

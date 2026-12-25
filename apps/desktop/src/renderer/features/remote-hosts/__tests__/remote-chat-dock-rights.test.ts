@@ -28,7 +28,7 @@ it("puts one line in place of the message box for somebody who may run no agent 
   const waiting = { messages: [{ operationId: "op-1", text: "Add tests", state: "unsent" }, { operationId: "op-2", text: agentHandoverOver([{ sessionId: chatId, ended: "completed" }]), sender: { controllerId: "phone", name: "Priya" }, state: "waiting" }], failed: [], paused: null, pausedHere: false, turnId: null };
   let rights = ["read", "run-agent"];
   h.bridge = {
-    host: () => ({ name: "studio", grant: { repositories: { web: rights } } }), connected: () => true,
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", grant: { repositories: { web: rights } } }), connected: () => true,
     rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => waiting },
     chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
@@ -59,7 +59,7 @@ it.each<[string | null, string]>([
   const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-out", unavailable: [] }], checkedAt: 1 };
   let answered = false;
   h.bridge = {
-    host: () => ({ name: "studio", organizationId, grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", organizationId, grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => undefined }, chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => answered, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
@@ -104,7 +104,7 @@ it("lets a person take back what they sent from another device, and nothing of s
   const from = (accountId: string, name: string, operationId: string) => ({ operationId, text: `From ${name}`, cut: false, state: "waiting", sender: { accountId, controllerId: name, operationId, name } });
   const waiting = { messages: [from("acct_me", "my other Mac", "op-1"), from("acct_her", "Priya", "op-2")], failed: [], paused: null, pausedHere: false, turnId: null };
   h.bridge = {
-    host: () => ({ name: "studio", grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => waiting, act: act_ }, chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
@@ -124,7 +124,7 @@ it("goes through a computer's modes in the order of this Mac, without the one th
   const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], models: [{ id: "claude-haiku-4-5", name: "Claude Haiku 4.5" }], permissionModes }], checkedAt: 1 };
   let queue = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null, choice: { modeId: "auto", modelId: "claude-haiku-4-5" } };
   h.bridge = {
-    host: () => ({ name: "studio", grant: { repositories: { web: ["read", "edit", "terminal", "run-agent"] } } }), connected: () => true,
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", grant: { repositories: { web: ["read", "edit", "terminal", "run-agent"] } } }), connected: () => true,
     rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: (_chat: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, view: () => queue,
       choose: async (_chat: string, change: object) => { saved.push(change); queue = { ...queue, choice: { ...queue.choice, ...change } }; for (const listener of [...listeners]) listener(); } },
@@ -155,7 +155,7 @@ it.each<[string, object, string | null, boolean]>([
   let view: object = { messages: [{ operationId: "op-1", text: "Add tests", state: "waiting" }], failed: [], paused: null, pausedHere: false, turnId: null, choice: { modeId: null, modelId: null } };
   const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], ...change }], checkedAt: 1 };
   h.bridge = {
-    host: () => ({ name: "studio", organizationId, grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true,
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", organizationId, grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true,
     rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => view }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh: async () => {} },
   };
