@@ -285,7 +285,9 @@ describe("following work on another computer", () => {
     const s = await begun(), two = await s.more("two");
     expect(await s.ask("session.cancel")).toEqual({ sessionId: s.sessionId, outcome: "stopped" });
     expect(s.asked).toEqual([{ kind: "stop", handoverId: two }, { kind: "stop", handoverId: s.one }]);
-    s.follow.stop = "person-since"; expect(await s.ask("session.cancel")).toMatchObject({ outcome: "goes-on-for-a-person" });
+    s.follow.stop = "person-since"; expect(await s.ask("session.cancel")).toEqual({ sessionId: s.sessionId, outcome: "goes-on-for-a-person",
+      note: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." });
+    s.follow.stop = "over"; expect(await s.ask("session.cancel")).toEqual({ sessionId: s.sessionId, outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." });
     expect(await s.ask("session.cancel", {}, { mode: "plan" })).toMatchObject({ code: "MODE_FORBIDS" });
   });
 

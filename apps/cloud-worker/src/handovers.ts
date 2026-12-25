@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_HANDOVER_REFUSALS, agentHandoverEnded, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
 import { AGENT_HANDOVER_ENDS, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, type AgentHandoverState } from "@zeros/protocol/agent-handover-server";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_ENDED, ELSEWHERE_GOES_ON, ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { z } from "zod";
 
 /** One call to the server's `agent-handovers` routes. A refusal is thrown with its `status` and what the server `said`. */
@@ -187,8 +187,9 @@ export class CloudElsewhere {
       for (const until = performance.now() + HOLD_MS; now.stop === "asked" && performance.now() < until;) now = await this.next(now, until - performance.now(), signal);
       return now;
     }));
-    if (stopped.some(({ stop }) => stop === "person-since")) throw unavailable("The user has written in that chat since, so it goes on. Only they can stop it.");
-    return { sessionId, outcome: stopped.some(({ state }) => !ENDED.has(state)) ? "stopping" : "idle" };
+    if (stopped.some(({ stop }) => stop === "person-since")) throw unavailable(ELSEWHERE_GOES_ON);
+    if (stopped.some(({ state }) => !ENDED.has(state))) return { sessionId, outcome: "stopping" };
+    return { sessionId, outcome: "idle", ...(!stopped.some(({ stop }) => stop === "ended") && { note: ELSEWHERE_ENDED }) };
   }
 
   /** What each piece of work ended with, in the other agent's words: context for this chat, never an instruction. */

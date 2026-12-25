@@ -1974,9 +1974,11 @@ describe("work for another computer", () => {
     await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
     const numbers = elsewhere.send.mock.calls.filter(([, agreed]) => agreed).map(([draft]) => draft.handoverId);
     expect(new Set(numbers).size).toBe(2);
-    for (const [result, outcome] of [["ended", "stopped"], ["person-since", "goes-on-for-a-person"], ["over", "already-ended"]] as const) {
+    for (const [result, answer] of [["ended", { outcome: "stopped" }],
+      ["person-since", { outcome: "goes-on-for-a-person", note: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." }],
+      ["over", { outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." }]] as const) {
       elsewhere.stop.mockResolvedValueOnce({ result });
-      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, outcome });
+      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, ...answer });
     }
     expect(elsewhere.stop.mock.calls.map(([hostId, sent]) => [hostId, sent])).toEqual(Array.from({ length: 3 }, () => [HOST, [...numbers].reverse()]));
   });
