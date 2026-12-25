@@ -23,7 +23,7 @@ import { remoteMachines, useRemoteMachines, type RemoteMachine } from "../../fea
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { useMyUserId } from "../../platform/team-sharing-state";
-import { RemoteCreatePage } from "./remote-create-page";
+import { CreateComputerPage } from "./create-computer-page";
 import { RunOnMenu } from "./run-on-menu";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { connectCloudAgentMessage, createTrayState } from "./create-tray";
@@ -126,6 +126,7 @@ import { canCreateWorkspaceIn, localWorkShowsEverywhere, localWorkspaceOwner } f
 import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
+import { CreatePage } from "./create-page";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
@@ -202,7 +203,7 @@ export function DispatcherPage(props: DispatcherPageProps) {
   if (paused) return <main className="p-8"><CloudWorkspacePausedNotice /></main>;
   const machine = machines.find(row => row.pairing === pairing), owner = machine && machineOwner(machine);
   if (machine && account && (owner === undefined || machineShownHere(owner))) return (
-    <RemoteCreatePage key={machine.pairing} account={account} machine={machine} active={active} projects={projects}
+    <CreateComputerPage key={machine.pairing} account={account} machine={machine} active={active} projects={projects}
       picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
         onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
   );
@@ -867,22 +868,9 @@ function ActiveDispatcherPage({
       : null;
 
   return (
-    <main
-      data-composer-pane=""
-      className="bg-bg1 flex min-h-0 min-w-0 flex-1 overflow-hidden"
-      aria-labelledby="create-workspace-title"
-      aria-describedby="create-workspace-description"
-    >
-      <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-auto p-8">
-      <div className="flex w-full max-w-[640px] flex-col gap-2">
-        <div className="flex min-w-0 flex-col gap-2">
-          <h1 id="create-workspace-title" className="sr-only">
-            Create a workspace
-          </h1>
-          <p id="create-workspace-description" className="sr-only">
-            Pick a repository and describe a task.
-          </p>
-
+    <CreatePage
+      panel={preview.panel}
+      dialogs={<>
           {projectDialog === "new" && cloud.projects && projectOwner && (
             <NewProjectDialog organization={projectOwner} canManage={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
               userKey={cloud.githubLevels.key} connections={cloud.githubLevels.connections}
@@ -908,12 +896,8 @@ function ActiveDispatcherPage({
                 } catch (error) { toast.error("Couldn't add the repositories", { description: error instanceof Error ? error.message : String(error) }); }
               }} />
           )}
-
-          {/* Project and source belong to the selected owner, even during a cold read. */}
-          <div
-            data-dispatcher-context=""
-            className="flex min-w-0 items-center gap-1 px-1"
-          >
+      </>}
+      context={<>
             {/* Project selector */}
             {cloud.computerMode && cloud.projects ? <CloudProjectPicker
               projects={cloud.projects}
@@ -1074,8 +1058,8 @@ function ActiveDispatcherPage({
                 </TabsList>
               </Tabs>
             ))}
-          </div>
-
+      </>}
+    >
           {!unified && computerCreateNotice?.owner === cloud.computerOwner && cloud.computerOwner && (
             <p className="text-fg3 mb-2 px-2 text-xs" role="status">{computerCreateNotice.message}</p>
           )}
@@ -1118,10 +1102,6 @@ function ActiveDispatcherPage({
               onQuickStart={() => onQuickStart({ onSelect: selectAddedProject })}
             />
           )}
-        </div>
-      </div>
-      </div>
-      {preview.panel}
-    </main>
+    </CreatePage>
   );
 }

@@ -60,7 +60,7 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
   await expect.poll(async () => (await calls()).at(-1)).toMatch(/^save: /);
   const made = await calls();
   await expect(box).toHaveText("");
-  check("The text comes back after a restart, and Enter makes the workspace, its chat and the first message", made[0] === "workspace.create" && made[1].startsWith("chats.upsert: ") &&
+  check("The text comes back after a restart, and Enter makes the workspace, its chat and the first message", made[0] === "workspace.create" && made[1] === "begins: {}" && made[2].startsWith("chats.upsert: ") &&
     made.at(-1).startsWith("save: Fix the build today ("), made.join());
 
   const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -89,8 +89,35 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
   check("A picked file is there after a restart, opens beside the box, and stands in the new chat until the computer has it", text.trim() === "Build this" && files[0].name === "plan.png" && !early.length &&
     last[0] === "attach: plan.png" && last[1].startsWith("save: Build this (") && last[1].endsWith(" + plan.png"), JSON.stringify([text, files, early, last]));
 
+  for (const theme of ["", "&light"]) {
+    await open(theme);
+    const row = page.locator("[data-dispatcher-context]"), from = row.locator("[data-create-source-trigger]"), into = row.locator("[data-create-target-trigger]"), menu = page.getByRole("dialog");
+    await expect(from).toHaveText("main");
+    await expect(into).toHaveText("Merge intomain");
+    await from.click();
+    await expect(menu.getByRole("tab")).toHaveText(["Branches", "Pull requests"]);
+    // It opens where the person was last.
+    await menu.getByRole("tab", { name: "Branches" }).click();
+    await expect(menu.getByRole("button", { name: "fix/login" })).toBeVisible();
+    await shot(`branches${theme && "-light"}`);
+    await menu.getByRole("tab", { name: "Pull requests" }).click();
+    await menu.getByText("Faster start of the app").click();
+    await expect(menu).toHaveCount(0);
+    await into.click();
+    await menu.getByRole("option", { name: "release/2.4" }).click();
+    await expect(from).toHaveText("#12 · Faster start of the app");
+    await expect(into).toHaveText("Merge intorelease/2.4");
+    await shot(`row${theme && "-light"}`);
+    await box.fill("Review it");
+    await box.press("Enter");
+    await expect.poll(async () => (await calls()).at(-1)).toMatch(/^save: /);
+    const begins = (await calls()).find(call => call.startsWith("begins: "));
+    check(`It goes on with a pull request of GitHub's and merges where the person picked${theme && ", also in light"}`, begins === 'begins: {"continues":{"branch":"faster-start","target":"release/2.4","pullRequest":12}}', begins);
+  }
+
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?create&before`);
   await expect(create).toHaveText("Create");
   check("An older computer has no button for files", await button("Add attachment").count() === 0);
+  check("Nor has it GitHub's branches or a target", await page.locator("[data-create-source-trigger]").innerText() === "Default branch" && await page.locator("[data-create-target-trigger]").count() === 0);
   check("The page runs without page errors", errors.length === 0, errors.join("; "));
 }

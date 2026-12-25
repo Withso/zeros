@@ -12,13 +12,14 @@ import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
+import { controlPlane } from "../features/team/control-plane";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
 import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
 import { useWorkspaceStore } from "../state/workspace-store";
-import { RemoteCreatePage } from "../shell/dispatcher/remote-create-page";
+import { CreateComputerPage } from "../shell/dispatcher/create-computer-page";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { Toaster } from "../shared/ui/primitives/elements";
 
@@ -69,7 +70,7 @@ function act(action: RemotePromptAction) {
 
 /** `before`: a computer that takes no effort and no speed yet. */
 const query = new URLSearchParams(location.search), creates = query.has("create"), isNew = query.has("new"), before = query.has("before");
-const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 5, "agents.list": 3, AGENT_SET_MODEL: 2, AGENT_PROMPT: 4, AGENT_STEER: 2, AGENT_UNQUEUE: 2 };
+const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 5, "agents.list": 3, AGENT_SET_MODEL: 2, AGENT_PROMPT: 4, AGENT_STEER: 2, AGENT_UNQUEUE: 2, "workspace.create": 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
   signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1", ...(!before && { efforts: ["low", "high"], speeds: ["fast", "ultrafast"] }) }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
@@ -92,7 +93,7 @@ const commands = {
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
   operations: async () => ok({
-    operations: [...(before ? [] : ["chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
+    operations: [...(before ? [] : ["workspace.create", "hostGithub.projects", "chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
       operation, revision: revisions[operation] ?? 1, state: "available",
     })),
   }),
@@ -102,7 +103,7 @@ const commands = {
     return ok(action.do === "draft" ? there.draft : action.do === "keep-draft" ? { text: null } : act(action));
   },
   handout: async (_askId: string, yes: boolean) => { there.calls.push(`goOn: ${yes}`); return ok("taken"); },
-  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) => operation === "chats.attachment" ? there.files.has(asked.attachmentId)
+  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) => operation === "hostGithub.projects" ? ok({ repositories: [{ repositoryId: "web", project: "acme/web" }] }) : operation === "chats.attachment" ? there.files.has(asked.attachmentId)
     ? ok({ attachmentId: asked.attachmentId, digest: "d".repeat(64), size: 1, offset: 0, encoding: "base64", base64: "eA==" }) : { ok: false, reason: "failed" } : ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
@@ -127,7 +128,8 @@ const commands = {
       return ok({ detached: there.files.delete(piece.attachmentId!) });
     }
     if (operation === "workspace.create") {
-      there.calls.push(operation);
+      const { agentId: _agent, ...begins } = params as { agentId?: string };
+      there.calls.push(operation, `begins: ${JSON.stringify(begins)}`);
       return ok({ workspaceId: WORKSPACE });
     }
     if (params.chat) {
@@ -148,6 +150,11 @@ const commands = {
     return ok(operation === "AGENT_RESUME_QUEUE" ? { resumed: true } : { cancelled: true });
   },
 } as unknown as RemoteHostCommands;
+
+/** What GitHub shows this person of the computer's repository. */
+controlPlane.remoteGithubSources = async ({ kind }) => kind === "branches"
+  ? { branches: [{ name: "main", isDefault: true }, ...["fix/login", "release/2.4", "topic"].map(name => ({ name, isDefault: false }))] }
+  : { pullRequests: [{ number: 12, title: "Faster start of the app", isDraft: false, headBranch: "faster-start", baseBranch: "main", url: "https://github.com/acme/web/pull/12", headRepository: "acme/web" }] };
 
 /** The app's own start, so that the page knows its computers as the app does. */
 acceptOrganizationSnapshot({ user: { id: id(100), email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
@@ -214,7 +221,7 @@ function Dock() {
 }
 function Create() {
   const machine = useRemoteMachines()[0];
-  return machine ? <TooltipProvider><RemoteCreatePage account={id(100)} machine={machine} active projects={[]} picker={null} /></TooltipProvider> : null;
+  return machine ? <TooltipProvider><CreateComputerPage account={id(100)} machine={machine} active projects={[]} picker={null} /></TooltipProvider> : null;
 }
 declare global { interface Window { remoteDock: typeof fixture } }
 window.remoteDock = fixture;

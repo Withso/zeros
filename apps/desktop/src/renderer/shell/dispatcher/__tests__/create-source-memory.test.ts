@@ -60,6 +60,9 @@ const feature: DispatcherBase = { kind: "branch", label: "feature", branch: "ref
 const local = (value: DispatcherBase | null, onChange = vi.fn()) => createElement(CreateFromSource, { project, value, onChange });
 const cloud = (value: DispatcherBase | null, onChange = vi.fn()) =>
   createElement(CloudComputerSourcePicker, { readKey: "source", repository, defaultBranch: "main", value, onChange, active: true, disabled: false });
+/** A computer's own menu, with GitHub's lists. */
+const computer = (value: DispatcherBase | null, onChange = vi.fn()) =>
+  createElement(CloudComputerSourcePicker, { readKey: "source", placement: "computer", repository, defaultBranch: "main", value, onChange, active: true, disabled: false });
 
 const trigger = () => document.querySelector<HTMLElement>("[data-create-source-trigger]")!;
 const clear = () => document.querySelector<HTMLElement>("[data-create-source-clear]");
@@ -73,6 +76,7 @@ const closePicker = () => act(() => { document.dispatchEvent(new KeyboardEvent("
 describe.each([
   ["Local", local, "Pull requests", "local"],
   ["cloud", cloud, "Pull requests", "cloud"],
+  ["another computer's", computer, "Pull requests", "computer"],
 ])("%s 'Create from'", (_, picker, prsLabel, placement) => {
   it("reopens on the tab used last when no source is chosen", () => {
     render(picker(null));
