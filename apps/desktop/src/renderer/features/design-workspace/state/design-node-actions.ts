@@ -141,7 +141,11 @@ export async function applyDesignNodeAction(input: DesignNodeActionInput): Promi
   const done = waiting ? waiting.then((layers) => !layers ? null
     : runDesignNodeAction(layers.left && layers.view.selectedFrame ? { ...input, layers: { frame: layers.view.selectedFrame, nodeIds: layers.view.selectedNodeIds } } : input))
     : runDesignNodeAction(input);
-  if (waiting) holdDesignHistory(workspaceId, done);
+  if (waiting) {
+    holdDesignHistory(workspaceId, done);
+    // Only once it runs, its layers leave the selection or others take their place.
+    runs(measuring, workspaceId, done);
+  }
   if (input.action === "duplicate" && !input.layers) runs(copying, workspaceId, done);
   return done;
 }

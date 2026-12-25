@@ -140,6 +140,17 @@ describe("canvas node commands", () => {
       expect(follows()).toBe(false);
     });
 
+    it("comes after a Delete that waits itself, so it doesn't group what that takes away", async () => {
+      let undone = () => {};
+      mocks.undoing = new Promise<void>((resolve) => { undone = resolve; });
+      const deleting = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+      const { done } = run();
+      undone();
+      await Promise.all([deleting, done]);
+      expect(mocks.edit).toHaveBeenCalledOnce();
+      expect(seen).toEqual([]);
+    });
+
     it("comes after an undo that still runs, with the layers that one selects", async () => {
       let undone = () => {};
       mocks.undoing = new Promise<void>((resolve) => { undone = resolve; });

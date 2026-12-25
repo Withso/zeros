@@ -203,6 +203,11 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await page.keyboard.press("Meta+z");
   await page.keyboard.press("Meta+z");
   await page.keyboard.press("Shift+A");
+  // The first Undo brings back a row as well, so both have to be through.
+  await page.evaluate(async (id) => {
+    const { designHistoryRunning } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    await designHistoryRunning(id);
+  }, ID);
   await expect.poll(wrapped).toMatch(/^flow-/);
   await expect.poll(async () => (await selected()).join()).toMatch(/^flow-[^,]*$/);
   check("Shift+A while Undo still brings the layers back waits for them", await layers() === start + 1 && await toasts() === 0);

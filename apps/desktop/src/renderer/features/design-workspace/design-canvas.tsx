@@ -1247,6 +1247,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // frame, selection overlay, Layers row, and inspector field.
   const inlineTextDraftRef = useRef("");
   const inlineTextWordsRef = useRef<InlineTextWords | null>(null);
+  /** The undo that ran already when the last words were handed in: it doesn't
+   * take them back. */
+  const inlineTextAfterUndoRef = useRef<Promise<void> | undefined>(undefined);
   const inlineTextEditRef = useRef<InlineTextEdit | null>(null);
   inlineTextEditRef.current = inlineTextEdit;
   const inlineTextPreviewRef = useRef<{
@@ -2238,6 +2241,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         finishInlineTextCommit(textCommitGuardRef.current, key);
         return;
       }
+      inlineTextAfterUndoRef.current = designHistoryRunning(workspaceId);
       setInlineTextEdit((current) =>
         current?.id === edit.id
           ? { ...current, status: "committing" }
@@ -2509,8 +2513,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           void prepareDesignMovementFrame(workspaceId, frame).then((saved) => editMarkedTextRef.current(saved, details.oid, () => {}), () => {});
           return;
         }
-        // Unless an undo is taking them back.
-        if (!workspaceId || !designHistoryRunning(workspaceId)) details = { ...details, text: inlineTextDraftRef.current };
+        // Unless an undo pressed after them is taking them back.
+        const undo = workspaceId ? designHistoryRunning(workspaceId) : undefined;
+        if (!undo || undo === inlineTextAfterUndoRef.current) details = { ...details, text: inlineTextDraftRef.current };
       }
       // Words of any text can get a style while it is typed in.
       marked ??= newDesignTab && (details.text?.length ?? 0) <= DESIGN_MARKED_TEXT_MAX_LENGTH
@@ -2577,6 +2582,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   });
 
   editMarkedTextRef.current = editMarkedText;
+
+  /** Starts typing once the layer is read. After a save the frame reads it
+   * anew, and the letters pressed meanwhile would be commands. */
+  const editTextOnceRead = useLatestCallback((frame: DesignCanvasFrameWire, nodeId: string) => {
+    if (!workspaceId) return;
+    const tool = activeToolRef.current;
+    void holdDesignTextKeys(viewportRef.current, async () => {
+      const saved = await prepareDesignMovementFrame(workspaceId, frame);
+      const details = await designFrameRuntime(workspaceId, frame.file)?.getNodeDetails(nodeId);
+      const selection = designWorkspaceView(workspaceId);
+      if (!canEditDesignNodeText(details) || activeToolRef.current !== tool || inlineTextEditRef.current?.status === "editing" ||
+        selection.selectedFrame !== frame.file || selection.selectedNodeId !== nodeId) return false;
+      finishInlineTextTool(saved, details);
+      return true;
+    }).catch((textError) => {
+      toast.error("Couldn’t start text editing", { description: errorMessage(textError) });
+    });
+  });
 
   /** Runtime glyph paint is suppressed only after the host editor has
    * actually mounted with the same text. Requesting suppression before the
@@ -7579,7 +7602,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (childId) navigateToNode(childId);
         else if (selectedFrame && canEditDesignNodeText(selectedNodeDetails)) {
           finishInlineTextTool(selectedFrame, selectedNodeDetails);
-        }
+        } else if (newDesignTab && selectedFrame && !selectedNodeDetails) editTextOnceRead(selectedFrame, view.selectedNodeId);
         return;
       }
       if (
@@ -7780,6 +7803,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     folder,
     savedEditingSession,
     editMarkedText,
+    editTextOnceRead,
     finishInlineTextTool,
     finishNodeNudge,
     fitFrames,
