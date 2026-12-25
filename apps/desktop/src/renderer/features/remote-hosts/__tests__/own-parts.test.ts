@@ -38,6 +38,7 @@ const OWN_PARTS: Record<string, string> = {
   "shell/command-palette-controller.tsx": READS,
   "shell/conversation/add-workspace-machine.tsx": "Adds a computer from the workspace menu, where this Mac and Cloud are already.",
   "shell/conversation/workspace-branch-label.tsx": READS,
+  "shell/conversation/workspace-header.tsx": READS,
   "shell/dispatcher/dispatcher-modal.tsx": READS,
   "shell/dispatcher/remote-create-page.tsx": `${REPLACED}the page for a new workspace.`,
   "shell/pr/remote-git-actions.tsx": `${REPLACED}the Git actions.`,
