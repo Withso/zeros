@@ -651,18 +651,20 @@ export class RemoteHostsService {
 
   private zerosAskedAt = 0;
 
-  /** Asks Zeros about computers that are away: whether this person still has them. No answer changes nothing. */
+  /** Asks Zeros about computers that are away, whether this person still has them, and what each one is called now. No answer changes nothing. */
   private async askZeros(): Promise<void> {
     const { generation, owner } = this, controller = this.current(), { registrations } = this.deps, at = this.now();
     if (!owner || !controller || !registrations?.standing || this.localOnly) return;
     this.zerosAskedAt = at;
     try {
       const enrolled = await this.names.list(list => list.enrolled && !this.sessions.has(list.hostId) ? list : null);
-      const hosts = controller.paired().filter(host => enrolled.some(list => list.hostId === host.hostId && list.pairingId === host.pairingAlias));
       // Asked before: one named only meanwhile isn't in this answer.
-      const listed = new Set(hosts.filter(host => controller.listed.has(host.pairingAlias)).map(host => host.hostId));
-      const standing = hosts.length ? await registrations.standing(hosts, { account: owner.account, session: owner.session }) : undefined;
-      if (!standing) return;
+      const paired = controller.paired(), listed = new Set(paired.filter(host => controller.listed.has(host.pairingAlias)).map(host => host.hostId));
+      const hosts = paired.filter(host => enrolled.some(list => list.hostId === host.hostId && list.pairingId === host.pairingAlias));
+      const asked = paired.filter(host => hosts.includes(host) || listed.has(host.hostId));
+      const standing = asked.length ? await registrations.standing(asked, { account: owner.account, session: owner.session }) : undefined;
+      if (!standing || this.generation !== generation) return;
+      this.takeNames(controller, standing.names);
       for (const { hostId, pairingAlias } of hosts) {
         // Connected meanwhile, it answers for itself.
         if (this.generation !== generation || this.sessions.has(hostId) || !controller.paired().some(host => host.pairingAlias === pairingAlias)) continue;
@@ -1609,15 +1611,21 @@ export class RemoteHostsService {
     const { registrations } = this.deps, { owner } = this, controller = this.current();
     const host = controller?.paired().find(entry => entry.hostId === hostId);
     if (!registrations || !owner || !controller || !host) return;
-    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input), name => {
-      try { if (controller.nameLocal(host.pairingAlias, name) && this.current() === controller) this.publish(); } catch { /* Said again at the next start. */ }
-    });
+    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input), name => this.takeNames(controller, { [hostId]: name }));
     if (outcome === "listed" || outcome === "held") this.setListed(controller, host.pairingAlias);
     if (outcome === "listed") {
       try { controller.listed.register(owner.session, host.pairingAlias, controller.paired().map(entry => entry.pairingAlias)); } catch { /* Registered again at the next start. */ }
       this.deps.cloudQuestions?.listed();
     }
     return outcome;
+  }
+
+  /** As Zeros lists them now. Until it does, a computer has the name it was added under. */
+  private takeNames(controller: RemoteHostController, names: Record<string, string>): void {
+    try {
+      const changed = controller.paired().filter(({ hostId, pairingAlias }) => names[hostId] && controller.nameListed(pairingAlias, names[hostId]));
+      if (changed.length && this.current() === controller) this.publish();
+    } catch { /* Said again at the next start. */ }
   }
 
   /**

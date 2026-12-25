@@ -646,7 +646,7 @@ describe("chats kept on this device", () => {
       const says = { answer };
       return { says, standing: vi.fn(async () => {
         if (!says.answer) throw new Error("offline");
-        return { gone: [], confirmed: [], projects: {}, ...says.answer };
+        return { gone: [], confirmed: [], projects: {}, names: {}, ...says.answer };
       }) };
     };
     const shown = async (service: RemoteHostsService) => (await service.savedWorkspaces(OWNER)).result as { hosts: { hostId: string; organizationId?: string | null; workspaces: { workspaceId: string }[] }[] };

@@ -87,14 +87,14 @@ describe("registering a device with Zeros", () => {
       none: [], otherKey: [machine({ hostKey: key("X"), devices: [HOST.controllerKey] })], administers: [machine({ administer: true, devices: null })],
       otherDevice: [machine({ devices: [key("E")], projects })], own: [machine({ devices: [HOST.controllerKey], projects })], older: [machine({ devices: [HOST.controllerKey] })],
     };
-    const gone = { gone: [HOST.hostId], confirmed: [], projects: {} }, named = { [HOST.hostId]: projects };
+    const gone = { gone: [HOST.hostId], confirmed: [], projects: {}, names: {} }, named = { [HOST.hostId]: projects }, names = { [HOST.hostId]: "Build box" };
     let asked = "";
     const t = setup(() => list(...answers[asked]!));
     const said: Record<string, unknown> = {};
     for (asked of Object.keys(answers)) said[asked] = await t.registrations.standing([HOST], ME);
     expect(said).toEqual({
-      none: gone, otherKey: gone, administers: { gone: [], confirmed: [], projects: {} },
-      otherDevice: { gone: [], confirmed: [], projects: named }, own: { gone: [], confirmed: [HOST.hostId], projects: named }, older: { gone: [], confirmed: [HOST.hostId], projects: {} },
+      none: gone, otherKey: gone, administers: { gone: [], confirmed: [], projects: {}, names },
+      otherDevice: { gone: [], confirmed: [], projects: named, names }, own: { gone: [], confirmed: [HOST.hostId], projects: named, names }, older: { gone: [], confirmed: [HOST.hostId], projects: {}, names },
     });
     expect(new Set(t.calls.map(call => call.path))).toEqual(new Set(["/v1/remote-hosts/machines?projects=1"]));
     expect(await setup(() => ({ status: 503 })).registrations.standing([HOST], ME)).toBeUndefined();
@@ -274,13 +274,13 @@ describe("the app with an enrolled host", () => {
     cleanups.push(() => stopHost());
     const c = await testController(socketCarrier(() => h.socketPath), { account, localSocket: () => h.socketPath });
 
-    let reachable = true, identity: RemoteHostsIdentity | null = { account, session: randomUUID() };
+    let reachable = true, called = "Build box", identity: RemoteHostsIdentity | null = { account, session: randomUUID() };
     const posted: string[] = [], signIns = new Map<string, string>(), removed = new Set<string>();
     const request: MachineRequest = async (method, _path, body) => {
       if (!reachable) throw new TypeError("fetch failed");
       const audience = { hostId: h.pairings ? c.store.list()[0]!.hostId : "", profileId: c.store.list()[0]!.profileId, hostKey: signer!.publicKey };
       const member = plane?.facts.members[0];
-      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind, organizationId: own ? null : randomUUID(), name: "Build box", ...audience,
+      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind, organizationId: own ? null : randomUUID(), name: called, ...audience,
         lastAnsweredAt: null, administer: false, devices: member.devices }] : [] } };
       const input = RemoteMachineDeviceSchema.parse(body);
       if (!nodeRemoteCrypto.verify(input.deviceKey, Buffer.from(remoteMachineDeviceProof({ accountId: account, machineId: MACHINE, at: input.at })), input.signature)) return { status: 403, code: "machine_proof_invalid", data: null };
@@ -326,7 +326,7 @@ describe("the app with an enrolled host", () => {
       pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace", ...(options.github ? ["push-publish" as const] : [])] }, undefined, options.local && PROFILE),
       reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; }, pause: (on: boolean) => plane!.pause(on),
       away: () => h.transport.stop(),
-      async enrollNow() { await stopHost(); enrolled = true; h = telling(await start()); } };
+      async enrollNow() { await stopHost(); enrolled = true; h = telling(await start()); }, called: (name: string) => { called = name; } };
   }
   const connect = (w: Awaited<ReturnType<typeof world>>) => w.app.connect(CALLER, w.c.store.list()[0]!.hostId);
   const list = (w: Awaited<ReturnType<typeof world>>) => w.app.read(CALLER, w.c.store.list()[0]!.hostId, "workspace.list", undefined, {});
@@ -495,15 +495,45 @@ describe("the app with an enrolled host", () => {
     expect(await list(w)).toMatchObject({ ok: true });
   }, 20_000);
 
-  it("leaves the name of another computer as it was added", async () => {
-    const w = await world({ enrolled: true, kind: "personal" });
+  it.each(["personal", "organization"] as const)("shows another computer under the name Zeros lists it, a %s one", async kind => {
+    const w = await world({ enrolled: true, kind });
+    const start = () => { w.app.contentsEnded(CALLER.contents); expect(w.app.setEnabled(CALLER, true)).toEqual({ enabled: true }); };
+    await w.pair();
+    const { label, hostId } = w.c.store.list()[0]!;
+    expect(label).not.toBe("Build box");
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(shown(w).name).toBe("Build box"));
+    expect(w.events.filter(event => event.kind === "hosts").at(-1)).toMatchObject({ hosts: [{ name: "Build box" }] });
+    // It got another name meanwhile: heard when this Mac wakes, with the connection as it is.
+    w.called("Build box 2");
+    w.app.reconnect();
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ name: "Build box 2", connected: true }));
+    // As an earlier version left it, and now it's away.
+    w.c.store.rename(hostId, label);
+    await w.away();
+    w.reach(false);
+    start();
+    expect(shown(w).name).toBe(label);
+    w.reach(true);
+    start();
+    await vi.waitFor(() => expect(shown(w).name).toBe("Build box 2"));
+    expect(w.posted).toHaveLength(1);
+  }, 20_000);
+
+  it("leaves the name of a computer that Zeros doesn't list, or lists without one", async () => {
+    const w = await world({ enrolled: false });
     await w.pair();
     const { label } = w.c.store.list()[0]!;
     expect(await connect(w)).toEqual({ ok: true });
+    expect(shown(w).name).toBe(label);
+    w.called("");
+    await w.enrollNow();
+    await vi.waitFor(async () => expect(await connect(w)).toEqual({ ok: true }), { timeout: 10_000 });
     await vi.waitFor(() => expect(w.posted).toHaveLength(1));
-    expect([label, shown(w).name]).toEqual([label, label]);
-    expect(label).not.toBe("Build box");
-  }, 20_000);
+    w.app.reconnect();
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    expect(shown(w).name).toBe(label);
+  }, 30_000);
 
   it("says of the person's own computer that this device has to be added again, also after a restart, until it is", async () => {
     const w = await world({ enrolled: true, kind: "personal" });
