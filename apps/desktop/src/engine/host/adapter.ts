@@ -12,6 +12,7 @@ import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostGithubAccess } from "./github-access";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostGithubStanding } from "./github-standing";
+import type { BaseAccess } from "./base-branch";
 import type { PublishBinding } from "./publish-branch";
 import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { writesCommit } from "./git-author";
@@ -194,7 +195,7 @@ export interface HostEnginePort {
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   /** Fetches the branch that a workspace with this base would begin from, until `until`. */
-  fetchBase?(repository: string, baseBranch: string | undefined, target: Extract<PublishBinding["target"], { kind: "github" }>, authorized: () => boolean, until: number): Promise<void>;
+  fetchBase?(repository: string, baseBranch: string | undefined, access: BaseAccess, authorized: () => boolean, until: number): Promise<void>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
   renameWorkspace?(native: string, title: string): boolean;
@@ -247,8 +248,8 @@ export interface HostEnginePort {
   promptScopeAllowed?(scope: RemotePrincipal & { repositoryId: string }): boolean;
   /** `provider`: for a chat that isn't there yet. */
   agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
-  /** Whether the provider has this model here. Yes as well while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
-  modelOffered?(provider: string, modelId: string, effort?: string): Promise<boolean>;
+  /** The provider's own ID here for the model that an agent named. Null: it has none. The ID itself while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
+  modelThere?(provider: string, modelId: string, effort?: string): Promise<string | null>;
   chatProvider?(chatId: string): string | null;
   /** The mode the chat's open session is in now, whatever the chat has saved. */
   runningMode?(chatId: string): string | null;
@@ -3037,9 +3038,10 @@ export class HostAdapter {
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
     const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
       (!carried || (handover.from.chat.at === "computer" && handovers.workedIn(chatId, handover.from.chat.computerId, sender.accountId ?? "")));
-    const available = (!port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider)) &&
-      // Which model an effort without one would be for, nobody knows here.
-      (to.kind === "chat" || (to.model === null ? to.effort === null : port.modelOffered ? await port.modelOffered(to.provider, to.model, to.effort ?? undefined) : to.effort === null));
+    const ready = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
+    const model = to.kind === "chat" || to.model === null || !ready ? null : port.modelThere ? await port.modelThere(to.provider, to.model, to.effort ?? undefined) : to.effort === null ? to.model : null;
+    // Which model an effort without one would be for, nobody knows here.
+    const available = ready && (to.kind === "chat" || (to.model === null ? to.effort === null : model !== null));
     this.assertAccess(session, "run-agent", place, destination);
     this.assertAccess(session, "read", place, destination);
     // Its number names the new chat, so it can't be one that somebody made otherwise.
@@ -3065,7 +3067,7 @@ export class HostAdapter {
     if (!available || modeId === undefined || !from.success || fresh?.name != null ||
         (to.kind === "new-chat" && !HostModelIdSchema.nullable().safeParse(to.model).success))
       return { state: "refused", reason: "not-possible" };
-    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model, ...(to.kind === "new-chat" && to.effort && { effort: to.effort }) } as HostPromptChoice;
+    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : model, ...(to.kind === "new-chat" && to.effort && { effort: to.effort }) } as HostPromptChoice;
     if (!known) handovers.arrive(handover, this.now(), { repositoryId, workspaceId: destination });
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
@@ -3910,8 +3912,9 @@ export class HostAdapter {
   /** What begins at the same moment shares one fetch, and a repository has only one at a time: two can refuse each other the ref. */
   private readonly bases = new Map<string, { base: string | undefined; done: Promise<void> }>();
 
-  /** A new workspace begins from what GitHub has now, where this computer has access of its own. Without it, or without an answer in
-   * time, it begins from what is here, and the log says why. */
+  /** A new workspace begins from what GitHub has now. A person's own computer asks with the access it was given, and without one with its own
+   * Git sign-in, which its agents have too. An organization's computer has only its administrator's, which is nobody else's. Without
+   * an answer in time it begins from what is here, and the log says why. */
   private async freshBase(repositoryId: string, base: string | undefined, allowed: () => boolean): Promise<void> {
     const { port, github } = this.deps, until = Date.now() + BASE_LIMIT_MS;
     for (let other = this.bases.get(repositoryId); other; other = this.bases.get(repositoryId)) {
@@ -3919,7 +3922,9 @@ export class HostAdapter {
       if (other.base === base || Date.now() >= until) return;
     }
     if (!github || !port.fetchBase) return;
-    const done = github.fetchStanding(repositoryId, this.standingFor(repositoryId), allowed, until, (target, current) => port.fetchBase!(repositoryId, base, target, current, until))
+    // Not on Windows yet. Never on a Mac: its keychain, or an SSH key's agent, may ask on the screen, and that window outlives the fetch.
+    const own = this.deps.access?.machine?.kind === "personal" && process.platform === "linux" ? "own" : null;
+    const done = github.fetchForBase(repositoryId, this.standingFor(repositoryId) ?? own, allowed, until, (access, current) => port.fetchBase!(repositoryId, base, access, current, until))
       .then(() => undefined, () => undefined).finally(() => { this.bases.delete(repositoryId); });
     this.bases.set(repositoryId, { base, done });
     await done;

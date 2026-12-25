@@ -67,6 +67,10 @@ export const AGENT_HANDOVER_REFUSALS = {
   "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+export function agentModelThere(model: string, has: readonly string[]): string | null {
+  const plain = (id: string) => id.replace(/\[1m\]$/i, "");
+  return has.find(id => id === model) ?? has.find(id => plain(id) === plain(model)) ?? null;
+}
 const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
 export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
   return listing(has, ids => `${agent} ${where} has no model "${short(model)}". It has: ${ids}. Without a model it takes its default.`);

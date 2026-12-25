@@ -12,6 +12,9 @@ import { mf, start } from "../../../../../apps/relay/test/harness";
 import * as relayVersions from "@zeros/protocol/relay/credentials";
 import { runHostCli } from "../../../src/engine/host/cli";
 import { accountVault } from "../../../src/cli-vault";
+import { hostSigned } from "../../../src/engine/host/named-room";
+import { inviteMachine } from "../../../src/engine/host/machine-invite";
+import { newSealKey, openForWish, REMOTE_ADDING_CONTEXTS } from "@zeros/protocol/remote-adding";
 import * as services from "../../../src/engine/host/service-inventory";
 import * as running from "../../../src/engine/host/direct-registration";
 import { hostServiceLabel } from "../../../src/engine/host/service-definition";
@@ -1036,6 +1039,61 @@ it.each(["answers", "doesn't answer", "is waited for no longer"])("waits for the
   expect(seconds).toBeGreaterThan(14);
   expect(seconds).toBeLessThan(20);
 }, 60_000);
+
+it("lets in a device that its owner adds through Zeros while setup waits, with nothing but the code of both sides", async () => {
+  const w = await setup(), opened = openHostProfile({ root: w.root }), machineId = randomUUID(), ownerId = randomUUID(), identity = readHostIdentity(opened.hostDb)!;
+  const plane = await loopbackDirectory({ ...identity, hostKey: readHostDeviceKey(opened.hostDb)! }, {
+    revision: 1, maxAgeMs: null, projects: [], machine: { machineId, ownerId, kind: "personal", trustedPeople: false, offlineHistory: "prohibited" },
+    members: [{ accountId: ownerId, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+  });
+  onTestFinished(plane.close);
+  try {
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: ownerId }, Date.now());
+  } finally { opened.release(); }
+  const host = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
+  onTestFinished(async () => { await host.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("online through Relay")), { timeout: 30_000 }).toBe(true);
+  // Nobody runs setup, so nothing listens.
+  expect(plane.adding.listening).toBeUndefined();
+  const lines: string[] = [], said: string[] = [], codes: string[] = [];
+  const waiting = inviteMachine(["--profile", w.root], { everything: true, out: line => lines.push(line), err: line => said.push(line),
+    prompt: async question => {
+      if (!question.startsWith("Type the code")) return "";
+      // Another one asks while this one's code is awaited.
+      expect((await ask("Another")).answer).toEqual({ state: "busy" });
+      return codes[0]!;
+    } });
+  const seal = newSealKey(), wish = (deviceName: string) => {
+    const { signer } = generateDeviceKey();
+    return hostSigned(signer, REMOTE_ADDING_CONTEXTS.wish, { ...identity, machineId, accountId: ownerId, deviceKey: signer.publicKey, deviceName, sealKey: seal.publicKey, listening: plane.adding.listening });
+  };
+  const listens = (before?: string) => expect.poll(() => plane.adding.listening, { timeout: 15_000 }).not.toBe(before);
+  const ask = async (name: string) => {
+    const text = wish(name), before = plane.adding.answers.length;
+    plane.adding.give!(text);
+    await expect.poll(() => plane.adding.answers.length, { timeout: 15_000 }).toBe(before + 1);
+    return { text, answer: plane.adding.answers.at(-1)!.answer };
+  };
+  await listens();
+  const before = plane.adding.listening, { text, answer } = await ask("Arun’s MacBook");
+  // It listens on for another one, with a new number.
+  await listens(before);
+  if (answer.state !== "invited") throw new Error(answer.state);
+  const invitation = JSON.parse(openForWish(answer.sealed, text.payload, seal.secretKey));
+  expect(relayVersions.committedCode(invitation.invitationId)).toBe("required");
+  expect(relayVersions.committedCode(JSON.parse(lines[0]!).invitation.invitationId)).toBe("offered");
+  const client = internalController(join(w.dir, "mac"), "mac", fixtureSealing(), w.target);
+  onTestFinished(() => client.shutdown());
+  const paired = await client.pairRelay({ invitation, source: "copied-text", label: "studio", controllerName: "Arun’s MacBook", confirmCode: async view => { codes.push(view.code); return true; } });
+  if (!paired.ok) throw new Error(paired.reason);
+  // The Mac's app does this once its person has said Yes.
+  await expect.poll(() => said.at(-1), { timeout: 15_000 }).toBe("Now press Yes on your Mac.");
+  plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [paired.host.controllerKey] })) });
+  expect(await waiting).toBe(0);
+  expect(said.some(line => /^Pairing request from "Arun’s MacBook", \d\d:\d\d\.$/.test(line))).toBe(true);
+  const grants = await callHostAdmin(w.root, { op: "grants.list" });
+  expect(grants.ok && "grants" in grants && grants.grants.length).toBe(1);
+}, 90_000);
 
 it("invites from the only installed host and requires the selected access and the Mac code", async () => {
   const w = await setup();

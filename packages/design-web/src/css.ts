@@ -6,7 +6,7 @@ import { designDocumentBody, withExplicitDesignBody } from "./document-body";
 import { designPartOfNodeId, designPartStyleAttribute, mergeDesignPartStyleOverride } from "./component-overrides";
 import { mutateDesignComponentStateStyles } from "./component-states";
 import { designNodeAttributes, designNodeElements, identifyDesignHtmlNodes, mutateDesignNodeAttributeSource } from "./html";
-import { isContainedDesignReference, resolveDesignLocalReference } from "./references";
+import { htmlAttributeSource, isContainedDesignReference, resolveDesignLocalReference } from "./references";
 
 import type {
   DesignAuthoredKeyframes,
@@ -173,8 +173,15 @@ function decodeCssEscapes(value: string): string {
   });
 }
 
-/** The declarations of a style attribute, as they are written. */
-export function designInlineDeclarations(value: string): InlineDeclaration[] {
+/** Reads the attribute as CSS sees it: the `;` of `&quot;` ends nothing. Spans
+ * are the ones in the source. */
+function inlineDeclarations(source: string): InlineDeclaration[] {
+  const { value, offset } = htmlAttributeSource(source);
+  return designInlineDeclarations(value, offset);
+}
+
+/** The declarations of a style whose entities are already read. */
+export function designInlineDeclarations(value: string, offset = (index: number) => index): InlineDeclaration[] {
   const declarations: InlineDeclaration[] = [];
   let segmentStart = 0;
   let quote = "";
@@ -224,10 +231,10 @@ export function designInlineDeclarations(value: string): InlineDeclaration[] {
         try {
           declarations.push({
             property: normalizeDesignCssProperty(property),
-            start: segmentStart,
-            end,
-            valueStart,
-            valueEnd,
+            start: offset(segmentStart),
+            end: offset(end),
+            valueStart: offset(valueStart),
+            valueEnd: offset(valueEnd),
             value: rawValue.replace(/\s*!\s*important\s*$/i, "").trimEnd(),
             important,
           });
@@ -335,7 +342,7 @@ function inlineStyleForNode(
     content: attribute.content,
     after: attribute.after,
     quote: attribute.quote,
-    declarations: designInlineDeclarations(attribute.content),
+    declarations: inlineDeclarations(attribute.content),
   };
 }
 
@@ -396,7 +403,7 @@ function mutateInlineStyles(
   const attribute = styleAttributeContent(raw);
   if (!attribute) throw new Error("Malformed design style attribute.");
   let content = attribute.content;
-  const declarations = designInlineDeclarations(content);
+  const declarations = inlineDeclarations(content);
   const edits: SourceEdit[] = [];
   const additions: Array<[string, string]> = [];
   for (const [property, value] of styles) {
@@ -431,7 +438,7 @@ function mutateInlineStyles(
   }
   if (additions.length > 0) {
     const separator = content.trim()
-      ? content.trimEnd().endsWith(";")
+      ? htmlAttributeSource(content).value.trimEnd().endsWith(";")
         ? " "
         : "; "
       : "";

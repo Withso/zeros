@@ -59,7 +59,7 @@ async function appOf(account: string, all: Awaited<ReturnType<typeof computer>>[
   const at = (hostId: string) => all.find(row => row.hostId === hostId)!, own = { by: null as string | null, later: 0 };
   const hosts: HandoverHosts = {
     list: () => all.map(({ hostId, name }) => ({ hostId, name, online: true, repositories: { web: permissions }, labels: { web: "website" } })),
-    takes: hostId => at(hostId).offers(["agent.handover", "agent.handoverApart"], 1), carries: hostId => at(hostId).offers(["agent.handover", "agent.handoverApart"], 2),
+    takes: hostId => at(hostId).offers(["agent.handover", "agent.handoverApart"], 1), carries: hostId => at(hostId).offers(["agent.handover", "agent.handoverApart"], 2), findsModels: hostId => at(hostId).offers(["agent.handover", "agent.handoverApart"], 3),
     operate: (hostId, name, destination, params) => at(hostId).operate(name, destination as never, params) as never, read: (hostId, ...rest) => at(hostId).read(...rest),
     status: (hostId, operationId) => at(hostId).status(operationId), pending: hostId => at(hostId).client.call("pending", {}) as Promise<Reply>,
   };
