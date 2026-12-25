@@ -10,6 +10,8 @@ import { observeDesignSelectionRest } from "./design-selection-rest";
 import { closeDesignCard, useDesignCard, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView } from "./state/design-workspace-ui";
 
+/** How long a value let go is still on its way to the canvas and back. */
+const SAVED_MS = 1_500;
 /** The inspector still shows the selection of before. */
 const BEHIND = "[data-design-selection-settling], [data-design-inspector-behind]";
 const LONGEST_WAIT_MS = 250;
@@ -46,8 +48,10 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     const measure = designCardCanvas(workspaceId, canvas, (file) => frameBoundsRef.current(file));
     const beside = layers?.frame ? surface.querySelector<HTMLElement>('[data-design-card="layers"]') : null;
     const selected = () => designWorkspaceView(workspaceId).selectedNodeIds.join();
-    /** A press that began in the card holds one of its values. */
-    let held = false, stands = { x: 0, y: 0, for: "" };
+    /** A press in the card holds one of its values, and for a moment after the
+     * hand is up, while the canvas shows what was saved. */
+    let heldUntil = 0, stands = { x: 0, y: 0, for: "" };
+    const held = () => performance.now() < heldUntil;
     const stand = (x: number, y: number) => {
       stands = { x, y, for: selected() };
       element.style.transform = `translate(${x}px, ${y}px)`;
@@ -77,8 +81,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
 
     const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => measure.frame(frame));
     const settle = () => {
-      const stays = held || inUse(element);
-      held = false;
+      const stays = held() || inUse(element);
       if (leftWithFrame()) {
         if (element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
         hideDesignCard(element);
@@ -106,7 +109,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     caughtUp.observe(element, { subtree: true, attributeFilter: ["data-design-selection-settling", "data-design-inspector-behind"] });
     const stopRest = observeDesignSelectionRest(surface, (state) => {
       if (state !== "rest") {
-        const stays = held || inUse(element);
+        const stays = held() || inUse(element);
         stopWaiting();
         // Its own value is changing, or the pointer is on its way to one.
         if (state === "changing" && stays || state === "moving" && hasOpenPart(element)) return;
@@ -115,13 +118,20 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       } else if (!behind()) settle();
       else waiting ||= window.setTimeout(() => { waiting = 0; settle(); }, LONGEST_WAIT_MS);
     });
-    const press = (event: PointerEvent) => { if (event.button === 0) held = true; };
-    const leave = () => { if (!held && !inUse(element)) place(); };
-    element.addEventListener("pointerdown", press);
+    const press = (event: PointerEvent) => {
+      const target = event.target as Node;
+      // A choice in one of the card's menus, outside its tree, is a press too.
+      heldUntil = event.button === 0 && (element.contains(target) || hasOpenPart(element) && !canvas.contains(target)) ? Infinity : 0;
+    };
+    const release = () => { if (heldUntil) heldUntil = performance.now() + SAVED_MS; };
+    const leave = () => { if (!held() && !inUse(element)) place(); };
+    window.addEventListener("pointerdown", press, true);
     element.addEventListener("pointerleave", leave);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
     const resize = () => {
       if (waiting || element.hasAttribute("data-aside")) return;
-      if (!held && !inUse(element)) return place();
+      if (!held() && !inUse(element)) return place();
       const { bottom } = measure.area();
       if (stands.y + element.offsetHeight > bottom) stand(stands.x, Math.max(0, bottom - element.offsetHeight));
     };
@@ -132,8 +142,10 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       stopWaiting();
       caughtUp.disconnect();
       sizes.disconnect();
-      element.removeEventListener("pointerdown", press);
+      window.removeEventListener("pointerdown", press, true);
       element.removeEventListener("pointerleave", leave);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
       element.removeAttribute("data-entering");
       element.removeAttribute("data-instant");
       element.style.transform = "";

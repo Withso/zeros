@@ -119,6 +119,18 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await page.mouse.up();
   check("pulling a name changes its value, and the card stands still while the tools step aside",
     steady.every(Boolean) && Number(await width.inputValue()) === start + 40, JSON.stringify([steady, start, await width.inputValue()]));
+  const digits = await box(width);
+  await page.mouse.move(digits.x + 12, digits.y + digits.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(digits.x + 40, digits.y + digits.height / 2, { steps: 5 });
+  await expect(width).toHaveValue(String(start + 68));
+  check("the number itself pulls too, and without an end it has a ruler", await card.locator(".zd-pull-ruler").count() === 1 && await card.locator("[data-pull-track]").count() === 0);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.mouse.click(digits.x + 12, digits.y + digits.height / 2);
+  check("Escape puts it back, and a press alone starts typing",
+    await width.inputValue() === String(start + 40) && await width.evaluate((input) => input === document.activeElement && input.selectionStart === 0 && input.selectionEnd === input.value.length));
+  await page.keyboard.press("Escape");
   await page.mouse.move(at.x + 8, stands.y - 40);
 
   await card.getByRole("combobox", { name: "Weight" }).click();
@@ -242,13 +254,41 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   const gap = around.locator('input[aria-label="Gap"]'), parent = around.getByRole("button", { name: /^In / });
   check("the card ends with the layout and the gap of the layer around",
     (await around.locator(".zd-card-name").allInnerTexts()).join() === "Layout,Gap" && await gap.inputValue() === "20" && await drawn() === "row 20px");
-  const pull = await box(around.locator("button.zd-card-name", { hasText: "Gap" }));
-  await page.mouse.move(pull.x + 8, pull.y + pull.height / 2);
+  const row = around.locator('[data-design-inspector-field][data-design-field-label="Gap"]');
+  const track = row.locator("[data-pull-track]"), grip = track.locator("[data-pull-grip]");
+  const pull = await box(around.locator("button.zd-card-name", { hasText: "Gap" })), y = pull.y + pull.height / 2;
+  const number = async () => Number(await gap.inputValue());
+  await page.mouse.move(pull.x + 8, y);
   await page.mouse.down();
-  await page.mouse.move(pull.x + 14, pull.y + pull.height / 2, { steps: 3 });
-  await page.mouse.move(pull.x + 38, pull.y + pull.height / 2, { steps: 6 });
+  await page.mouse.move(pull.x + 10, y);
+  check("a press alone shows no slider", await track.count() === 0);
+  await page.mouse.move(pull.x + 38, y, { steps: 6 });
+  await expect.poll(number).toBe(45);
+  await expect.poll(drawn).toBe("row 45px");
+  const first = await box(grip);
+  check("pulling its gap changes the frame at once, and the card stays", await card.isVisible());
+  await page.mouse.move(pull.x + 78, y, { steps: 6 });
+  await expect.poll(number).toBe(81);
+  const moved = (await box(grip)).x - first.x;
+  check("the row is the slider, and its grip moves as far as the hand", Math.abs(moved - 40) <= 1, String(moved));
+  await page.mouse.move(pull.x + 600, y, { steps: 3 });
+  await expect.poll(number).toBe(200);
+  check("at its end the track gives a little", /^scaleX\(1\.0/.test(await track.evaluate((element) => element.style.transform)));
+  await page.mouse.move(pull.x + 8, y, { steps: 3 });
+  await expect.poll(number).toBe(20);
+  check("back where the pull began it has the old value, also from past the end", true);
+  await page.mouse.move(pull.x + 78, y, { steps: 3 });
+  await expect.poll(number).toBe(81);
+  await page.keyboard.press("Escape");
+  await expect.poll(drawn).toBe("row 20px");
+  await page.mouse.up();
+  await expect(track).toHaveCount(0);
+  check("Escape puts the old value back, and the slider goes", await number() === 20 && await card.isVisible());
+  await page.mouse.move(pull.x + 8, y);
+  await page.mouse.down();
+  await page.mouse.move(pull.x + 11, y);
+  await page.mouse.move(pull.x + 44, y, { steps: 6 });
   await expect.poll(drawn).toBe("row 50px");
-  check("pulling its gap changes the frame at once, and the card stays", await gap.inputValue() === "50" && await card.isVisible());
   await page.mouse.up();
   await page.waitForTimeout(400);
   check("and it stays when let go", await gap.inputValue() === "50" && await drawn() === "row 50px");

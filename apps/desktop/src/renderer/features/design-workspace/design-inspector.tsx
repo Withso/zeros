@@ -205,6 +205,7 @@ import {
   scrubDesignSteppedValue,
   withDesignPositionContext,
 } from "./design-style-values";
+import { designPullRange, type DesignPullRange } from "./design-value-pull";
 import { designFieldMixed, designValuesMixed } from "./design-style-mixed";
 import { dispatchDesignWorkspaceShortcut } from "./design-workspace-shortcuts";
 import {
@@ -238,6 +239,7 @@ import { designComponentDisplayTitle, designComponentIdentityLabel, designCompon
   designComponentTextLock, designMissingComponentOf, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designBindingLayerId, designBoundControlsFor, designSizeAxisControls, designControlLabels, designGatedReadPending, designRuntimeBindingsVersion, readDesignGatedBindings, subscribeDesignRuntimeBindings, designLayerBoundStyles, designMainLayerControls, designPartControls, designRuntimeBoundStyles, designSizingTargets, designWithoutBoundStyles, rememberDesignRuntimeBindings } from "./state/design-component-bindings";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { PullTrack, pullPast, pullRate, pullReach } from "../../shared/ui/primitives/pull-track";
 import type { DesignComponentOptionsTarget } from "./design-component-options";
 import {
   applyDesignEditCached,
@@ -325,6 +327,8 @@ interface InspectorEditFieldProps {
   /** Bounds a plain numeric value: typed, stepped or scrubbed input settles
    * on the nearest allowed value instead of failing on commit. */
   range?: { min: number; max: number };
+  /** In a row of the style card: a pull slides inside this range. */
+  pullRange?: DesignPullRange | null;
   compact?: boolean;
   /** A design token the winning declaration reads, shown as a pill in
    * place of the value while the field is unfocused and unedited. */
@@ -350,6 +354,12 @@ interface InspectorEditFieldProps {
     cancel: () => void;
   };
 }
+
+/** What a pull shows in the style card: a value with ends turns its row into a
+ * slider, one without shows a ruler that runs with the hand. */
+type InspectorPull =
+  | { kind: "slider"; from: number; value: number; min: number; max: number; past: number; leaving?: true }
+  | { kind: "ruler"; travel: number };
 
 interface InspectorFieldPresentation {
   text: string;
@@ -437,7 +447,12 @@ function focusInspectorCanvasViewport(from: Element): void {
 
 /** In a row of the style card the value has the box, not the whole field. */
 const FieldValue = ({ row, children }: { row: boolean; children: React.ReactNode }) =>
-  row ? <span className="zd-card-value">{children}</span> : <>{children}</>;
+  row ? <span className="zd-card-value" data-pull-value="">{children}</span> : <>{children}</>;
+
+/** Marks that run with the hand, under a value that has no end. */
+const PullRuler = ({ travel }: { travel: number }) => (
+  <span aria-hidden="true" className="zd-pull-ruler"><i style={{ transform: `translateX(${travel % 6}px)` }} /></span>
+);
 
 export function InspectorEditField({
   numericValue,
@@ -457,6 +472,7 @@ export function InspectorEditField({
   whole = false,
   measured = false,
   range,
+  pullRange = null,
   compact = false,
   token,
   tokenAccepts = null,
@@ -511,6 +527,7 @@ export function InspectorEditField({
   } | null>(null);
   const arrowSequenceRef = useRef<{ start: string } | null>(null);
   const [arrowStepping, setArrowStepping] = useState(false);
+  const [pull, setPull] = useState<InspectorPull | null>(null);
   const previewFrameRef = useRef<number | null>(null);
   /** The newest value asked for while this frame's preview already left. */
   const pendingPreviewRef = useRef<string | null>(null);
@@ -548,10 +565,10 @@ export function InspectorEditField({
     : [];
 
   /** A ranged value (opacity) settles inside its range. */
-  const withinBounds = (next: string) => {
-    const parts = range ? parseDesignStyleNumericParts(next) : null;
-    if (!range || !parts) return next;
-    const bounded = Math.min(range.max, Math.max(range.min, parts.number));
+  const withinBounds = (next: string, bounds: DesignPullRange | null | undefined = range) => {
+    const parts = bounds ? parseDesignStyleNumericParts(next) : null;
+    if (!bounds || !parts) return next;
+    const bounded = Math.min(bounds.max, Math.max(bounds.min, parts.number));
     return bounded === parts.number ? next : `${bounded}${parts.unit}`;
   };
   /** A scrub or arrow press also stops at zero where CSS takes no negative;
@@ -795,6 +812,148 @@ export function InspectorEditField({
     }
   }, [disabled, revalidating, setPresentedDraft]);
 
+  /** Pulls the value from its name, or in the card from the number itself,
+   * where a press without a pull goes on to `onPress`. */
+  const beginScrub = (event: React.PointerEvent<HTMLElement>, onPress?: () => void) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    scrubCancelRef.current?.();
+    if (mixed && mixedSteps) {
+      event.preventDefault();
+      const originX = event.clientX;
+      let lastX = event.clientX;
+      let distance = 0;
+      let moved = false;
+      let sent = 0;
+      let fine = false;
+      mixedScrubRef.current = true;
+      const end = () => {
+        mixedScrubRef.current = false;
+        scrubCancelRef.current = null;
+        setPull(null);
+      };
+      scrubCancelRef.current = beginDesignPointerGesture({
+        target: event.currentTarget,
+        pointerId: event.pointerId,
+        cursor: "ew-resize",
+        onMove: (pointerEvent) => {
+          if (!moved && Math.abs(pointerEvent.clientX - originX) < 3) return;
+          moved = true;
+          if (inCard) setPull({ kind: "ruler", travel: pointerEvent.clientX - originX });
+          fine = pointerEvent.altKey;
+          distance += (pointerEvent.clientX - lastX) * (pointerEvent.shiftKey ? 10 : 1);
+          lastX = pointerEvent.clientX;
+          const steps = Math.round(distance);
+          if (steps === sent) return;
+          sent = steps;
+          mixedSteps.preview(steps, fine);
+        },
+        onFinish: () => {
+          end();
+          if (sent === 0) {
+            mixedSteps.cancel();
+            if (!moved) onPress?.();
+            return;
+          }
+          // Admitted now even while the layers read back, so an Undo
+          // pressed after the release reverts this scrub.
+          showMixedMessage(mixedSteps.commit(sent, fine));
+        },
+        onCancel: () => {
+          end();
+          mixedSteps.cancel();
+        },
+      });
+      return;
+    }
+    const resolvedDraft = resolveDraft(
+      draftRef.current,
+      baselineRef.current,
+    );
+    const startValue = parseDesignStyleNumericParts(resolvedDraft)
+      ? resolvedDraft
+      : (numericValue ?? resolvedDraft);
+    if (scrubDesignNumericValue(startValue, 0) === null) return;
+    event.preventDefault();
+    const scrub = {
+      pointerId: event.pointerId,
+      originX: event.clientX,
+      startX: event.clientX,
+      startValue,
+      initialDraft: draftRef.current,
+      latestValue: startValue,
+      distance: 0,
+      moved: false,
+    };
+    scrubRef.current = scrub;
+    // The grip moves exactly as far as the hand.
+    const from = parseDesignStyleNumericParts(startValue)?.number ?? 0;
+    const bounds = inCard && row && pullRange
+      ? { min: Math.min(pullRange.min, from), max: Math.max(pullRange.max, from) }
+      : null;
+    const slide = bounds ? { ...bounds, rate: pullRate(messageField()?.clientWidth ?? 0, bounds.min, bounds.max) } : null;
+    let at = from;
+    const reach = (x: number) => slide ? pullReach(x - scrub.originX) : x - scrub.originX;
+    const letGo = () => {
+      scrubRef.current = null;
+      scrubCancelRef.current = null;
+      setPull((current) => current?.kind === "slider" ? { ...current, past: 0, leaving: true } : null);
+    };
+    const restore = () => {
+      letGo();
+      setPresentedDraft(scrub.initialDraft);
+      cancelPreview();
+    };
+    scrubCancelRef.current = beginDesignPointerGesture({
+      target: event.currentTarget,
+      pointerId: event.pointerId,
+      cursor: "ew-resize",
+      onMove: (pointerEvent) => {
+        if (!scrub.moved) {
+          if (Math.abs(pointerEvent.clientX - scrub.originX) < 3) return;
+          scrub.moved = true;
+        }
+        const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
+        const travel = reach(pointerEvent.clientX) - reach(scrub.startX);
+        scrub.startX = pointerEvent.clientX;
+        if (slide) {
+          at += travel * (pointerEvent.altKey ? 0.1 : 1) * slide.rate;
+          scrub.distance = at - from;
+        } else scrub.distance += travel * unitStep * (pointerEvent.shiftKey ? 10 : 1);
+        const next = scrubDesignSteppedValue(
+          scrub.startValue,
+          scrub.distance,
+          slide && pointerEvent.shiftKey ? unitStep * 10 : unitStep,
+        );
+        if (next === null) return;
+        const resolved = withinBounds(withinRange(next), slide);
+        if (slide) {
+          setPull({ kind: "slider", from, value: parseDesignStyleNumericParts(resolved)?.number ?? from,
+            min: slide.min, max: slide.max, past: pullPast(at, slide) });
+        } else if (inCard) setPull({ kind: "ruler", travel: pointerEvent.clientX - scrub.originX });
+        if (resolved === scrub.latestValue) return;
+        scrub.latestValue = resolved;
+        setPresentedDraft(resolved);
+        preview(resolved);
+      },
+      onFinish: () => {
+        // Merely pressing a label must not turn Hug/Fill/auto into a
+        // fixed number. Returning to the start is also a no-op.
+        if (
+          !scrub.moved ||
+          scrub.distance === 0 ||
+          scrub.latestValue === scrub.startValue
+        ) {
+          restore();
+          if (!scrub.moved) onPress?.();
+          return;
+        }
+        letGo();
+        void commitRef.current?.(scrub.latestValue);
+      },
+      onCancel: restore,
+    });
+  };
+
   const glyph = row ? null :
     icon ?? (compact && label === "Rotation" ? ("rotation" as const) : null);
   const labelText = glyph ? null : (shortLabel ?? label);
@@ -833,8 +992,10 @@ export function InspectorEditField({
         data-design-theme-mark={origin.themed ? "" : undefined}
         aria-readonly={origin.lock ? true : undefined}
         data-design-layout-field={compact ? "" : undefined}
+        data-design-pull={pull && !(pull.kind === "slider" && pull.leaving) ? pull.kind : undefined}
         className={cn("zd-field zd-inspector-field relative", row ? "zd-card-field" : "overflow-hidden")}
       >
+        {pull?.kind === "slider" ? <PullTrack {...pull} onGone={() => setPull(null)} /> : null}
         <button
           type="button"
           disabled={disabled}
@@ -844,126 +1005,9 @@ export function InspectorEditField({
             row ? "zd-card-name" : letterLabel ? "w-6" : "pr-1.5 pl-2 whitespace-nowrap",
           )}
           aria-label={`Scrub ${label}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return;
-            scrubCancelRef.current?.();
-            if (mixed && mixedSteps) {
-              event.preventDefault();
-              const originX = event.clientX;
-              let lastX = event.clientX;
-              let distance = 0;
-              let moved = false;
-              let sent = 0;
-              let fine = false;
-              mixedScrubRef.current = true;
-              const end = () => {
-                mixedScrubRef.current = false;
-                scrubCancelRef.current = null;
-              };
-              scrubCancelRef.current = beginDesignPointerGesture({
-                target: event.currentTarget,
-                pointerId: event.pointerId,
-                cursor: "ew-resize",
-                onMove: (pointerEvent) => {
-                  if (!moved && Math.abs(pointerEvent.clientX - originX) < 3) return;
-                  moved = true;
-                  fine = pointerEvent.altKey;
-                  distance += (pointerEvent.clientX - lastX) * (pointerEvent.shiftKey ? 10 : 1);
-                  lastX = pointerEvent.clientX;
-                  const steps = Math.round(distance);
-                  if (steps === sent) return;
-                  sent = steps;
-                  mixedSteps.preview(steps, fine);
-                },
-                onFinish: () => {
-                  end();
-                  if (sent === 0) {
-                    mixedSteps.cancel();
-                    return;
-                  }
-                  // Admitted now even while the layers read back, so an Undo
-                  // pressed after the release reverts this scrub.
-                  showMixedMessage(mixedSteps.commit(sent, fine));
-                },
-                onCancel: () => {
-                  end();
-                  mixedSteps.cancel();
-                },
-              });
-              return;
-            }
-            const resolvedDraft = resolveDraft(
-              draftRef.current,
-              baselineRef.current,
-            );
-            const startValue = parseDesignStyleNumericParts(resolvedDraft)
-              ? resolvedDraft
-              : (numericValue ?? resolvedDraft);
-            if (scrubDesignNumericValue(startValue, 0) === null) return;
-            event.preventDefault();
-            const scrub = {
-              pointerId: event.pointerId,
-              originX: event.clientX,
-              startX: event.clientX,
-              startValue,
-              initialDraft: draftRef.current,
-              latestValue: startValue,
-              distance: 0,
-              moved: false,
-            };
-            scrubRef.current = scrub;
-            const restore = () => {
-              scrubRef.current = null;
-              scrubCancelRef.current = null;
-              setPresentedDraft(scrub.initialDraft);
-              cancelPreview();
-            };
-            scrubCancelRef.current = beginDesignPointerGesture({
-              target: event.currentTarget,
-              pointerId: event.pointerId,
-              cursor: "ew-resize",
-              onMove: (pointerEvent) => {
-                if (
-                  !scrub.moved &&
-                  Math.abs(pointerEvent.clientX - scrub.originX) < 3
-                ) return;
-                scrub.moved = true;
-                const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
-                scrub.distance +=
-                  (pointerEvent.clientX - scrub.startX) * unitStep * (pointerEvent.shiftKey ? 10 : 1);
-                scrub.startX = pointerEvent.clientX;
-                const next = scrubDesignSteppedValue(
-                  scrub.startValue,
-                  scrub.distance,
-                  unitStep,
-                );
-                if (next === null) return;
-                const resolved = withinRange(next);
-                if (resolved === scrub.latestValue) return;
-                scrub.latestValue = resolved;
-                setPresentedDraft(resolved);
-                preview(resolved);
-              },
-              onFinish: () => {
-                // Merely pressing a label must not turn Hug/Fill/auto into a
-                // fixed number. Returning to the start is also a no-op.
-                if (
-                  !scrub.moved ||
-                  scrub.distance === 0 ||
-                  scrub.latestValue === scrub.startValue
-                ) {
-                  restore();
-                  return;
-                }
-                scrubRef.current = null;
-                scrubCancelRef.current = null;
-                void commitRef.current?.(scrub.latestValue);
-              },
-              onCancel: restore,
-            });
-          }}
+          onPointerDown={(event) => beginScrub(event)}
         >
-          <Label htmlFor={id} className="pointer-events-none text-inherit">
+          <Label htmlFor={id} data-pull-name="" className="pointer-events-none text-inherit">
             {glyph ? <InspectorGlyph name={glyph} /> : labelText}
           </Label>
         </button>
@@ -1007,6 +1051,12 @@ export function InspectorEditField({
             applied ? "text-fg1" : "text-fg2",
             (suffix && !tokenShown) || showUnit ? "pr-1" : "pr-2",
           )}
+          onPointerDown={(event) => {
+            // In the card the number pulls too; a press on it is there to type.
+            const input = event.currentTarget;
+            if (!inCard || disabled || origin.lock || event.ctrlKey || document.activeElement === input) return;
+            beginScrub(event, () => input.focus());
+          }}
           onFocus={(event) => {
             setFocused(true);
             // A small box: a click on it is there to replace the value.
@@ -1227,6 +1277,7 @@ export function InspectorEditField({
             </SelectContent>
           </Select>
         ) : null}
+        {pull?.kind === "ruler" ? <PullRuler travel={pull.travel} /> : null}
         </FieldValue>
       </div>
     </div>
@@ -1464,6 +1515,7 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       suffix={options?.suffix}
       percentage={options?.percentage}
       range={options?.percentage ? DESIGN_PERCENTAGE_RANGE : undefined}
+      pullRange={!options?.row ? null : options.percentage ? DESIGN_PERCENTAGE_RANGE : designPullRange(property, displayedValue, details?.rect)}
       placeholder={options?.mixed ? "Mixed" : (options?.placeholder ?? "–")}
       styleProperty={property}
       linkedProperties={options?.linkedProperties}
