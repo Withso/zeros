@@ -324,7 +324,7 @@ describe("the app with an enrolled host", () => {
         plane!.publish({ members: there ? [{ ...row, devices: [] }] : [] });
       },
       pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace", ...(options.github ? ["push-publish" as const] : [])] }, undefined, options.local && PROFILE),
-      reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; },
+      reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; }, pause: (on: boolean) => plane!.pause(on),
       away: () => h.transport.stop(),
       async enrollNow() { await stopHost(); enrolled = true; h = telling(await start()); } };
   }
@@ -623,6 +623,30 @@ describe("the app with an enrolled host", () => {
     expect([told(w), shown(w).noAccess]).toEqual([0, undefined]);
     await moved(hostId, { ...frame, expiresInMs: 60_000 });
     expect([told(w), shown(w).noAccess]).toEqual([1, true]);
+  }, 20_000);
+
+  it("says nothing about anybody's access while Zeros has paused connections", async () => {
+    const w = await world({ enrolled: true });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    w.pause(true);
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: false, paused: true }), { timeout: 8_000 });
+    expect(await connect(w)).toEqual({ ok: false, reason: "remote-access-paused" });
+    expect([told(w), shown(w).noAccess]).toEqual([0, undefined]);
+  }, 20_000);
+
+  it("takes a list without this person for no word about them from a computer that hasn't let this app in yet", async () => {
+    const w = await world({ enrolled: true });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    const { hostId } = w.c.store.list()[0]!;
+    w.app.disconnect(CALLER, hostId);
+    // What a computer from before sends while Zeros has paused connections, ahead of its refusal.
+    const moved = Reflect.get(w.app, "accessMoved").bind(w.app) as (hostId: string, access: object) => Promise<void>;
+    await moved(hostId, { type: "access", account: null, machine: { kind: "organization", offlineHistory: "prohibited" }, expiresInMs: 60_000, changed: [], removed: [] });
+    expect([told(w), shown(w).noAccess]).toEqual([0, undefined]);
   }, 20_000);
 
   it("registers nothing for a signed-out app", async () => {

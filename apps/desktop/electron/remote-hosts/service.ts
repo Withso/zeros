@@ -711,13 +711,14 @@ export class RemoteHostsService {
 
   /**
    * A device that was just added is named by nobody yet either, so only a computer that named the person before can say
-   * this. One whose list is over its limit names nobody, and says nothing about anyone.
+   * this. One whose list is over its limit names nobody, and says nothing about anyone. Before it has let this app in
+   * its refusal is the word, since an earlier one names nobody during a pause either.
    */
   private personNamed(hostId: string, { account, machine, expiresInMs }: RemoteAccessFrame): void {
     if (account) {
       this.namedBy.add(hostId);
       this.setNoAccess(hostId, false);
-    } else if (machine?.kind === "organization" && expiresInMs !== 0 && this.namedBy.delete(hostId)) this.lostAccess(hostId, !this.asking.has(hostId));
+    } else if (this.sessions.has(hostId) && machine?.kind === "organization" && expiresInMs !== 0 && this.namedBy.delete(hostId)) this.lostAccess(hostId, !this.asking.has(hostId));
   }
 
   private lostAccess(hostId: string, tell: boolean): void {

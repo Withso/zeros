@@ -767,6 +767,23 @@ describe("a host that can't ask", () => {
     expect(await list(last, arun)).toMatchObject({ ok: true });
   });
 
+  it("says nothing of a person while Zeros has paused connections, neither to a device that was there nor to one that tries again", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const before = await connect(host, "arun"), named = [{ account: { accountId: ARUN }, machine: { kind: "organization" } }];
+    expect(before.frames()).toMatchObject(named);
+    host.plane.pause(true);
+    await vi.waitFor(() => expect(host.problems).toEqual(["paused"]), { timeout: 2_000, interval: 10 });
+    // An app takes an organization's computer that names nobody for one that its person was removed from.
+    const again = await connect(host, "arun");
+    expect(await again.ask("workspace.list")).toEqual({ ok: false, reason: "remote-access-paused" });
+    expect([before.frames().slice(1), again.frames()]).toEqual([[], []]);
+    host.plane.pause(false);
+    await host.running.stop();
+    const last = await host.serve();
+    await vi.waitFor(async () => expect((await connect({ ...host, services: last.services }, "arun")).frames()).toMatchObject(named), { timeout: 5_000 });
+  });
+
   it("asks at once after waking, instead of waiting for the question it had open", async () => {
     const host = await enrolledHost();
     await answered(host);
