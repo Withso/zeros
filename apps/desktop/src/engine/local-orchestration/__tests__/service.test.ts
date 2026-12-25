@@ -4,7 +4,7 @@ import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // the caller's-turn rule, receipts, delivery, the user's Stop, waits, follows
 // and the card guard.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1797,6 +1797,19 @@ describe("work for another computer", () => {
       send: vi.fn(async (_draft, agreed) => agreed ? begun : { state: "ask" as const, computer: "Server", repository: "website" }) };
     ports.elsewhere = elsewhere;
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
+  });
+
+  it("leaves one line in the engine's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    const broken = async (): Promise<never> => { throw new TypeError("words of a chat"); };
+    elsewhere.computers.mockImplementation(broken);
+    expect(why(await asAgent("computer.list"))).toEqual(["UNAVAILABLE", "The workspace request did not complete."]);
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=computer\.list fault=TypeError at=/)]]);
+    ports.getChat = () => { throw new RangeError("words of a chat"); };
+    expect((await call(scope("p"), "whoami")).ok).toBe(false);
+    expect(log.mock.calls.slice(1)).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=whoami fault=RangeError at=/)]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("words");
   });
 
   it("asks the person in the sending chat, and sends the same work again with their yes", async () => {
