@@ -19,3 +19,4 @@ export const HOST_GITHUB_READS = {
     answer: z.enum(['works', ...RemoteGithubUseReplySchema.options[1].shape.reason.options]).nullable().catch(null),
   })).max(500) }) },
 } as const;
+export type HostGithubRepository = z.infer<(typeof HOST_GITHUB_READS)['hostGithub.show']['result']>['repositories'][number];

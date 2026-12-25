@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { canonicalRemoteOperationInput, type RemoteDestination, type RemotePrincipal } from "@zeros/protocol/remote-host";
+import { canonicalRemoteOperationInput, type RemoteCapability, type RemoteDestination, type RemotePrincipal } from "@zeros/protocol/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, type HostIdentity } from "../host-db";
@@ -84,7 +84,7 @@ export interface ProvisionedHost {
  * repository automation a create must ignore: a setup script and a
  * files-to-copy rule for an ignored file.
  */
-export function provisioned(options: { origin?: string; automation?: boolean; profileName?: string } = {}): ProvisionedHost {
+export function provisioned(options: { origin?: string; automation?: boolean; profileName?: string; capabilities?: RemoteCapability[] } = {}): ProvisionedHost {
   const t = tempDir("zh-proc-");
   const seed = path.join(t, "seed");
   fs.mkdirSync(seed);
@@ -112,7 +112,7 @@ export function provisioned(options: { origin?: string; automation?: boolean; pr
     const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
     repositories.approve("web", repo);
     const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
-    return { t, profile, repo, identity, issued: controllers.issue({ repositories: { web: FULL } }) };
+    return { t, profile, repo, identity, issued: controllers.issue({ repositories: { web: options.capabilities ?? FULL } }) };
   } finally {
     opened.release();
   }

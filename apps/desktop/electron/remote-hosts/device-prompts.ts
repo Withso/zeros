@@ -1,3 +1,4 @@
+import type { RemoteAgentSpeed } from "@zeros/protocol/remote-agents";
 import type { DevicePrompt } from "@zeros/protocol/workspace-client";
 import type { RemoteCallResult, RemoteHostEventView, RemoteScope } from "./controller";
 import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
@@ -6,13 +7,16 @@ export interface DevicePromptChat { hostId: string; workspaceId: string; chatId:
 export type DevicePromptAction =
   | { do: "list" }
   /** A new prompt, or another text for one not sent yet. */
-  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null }
+  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed }
   /** Takes back one not sent yet, or one that waits on the host. */
   | { do: "cancel"; operationId: string }
   /** Sends one again that the host says it never got. */
   | { do: "retry"; operationId: string }
   /** Lets go of one that may have run, or that came back. */
   | { do: "dismiss"; operationId: string };
+
+/** What is written in the chat's message box and not sent. An empty text removes it. */
+export type DeviceDraftAction = { do: "draft" } | { do: "keep-draft"; text: string };
 
 export interface DevicePromptsView {
   prompts: DevicePrompt[];
@@ -70,15 +74,15 @@ export class DevicePrompts {
     const known = this.chats.has(keyOf(chat));
     const state = this.stateOf(chat);
     try {
-      let done = true;
+      let done: boolean | string = true;
       if (action.do === "save") {
         const { do: _, ...prompt } = action;
         await queue.putUnsent(scope, prompt, live);
       } else if (action.do === "cancel") done = await this.cancel(state, scope, queue, action.operationId, live);
-      else if (action.do === "dismiss") done = await queue.dismissUncertain(scope, action.operationId, live) || await queue.dismissFailedDraft(scope, action.operationId, live);
+      else if (action.do === "dismiss") done = await queue.removeUncertain(scope, action.operationId, live) || await queue.dismissFailedDraft(scope, action.operationId, live);
       else if (action.do === "retry") state.retry = action.operationId;
       if (!live()) return refuse("host-changed");
-      if (!done) return refuse("superseded");
+      if (done !== true) return refuse(done || "superseded");
       if (action.do !== "list" || !known) void this.send(state);
       const view = await this.view(state, scope, queue);
       if (!live()) return refuse("host-changed");
@@ -135,9 +139,10 @@ export class DevicePrompts {
     return state;
   }
 
-  private async cancel(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue, operationId: string, live: () => boolean): Promise<boolean> {
+  private async cancel(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue, operationId: string, live: () => boolean): Promise<boolean | string> {
     if (await queue.cancelUnsent(scope, operationId, live)) return true;
-    if (!live() || !(await queue.list(scope)).some(item => item.operationId === operationId && item.state === "waiting")) return false;
+    // Also one that this device doesn't know: sent from another one, or forgotten here.
+    if (!live()) return false;
     state.removing.add(operationId);
     try {
       const reply = await this.deps.unqueue(state.chat, operationId);
@@ -145,7 +150,7 @@ export class DevicePrompts {
         // It started meanwhile, or nobody knows: the host's own word decides.
         state.follow = true;
         void this.send(state);
-        return false;
+        return !reply.ok && reply.reason !== "failed" && reply.reason || false;
       }
       await queue.settle(scope, operationId);
       return true;
@@ -177,6 +182,11 @@ export class DevicePrompts {
       state.follow = false;
       await this.publish(state);
     }
+    for (const operationId of await this.removedOf(state)) {
+      const reply = await this.deps.unqueue(state.chat, operationId);
+      // Whether it waited there, had begun or never arrived: that computer knows now.
+      if (reply.ok || reply.reason === "failed") await this.settleRemoved(state, operationId);
+    }
     for (;;) {
       const { retry } = state;
       state.retry = undefined;
@@ -189,6 +199,16 @@ export class DevicePrompts {
     }
     state.problem = undefined;
     await this.publish(state);
+  }
+
+  private async removedOf({ chat }: ChatState): Promise<readonly string[]> {
+    const scope = this.deps.scope(chat);
+    return scope && await this.deps.queue()?.removed(scope) || [];
+  }
+
+  private async settleRemoved({ chat }: ChatState, operationId: string): Promise<void> {
+    const scope = this.deps.scope(chat);
+    if (scope) await this.deps.queue()?.settleRemoved(scope, operationId);
   }
 
   private async view(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue): Promise<DevicePromptsView> {

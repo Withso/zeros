@@ -1562,6 +1562,21 @@ export async function inspectDesignNodeAtLocation(input: {
   return details?.sourceVersion === input.frame.sourceVersion ? details : null;
 }
 
+/** The deepest part of an instance at a place that a person can select. */
+export async function inspectDesignPartAtLocation({ workspaceId, frame, host, x, y }: {
+  workspaceId: string;
+  frame: DesignCanvasFrameWire;
+  host: string;
+  x: number;
+  y: number;
+}): Promise<DesignRuntimeNodeDetails | null> {
+  const runtime = designFrameRuntime(workspaceId, frame.file);
+  const instance = frame.instances && Object.hasOwn(frame.instances.hosts, host) ? frame.instances.hosts[host] : null;
+  if (!instance || instance.missing || !runtime?.supports?.("getComponentPartAtLoc") || !runtime.getComponentPartAtLoc) return null;
+  const part = await runtime.getComponentPartAtLoc(x, y, host, undefined, designSelectablePartLayers(frame, host) ?? []);
+  return part && part.sourceVersion === frame.sourceVersion && designPartSelectable(frame, part.oid) ? part : null;
+}
+
 export async function inspectDesignNode(input: {
   workspaceId: string;
   frame: DesignCanvasFrameWire;

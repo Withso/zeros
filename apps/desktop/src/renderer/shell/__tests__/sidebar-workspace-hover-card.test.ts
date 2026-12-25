@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace, WorkspaceRepository } from "../../platform/git";
+import type { RemoteCheckout } from "../pr/remote-checkout";
 import { SidebarWorkspaceHoverCard } from "../sidebar-workspace-hover-card";
 
 const mocks = vi.hoisted(() => ({
@@ -13,7 +14,11 @@ const mocks = vi.hoisted(() => ({
   sessions: {} as Record<string, unknown>,
   activity: null as "running" | "waiting" | null,
   liveTurn: null as "working" | "waiting" | null,
-  remote: { chat: null, messages: [] } as { chat: { title: string; updatedAt: number } | null; messages: unknown[] },
+  remote: { chat: null, messages: [] } as { chat: { key?: string; title: string; updatedAt: number } | null; messages: unknown[] },
+  computer: null as RemoteCheckout | null,
+  send: vi.fn((_chatId: string | null, _message: { text: string }) => true),
+  hasChanges: false,
+  createPr: vi.fn(),
   remotePreview: vi.fn(),
 }));
 
@@ -34,23 +39,22 @@ vi.mock("../../features/agent/sessions-store", () => ({
   useAnyChatWorkingActivity: () => mocks.activity,
 }));
 vi.mock("../../features/remote-hosts/remote-preview", () => ({ useRemotePreview: (key: string | null) => { mocks.remotePreview(key); return key ? mocks.remote : { chat: null, messages: [] }; } }));
-vi.mock("../pr/remote-git-actions", () => ({ RemoteGitActions: () => null }));
+vi.mock("../pr/remote-checkout", () => ({ useRemoteCheckout: () => mocks.computer }));
 vi.mock("../sidebar-cloud-live", () => ({ useCloudLiveTurn: () => mocks.liveTurn }));
-vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: () => ({ remoteUrl: null }) }));
+vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: (_root: string, originUrl: string | null) => ({ remoteUrl: originUrl }) }));
 vi.mock("../../state/local-main-workspace", () => ({ isLocalMainWorkspace: () => false }));
 vi.mock("../../state/store", () => ({ useWorkspaceStore: (selector: (state: { chats: unknown[] }) => unknown) => selector({ chats: mocks.chats }) }));
 vi.mock("../pr/pr-island-state-store", () => ({ usePrIslandKind: () => null }));
-vi.mock("../pr/pr-url-match", () => ({ parsePrUrl: () => null }));
-vi.mock("../pr/github-url", () => ({ isGithubDotComRemote: () => false }));
-vi.mock("../pr/use-send-to-active-chat", () => ({ useSendToChat: () => () => false }));
-vi.mock("../pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: () => false }));
+vi.mock("../pr/github-url", () => ({ isGithubDotComRemote: (url: string | null) => !!url }));
+vi.mock("../pr/use-send-to-active-chat", () => ({ useSendToChat: () => mocks.send }));
+vi.mock("../pr/create-pr-button", () => ({ CreatePrButton: (props: Record<string, unknown>) => { mocks.createPr(props); return null; } }));
+vi.mock("../pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: () => mocks.hasChanges }));
 vi.mock("../sidebar-workspace-preview", async (importOriginal) => ({
   ...await importOriginal<typeof import("../sidebar-workspace-preview")>(),
   sidebarWorkspaceDisplayId: () => "w-1",
 }));
 vi.mock("../workspace-glyph", () => ({ workspacePrTone: () => null }));
 vi.mock("../workspace-tabs", () => ({ workspaceLabel: (workspace: Workspace) => workspace.id }));
-vi.mock("../../shared/lib/workspace-card-action", () => ({ resolveCardActionKind: () => "open" }));
 
 const cloudPath = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const multiRepoCloud = {
@@ -115,6 +119,9 @@ beforeEach(() => {
   mocks.activity = null;
   mocks.liveTurn = null;
   mocks.remote = { chat: null, messages: [] };
+  mocks.computer = null;
+  mocks.hasChanges = false;
+  mocks.send.mockClear();
   mocks.remotePreview.mockClear();
   host = document.createElement("div");
   document.body.append(host);
@@ -276,7 +283,7 @@ describe("sidebar workspace hover of another computer", () => {
   it("names the computer, its newest chat and the last of what was said there", async () => {
     mocks.remote = { chat: { title: "Fix login redirect", updatedAt: Date.now() - 2 * 3_600_000 }, messages: [{ id: "1", kind: "text", role: "agent", text: "Added a test.\nAll pass.", createdAt: 1 }] };
     await open({ name: "studio", connected: true });
-    expect([...host.querySelectorAll("[data-workspace-preview] > div")].map(row => row.textContent)).toEqual(["studioweb", "Fix login redirect", "Added a test. All pass.", "2h ago"]);
+    expect([...host.querySelectorAll("[data-workspace-preview] > div")].map(row => row.textContent)).toEqual(["studioweb", "Fix login redirect", "Added a test. All pass.", "Open workspace2h ago"]);
     expect(host.querySelector(".lucide-server")?.getAttribute("aria-label")).toBe("Another computer");
     expect([mocks.remotePreview.mock.lastCall, mocks.checkedOutBranch.mock.lastCall]).toEqual([[path], [path, path, true]]);
   });
@@ -287,6 +294,62 @@ describe("sidebar workspace hover of another computer", () => {
     expect(mocks.checkedOutBranch.mock.lastCall).toEqual([path, path, false]);
     await open({ name: "studio", connected: false, paused: true });
     expect(host.textContent).toContain("studio·Paused by Zeros");
+  });
+
+  describe("with a repository on GitHub", () => {
+    const pr = { prNumber: 42, prState: "ready", prUrl: "https://github.com/example/web/pull/42" } as const;
+    const computer = (change: Partial<Workspace> = {}, rest: Partial<RemoteCheckout> = {}): RemoteCheckout => ({
+      workspace: { ...there, baseBranch: "main", prNumber: null, prState: null, prUrl: null, ...change }, originUrl: "https://github.com/example/web",
+      head: "alex/fix-login", connected: true, settled: true, account: "", agentsPush: true, publishes: true, renames: true, archives: false, refusals: {}, ...rest,
+    });
+    const button = (name: string) => [...host.querySelectorAll("button")].find(({ textContent }) => textContent === name);
+    beforeEach(() => { mocks.remote = { chat: { key: "chat-there", title: "Fix login redirect", updatedAt: 1 }, messages: [] }; });
+
+    it("asks the newest chat there for a pull request once there is something in it", async () => {
+      for (const [hasChanges, create] of [[false, undefined], [true, "This computer needs permission."], [true, undefined]] as const) {
+        mocks.hasChanges = hasChanges;
+        mocks.computer = computer({}, { refusals: { create } });
+        await open({ name: "studio", connected: true });
+        expect(mocks.createPr.mock.lastCall![0]).toMatchObject({ chatId: "chat-there", computerHead: "alex/fix-login", disabled: !hasChanges || !!create,
+          ...(create && { disabledReason: create }) });
+      }
+    });
+
+    it("commits, and pushes only where an agent there can", async () => {
+      mocks.hasChanges = true;
+      for (const [agentsPush, name] of [[true, "Commit and push"], [false, "Commit"]] as const) {
+        mocks.send.mockClear();
+        mocks.computer = computer(pr, { agentsPush });
+        await open({ name: "studio", connected: true });
+        await act(async () => button(name)!.click());
+        expect([mocks.send.mock.lastCall![0], / push/i.test(mocks.send.mock.lastCall![1].text)]).toEqual(["chat-there", agentsPush]);
+      }
+    });
+
+    it("offers nothing this device may not do, nothing before it is known, and never Merge", async () => {
+      mocks.hasChanges = true;
+      mocks.computer = computer(pr, { refusals: { commit: "This device needs permission." } });
+      await open({ name: "studio", connected: true });
+      expect(button("Commit and push")!.disabled).toBe(true);
+      mocks.computer = computer({}, { settled: false });
+      await open({ name: "studio", connected: true });
+      expect(host.querySelectorAll("button")).toHaveLength(0);
+      mocks.hasChanges = false;
+      for (const change of [pr, { ...pr, prState: "merged" as const }]) {
+        mocks.computer = computer(change);
+        await open({ name: "studio", connected: true });
+        expect([...host.querySelectorAll("button, a")].map(({ textContent }) => textContent)).toEqual(["Open workspace", "#42"]);
+      }
+    });
+
+    it("archives there once the pull request is over, where that computer can", async () => {
+      for (const [change, archives, name] of [[{ prState: "merged" }, true, "Archive"], [{ prState: "closed" }, true, "Archive"], [{ prState: "merged" }, false, "Open workspace"], [{}, true, "Open workspace"]] as const) {
+        mocks.hasChanges = false;
+        mocks.computer = computer({ ...pr, ...change }, { archives });
+        await open({ name: "studio", connected: true });
+        expect([...host.querySelectorAll("button")].map(({ textContent }) => textContent)).toEqual([name]);
+      }
+    });
   });
 
   it("reads no computer for a workspace here", async () => {

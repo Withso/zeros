@@ -9,10 +9,15 @@ import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-
 import { expectRemotePullRequest } from "../../shell/pr/remote-pull-request";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { PermissionCard } from "../agent/permission-card";
+import { PlanReviewCard } from "../agent/plan-review-card";
 import { QuestionCard } from "../agent/question-card";
+import { readPlan } from "../agent/renderers/plan-body";
+import { useSessionsStore } from "../agent/sessions-store";
+import type { ChatThread } from "../../state/store";
 import { HandoutApproval } from "./handout-approval";
 import { NOT_CONNECTED } from "./remote-chat-words";
 import { useRemoteComputerOffline } from "./remote-computer-expired";
+import { askedPlan } from "./remote-plan";
 
 const NONE: Readonly<Record<string, RemoteHostPromptView>> = {};
 /** The longest answer a host takes. */
@@ -24,14 +29,19 @@ const COMMANDS: ReadonlySet<string> = new Set(["Run command", "Bash"]);
 const OVER: ReadonlySet<string> = new Set(["expired", "wrong-request"]);
 
 /** Every word that this device signs, and from what it signs: the other computer's own text could say something else. */
-function pullRequestCard({ project, pullRequest: { base, body, draft, title }, files: { committed, added, leftOut } }: RemotePublishRequest) {
+function publishCard({ project, pullRequest: { head, base, body, draft, title }, files: { committed, added, leftOut } }: RemotePublishRequest, workspaceId: string) {
   return {
     title: `Do you want to open this ${draft ? "draft " : ""}pull request?`, text: body.trim() ? `${title}\n\n${body}` : title,
     contextItems: [
-      `${committed ? `Commit ${committed} ${committed === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, `Into ${base}`,
+      `${committed ? `Commit ${committed} ${committed === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, head === `zeros/${workspaceId}` ? `Into ${base}` : `From ${head} into ${base}`,
       ...(added.count ? [`${added.count} new: ${remoteSomeFilesText(added)}`] : []), ...(leftOut.count ? [`Left out: ${remoteSomeFilesText(leftOut)}`] : []),
     ],
   };
+}
+
+/** The finished plan that this asks about, as it stands in the chat, or null (see remote-plan.ts). */
+export function useAskedPlan({ id, agentId }: Pick<ChatThread, "id" | "agentId">, prompt: RemoteHostPromptView | null | undefined): string | null {
+  return useSessionsStore(state => readPlan(askedPlan(agentId, prompt, state.sessions[id]?.messages ?? [])?.rawInput));
 }
 
 /** The host's text for the action: `<action>: <what>` first, then one line for each detail. */
@@ -39,7 +49,7 @@ export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHo
   const [first = "", ...contextItems] = prompt.title.split("\n");
   const cut = first.indexOf(": ");
   const name = cut < 0 ? first : first.slice(0, cut), what = cut < 0 ? undefined : first.slice(cut + 2);
-  const command = COMMANDS.has(name);
+  const command = COMMANDS.has(name), pullRequestCard = (request: RemotePublishRequest) => publishCard(request, prompt.workspaceId);
   return {
     // With choices it is Local's own card, whose rules the other computer keeps. Without, a person answers for once and starts on No.
     sessionId: chatId, nativeRequestId: prompt.requestId, allowLocalPolicies: false, ...(prompt.options ? { useOptionNames: true } : { requiresExplicitApproval: true, approveOnce: true }), contextItems,
@@ -106,14 +116,16 @@ export function useRemoteAsk(chatId: string) {
   return useMemo(() => ({ prompt, answer }), [prompt, answer]);
 }
 
-export function RemoteApprovals({ chatId, surfaceActive, ask: { prompt, answer } }: { chatId: string; surfaceActive: boolean; ask: ReturnType<typeof useRemoteAsk> }) {
+export function RemoteApprovals({ chatId, surfaceActive, plan, ask: { prompt, answer } }: { chatId: string; surfaceActive: boolean; plan: string | null; ask: ReturnType<typeof useRemoteAsk> }) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
   const questionCard = useMemo(() => question && questionRequest(chatId, question), [chatId, question]);
   const disabledReason = useRemoteComputerOffline(target && remoteWorkspaceKey(target)) ? NOT_CONNECTED : undefined;
   // A hidden chat's card would still hear the keyboard.
-  const card = !surfaceActive ? null : permission && permissionRequest ? (
+  const card = !surfaceActive ? null : permission && plan !== null ? (
+    <PlanReviewCard key={permission.requestId} planText={plan} onApprove={() => answer(permission, { decision: "allow" })} onReject={() => answer(permission, { decision: "deny" })} />
+  ) : permission && permissionRequest ? (
     <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
       answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (

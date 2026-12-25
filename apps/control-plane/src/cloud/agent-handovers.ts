@@ -3,14 +3,17 @@ import { bodyLimit } from "hono/body-limit";
 import { Hono } from "hono";
 import type pg from "pg";
 import { z } from "zod";
+import { cloudAgentEfforts, cloudAgentModels } from "../agent-credentials/agent-models.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { AgentHandoverSchema, agentHandoverMessage, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
+import { AgentHandoverSchema, agentEffortMissing, agentHandoverMessage, agentModelMissing, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
+import { resultsOutstanding } from "../remote-hosts/handover-results.js";
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { AGENT_CHAIN_LIMITS, agentHandOnsAllowed, AGENT_MESSAGES_PER_HOUR, chainWorking, type AgentChain } from "./agent-hand-ons.js";
 import { askerOf, AskerSchema, type Asker } from "./agent-handover-reads.js";
+import { CLOUD_AGENT_NAMES } from "./agent-options.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
 import { apiInput } from "./api/contract.js";
 import type { CloudApiPrompt, CloudV2PromptOutbox } from "./prompt-outbox.js";
@@ -163,6 +166,15 @@ export class CloudAgentHandovers {
     if (within && (place ? place.organizationId : fresh && repositoryOf(to.projectId)?.organizationId) !== within) throw new Refused(fresh ? "no-access" : "no-chat");
     const agent = fresh ? to : await this.agentOf(workspaceId!, chatId), agentId = CloudV2AgentSchema.safeParse(agent.provider);
     if (!agentId.success) throw new Refused("not-possible");
+    // Handed over work never runs on another model, or with another effort, than was named.
+    if (fresh && to.model !== null) {
+      const has = cloudAgentModels(agentId.data);
+      if (!has.includes(to.model)) throw new HttpError(409, "model_unavailable", agentModelMissing(CLOUD_AGENT_NAMES[agentId.data], "in Cloud", to.model, has));
+    }
+    if (fresh && to.effort !== null) {
+      const has = to.model === null ? [] : cloudAgentEfforts(agentId.data, to.model);
+      if (!has.includes(to.effort)) throw new HttpError(409, "effort_unavailable", agentEffortMissing(CLOUD_AGENT_NAMES[agentId.data], "in Cloud", to.model, to.effort, has));
+    }
     const prompt: CloudApiPrompt = { chatId, userMessageId: handoverId, agentId: agentId.data, message: agentHandoverPrompt(handover.text),
       ...(agent.model && { model: agent.model }), ...(agent.effort && { effort: agent.effort }), ...(fresh && to.name && { sessionName: to.name }),
       handedOver: { id: handoverId, digest, computerId: (from.chat as { computerId: string }).computerId, planOnly: fresh && to.mode === "plan",
@@ -252,7 +264,7 @@ export class CloudAgentHandovers {
 
   /**
    * Ends the chat's work for the agent that handed it over, unless a person has written there since, or their own message still
-   * waits or runs: then it is theirs. Where nothing works any more nothing changes, as on a computer (HostAdapter.stopHandover).
+   * waits or runs: then it is theirs. Where nothing works any more, nor waits for work it handed on, nothing changes, as on a computer (HostAdapter.stopHandover).
    */
   async stop(user: AuthedUser, id: string, { within = null, computer = null }: Asker = {}): Promise<{ result: "ended" | "person-since" | "over" }> {
     const row = (await this.read<{ workspace_id: string; chat_id: string; sequence: string; epoch: string }>(
@@ -266,7 +278,7 @@ export class CloudAgentHandovers {
             EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND ${works}) AS works,
             EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND sender_credential_kind IS NULL AND created_by_session_id IS NULL
               AND (sequence>$3 OR ${works})) AS theirs`, [row.workspace_id, row.chat_id, row.sequence]);
-        if (!now!.works) throw new LeftAlone("over");
+        if (!now!.works && !(await resultsOutstanding(tx, row.workspace_id, row.chat_id)).waits) throw new LeftAlone("over");
         if (now!.theirs) throw new LeftAlone("person-since");
       });
       return { result: "ended" };

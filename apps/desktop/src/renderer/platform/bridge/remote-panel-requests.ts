@@ -4,7 +4,7 @@ import { answersRemoteSearch, RemoteMessageSearchParamsSchema, remoteTranscriptP
 import { fileMediaType } from "@zeros/protocol/file-media";
 import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { base64Bytes, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
+import { base64Bytes, type checkoutReadResults, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
 import { RemoteRefusedError, remoteTooLargeError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import type { RemoteWireRecord } from "./remote-router";
 import { olderStoredMessages, storesHistory, type RemoteChatWindow } from "./remote-stored-history";
@@ -23,6 +23,15 @@ export interface PanelHost {
   terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
   /** The newest messages of a chat, as this window follows it. */
   latest(chatId: string): Promise<RemoteChatWindow>;
+}
+
+type BranchTarget = z.infer<(typeof checkoutReadResults)["git.target"]>;
+/** What the workspace merges into, and its branch's own name on GitHub. Null on a computer that doesn't say; one from before own names has no `published`,
+ * and a somewhat newer one no `tracking`. */
+export async function branchTarget(host: PanelHost, asked: { tracking?: true } = {}): Promise<BranchTarget | null> {
+  if (!await host.supports("git.target", 1)) return null;
+  const [named, tracked] = await Promise.all([host.supports("git.target", 2), !!asked.tracking && host.supports("git.target", 3)]);
+  return host.read("git.target", { ...(named && { published: true }), ...(tracked && { tracking: true }) });
 }
 
 const PAGE = 200;
@@ -76,15 +85,21 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   // A host never names what the repository ignores.
   "file.ignored": async () => ({ entries: [] }),
   "file.read": (host, { path, includeVideo }) => readFile(host, path, includeVideo === true),
-  "git.status": (host, { paths }) => status(host, paths),
+  "git.status": async (host, { paths, includeTracking }) => {
+    // How far it and GitHub are apart is beside the files, and never keeps them back.
+    const [files, target] = await Promise.all([status(host, paths), includeTracking === false ? null : branchTarget(host, { tracking: true }).catch(() => null)]);
+    return { ...files, ahead: target?.tracking?.ahead ?? null, behind: target?.tracking?.behind ?? null };
+  },
   "git.changeCounts": host => host.read("git.changeCounts"),
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
-  "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
+  // Anything its target doesn't have, as on this Mac: what isn't committed yet, and what is.
+  "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed || await hasOwnWork(host) }),
   // Not the workspace's own published branch either, which is there once somebody fetched: nothing merges into itself.
-  "git.remoteBranches": async host => ({
-    branches: (await host.read<{ names: string[] }>("git.remoteBranches")).names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length))
-      .filter(name => name !== "HEAD" && name !== `zeros/${host.target.workspaceId}`).map(name => ({ name })),
-  }),
+  "git.remoteBranches": async host => {
+    const [{ names }, target] = await Promise.all([host.read<{ names: string[] }>("git.remoteBranches"), branchTarget(host)]);
+    const hidden = ["HEAD", `zeros/${host.target.workspaceId}`, target?.published];
+    return { branches: names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length)).filter(name => !hidden.includes(name)).map(name => ({ name })) };
+  },
   "git.diff": (host, { filePath }) => diff(host, filePath),
   "messages.window": async (host, { chatId }) => {
     const { messages, opening } = await host.latest(chatIn(host, chatId));
@@ -97,6 +112,12 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   },
   "messages.search": (host, params) => search(host, params),
 };
+
+/** Too many to count is more than none. */
+const hasOwnWork = (host: PanelHost) => host.read<{ all: number }>("git.changeCounts").then(({ all }) => all > 0, (error: unknown) => {
+  if (error instanceof RemoteRefusedError && error.reason === "failed") return true;
+  throw error;
+});
 
 type RemoteRow = { workspaceId: string; branch: string; title: string | null; status: string; repository: { repositoryId: string; name: string } };
 

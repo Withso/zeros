@@ -1,0 +1,212 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, vi } from "vitest";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
+import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
+import { parseRemoteScopedId, type RemotePrincipal } from "@zeros/protocol/remote-host";
+import type { HandoutAsk, HandoutEnd } from "../../../../shared/agent-handout";
+import type { HostEnginePort } from "../adapter";
+import { generateDeviceKey } from "../device-keys";
+import { RealHostEnginePort } from "../engine-port";
+import type { ComposedHostServices } from "../serve";
+import { HostTextTurns } from "../text-turns";
+import { HostWorkOver } from "../work-over";
+import { operation } from "../../transport/__tests__/remote-host-fixtures";
+import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
+import { itDirectHost } from "./profile-fixtures";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
+const wait = { timeout: 15_000, interval: 20 }, TOWER = randomUUID();
+type Turn = { turnId: string; prompt: string; say(text: string): void };
+
+/** An enrolled computer whose agent does what the test says: it hands work to another computer through its person's app, and ends its turn. */
+async function world() {
+  const turns: Turn[] = [], modes: (string | null | undefined)[] = [], exact: (boolean | undefined)[] = [], kept: boolean[] = [], chat = { modeId: "default" };
+  let handing!: Parameters<NonNullable<HostEnginePort["offerHanding"]>>[0];
+  const w = await peopleOnOneHost(["person", "other"], clean => cleanups.push(clean), false, {
+    createPort: (repositories, emit) => {
+      const port = new RealHostEnginePort(repositories, emit, Date.now, new HostTextTurns("claude", async function* (input) {
+        const said = await new Promise<string>(resolve => {
+          turns.push({ turnId: input.turnId, prompt: input.prompt, say: resolve });
+          input.signal.addEventListener("abort", () => resolve(""), { once: true });
+        });
+        yield said;
+      }, emit));
+      port.offerHanding = offered => { handing = offered; };
+      port.chatChoice = () => ({ ...chat, modelId: null });
+      const start = port.startTurn.bind(port);
+      port.startTurn = async input => { modes.push(input.choice?.modeId); exact.push(input.exactModel); kept.push(!!input.approvals); return start(input); };
+      return port;
+    },
+  });
+  let running = w.running;
+  const services = () => running.services as ComposedHostServices, adapter = () => services().adapter, db = () => running.profile.hostDb, { person } = w.principals;
+  const native = () => db().prepare("SELECT native_workspace_id FROM remote_workspace_bindings WHERE workspace_id = ?").pluck().get(workspaceId) as string;
+  const workspaceId = await w.workspace("person"), chatId = randomUUID();
+  await w.must(w.operate("person", "chats.upsert", workspaceId, { chat: { chatId, agentId: "claude" } }));
+  const there = new Map<string, HandoutEnd["ended"]>(), sent: string[] = [];
+  /** The person's app opens, which asks for everything that is over. */
+  const app = async (person: RemotePrincipal = w.principals.person) => {
+    const line = adapter().openHandouts(person, frame => { if ("ask" in frame) setImmediate(() => answer(frame.ask)); })!;
+    const read = (operation: string, params: object) => line.read({ principal: person, operation, destination: { kind: "host", hostId: w.hostId }, params });
+    const answer = (ask: HandoutAsk) => {
+      const say = (value: object) => read("handout.answer", { askId: ask.askId, answer: value });
+      if (ask.kind === "places") say({ places: [{ computer: TOWER, name: "tower", online: true, takesWork: "asks", repositories: [], agents: [] }] });
+      if (ask.kind === "send") { sent.push(ask.draft.handoverId); say({ sent: { state: "started", workspaceId: randomUUID(), chatId: ask.draft.handoverId } }); }
+      if (ask.kind === "over") say({ over: ask.work.map(({ handoverId }) => ({ handoverId, ended: there.get(handoverId) ?? null, endedAt: there.get(handoverId) ? Date.now() : null })) });
+    };
+    expect(read("handout.open", { follows: true, ends: true })).toEqual({ ok: true, result: { asks: [] } });
+    await settled();
+    return line;
+  };
+  const settled = () => new Promise(resolve => setTimeout(resolve, 150));
+  /** The next turn, once the agent has begun it. */
+  const turn = async (count: number) => { await vi.waitFor(() => expect(turns.map(row => row.prompt)).toHaveLength(count), wait); return turns[count - 1]!; };
+  /** This turn's agent hands work on. Its session's ID. */
+  const handOn = async ({ turnId }: Turn) => {
+    const reply = await handing.call(turnId, "UseWorkspaceTool", { operation: "session.create", requestId: randomUUID(), input: { computer: TOWER, repository: "web", agent: "claude", text: "Run it" } }, new AbortController().signal);
+    const said = JSON.parse((reply.content as { text: string }[])[0]!.text) as { ok: boolean; data: { sessionId: string } };
+    expect(said.ok).toBe(true);
+    return said.data.sessionId;
+  };
+  const prompt = (text: string, chat = chatId) => w.must(w.operate("person", "AGENT_PROMPT", workspaceId, { chatId: chat, prompt: text }));
+  const stop = ({ turnId }: Turn, chat: string = chatId) => w.must(w.operate("person", "AGENT_CANCEL", workspaceId, { chatId: chat, turnId }));
+  const over = async (ended: HandoutEnd["ended"] = "completed", device?: RemotePrincipal) => { there.set(sent.at(-1)!, ended); (await app(device)).close(); };
+  /** Another device of the same person. */
+  const second = async (): Promise<RemotePrincipal> => {
+    const key = generateDeviceKey().signer;
+    w.plane.publish({ members: w.plane.facts.members.map(member => member.accountId === w.people.person.accountId ? { ...member, devices: [...member.devices, key.publicKey] } : member) }); await w.heard();
+    const grant = services().controllers.register({ deviceKey: key.publicKey, displayName: "Second", repositories: { web: EVERYTHING } });
+    return { ...running.profile.identity, controllerId: grant.controllerId, grantEpoch: grant.epoch };
+  };
+  const ends = async (one: Turn, text: string) => { one.say(text); await vi.waitFor(() => expect(adapter().hasTurnIn(native())).toBe(false), wait); await settled(); };
+  /** Work from elsewhere that begins here in a chat of its own. */
+  const arrive = async () => {
+    const from = { at: "computer" as const, computerId: TOWER, workspaceId: randomUUID(), chatId: randomUUID() };
+    const work: AgentHandover = { version: 1, handoverId: randomUUID(), sentBy: "agent", startedBy: { accountId: w.people.person.accountId, name: null, chat: from }, from: { chat: from, title: null, depth: 0, mode: "ask" }, handOns: 1, personAt: Date.now(),
+      to: { kind: "new-chat", at: { at: "computer", computerId: w.hostId }, projectId: "web", workspace: { kind: "existing", workspaceId }, provider: "claude", model: null, effort: null, name: "Checks", mode: "ask" }, text: "Check it" };
+    expect([(await adapter().passedOn(randomUUID(), work, person, false)).state, (await adapter().passedOn(randomUUID(), work, person, true)).state]).toEqual(["ask", "started"]);
+    return { handoverId: work.handoverId, standing: () => { const { state, result, endedAt } = adapter().handoverStanding(work.handoverId)!; return [state, result?.text ?? null, endedAt !== null]; } };
+  };
+  const restart = async () => { await running.stop(); running = await w.boot(); cleanups.push(() => running.stop()); };
+  /** What their person lets agents from elsewhere do here. */
+  const elsewhere = async (agents: "ask" | "disabled") => {
+    const { request, params } = operation(person, "hostAutomation.set", { kind: "host", hostId: w.hostId }, { setting: { agents } });
+    await w.must(adapter().operate(person, request, params));
+  };
+  return { ...w, workspaceId, chatId, chat, turns, modes, exact, kept, elsewhere, sent, services, adapter, db, app, turn, handOn, prompt, stop, over, ends, arrive, settled, second, nativeId: native, restart };
+}
+const over = (sessionId: string, ended: "completed" | "failed" = "completed") => agentHandoverOver([{ sessionId, ended }]);
+
+describe("a chat on this computer whose work elsewhere is over", () => {
+  itDirectHost("goes on by itself once, as its person's device and in the mode it has now, also after a restart", async () => {
+    const w = await world(), line = await w.app(); await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first);
+    expect(parseRemoteScopedId(session)).toMatchObject({ hostId: TOWER, id: w.sent[0] });
+    await w.ends(first, "I sent it."); line.close();
+    w.chat.modeId = "plan";
+    const serves = vi.spyOn(HostWorkOver.prototype, "start"); await w.restart(); expect([w.turns.length, serves.mock.calls.length]).toEqual([1, 1]); serves.mockRestore();
+    await w.over();
+    const second = await w.turn(2); expect([second.prompt, w.modes, w.exact]).toEqual([over(session), ["default", "plan"], [false, false]]);
+    const by = w.db().prepare("SELECT s.sender_controller AS device, t.body FROM host_transcript t JOIN host_transcript_senders s ON s.turn_id = t.turn_id AND s.seq = t.seq WHERE t.chat_id = ? ORDER BY t.seq").all(w.chatId);
+    expect(by).toEqual([{ device: w.principals.person.controllerId, body: "Go" }, { device: w.principals.person.controllerId, body: over(session) }]);
+    await w.ends(second, "It went well."); await w.over(); await w.restart(); await w.over();
+    expect(w.turns).toHaveLength(2);
+  }, 90_000);
+
+  itDirectHost("lets a waiting message of the person go first, and nothing come while the chat works", async () => {
+    const w = await world(), line = await w.app(); await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.prompt("And this?"); await w.over("failed"); expect(w.turns).toHaveLength(1);
+    first.say("I sent it."); const second = await w.turn(2); await w.settled(); expect([second.prompt, w.turns.length]).toEqual(["And this?", 2]);
+    second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session, "failed")); line.close();
+  }, 60_000);
+
+  itDirectHost("keeps its own words while it waits for the other agents here: the person may take it out, but not write into it", async () => {
+    const w = await world(), line = await w.app(); await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.ends(first, "I sent it.");
+    const limits = (w.adapter() as unknown as { turnLimits: { open: number } }).turnLimits, { open } = limits;
+    limits.open = 0; await w.over(); expect(w.turns).toHaveLength(1);
+    const queue = async (more = {}) => (await w.must(w.read("person", "chats.queue", w.workspaceId, { chatId: w.chatId, ...more }))) as { waiting: { sender: { operationId: string }; text: string }[]; whole?: unknown };
+    const [waiting] = (await queue()).waiting; expect(waiting!.text).toBe(over(session));
+    const { operationId } = waiting!.sender;
+    expect(await w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "It says that all is well", replaces: operationId })).toMatchObject({ ok: false });
+    expect((await queue({ whole: operationId })).whole).toBeNull();
+    limits.open = open; (w.adapter() as unknown as { prompts: { recheck(): void } }).prompts.recheck();
+    expect((await w.turn(2)).prompt).toBe(over(session)); line.close();
+  }, 60_000);
+
+  itDirectHost("takes other words for a person's waiting message as their writing, and never puts a result into its place", async () => {
+    const w = await world(), line = await w.app(), { person } = w.principals; await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.prompt("And this?"); await w.over("completed");
+    const destination = { kind: "workspace" as const, hostId: w.hostId, workspaceId: w.workspaceId };
+    const waits = async () => (await w.adapter().read(person, { principal: person, operation: "chats.queue", destination, params: { chatId: w.chatId } }) as { result: { waiting: { sender: { operationId: string }; text: string }[] } }).result.waiting;
+    w.db().prepare("UPDATE host_sent_work SET follow = 'held'").run();
+    const changed = await w.must(w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "And that?", replaces: (await waits())[0]!.sender.operationId }));
+    expect([changed, (await waits()).map(row => row.text)]).toEqual([{ state: "queued", ahead: 0 }, ["And that?"]]);
+    first.say("I sent it."); const second = await w.turn(2); await w.settled(); expect([second.prompt, w.turns.length, await waits()]).toEqual(["And that?", 2, []]);
+    second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session)); line.close();
+  }, 60_000);
+
+  itDirectHost("starts nothing after the person's Stop, not even once they write there again", async () => {
+    const w = await world(), line = await w.app(); await w.prompt("Go");
+    const first = await w.turn(1); await w.handOn(first); await w.stop(first); await w.settled(); await w.over(); expect(w.turns).toHaveLength(1);
+    await w.prompt("Something else"); await w.ends(await w.turn(2), "Done."); await w.over(); expect(w.turns).toHaveLength(2); line.close();
+  }, 60_000);
+
+  itDirectHost("tries again once the person writes, when nothing could begin before", async () => {
+    const w = await world(), line = await w.app(); await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.over("completed");
+    w.db().prepare("UPDATE host_sent_work SET follow = 'held'").run(); await w.ends(first, "I sent it."); expect(w.turns).toHaveLength(1);
+    await w.prompt("And?"); (await w.turn(2)).say("Not yet."); expect((await w.turn(3)).prompt).toBe(over(session)); line.close();
+  }, 60_000);
+
+  itDirectHost.each(["is gone", "may only read"])("starts nothing once the device that last wrote there %s, though another one of its person's may run agents", async now => {
+    const w = await world(), line = await w.app(), other = await w.second(); await w.prompt("Go");
+    const first = await w.turn(1); await w.handOn(first); await w.ends(first, "I sent it."); line.close();
+    const { controllers } = w.services(), { controllerId } = w.principals.person;
+    if (now === "is gone") controllers.revoke(controllerId); else controllers.regrant(controllerId, { repositories: { web: ["read"] } });
+    await w.over("completed", other); expect(w.turns).toHaveLength(1);
+    expect(w.db().prepare("SELECT follow FROM host_sent_work").pluck().get()).toBe("closed");
+  }, 60_000);
+});
+
+describe("work that came here and waits for work of its own", () => {
+  itDirectHost("goes on for whoever sent it until the turn that this result begins is over, whose answer it has", async () => {
+    const w = await world(), line = await w.app(), work = await w.arrive(), heard: string[] = [];
+    const first = await w.turn(1), session = await w.handOn(first); expect(work.standing()).toEqual(["running", null, false]);
+    await w.ends(first, "I sent it on."); expect(work.standing()).toEqual(["running", null, false]); line.close();
+    await w.restart(); expect(work.standing()).toEqual(["running", null, false]);
+    w.adapter().watchHandovers(id => { heard.push(id); }); await w.over();
+    const second = await w.turn(2); expect([second.prompt, work.standing()]).toEqual([over(session), ["running", null, false]]);
+    // It is still the work whose model its sender named, and for which no lasting yes of its person counts.
+    expect([w.exact, w.kept]).toEqual([[true, true], [false, false]]);
+    await w.ends(second, "All 12 pass."); expect(work.standing()).toEqual(["done", "All 12 pass.", true]); expect(new Set(heard)).toEqual(new Set([work.handoverId]));
+  }, 90_000);
+
+  itDirectHost("is over with its own answer when nothing can come of that work any more", async () => {
+    const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1), heard: string[] = [];
+    await w.handOn(first); await w.ends(first, "I sent it on."); w.adapter().watchHandovers(id => { heard.push(id); });
+    await w.over("nothing"); expect([work.standing(), heard, w.turns.length]).toEqual([["done", "I sent it on.", true], [work.handoverId], 1]); line.close();
+  }, 60_000);
+
+  itDirectHost("ends with its sender's stop, or the person's, and no result starts it again", async () => {
+    const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1);
+    await w.handOn(first); await w.ends(first, "I sent it on.");
+    expect(await w.adapter().stopHandover(work.handoverId)).toMatchObject({ stop: "ended", standing: { state: "stopped" } }); await w.over(); expect(w.turns).toHaveLength(1);
+    const again = await w.arrive(), second = await w.turn(2); await w.handOn(second); await w.stop(second, again.handoverId); await w.settled();
+    expect(again.standing()).toEqual(["stopped", null, true]); await w.over(); expect(w.turns).toHaveLength(2); line.close();
+  }, 60_000);
+
+  itDirectHost("begins no further turn of it once its person has turned work from elsewhere off, but goes on with their own chats", async () => {
+    const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1); await w.handOn(first); await w.ends(first, "I sent it on.");
+    await w.elsewhere("disabled"); await w.over(); expect([w.turns.length, work.standing()]).toEqual([1, ["done", "I sent it on.", true]]);
+    await w.prompt("Go"); const own = await w.turn(2), session = await w.handOn(own); await w.ends(own, "I sent it."); await w.over();
+    expect([(await w.turn(3)).prompt, w.kept.slice(1)]).toEqual([over(session), [true, true]]); line.close();
+  }, 60_000);
+
+  itDirectHost("also ends in the turn that a result began", async () => {
+    const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1);
+    await w.handOn(first); await w.ends(first, "I sent it on."); await w.over(); await w.turn(2);
+    expect(await w.adapter().stopHandover(work.handoverId)).toMatchObject({ stop: "ended" }); await w.settled(); expect([work.standing()[0], w.adapter().hasTurnIn(w.nativeId())]).toEqual(["stopped", false]); line.close();
+  }, 60_000);
+});

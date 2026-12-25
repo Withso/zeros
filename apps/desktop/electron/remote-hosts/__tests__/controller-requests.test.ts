@@ -721,9 +721,9 @@ describe("account-bound queued delivery", () => {
     expect(await queue.failedDrafts(scope)).toEqual(state === "dropped" ? [draft] : []);
   });
 
-  it("sends the next prompt behind one the host queued, with its own mode and model, and follows both by their ids", async () => {
+  it("sends the next prompt behind one the host queued, with its own mode, model, effort and speed, and follows both by their ids", async () => {
     const { s, session, scope, draft, queue } = await queued();
-    const next = { operationId: randomUUID(), text: "then this", modeId: "plan", modelId: null };
+    const next = { operationId: randomUUID(), text: "then this", modeId: "plan", modelId: "opus", effort: null, speed: "fast" as const };
     const answer = (type: string, result: unknown) => s.replaceNext(type, () => ({ ok: true, result }));
     await queue.putUnsent(scope, draft);
     await queue.putUnsent(scope, next);
@@ -734,7 +734,7 @@ describe("account-bound queued delivery", () => {
     const prompts = s.frames.filter(frame => frame.type === "operate").slice(-2);
     expect(prompts).toMatchObject([{ request: { operationId: draft.operationId } }, { request: { operationId: next.operationId } }]);
     expect(prompts.map(frame => frame.params)).toEqual([{ chatId: scope.chatId, prompt: draft.text },
-      { chatId: scope.chatId, prompt: next.text, modeId: "plan", modelId: null }]);
+      { chatId: scope.chatId, prompt: next.text, modeId: "plan", modelId: "opus", effort: null, speed: "fast" }]);
     expect((await queue.list(scope)).map(item => item.state)).toEqual(["waiting", "waiting"]);
     expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false, reason: "unknown-operation" });
     answer("status", { state: "running", turnId: randomUUID() });

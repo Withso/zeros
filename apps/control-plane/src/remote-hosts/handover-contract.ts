@@ -2,7 +2,8 @@ import { z } from "zod";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
 
 // The control plane deploys without @zeros/protocol. handover-contract.test.ts keeps this mirror of the document in
-// packages/protocol/src/agent-handover.ts and of all of agent-handover-server.ts aligned.
+// packages/protocol/src/agent-handover.ts, its sentence about a missing model, of all of agent-handover-server.ts and of the
+// message in agent-handover-result.ts aligned.
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const b64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`));
@@ -66,6 +67,22 @@ export const AGENT_HANDOVER_REFUSALS = {
   "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
+export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
+  return listing(has, ids => `${agent} ${where} has no model "${short(model)}". It has: ${ids}. Without a model it takes its default.`);
+}
+export function agentEffortMissing(agent: string, where: string, model: string | null, effort: string, has: readonly string[]): string {
+  if (model === null) return `${agent} ${where} takes an effort only for a model that is named with it. Name the model too, or leave the effort out.`;
+  return has.length ? listing(has, names => `"${short(model)}" ${where} has no effort "${effort}". It has: ${names}. Without an effort it takes its default.`)
+    : `"${short(model)}" ${where} has no effort to choose. Leave it out, and it takes its default.`;
+}
+const short = (id: string) => id.length > 100 ? `${id.slice(0, 100)}…` : id;
+function listing(has: readonly string[], say: (names: string) => string): string {
+  let shown = has.slice(0, NAMED_MODELS);
+  const said = () => say(shown.join(", ") + (shown.length < has.length ? " and more" : ""));
+  while (shown.length > 1 && said().length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
+  return said();
+}
 
 export const AGENT_HANDOVER_SERVER_CONTEXTS = Object.freeze({
   request: "zeros.agent.handover.v1/request",
@@ -77,6 +94,7 @@ export const AGENT_HANDOVER_SERVER_PATHS = Object.freeze({
   report: "/v1/remote-hosts/handovers/report",
   questions: "/v1/remote-hosts/handovers/questions",
   answer: "/v1/remote-hosts/handovers/answer",
+  goOn: "/v1/remote-hosts/handovers/go-on",
 });
 export const AGENT_HANDOVER_SERVER_LIMITS = Object.freeze({
   holdMs: 25_000,
@@ -135,10 +153,18 @@ export const AgentHandoverQuestionSchema = z.strictObject({
   handover: AgentHandoverSchema, challenge: AgentHandoverChallengeSchema,
   leftMs: z.int().positive().max(L.answerWithinMs),
   refused: z.enum(AGENT_HANDOVER_ANSWER_REFUSALS).nullable(),
+  comesBack: z.literal(true).optional(),
 });
+export const AGENT_HANDOVER_RESULTS_QUERY = "results=1";
+export const AGENT_HANDOVER_GO_ON_QUERY = "results=2";
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
+export const AgentGoOnSchema = z.strictObject({ workspaceId: uuid, chatId, times: z.int().positive(), since: z.string().min(1).max(64) });
+export type AgentGoOn = z.infer<typeof AgentGoOnSchema>;
+export const AgentGoOnAnswerSchema = AgentGoOnSchema.omit({ times: true }).extend({ yes: z.boolean() });
+export type AgentGoOnAnswer = z.infer<typeof AgentGoOnAnswerSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
+  goOn: z.array(AgentGoOnSchema).max(L.items).optional(),
   elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });
 export type AgentHandoverQuestionsReply = z.infer<typeof AgentHandoverQuestionsReplySchema>;
@@ -196,3 +222,9 @@ export const AgentHandoverReportSchema = z.discriminatedUnion("kind", [
 export type AgentHandoverReport = z.infer<typeof AgentHandoverReportSchema>;
 export const AgentHandoverReportRequestSchema = z.strictObject({ version: z.literal(1), hostId: uuid, profileId: uuid, at, report: AgentHandoverReportSchema });
 export type AgentHandoverReportRequest = z.infer<typeof AgentHandoverReportRequestSchema>;
+
+export interface AgentHandoverOver { sessionId: string; ended: "completed" | "failed" }
+export const AGENT_HANDOVER_OVER_ACTION = "handover-result";
+export const AGENT_HANDOVER_OVER_LABEL = "Chat finished";
+export const agentHandoverOver = (work: readonly AgentHandoverOver[]): string =>
+  ["[Zeros] Work you handed on is over:", ...work.map(({ sessionId, ended }) => `- ${sessionId}: ${ended}`), "", "Read the answer with message.list and its sessionId."].join("\n");

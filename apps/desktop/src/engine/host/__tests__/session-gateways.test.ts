@@ -12,7 +12,7 @@ it("keeps each session with the gateway that opened it, and makes the open one w
     return {
       newSession: async (_agent, { onExecutionCreated }) => { const sessionId = randomUUID(); onExecutionCreated?.(sessionId); return { sessionId }; },
       loadSession: async (_agent, binding, { onExecutionCreated }) => { onExecutionCreated?.(binding.resumeId); return { executionId: binding.resumeId }; },
-      setMode: async (_agent, id) => note("mode", id), setModel: async (_agent, id) => note("model", id), cancel: async (_agent, id) => note("cancel", id),
+      setMode: async (_agent, id) => note("mode", id), setModel: async (_agent, id) => note("model", id), updateConfig: async (_agent, id) => note("config", id), cancel: async (_agent, id) => note("cancel", id),
       steer: async (_agent, id) => note("steer", id), endSession: async (_agent, id) => note("end", id),
       prompt: async (_agent, id) => { note("prompt", id); return { stopReason: "end_turn" }; },
       currentAgentInitialize: async () => null, answerPermission: id => id === asked[name], answerQuestion: id => id === asked[name], dispose: async () => note("dispose", "all"),

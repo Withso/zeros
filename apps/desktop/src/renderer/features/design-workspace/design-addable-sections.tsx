@@ -3,8 +3,11 @@
 // PURPOSE: Most empty Style sections are one row with a plus. Typography on
 //          a layer that is not text, and Transform, draw nothing while
 //          unused; the Add property menu lists them and, when chosen,
-//          reveals one and runs that section's own add action.
-// USED IN: DesignStyleEditor (provider and menu) and InspectorSection
+//          reveals one and runs that section's own add action. The style
+//          card lists what its rows leave out the same way, behind the plus
+//          in its head.
+// USED IN: DesignStyleEditor (provider and menu), InspectorSection, and the
+//          style card's rows and head
 // ============================================
 
 import React from "react";
@@ -16,21 +19,30 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  IconButton,
+  Tooltip,
 } from "../../shared/ui/primitives";
 
-export type DesignAddableSectionId = "typography" | "transform";
+export type DesignAddableSectionId =
+  "typography" | "transform" | "fill" | "radius" | "stroke" | "shadow" | "blur" | "opacity";
 
 /** The menu lists hidden sections in the inspector's own order. */
-const ORDER: readonly DesignAddableSectionId[] = ["typography", "transform"];
+const ORDER: readonly DesignAddableSectionId[] = [
+  "typography", "transform", "fill", "radius", "stroke", "shadow", "blur", "opacity",
+];
 
 export interface DesignAddableSection {
   id: DesignAddableSectionId;
   /** Runs the section's own add: commit a default, open its editor, … */
-  onAdd: () => void;
+  onAdd?: () => void;
+  /** Adding writes a value, so it is offered again once that value is gone.
+   * Without it the section only shows, for as long as the selection stays. */
+  written?: boolean;
+  /** In the style card, the property whose field takes the next key. */
+  field?: string;
 }
 
-interface HiddenSection {
-  id: DesignAddableSectionId;
+interface HiddenSection extends Pick<DesignAddableSection, "id" | "written" | "field"> {
   title: string;
   add: () => void;
 }
@@ -75,7 +87,7 @@ class HiddenSections {
 
 interface ProviderValue {
   hidden: HiddenSections;
-  reveal: (section: HiddenSection) => void;
+  reveal: (section: HiddenSection, added?: () => void) => void;
 }
 
 const MenuContext = React.createContext<ProviderValue | null>(null);
@@ -104,8 +116,8 @@ export function DesignAddableSections({
   const menu = React.useMemo<ProviderValue>(
     () => ({
       hidden,
-      reveal: (section) => {
-        setRevealed((current) => ({
+      reveal: (section, added) => {
+        if (!section.written) setRevealed((current) => ({
           key: selectionKey,
           ids: new Set([
             ...(current.key === selectionKey ? current.ids : []),
@@ -115,7 +127,10 @@ export function DesignAddableSections({
         // After the menu has closed and returned focus, so an editor the add
         // opens (Transform's popover, Typography's fields) keeps it.
         window.requestAnimationFrame(() =>
-          window.requestAnimationFrame(() => section.add()),
+          window.requestAnimationFrame(() => {
+            section.add();
+            added?.();
+          }),
         );
       },
     }),
@@ -143,22 +158,49 @@ export function useDesignSectionHidden(
     !!registry && !!addable && empty && !registry.revealed.has(addable.id);
   const onAdd = React.useRef(addable?.onAdd);
   onAdd.current = addable?.onAdd;
-  const id = addable?.id;
+  const { id, written, field } = addable ?? {};
   React.useLayoutEffect(() => {
     if (!hidden || !registry || !id) return;
-    return registry.register({ id, title, add: () => onAdd.current?.() });
-  }, [hidden, registry, id, title]);
+    return registry.register({ id, title, written, field, add: () => onAdd.current?.() });
+  }, [hidden, registry, id, title, written, field]);
   return hidden;
 }
 
-/** The one row that adds a hidden section; absent when none is hidden. */
-export function DesignAddPropertyRow({ disabled }: { disabled?: boolean }) {
+/** How long a saved paint may take to read back. */
+const READ_BACK_MS = 600;
+
+/** An added paint is a row at once, as in Figma, while its save lands. One
+ * undone on the way never reads back, so its row goes on its own. */
+export function useDesignAddedRow<Kind extends string>(
+  owner: string,
+  present: readonly Kind[],
+): [Kind | null, (kind: Kind, save: Promise<unknown>) => void] {
+  const [added, setAdded] = React.useState<{ owner: string; kind: Kind } | null>(null);
+  const pending = added?.owner === owner && !present.includes(added.kind) ? added.kind : null;
+  React.useEffect(() => {
+    if (added && !pending) setAdded(null);
+  }, [added, pending]);
+  return [pending, (kind, save) => {
+    const row = { owner, kind };
+    setAdded(row);
+    const settle = () => setAdded((current) => (current === row ? null : current));
+    save.then(() => window.setTimeout(settle, READ_BACK_MS), settle);
+  }];
+}
+
+function useHiddenSections(): { menu: ProviderValue | null; sections: readonly HiddenSection[] } {
   const menu = React.useContext(MenuContext);
   const sections = React.useSyncExternalStore(
     menu?.hidden.subscribe ?? noopSubscribe,
     menu?.hidden.getSnapshot ?? emptySnapshot,
     menu?.hidden.getSnapshot ?? emptySnapshot,
   );
+  return { menu, sections };
+}
+
+/** The one row that adds a hidden section; absent when none is hidden. */
+export function DesignAddPropertyRow({ disabled }: { disabled?: boolean }) {
+  const { menu, sections } = useHiddenSections();
   if (!menu || sections.length === 0) return null;
   return (
     <section className="zd-section" data-design-add-property="">
@@ -190,6 +232,53 @@ export function DesignAddPropertyRow({ disabled }: { disabled?: boolean }) {
         </DropdownMenu>
       </div>
     </section>
+  );
+}
+
+/** Fields rest while an earlier save lands, so this waits a moment for the new
+ * one, unless the person has gone on to something else. */
+function focusAddedField(card: Element, property: string, plus: Element | null) {
+  const until = performance.now() + 1_000;
+  const focus = () => {
+    const at = document.activeElement;
+    if (!card.isConnected || performance.now() > until || (at && at !== plus && at !== document.body)) return;
+    const input = card.querySelector<HTMLInputElement>(`[data-design-style-property="${property}"] input:enabled`);
+    if (input) input.focus();
+    else window.requestAnimationFrame(focus);
+  };
+  window.requestAnimationFrame(focus);
+}
+
+/** The plus in the style card's head: what this layer could have and doesn't.
+ * A chosen row takes its place at once, its number ready to type over. */
+export function DesignCardAdd({ disabled }: { disabled?: boolean }) {
+  const { menu, sections } = useHiddenSections();
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  if (!menu || sections.length === 0) return null;
+  const show = (section: HiddenSection) => {
+    // The plus goes with the last thing it offers.
+    const plus = trigger.current, card = plus?.closest("[data-design-inspector]");
+    menu.reveal(section, () => {
+      if (card && section.field) focusAddedField(card, section.field, plus);
+    });
+  };
+  return (
+    <DropdownMenu>
+      <Tooltip label="Add">
+        <DropdownMenuTrigger asChild>
+          <IconButton ref={trigger} label="Add" disabled={disabled} data-design-card-add="">
+            <Plus />
+          </IconButton>
+        </DropdownMenuTrigger>
+      </Tooltip>
+      <DropdownMenuContent align="end" data-design-popover="">
+        {sections.map((section) => (
+          <DropdownMenuItem key={section.id} data-design-add-section={section.id} onSelect={() => show(section)}>
+            {section.title}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

@@ -1,14 +1,18 @@
 import { createPrivateDirectory } from "../env/private-directory";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
-import { execFile } from "node:child_process";
-import { lstatSync, realpathSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { constants, existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmod, copyFile, mkdir, open, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
 import type { CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { runGit, runGitRead } from "../git/git-exec";
+import type { OwnSignIn } from "./own-git";
+import { killTree } from "./process-tree";
+import { workspaceBranch, type PublishedBranch } from "./published-branch";
 
 const scope = RemotePrincipalSchema.extend({
   repositoryId: z.string().min(1).max(256),
@@ -31,7 +35,6 @@ export const publishBinding = z.strictObject({
 export type PublishBinding = z.infer<typeof publishBinding>;
 type Transfer = Extract<CheckoutWrite, { operation: "git.fetch" | "git.push" }>;
 
-const exec = promisify(execFile);
 const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
 const oid = /^[0-9a-f]{40}$/;
 
@@ -49,12 +52,14 @@ export class TransferStopped extends Error {
   }
 }
 
-const DENIED = /Authentication failed|terminal prompts disabled|requested URL returned error: (401|403|404)|repository .*not found/i;
+const DENIED = /Authentication failed|terminal prompts disabled|unable to get password|requested URL returned error: (401|403|404)|repository .*not found|Permission denied \(/i;
 // Checked before the ones that blame the connection: a certificate this computer can't check isn't the internet's fault.
 const CERTIFICATE = /error adding trust anchors|server certificate verification failed|SSL certificate problem/i;
 const UNREACHABLE: ReadonlyArray<readonly [RegExp, string]> = [
-  [/Could not resolve host/i, "no host"], [/Failed to connect to/i, "refused"], [/Empty reply from server|Connection reset by peer/i, "broken off"],
+  [/Could not resolve host/i, "no host"], [/Failed to connect to|Connection refused|No route to host|Network is unreachable/i, "refused"],
+  [/Empty reply from server|Connection (?:reset|closed) by/i, "broken off"],
 ];
+const UNKNOWN_HOST = /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i;
 
 /** How a Git command ended, in closed words. Its own text stays here. */
 export function gitEnding(error: unknown, step: TransferStep): unknown {
@@ -65,10 +70,52 @@ export function gitEnding(error: unknown, step: TransferStep): unknown {
   if (killed && code == null) return new TransferStopped(step === "check" ? "git-stopped" : "github-unreachable", step, "timeout");
   if (DENIED.test(stderr)) return new TransferStopped("github-denied", step, status);
   if (CERTIFICATE.test(stderr)) return new TransferStopped("git-stopped", step, "certificate");
+  if (UNKNOWN_HOST.test(stderr)) return new TransferStopped("git-stopped", step, "unknown host");
   if (http?.startsWith("5")) return new TransferStopped("github-unreachable", step, status);
   const unreachable = UNREACHABLE.find(([pattern]) => pattern.test(stderr));
   if (unreachable) return new TransferStopped("github-unreachable", step, unreachable[1]);
   return new TransferStopped("git-stopped", step, typeof code === "number" ? "exit " + code : undefined);
+}
+
+const OUTPUT = 64 * 1024;
+/** A helper that still loads would keep Git's end from coming, so at the limit they end together. */
+function runGroup(bin: string, args: string[], { env, cwd, timeout }: { env: NodeJS.ProcessEnv; cwd: string; timeout: number }): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { env, cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    let stdout = "", stderr = "", killed = false;
+    child.stdout.setEncoding("utf8").on("data", (text: string) => { stdout = (stdout + text).slice(-OUTPUT); });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr = (stderr + text).slice(-OUTPUT); });
+    const limit = setTimeout(() => { killed = true; killTree(child, "SIGKILL"); }, timeout);
+    child.once("error", error => { clearTimeout(limit); reject(error); });
+    child.once("close", code => {
+      clearTimeout(limit);
+      if (code === 0) resolve(stdout.trim());
+      else reject(Object.assign(new Error("Git ended"), { code: killed ? null : code, killed, stdout, stderr }));
+    });
+  });
+}
+
+/** On the disk, as Git leaves a pack that it loads itself. Otherwise a power cut could keep the ref and lose what it names. */
+async function flushed(path: string): Promise<void> {
+  // A pack can't be written to by anybody, and Windows flushes only a file that can.
+  if (process.platform === "win32") await chmod(path, 0o666);
+  const file = await open(path, process.platform === "win32" ? "r+" : "r");
+  try { await file.sync(); } finally { await file.close(); }
+}
+
+/** Adds the packs that arrived to the repository, each index last: only with it does Git see a pack. */
+async function addPacks(from: string, to: string): Promise<void> {
+  await mkdir(to, { recursive: true });
+  const names = readdirSync(from);
+  for (const kind of [".pack", ".rev", ".idx"]) for (const name of names.filter(each => each.endsWith(kind) && !existsSync(join(to, each)))) {
+    // Copied, not moved: a shared repository gives its files to its own group. Git clears away an old file with this name by itself.
+    const partial = join(to, "tmp_pack_" + randomUUID());
+    try {
+      await copyFile(join(from, name), partial, constants.COPYFILE_FICLONE);
+      await flushed(partial);
+      await rename(partial, join(to, name));
+    } finally { rmSync(partial, { force: true }); }
+  }
 }
 
 /** Its identity, or null when it isn't a folder at its own real path. */
@@ -81,21 +128,32 @@ export function approvedScope(binding: PublishBinding, current: PublishBinding["
   return scope.keyof().options.every(key => binding.scope[key] === current[key]);
 }
 
-// Transport runs in a fresh bare repository so checkout config, hooks and URL
-// rewrites cannot select a different peer or helper. Ordinary host Git stays offline.
 export async function exchangeBranch(
   binding: PublishBinding, current: PublishBinding["scope"] & { enrolled?: boolean }, root: string, checkout: string,
-  change: Transfer, authorized: () => boolean, beforeMutation: () => void,
+  change: Transfer, authorized: () => boolean, beforeMutation: () => void, published: PublishedBranch = workspaceBranch(current.workspaceId),
 ) {
-  if (!approvedScope(binding, current)) return null;
-  const { target } = binding;
-  const project = target.kind === "github" ? target.owner + "/" + target.name : "test/published";
+  return approvedScope(binding, current) ? exchange(binding.target, !!current.enrolled, root, checkout, change, authorized, beforeMutation, published) : null;
+}
+
+/** Brings what GitHub, or the server of the person's own sign-in, has of one branch into the repository itself, for no workspace in
+ * particular. Somebody waits: it ends at `until`. */
+export function fetchBranch(target: PublishBinding["target"] | OwnSignIn, root: string, branch: PublishedBranch, authorized: () => boolean, until: number) {
+  return exchange(target, target.kind !== "own", root, root, { operation: "git.fetch", params: {} }, authorized, () => {}, branch, until);
+}
+
+// Transport runs in a fresh bare repository so checkout config, hooks and URL
+// rewrites cannot select a different peer or helper. Ordinary host Git stays offline.
+async function exchange(
+  target: PublishBinding["target"] | OwnSignIn, enrolled: boolean, root: string, checkout: string,
+  change: Transfer, authorized: () => boolean, beforeMutation: () => void, published: PublishedBranch, until?: number,
+) {
+  const own = target.kind === "own" ? target : null;
+  const project = target.kind === "github" ? target.owner + "/" + target.name : own ? "" : "test/published";
   if (change.operation === "git.push" && project !== change.params.project) return null;
-  const url = target.kind === "github" ? "https://github.com/" + project + ".git"
+  const url = target.kind === "own" ? target.url : target.kind === "github" ? "https://github.com/" + project + ".git"
     : "http://127.0.0.1:" + target.port + "/published.git";
-  const branch = "zeros/" + current.workspaceId;
+  const { name: branch, tracking, follows } = published;
   const ref = "refs/heads/" + branch;
-  const tracking = "refs/remotes/" + branch;
   const objects = join(root, ".git", "objects");
   let step: TransferStep = "check";
   const stop = (reason: TransferStop, detail?: string) => new TransferStopped(reason, step, detail);
@@ -125,8 +183,8 @@ export async function exchangeBranch(
     GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0",
   };
   async function git(args: string[], network = false, mutating = false) {
-    const launch = { ...env };
-    if (network) launch.GIT_ALLOW_PROTOCOL = target.kind === "github" ? "https" : "http";
+    const launch = { ...env, ...(network && own?.env) };
+    if (network && !own) launch.GIT_ALLOW_PROTOCOL = target.kind === "github" ? "https" : "http";
     if (network && target.kind === "github") {
       const auth = Buffer.concat([Buffer.from("x-access-token:"), target.token]);
       launch.GIT_CONFIG_COUNT = "1";
@@ -135,15 +193,21 @@ export async function exchangeBranch(
       auth.fill(0);
     }
     check();
+    let timeout = 45_000;
+    if (until !== undefined) {
+      timeout = Math.min(step === "connect" ? 10_000 : timeout, until - Date.now());
+      if (timeout <= 0) throw stop("github-unreachable", "timeout");
+    }
     if (mutating) beforeMutation();
-    const { stdout } = await exec(bin, [
+    return runGroup(network && own ? own.bin : bin, [
+      "-c", `core.hooksPath=${nullDevice}`,
       // Avoid replay of a receive-pack POST after a reused socket loses its response.
-      "-c", `core.hooksPath=${nullDevice}`, "-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close",
-      "-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
-      "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args,
-    ], { env: launch, cwd: home, timeout: 45_000, maxBuffer: 64 * 1024, windowsHide: true });
-    check();
-    return stdout.trim();
+      ...(own ? [] : ["-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close", "-c", "http.followRedirects=false", "-c", "credential.helper="]),
+      "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
+      "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+      // Else Git reads the refs, and with them the configuration, of the repository that lends its objects.
+      "-c", "core.alternateRefsCommand=true", ...args,
+    ], { env: launch, cwd: home, timeout }).then(stdout => { check(); return stdout; });
   }
   async function remoteHead() {
     const deadline = performance.now() + 10_000;
@@ -154,7 +218,7 @@ export async function exchangeBranch(
         const stderr = (error as { stderr?: string }).stderr ?? "";
         const denied = DENIED.test(stderr);
         const remaining = deadline - performance.now();
-        if (!current.enrolled || !denied || remaining <= 0) throw gitEnding(error, step);
+        if (!enrolled || !denied || remaining <= 0) throw gitEnding(error, step);
         check();
         await delay(Math.min(1_000, Math.ceil(remaining)));
       }
@@ -162,7 +226,9 @@ export async function exchangeBranch(
   }
   try {
     await git(["init", "--bare", "--quiet", "--template=", "--object-format=sha1", "."]).catch(error => { throw gitEnding(error, step); });
-    env.GIT_OBJECT_DIRECTORY = objects;
+    // What a fetch loads joins the repository only once it is whole.
+    if (change.operation === "git.fetch") env.GIT_ALTERNATE_OBJECT_DIRECTORIES = `"${objects.replace(/["\\]/g, "\\$&")}"`;
+    else env.GIT_OBJECT_DIRECTORY = objects;
     step = "connect";
     const remote = await remoteHead();
     const sha = remote ? remote.split("\t")[0]! : null;
@@ -175,11 +241,20 @@ export async function exchangeBranch(
       beforeSpawn: () => { check(); beforeMutation(); }, timeoutMs: 10_000,
     });
     if (change.operation === "git.fetch") {
+      if (old.slice(0, 40) === sha) return { ...report, state: "fetched" };
       step = "fetch";
+      // Without a commit that both have, GitHub would send the whole history again. One whose own history isn't all here can't be named.
+      const packs = join(objects, "pack");
+      if (!existsSync(join(root, ".git", "shallow")) && !(existsSync(packs) ? readdirSync(packs) : []).some(name => name.endsWith(".promisor"))) {
+        const head = await runGitRead(checkout, ["rev-parse", "--verify", "HEAD"]).catch(() => null);
+        for (const [index, commit] of [old.slice(0, 40), head?.stdout.trim() ?? ""].entries())
+          if (oid.test(commit)) await git(["update-ref", `refs/heads/here-${index}`, commit]);
+      }
       await git(["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", url, ref + ":refs/heads/incoming"], true)
         .catch(error => { throw gitEnding(error, step); });
       if (await git(["rev-parse", "--verify", "refs/heads/incoming^{commit}"]) !== sha) return null;
       step = "track";
+      await addPacks(join(home, "objects", "pack"), packs);
       await track(sha!);
       return { ...report, state: "fetched" };
     }
@@ -213,6 +288,9 @@ export async function exchangeBranch(
     }
     step = "track";
     await track(expectedHead);
+    // The push is done, also when this isn't.
+    if (follows) for (const [key, value] of [["remote", follows.remote], ["merge", ref]] as const)
+      await runGit(checkout, ["config", `branch.${follows.branch}.${key}`, value], { beforeSpawn: () => { check(); beforeMutation(); }, timeoutMs: 10_000 }).catch(() => undefined);
     return { project, branch, sha: expectedHead, state: "published" };
   } catch (error) {
     throw error instanceof TransferStopped ? error : new TransferStopped("host-operation-failed", step);

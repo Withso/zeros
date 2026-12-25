@@ -23,6 +23,8 @@ export const HANDOUT_LIMITS = Object.freeze({
   holdMs: 15_000,
   /** And how long the app may take for it in all. */
   aboutMs: 45_000,
+  /** Pieces of work in one question about their end. */
+  looks: 100,
   /** All words of a chat in Cloud that one answer brings. What came later follows with the next question. */
   chatBytes: 256 * 1024,
 });
@@ -44,14 +46,23 @@ export const HandoutStandingSchema = z.strictObject({
   result: z.strictObject({ text: z.string().max(AGENT_HANDOVER_SERVER_LIMITS.resultBytes), cut: z.boolean() }).nullable(),
 });
 export type HandoutStanding = z.infer<typeof HandoutStandingSchema>;
+/** Work is over once its turn has ended and no result can start another one in it. Only for whoever says that they know this:
+ * before, both sides took nothing but the state. */
+const HandoutStandingEndedSchema = HandoutStandingSchema.extend({ endedAt: z.int().nonnegative().nullable().optional() });
+/** What the chat that sent work has to know of its end: null while it goes on, and `nothing` for what was stopped, never began or
+ * isn't known there. `endedAt`: in ms, or null where that place can't say. */
+export const HandoutEndSchema = z.strictObject({ handoverId: uuid, ended: z.enum(["completed", "failed", "nothing"]).nullable(), endedAt: z.int().nonnegative().nullable() });
+export type HandoutEnd = z.infer<typeof HandoutEndSchema>;
 /** The one that matters most first. `ended`: the stop did it. `person-since`: a person wrote there after it, so it goes on. `over`: it had ended before. */
 export const HANDOUT_STOPS = ["ended", "person-since", "over"] as const;
 export type HandoutStop = typeof HANDOUT_STOPS[number];
 /** About one piece of work that `from` sent. The app writes `from` itself, from the line that asks. */
 const about = z.strictObject({ handoverId: uuid, from: uuid });
 export const HANDED_WORK_READS = {
-  /** Null: that computer never sent it for this person. With `known` it answers once the state is another one, or the time is up. */
-  "agent.handoverState": { params: about.extend({ known: z.enum(AGENT_HANDOVER_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs) }), result: z.strictObject({ standing: HandoutStandingSchema.nullable() }) },
+  /** Null: that computer never sent it for this person. With `known` it answers once the state is another one, or the time is up.
+   * With `ends` also when it was over. */
+  "agent.handoverState": { params: about.extend({ known: z.enum(AGENT_HANDOVER_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs), ends: z.literal(true).optional() }),
+    result: z.strictObject({ standing: HandoutStandingEndedSchema.nullable() }) },
   /** Asking twice stops it once. */
   "agent.handoverStop": { params: about, result: z.strictObject({ stop: z.enum(HANDOUT_STOPS).nullable() }) },
 } as const;
@@ -72,6 +83,9 @@ export const HandoutAskSchema = z.discriminatedUnion("kind", [
    * answers once the state is another one, or the time is up. Only for an app that named Cloud among its places. */
   z.strictObject({ askId, kind: z.literal("read"), workspaceId: uuid, chatId: uuid, messages: z.boolean(), after: z.string().min(1).max(256).nullable(),
     known: z.enum(HANDOVER_CHAT_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs) }),
+  /** Only to an app that said `ends`: which of the work that agents here sent is over. Without any work it still says whether
+   * results come by themselves now. */
+  z.strictObject({ askId, kind: z.literal("over"), work: z.array(z.strictObject({ handoverId: uuid, computerId: HandoverPlaceSchema, workspaceId: uuid, chatId: uuid })).max(HANDOUT_LIMITS.looks) }),
 ]);
 export type HandoutAsk = z.infer<typeof HandoutAskSchema>;
 export const HandoutFrameSchema = z.union([
@@ -93,11 +107,13 @@ export const HandoutAnswerSchema = z.union([
   z.strictObject({ unlisted: z.literal(true) }),
   /** Null: Cloud doesn't have it, or not for whoever's computer asks. */
   z.strictObject({ chat: HANDOVER_RESULTS.read.nullable() }),
+  /** Without what this app can't say now. `results`: Zeros has switched off that anything starts by itself. */
+  z.strictObject({ over: z.array(HandoutEndSchema).max(HANDOUT_LIMITS.looks), results: z.literal(false).optional() }),
 ]);
 export type HandoutAnswer = z.infer<typeof HandoutAnswerSchema>;
 export const HANDOUT_READS = {
-  /** `follows`: this app also takes `state` and `stop`. One from before never hears of them. */
-  "handout.open": { params: z.strictObject({ follows: z.literal(true).optional() }), result: z.strictObject({ asks: z.array(HandoutAskSchema).max(HANDOUT_LIMITS.cards) }) },
+  /** `follows`: this app also takes `state` and `stop`. `ends`: and `over`. One from before never hears of them. */
+  "handout.open": { params: z.strictObject({ follows: z.literal(true).optional(), ends: z.literal(true).optional() }), result: z.strictObject({ asks: z.array(HandoutAskSchema).max(HANDOUT_LIMITS.cards) }) },
   /** What the person pressed on a card. `go`: this app, and no other, now hands the work over with their yes. */
   "handout.press": { params: z.strictObject({ askId, yes: z.boolean() }), result: z.strictObject({ go: z.boolean() }) },
   "handout.answer": {
@@ -109,12 +125,14 @@ export type HandoutRead = keyof typeof HANDOUT_READS;
 /** A question that the person answers in this app, with the names that this app has for the other computer and its repository.
  * `hostId`: the connected computer with the chat that asks, or null for a chat in Cloud. `refused`: why the other computer didn't
  * take their last answer to it. `always`: the name of the project that they can allow there for good. `owner`: the organization in
- * Cloud that it goes to. */
+ * Cloud that it goes to. `goesOn`: the chat that asks goes on by itself once the work is over. */
 export interface HandoutCard {
   askId: string; hostId: string | null; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; owner?: string | undefined; until: number;
-  refused?: AgentHandoverAnswerRefusal; always?: string;
+  refused?: AgentHandoverAnswerRefusal; always?: string; goesOn?: "computer" | "cloud";
 }
 export type ComputerHandoutCard = HandoutCard & { hostId: string };
+/** A chat in Cloud whose agents have gone on `times` without the person. It goes on when they say so, by `askId` as on a card. */
+export interface HandoutGoOn { askId: string; workspaceId: string; chatId: string; times: number }
 /** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
 export interface HandoutElsewhere { workspaceId: string; chatId: string; computer: string }
 /** What a press came to. `over`: it no longer waited. `again`: no answer came, and it still waits. `paused`: Zeros has paused connections. */
@@ -133,7 +151,7 @@ export function handoutHandover({ beganIn, from: { workspaceId, chatId, ...sende
 }
 
 /** As much of a chat as one answer may bring: whole messages, the first one cut when it alone is too long. */
-export function handoutChat(chat: HandoverChat): HandoverChat {
+export function handoutChat({ endedAt: _endedAt, stopped: _stopped, results: _results, ...chat }: HandoverChat): HandoverChat {
   const messages: HandoverChat["messages"] = []; let left: number = HANDOUT_LIMITS.chatBytes;
   for (const message of chat.messages) {
     const { text, cut } = agentHandoverResult(message.text), bytes = new TextEncoder().encode(text).length;

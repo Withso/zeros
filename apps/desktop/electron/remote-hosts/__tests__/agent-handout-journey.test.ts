@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { REMOTE_PROTOCOL } from "@zeros/protocol/remote-host";
 import { REMOTE_DEVICE_KEY_VERSIONS, signRemoteAdmission, verifyRemoteWelcome, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
@@ -63,7 +64,7 @@ async function appOf(account: string, all: Awaited<ReturnType<typeof computer>>[
     status: (hostId, operationId) => at(hostId).status(operationId), pending: hostId => at(hostId).client.call("pending", {}) as Promise<Reply>,
   };
   const cards: HandoutCard[] = [], over: string[] = [], control = new AgentHandoverControl({ cloud: cloud, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => randomUUID(), write: () => true });
-  const carrier = new HandoutCarrier({ control, hosts, person: () => ({ accountId: account }), offers: async hostId => await at(hostId).offers(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await at(hostId).offers(["handout.open"], 2), cloud: await at(hostId).offers(["handout.open"], 3) } : null, owners: async () => new Map(all.map(({ hostId }) => [hostId, own.by])), now: () => Date.now() + own.later,
+  const carrier = new HandoutCarrier({ control, hosts, person: () => ({ accountId: account }), offers: async hostId => await at(hostId).offers(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await at(hostId).offers(["handout.open"], 2), cloud: await at(hostId).offers(["handout.open"], 3), ends: await at(hostId).offers(["handout.open"], 4) } : null, dates: async hostId => await at(hostId).offers(["agent.handoverState"], 2), owners: async () => new Map(all.map(({ hostId }) => [hostId, own.by])), now: () => Date.now() + own.later,
     cards: { show: card => { cards.push(card); }, over: id => { over.push(id); } } });
   const seen = new Map<string, number>();
   const pump = setInterval(() => { for (const { hostId, client } of all) { const { frames } = client, from = seen.get(hostId) ?? 0; seen.set(hostId, frames.length); for (const frame of frames.slice(from)) if (frame.type === "handout") carrier.frame(hostId, frame); } }, 5);
@@ -154,6 +155,26 @@ it("starts an agent's work on another computer from its own tool, once its perso
   await expect.poll(async () => (await agent.call("computer.list", {}).catch(() => null))?.ok ?? false).toBe(false);
 }, 30_000);
 
+it("lets the asking chat go on by itself once that work is over, also when that only waited for more work", async () => {
+  const account = randomUUID(), laptop = await computer(account, "laptop"), tower = await computer(account, "tower"), { carrier, cards } = await appOf(account, [laptop, tower]);
+  const agent = await agentOn(laptop); await carrier.connected(laptop.hostId); await carrier.connected(tower.hostId);
+  const send = async (from: { call: typeof agent.call }, computerId: string, requestId: string) => { const open = cards.length + 1, sent = from.call("session.create", { computer: computerId, repository: "web", agent: "claude", text: "Run the benchmarks" }, requestId);
+    await expect.poll(() => cards.length).toBe(open); await carrier.press(cards.at(-1)!.askId, true); return ((await sent).data as { sessionId: string }).sessionId; };
+  const turnOn = async (at: typeof laptop, count: number) => { await expect.poll(() => at.started().length).toBe(count); return at.started()[count - 1] as unknown as { turnId: string; prompt: string; chatId: string }; };
+  const session = await send(agent, tower.hostId, "one"); laptop.h.port.finish(agent.turnId, "end_turn");
+  // The agent there hands on to the first computer, and ends its turn: its work isn't over yet.
+  const there = await turnOn(tower, 1), back = await send({ call: async (operation, input, requestId) => JSON.parse(((await tower.h.port.handing!.call(there.turnId, "CallWorkspaceTool", { operation, input, requestId }, new AbortController().signal)).content[0] as { text: string }).text) }, laptop.hostId, "two");
+  tower.h.port.finish(there.turnId, "end_turn"); const deep = await turnOn(laptop, 2);
+  const look = async () => { await carrier.again(laptop.hostId); await carrier.again(tower.hostId); await new Promise(resolve => setTimeout(resolve, 200)); };
+  await look(); expect([laptop.started().length, tower.started().length]).toEqual([2, 1]);
+  laptop.h.port.finish(deep.turnId, "end_turn"); await look();
+  const told = await turnOn(tower, 2); expect([told.chatId, told.prompt]).toEqual([there.chatId, agentHandoverOver([{ sessionId: back, ended: "completed" }])]);
+  await look(); expect(laptop.started()).toHaveLength(2);
+  tower.h.port.finish(told.turnId, "end_turn"); await look();
+  const last = await turnOn(laptop, 3); expect([last.chatId, last.prompt]).toEqual([agent.chatId, agentHandoverOver([{ sessionId: session, ended: "completed" }])]);
+  laptop.h.port.finish(last.turnId, "end_turn"); await look(); expect([laptop.started().length, tower.started().length, cards.length]).toEqual([3, 2, 2]);
+}, 30_000);
+
 it("lets that agent wait for its work, read what came of it, send more and stop it, and nobody else's agent", async () => {
   const account = randomUUID(), laptop = await computer(account, "laptop"), tower = await computer(account, "tower"), { carrier, cards } = await appOf(account, [laptop, tower]);
   const agent = await agentOn(laptop), other = await agentOn(laptop); await carrier.connected(laptop.hostId);
@@ -223,6 +244,7 @@ it("hands an agent's work on that computer to Cloud, once its person has agreed,
   expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." });
   expect((await agent.call("session.wait", { sessionId, timeoutMs: 1_000 })).data).toMatchObject({ state: "idle", timedOut: false });
   expect(await agent.call("session.status", { sessionId: `cloud:${organization}:${randomUUID()}:${randomUUID()}` })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
-  // Every question names the organization, and each about that work the computer that sent it.
-  expect(paths.filter(path => path !== "POST " && !path.includes(`organization=${organization}${path.includes("/places") ? "" : `&computer=${office.hostId}`}`))).toEqual([]);
+  // Every question names the organization, and each about that work the computer that sent it. Only whether results may start
+  // anything is asked for the person alone.
+  expect(paths.filter(path => path !== "POST " && path !== "GET /places" && !path.includes(`organization=${organization}${path.includes("/places") ? "" : `&computer=${office.hostId}`}`))).toEqual([]);
 }, 30_000);

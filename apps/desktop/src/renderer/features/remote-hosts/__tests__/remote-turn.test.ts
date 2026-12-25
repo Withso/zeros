@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView, type RemoteHostsMessage } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { confirmNewRemoteChat, newRemoteChat } from "../../../state/remote-new-chats";
+import { TurnEventList } from "../../agent/turn-event-list";
 import { useRemoteTurn } from "../remote-turn";
 
 const target = { hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "22222222-2222-4222-8222-222222222222" };
@@ -35,15 +37,22 @@ function open() {
   const sync = () => frame({ kind: "sync", mode: "resynced", snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false }, requests: [] });
   const parent = document.createElement("div"), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); setRemoteRouter(null); vi.unstubAllGlobals(); });
-  function Turn({ chatId, messages, leading }: { chatId: string; messages: AgentMessage[]; leading?: AgentMessage }) {
-    const { running, asking, offline } = useRemoteTurn(chatId, messages, true, leading);
+  let seen: ReturnType<typeof useRemoteTurn>["plan"] = null;
+  function Turn({ chatId, messages, leading, agentId }: { chatId: string; messages: AgentMessage[]; leading?: AgentMessage; agentId?: string }) {
+    const { running, asking, offline, plan } = useRemoteTurn(chatId, messages, true, leading, agentId);
+    seen = plan;
     return `${running ? "running" : "over"}${asking ? ", asking" : ""}${offline ? ", offline" : ""}`;
   }
   const show = (chatId: string, ...messages: AgentMessage[]) => act(async () => root.render(createElement(Turn, { chatId, messages })));
   const showFrom = (leading: AgentMessage, ...messages: AgentMessage[]) =>
     act(async () => root.render(createElement(Turn, { chatId: remoteScopedId(target, CHAT), messages, leading })));
+  /** What the shared transcript is told that waits, once this agent's chat shows these. */
+  const plan = async (agentId: string, ...messages: AgentMessage[]) => {
+    await act(async () => root.render(createElement(Turn, { chatId: remoteScopedId(target, CHAT), messages, agentId })));
+    return seen;
+  };
   const cards = (...all: object[]) => act(async () => bridge.apply({ kind: "handouts", cards: all, elsewhere: [] } as unknown as RemoteHostsMessage));
-  return { asks, cards, sync, event, show, showFrom, connection, text: () => parent.textContent };
+  return { asks, cards, plan, sync, event, show, showFrom, connection, text: () => parent.textContent };
 }
 
 it("runs from its prompt until the computer ends it, also while it waits for an approval", async () => {
@@ -119,4 +128,36 @@ it("asks a computer nothing about a chat it doesn't have yet", async () => {
   expect(t.asks).not.toHaveBeenCalled();
   await act(async () => confirmNewRemoteChat(chat.id));
   await vi.waitFor(() => expect(t.asks).toHaveBeenCalled());
+});
+
+const step = (id: string, change: object = {}) => ({ id, turnId: TURN, kind: "tool", toolCallId: id, title: "Read", toolKind: "read", status: "completed", content: [], createdAt: 2, updatedAt: 2, settledAt: 2, ...change }) as unknown as AgentMessage;
+/** As a computer sends it: it runs until the person has decided. */
+const planned = (id = "plan", change: object = {}) => step(id, { title: "ExitPlanMode", toolKind: "switch_mode", status: "in_progress", rawInput: { plan: "# Add a line" }, settledAt: undefined, ...change });
+const asks = (title = "ExitPlanMode: # Add a line") => ({ kind: "permission", requestId: REQUEST, resolverEpoch: 1, expiresAt: Date.now() + 60_000, title });
+
+it("keeps the plan that waits for the person in sight, where the steps before it are folded", async () => {
+  const t = open(), messages = [said(TURN), step("a"), step("b"), planned()];
+  await t.sync();
+  await t.event({ kind: "text", text: "On it" });
+  expect(await t.plan("claude", ...messages)).toBeNull();
+  await t.event(asks());
+  const waits = await t.plan("claude", ...messages);
+  const shown = (pendingPermission: typeof waits) => renderToStaticMarkup(createElement(TurnEventList, { events: messages.slice(1), isActive: true, isStreaming: true, showActivity: true, ctx: {
+    isStreaming: true, lastMessageId: null, activeTurnStartedAt: 1, editBaselines: new Map(), pendingPermission, pendingQuestionToolCallIds: new Set(), chatId: null, setMode: null, subagentChildren: new Map() } } as never));
+  expect([shown(null), shown(waits)].map(html => [html.includes("Working for"), html.includes("Add a line"), html.includes("Plan ready for review")])).toEqual([[true, false, false], [true, true, true]]);
+  // The same one while the answer grows, so no settled turn is drawn again.
+  expect(await t.plan("claude", ...messages)).toBe(waits);
+  await t.event({ kind: "done", stopReason: "end_turn" });
+  expect(await t.plan("claude", ...messages)).toBeNull();
+});
+
+it.each([
+  ["another agent's words", "codex", "ExitPlanMode: # Add a line", planned()], ["a command", "claude", "Bash: npm test", planned()], ["an earlier computer's request", "claude", 'ExitPlanMode: {"plan":"# Add a line"}', planned()],
+  ["a plan that was answered", "claude", "ExitPlanMode: # Add a line", planned("plan", { status: "completed" })], ["a step without a plan", "claude", "ExitPlanMode: # Add a line", planned("plan", { rawInput: {} })],
+])("holds nothing in sight for %s", async (_what, agentId, title, last) => {
+  const t = open();
+  await t.sync();
+  await t.event({ kind: "text", text: "On it" });
+  await t.event(asks(title));
+  expect(await t.plan(agentId, said(TURN), step("a"), last)).toBeNull();
 });

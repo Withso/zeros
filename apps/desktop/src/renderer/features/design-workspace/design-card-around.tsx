@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { designComponentSlotOf, type DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import type { DesignCanvasFrameWire } from "../../platform/git";
@@ -13,16 +13,19 @@ import { ChevronDown, FlowColumn, FlowRow, Grid2X2 } from "./design-icons";
 import { DesignCardRow, InspectorSelect } from "./design-inspector-kit";
 import { designRuntimeLayerDisplayName } from "./design-layer-label";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
+import { DesignShowCodeContext } from "./design-show-code";
 import { DesignFieldOverlays } from "./design-style-card";
 import type { DesignStyleOriginsContext } from "./design-style-origins";
 import { designDetachedStyles } from "./design-style-provenance";
 import { designAuthoredLength, designStyleFieldValue, isDesignRuntimeStylePropertyAuthored, readDesignComputedStyle } from "./design-style-values";
+import { tellDesignValueChange } from "./design-value-change";
 import { errorMessage } from "./design-workspace-error";
 import { paintDesignInspectorPreviewDetails } from "./design-workspace-overlays";
 import { setDesignCardAroundOpen, useDesignCardAroundOpen } from "./state/design-cards";
 import { designControlLabels, designLayerBoundStyles } from "./state/design-component-bindings";
 import { isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { commitDesignLayoutOwnerStyles } from "./state/design-layout-owner-commit";
+import { designLayoutToolsKey, publishDesignLayoutToolsLive } from "./state/design-layout-tools-live";
 import { publishDesignLivePreviewStyles, useDesignLivePreviewStyles } from "./state/design-live-preview";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import {
@@ -119,6 +122,7 @@ export function DesignCardAround({
   const file = frame.file;
   const rootRef = useRef<HTMLElement | null>(null);
   const open = useDesignCardAroundOpen();
+  const showCode = useContext(DesignShowCodeContext);
   const [read, setRead] = useState(() => readAhead(workspaceId, frame, parentId));
   // A saved value shows until the layer has read back at its new source.
   const [written, setWritten] = useState<{ sourceVersion: string; styles: Styles } | null>(null);
@@ -169,7 +173,8 @@ export function DesignCardAround({
   const preview = async (styles: Styles) => {
     const asked = ++turn.current;
     publishDesignLivePreviewStyles(workspaceId, file, parentId, styles);
-    await previewDesignNodeGeometry({ workspaceId, frame, nodeId: parentId, styles });
+    const geometry = await previewDesignNodeGeometry({ workspaceId, frame, nodeId: parentId, styles, children: true });
+    if (asked === turn.current) publishDesignLayoutToolsLive(designLayoutToolsKey(workspaceId, file, parentId), { geometry });
     await follow(asked);
   };
   const cancel = async () => {
@@ -226,6 +231,10 @@ export function DesignCardAround({
               if (reset) write(reset.styles);
               else toast("Nothing to reset");
             }}
+            onShowCode={showCode ? (property) => {
+              const written = origins.written(property);
+              if (written) showCode({ frame: file, nodeId: written.nodeId, style: written });
+            } : undefined}
             onAskAgent={(properties) => onAskAgent(properties, origins)}>
             <DesignCardRow label="Layout">
               <InspectorSelect label={`Layout of ${name}`} value={flow} options={FLOWS} disabled={disabled}
@@ -240,7 +249,10 @@ export function DesignCardAround({
               value: designAuthoredLength(details, property) ?? designStyleFieldValue(details.authoredStyleProperties, property, value),
               computedValue: value,
               applied: isDesignRuntimeStylePropertyAuthored(details.authoredStyleProperties, property, value),
-              onPreviewStyles: preview, onCancelPreview: cancel, onCommitStyles: commit, onDetachToken: detach,
+              onPreviewStyles: (styles) => { tellDesignValueChange(workspaceId, "tried"); return preview(styles); },
+              onCancelPreview: () => { tellDesignValueChange(workspaceId, "settled"); return cancel(); },
+              onCommitStyles: (styles) => { tellDesignValueChange(workspaceId, "settled"); return commit(styles); },
+              onDetachToken: detach,
             })} />
           </DesignFieldOverlays>
         </DesignFieldOriginsContext.Provider>

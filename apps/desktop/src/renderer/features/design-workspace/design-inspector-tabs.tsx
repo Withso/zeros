@@ -1,8 +1,10 @@
 import { Play, Stop } from "./design-icons";
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { cn } from "../../shared/ui/cn";
 import { IconButton, Tooltip, PanelHeader, TabsList, TabsTrigger } from "../../shared/ui/primitives";
 import { PanelHeaderActions } from "../../shared/ui/primitives/panel-header";
 import { designLayersTabIds } from "./design-floating-panel";
+import { DesignCardContext } from "./design-inspector-kit";
 
 export function DesignInspectorTabs({ workspaceId, styleTab, options, layers, layersShown, children }: {
   workspaceId: string | null | undefined;
@@ -36,7 +38,7 @@ export function DesignSelectionHeader({ type, component, children }: {
 }) {
   return (
     <div data-design-inspector-header="" data-design-selection-type={type} data-design-component-of={component}
-      className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3">
+      className={cn("flex h-10 min-w-0 items-center gap-2 pr-1.5", useContext(DesignCardContext) ? "pl-4" : "pl-3")}>
       {children}
     </div>
   );

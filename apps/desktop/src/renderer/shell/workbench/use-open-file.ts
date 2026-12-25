@@ -330,7 +330,7 @@ export function useOpenLinkedFileInWorkbench(): (
  *  tree choice; only a newly allocated File tab starts collapsed. Reads the
  *  exact scope at completion time because an uncached reference can resolve
  *  after the user has switched tabs or workspaces. */
-function openDirectFileTab(cwd: string, target: string, line?: FileLine): void {
+export function openDirectFileTab(cwd: string, target: string, line?: FileLine): void {
   const scope = workbenchScopeForFolder(cwd);
   const state = useWorkspaceStore.getState();
   const scopeState = state.workbenchByScope[scope] ?? defaultScopeFor(scope);

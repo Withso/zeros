@@ -94,7 +94,7 @@ it("saves the projects that were ticked, and Cloud only by its own switch", asyn
   there.studio = computer();
   await show();
   await choose("studio", "Always allow in…");
-  expect(dialog()!.textContent).toContain("Agents on your other machines start work in these projects without asking. In Full access they still ask.");
+  expect(dialog()!.textContent).toContain("Agents on your other machines start work in these projects without asking. In Full access they still ask. The chat that asked goes on by itself when the work is done.");
   expect(dialog()!.querySelector("[role=switch]")!.getAttribute("aria-checked")).toBe("false");
   await pressed(box("Docs")); await inDialog("Save");
   expect(hostAutomation.set).toHaveBeenLastCalledWith("studio", { agents: "always", cloud: false, computers: false, projects: [DOCS] });
@@ -202,7 +202,7 @@ it("offers the same for Cloud, by the projects that the person can use there now
   expect(here()!.textContent).toBe("Always in Web");
   await open("Always allow in…");
   expect(dialog()!.textContent).toContain("Always allow in Cloud");
-  expect(dialog()!.textContent).toContain("Agents on your Macs start work in these projects without asking. In Cloud they have full access to their own machine. After ten new workspaces in an hour they ask again.");
+  expect(dialog()!.textContent).toContain("Agents on your Macs start work in these projects without asking. In Cloud they have full access to their own machine. After ten new workspaces in an hour they ask again. The chat that asked goes on by itself when the work is done.");
   expect([box("Web").checked, box("Docs").checked, dialog()!.querySelectorAll("[role=switch]").length]).toEqual([true, false, 0]);
   await pressed(box("Docs")); await inDialog("Save");
   expect(cloudRequest).toHaveBeenCalledWith("/v1/cloud-v2/agent-handovers/always", expect.anything(), expect.objectContaining({ method: "PUT", body: { projects: ["o/web", "o/docs"] } }));

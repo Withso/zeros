@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, parse } from "node:path";
 import { z } from "zod";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { createReachableDirectory } from "../env/private-directory";
 import { pathFrontCommand, withZshFolder, writeZshFolder } from "../env/shell-path-front";
+import { GitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
 import type { HostGithubStanding } from "./github-standing";
 
@@ -59,9 +60,14 @@ function addressRules(project: string, own: readonly AddressRule[]): string {
   return lines.join("\n") + "\n";
 }
 
-/** The person's own rules, as this host's own Git reads them. */
+/** The person's own rules, as this host's own Git reads them. Asked at the root of the disk: some people keep their home folder in Git,
+ * and this Git reads no settings that a repository around it holds. */
 async function ownRules(): Promise<AddressRule[]> {
-  const { stdout } = await runGitRead(homedir(), ["config", "-z", "--get-regexp", "^url\\..*\\.(push)?insteadof$"]).catch(() => ({ stdout: "" }));
+  const { stdout } = await runGitRead(parse(homedir()).root, ["config", "-z", "--get-regexp", "^url\\..*\\.(push)?insteadof$"]).catch(error => {
+    // Git ends with 1 when there are none.
+    if (!(error instanceof GitError && error.context?.exitCode === 1)) console.error(`This account's Git address rules not read: ${error?.code ?? "unknown"}`);
+    return { stdout: "" };
+  });
   return stdout.split("\0").flatMap(row => {
     const [, to, push, from] = /^url\.(.*)\.(push)?insteadof\n(.+)$/s.exec(row) ?? [];
     return to !== undefined && from ? [{ push: !!push, from, to }] : [];
@@ -159,9 +165,14 @@ ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}
     return { ...withZshFolder({ ...out, ...(zsh && { ZDOTDIR: zsh }) }, this.bin), [PERSON_BASH_ENV]: has("BASH_ENV") ?? "", BASH_ENV: join(this.bin, BASH) };
   }
 
-  /** The same for a terminal with this shell, which gets `env` and nothing else. `args`: more for the shell. */
+  /** The same for a script of the repository, whose shell gets `env` and nothing else. */
+  script(env: Record<string, string>): Record<string, string> {
+    return { ...this.environment(env), PATH: [this.bin, env.PATH].filter(Boolean).join(delimiter) };
+  }
+
+  /** The same for a terminal with this shell. `args`: more for the shell. */
   terminal(shell: string, env: Record<string, string>): { env: Record<string, string>; args: string[] } {
-    const out: Record<string, string> = { ...this.environment(env), PATH: [this.bin, env.PATH].filter(Boolean).join(delimiter) }, name = basename(shell);
+    const out = this.script(env), name = basename(shell);
     // An interactive bash reads no BASH_ENV. This runs once in each, before its first prompt and so after the person's files.
     if (/^bash[-.\d]*$/.test(name)) out.PROMPT_COMMAND = [env.PROMPT_COMMAND, `[ -n "\${__zeros_git_front-}" ] || { __zeros_git_front=1; ${pathFrontCommand(this.bin.replace(/["$`\\]/g, "\\$&"), true)}; }`].filter(Boolean).join("\n");
     return { env: out, args: /^fish[-.\d]*$/.test(name) ? ["--init-command", `set -gx PATH ${fish(this.bin)} (string match -v -- ${fish(this.bin)} $PATH)`] : [] };

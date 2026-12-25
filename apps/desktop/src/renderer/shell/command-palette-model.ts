@@ -29,8 +29,15 @@ import { workspaceNumberName } from "../shared/lib/workspace-name";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
 import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
+import type { DesignPaletteEntry, DesignPaletteIcon } from "../features/design-workspace/state/design-palette-source";
 
 export const PALETTE_CATEGORIES = [
+  /** Offered while a Design tab is in view, and chosen first from its canvas. */
+  {
+    id: "design",
+    label: "Design",
+    placeholder: "Search commands, frames and layers…",
+  },
   {
     id: "all",
     label: "All",
@@ -77,7 +84,8 @@ export type PaletteIcon =
   | "run"
   | "open"
   | "update"
-  | "news";
+  | "news"
+  | DesignPaletteIcon;
 
 export interface PaletteCapabilities {
   createWorkspace: boolean;
@@ -130,6 +138,8 @@ export function paletteCapabilities(input: {
   gitShortcuts?: ReadonlySet<GitShortcut>;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
   canManage?: boolean;
+  /** Another computer can archive its workspace now, and this person may. */
+  archiveThere?: boolean;
   /** The workspace's default run action can start (⌘R). */
   run?: boolean;
   /** The active workspace's folder on this Mac, when it has one. */
@@ -180,7 +190,7 @@ export function paletteCapabilities(input: {
     // The right-click menu's rules: the folder row has nothing to archive.
     archive:
       !!managed &&
-      !remote &&
+      (!remote || !!input.archiveThere) &&
       !input.loading &&
       !workspaceIsReadOnly(managed) &&
       !isLocalMainWorkspace(managed),
@@ -644,7 +654,8 @@ export type PaletteTarget =
   | { type: "action"; action: PaletteAction }
   | { type: "settings"; section: PaletteSettingsSection }
   | { type: "theme"; mode: "light" | "dark" | "system" }
-  | { type: "open-in"; app: DetectedOpenApp };
+  | { type: "open-in"; app: DetectedOpenApp }
+  | { type: "design"; run: () => void };
 
 export interface PaletteEntry {
   id: string;
@@ -656,6 +667,10 @@ export interface PaletteEntry {
   shortcut?: string;
   keywords?: readonly string[];
   timestamp?: number;
+  /** Listed only once something is typed. */
+  searchOnly?: boolean;
+  /** A long name, in which scattered letters are found by chance. */
+  wordsOnly?: boolean;
   /** Matched outside the palette (message search): shown for any query. */
   matched?: boolean;
   target: PaletteTarget;
@@ -1054,6 +1069,15 @@ export function filePaletteEntries(
   });
 }
 
+export function designActionEntries(found: readonly DesignPaletteEntry[]): PaletteEntry[] {
+  return found.map(({ first, run, ...entry }) => ({
+    ...entry,
+    category: "design",
+    searchOnly: !first,
+    target: { type: "design", run },
+  }));
+}
+
 export function actionPaletteEntries(
   capabilities: PaletteCapabilities,
 ): PaletteEntry[] {
@@ -1102,6 +1126,8 @@ export function settingsPaletteEntries(
 }
 
 const foldSearchText = (value: string) => value.normalize("NFC").toLowerCase();
+/** "lets talk" finds "Let’s talk". */
+const foldWords = (value: string) => foldSearchText(value).replace(/['’]/g, "");
 
 interface PaletteSearchText {
   label: string;
@@ -1113,11 +1139,13 @@ const searchTexts = new WeakMap<PaletteEntry, PaletteSearchText>();
 function paletteSearchText(entry: PaletteEntry): PaletteSearchText {
   let text = searchTexts.get(entry);
   if (!text) {
+    const fold = entry.wordsOnly ? foldWords : foldSearchText;
     text = {
-      label: foldSearchText(entry.label),
-      secondary: [entry.detail ?? "", entry.group, ...(entry.keywords ?? [])]
+      label: fold(entry.label),
+      // Where a layer lies is no name of it.
+      secondary: [...(entry.category === "design" ? [] : [entry.detail ?? "", entry.group]), ...(entry.keywords ?? [])]
         .filter(Boolean)
-        .map(foldSearchText),
+        .map(fold),
     };
     searchTexts.set(entry, text);
   }
@@ -1132,6 +1160,7 @@ function fieldRank(tier: number, secondary: boolean): number {
   return secondary ? 2 * fuzzy + 1 : 2 * fuzzy;
 }
 
+const SCATTERED = 2 * NAME_MATCH_TIER.fuzzy;
 const UNRANKED = 2 * NAME_MATCH_TIER.fuzzy + 2;
 
 /** The @-mention name tiers. A label that is or starts with the whole query
@@ -1169,11 +1198,13 @@ export function selectPaletteEntries(
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
-  const counts = new Map<PaletteEntry["category"] | "messages", number>();
+  const counts = new Map<string, number>();
+  // Typing in Design goes on to everything else, below what the tab has.
+  const everywhere = category === "all" || (category === "design" && searching);
   // Files keep the shared quick-open order. On All, the group follows other
   // matches of its best file's tier, so it neither ties exact names nor reorders.
   let fileRank = 0;
-  if (searching && category === "all") {
+  if (searching && everywhere) {
     fileRank = UNRANKED;
     for (const entry of entries)
       if (entry.category === "files")
@@ -1186,28 +1217,37 @@ export function selectPaletteEntries(
   const matches: Array<{ entry: PaletteEntry; index: number; rank: number }> =
     [];
   for (const entry of entries) {
-    if (category !== "all" && entry.category !== category) continue;
+    if (!everywhere && entry.category !== category) continue;
+    if (!searching && (entry.searchOnly || (everywhere && entry.category === "design"))) continue;
     let rank = !searching
       ? 0
       : entry.matched
         ? 2 * UNRANKED
         : entry.category === "files"
           ? fileRank
-          : paletteMatchRank(phrase, words, paletteSearchText(entry));
-    if (rank === null) continue;
+          : paletteMatchRank(entry.wordsOnly ? foldWords(phrase) : phrase, entry.wordsOnly ? words.map(foldWords) : words, paletteSearchText(entry));
+    if (rank === null || (entry.wordsOnly && rank >= SCATTERED)) continue;
     // Open chats, then closed chats, then message matches.
     if (searching && entry.target.type === "chat" && entry.target.closed && !entry.matched)
       rank += UNRANKED;
+    if (category === "design" && entry.category !== "design") rank += 4 * UNRANKED;
     matches.push({ entry, index: matches.length, rank });
+  }
+  // On All, Enter keeps doing what it does without a Design tab in view.
+  if (searching && category === "all") {
+    let lead = SCATTERED;
+    for (const { entry, rank } of matches) if (entry.category !== "design") lead = Math.min(lead, rank);
+    if (lead === SCATTERED) lead = 0;
+    for (const match of matches) if (match.entry.category === "design") match.rank = Math.max(match.rank, lead) + 0.75;
   }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return matches
     .filter(({ entry }) => {
       // Message matches have their own budget beside the chats found by name.
-      const key = entry.matched ? "messages" : entry.category;
+      const key = entry.matched ? "messages" : entry.category === "design" ? entry.group : entry.category;
       const count = counts.get(key) ?? 0;
       const limit =
-        category !== "all"
+        !everywhere
           ? 100
           : searching
             ? 20

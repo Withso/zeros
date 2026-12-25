@@ -10,13 +10,14 @@ import { handoutComputer } from "../../shared/agent-handout";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
-import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
-import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, type HostGithubRepository } from "@zeros/protocol/remote-host-github";
+import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemoteGithubStanding, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import {
   REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema } from "@zeros/protocol/remote-archive";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -83,6 +84,7 @@ import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-h
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
+import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -332,6 +334,8 @@ const PROOF_MS = 5_000;
 const SILENCE_MS = 45_000;
 // Access checks, scoped-token propagation and Git can consume separate waits on the host.
 const GIT_TRANSFER_TIMEOUT_MS = 100_000;
+/** Agents stop, a script may run, Git saves and brings back whole folders. A host that takes longer is asked how it went. */
+const LONG_OPERATIONS: ReadonlySet<string> = new Set(["git.push", "git.fetch", "workspace.archive", "workspace.restore"]);
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -502,6 +506,8 @@ const OPERATION_RESULTS = {
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
   "workspace.setStatus": z.strictObject({ workspaceId: uuid, status: z.string() }),
+  "workspace.archive": RemoteWorkspaceArchiveResultSchema,
+  "workspace.restore": RemoteWorkspaceRestoreResultSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
@@ -552,10 +558,14 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   AGENT_BACKGROUND_TASK_OUTPUT: sessionResponses.AGENT_BACKGROUND_TASK_OUTPUT,
-  "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
+  "workspace.list": z.strictObject({
+    workspaces: z.array(WorkspaceRowSchema.extend({ mayArchive: z.boolean().optional() })),
+    ...remoteArchivedList,
+  }),
   "workspace.get": WorkspaceRowSchema,
   "workspace.access": RemoteWorkspaceAccessSchema,
   "chats.queue": RemoteChatQueueSchema,
+  "chats.agent": RemoteChatAgentSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
@@ -827,6 +837,8 @@ export class RemoteHostController {
    * what was learned before it was asked.
    */
   private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
+  /** Archived ones are no workspaces of the host's list. Only archiving and restoring reach them. */
+  private readonly archivedRepositories = new Map<string, Map<string, string>>();
   /** Per host, the names its repositories were last read under: labels only, never a path. */
   private readonly repositoryNames = new Map<string, Map<string, string>>();
   private readonly lastWorkspaceList = new Map<string, number>();
@@ -1455,10 +1467,10 @@ export class RemoteHostController {
     this.forgetRecord(hostId);
   }
 
-  /** The name that a computer on this Mac has in its person's account. Nobody names one in the app itself. True: it changed. */
-  nameLocal(alias: string, name: string): boolean {
+  /** The name that Zeros lists a computer under. Nobody names one in the app itself. True: it changed. */
+  nameListed(alias: string, name: string): boolean {
     const host = this.deps.store.list().find(entry => entry.pairingAlias === alias);
-    if (host?.carrier !== "local" || host.label === name) return false;
+    if (!host || !name || host.label === name) return false;
     this.deps.store.rename(host.hostId, name);
     return true;
   }
@@ -1482,6 +1494,7 @@ export class RemoteHostController {
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
+    this.archivedRepositories.delete(hostId);
     this.lastWorkspaceList.delete(hostId);
     this.repositoryNames.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
@@ -1785,6 +1798,29 @@ export class RemoteHostController {
   /** @internal */
   repositoryOf(hostId: string, workspaceId: string): string | undefined {
     return this.workspaceRepositories.get(hostId)?.get(workspaceId)?.repositoryId;
+  }
+
+  archivedRepositoryOf(hostId: string, workspaceId: string): string | undefined {
+    return this.archivedRepositories.get(hostId)?.get(workspaceId);
+  }
+
+  learnArchived(hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>): void {
+    this.archivedRepositories.set(hostId, new Map(rows.map(row => [row.workspaceId, row.repository.repositoryId])));
+  }
+
+  /** Before the host is asked: it says that the workspace is gone before it answers, and an answer may never come. */
+  noteArchived(destination: RemoteDestination): void {
+    if (destination.kind !== "workspace") return;
+    const { hostId, workspaceId } = destination, repositoryId = this.repositoryOf(hostId, workspaceId);
+    if (repositoryId === undefined) return;
+    const known = this.archivedRepositories.get(hostId) ?? new Map<string, string>();
+    this.archivedRepositories.set(hostId, known.set(workspaceId, repositoryId));
+  }
+
+  noteRestored(destination: RemoteDestination): void {
+    if (destination.kind !== "workspace") return;
+    const { hostId, workspaceId } = destination, repositoryId = this.archivedRepositoryOf(hostId, workspaceId);
+    if (repositoryId !== undefined) this.learnWorkspaces(hostId, [{ workspaceId, repository: { repositoryId } }], false);
   }
 
   /** A read that answers for one of these afterwards is dropped with it. */
@@ -2126,8 +2162,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "git.push":
     case "git.fetch": {
       const report = result as { branch: string; project: string; state: string; sha: string | null };
-      const input = params as { expectedHead: string; project: string };
-      if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
+      const input = params as { expectedHead: string; project: string; branch?: string };
+      if (destination?.kind !== "workspace" || report.branch !== (input.branch ?? "zeros/" + destination.workspaceId)) return false;
       return (operation === "git.fetch" && !input.project) || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
@@ -2229,6 +2265,11 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const child = result as { chatId: string; parentChatId: string };
       return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
     }
+    case "workspace.list":
+      return ("archived" in (result as object)) === ("archived" in (params as object));
+    case "workspace.archive":
+    case "workspace.restore":
+      return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
     case "workspace.rename":
     case "workspace.setStatus":
       return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as object) });
@@ -2258,6 +2299,8 @@ export class RemoteHostSession {
     return !!this.access?.machine;
   }
   private accessEnded: RemoteHostStateReading | null = null;
+  /** This computer keeps the person's yes for its programs (`hostGithub.show`), so the window says so. */
+  private keepsGithub = false;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
   private live = false;
@@ -2772,7 +2815,8 @@ export class RemoteHostSession {
   private authorizeLocally(operation: string, destination: unknown, required?: RemoteCapability): RemoteCallResult | null {
     const reason = remoteLocalRefusal({
       grant: this.grant, principal: this.principal, operation, destination, now: this.controller.clock(),
-      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId),
+      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId) ??
+        (operation === "workspace.archive" || operation === "workspace.restore" ? this.controller.archivedRepositoryOf(this.principal.hostId, workspaceId) : undefined),
       ...(required ? { required } : {}),
     });
     if (reason) return refuse(reason);
@@ -2813,9 +2857,10 @@ export class RemoteHostSession {
     return { operation, destination, check };
   }
 
-  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId }: DevicePrompt) {
+  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId, effort, speed }: DevicePrompt) {
     const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
-    const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }) };
+    const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }),
+      ...(effort !== undefined && { effort }), ...(speed !== undefined && { speed }) };
     const unsigned = { operationId, principal: { ...this.principal }, destination, operation: "AGENT_PROMPT" };
     return { request: { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) }, params };
   }
@@ -2933,13 +2978,14 @@ export class RemoteHostSession {
     const transfer = operation === "git.fetch" || operation === "git.push";
     if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
-      if (!unsignedFetch.safeParse(frozen).success) return refuse("invalid-params");
+      const asked = unsignedFetch.safeParse(frozen).data;
+      if (!asked) return refuse("invalid-params");
       const access = await this.read("workspace.access", destination);
       if (!access.ok) return access;
       const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
       if (!github) return refuse("github-not-set");
-      if ((frozen as { project?: string }).project && (frozen as { project: string }).project !== github) return refuse("fetch-refused");
-      frozen = Object.freeze({ project: github });
+      if (asked.project && asked.project !== github) return refuse("fetch-refused");
+      frozen = Object.freeze({ ...asked, project: github });
     } else if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
@@ -2985,7 +3031,7 @@ export class RemoteHostSession {
     const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
       if (this.refusal()) return false;
       const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
-      return await ask(this.host.label, name, project) && !this.refusal();
+      return await ask(this.host.label, name, project, this.keepsGithub) && !this.refusal();
     });
     if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
       const ended = this.refusal();
@@ -2999,11 +3045,41 @@ export class RemoteHostSession {
     return null;
   }
 
+  /** The repositories that programs on this person's own computer may use on GitHub, in its own words. Null: it keeps no such
+   * permission. Undefined: it hasn't said yet whose it is. */
+  async githubThere(): Promise<HostGithubRepository[] | null | undefined> {
+    if (!this.access) return undefined;
+    if (this.access.machine?.kind !== "personal" || !this.access.account || !this.options.signer) return null;
+    const { hostId } = this.host, reply = await this.read("hostGithub.show", { kind: "host", hostId });
+    this.keepsGithub = reply.ok;
+    return reply.ok ? HOST_GITHUB_READS["hostGithub.show"].result.parse(reply.result).repositories : null;
+  }
+
+  /** Lets programs there use this repository as this person, from now on for REMOTE_GITHUB_STANDING_MS. Null ends all of them there. */
+  async letGithub(project: string | null): Promise<boolean> {
+    const { signer } = this.options, { hostId, profileId } = this.principal;
+    if (this.access?.machine?.kind !== "personal" || !signer) return false;
+    const payload = project && canonicalRemoteJson({ format: 1, hostId, profileId, project, at: this.controller.clock() } satisfies RemoteGithubStanding);
+    const reply = await (payload
+      ? this.operate("hostGithub.allow", { kind: "host", hostId }, { standing: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("standing", payload)) } })
+      : this.operate("hostGithub.end", { kind: "host", hostId }));
+    // Whether it came through shows at the next look, and saying it twice changes nothing.
+    if (!reply.ok && reply.operationId) try { this.controller.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
+    return reply.ok;
+  }
+
+  /** The person's saved yes for exactly this repository there. Without one `ask` is asked, once: the app does so by itself. `shown`: they
+   * saw its name just now. On this computer they chose its projects in this same app. */
+  async agreedGithub({ repositoryId, project }: Pick<HostGithubRepository, "repositoryId" | "project">, given?: GithubDialog | "shown"): Promise<boolean> {
+    const { hostId, profileId } = this.principal, { pairingAlias, label, carrier } = this.host, ask = given ?? (carrier === "local" ? "shown" : undefined);
+    const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+    return await this.controller.github.allows({ hostId, profileId, pairingAlias, repositoryId, project },
+      ask && (async () => ask === "shown" || (!this.refusal() && await ask(label, name, project, true) && !this.refusal())), true);
+  }
+
   /** What Allow on a pull request carries: this device's word for exactly what its person read. */
   private async consentTo({ project, pullRequest }: RemotePublishRequest, destination: RemoteDestination, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | { consent: RemotePublishConsent }> {
     if (!this.options.signer || !this.access?.machine || !this.access.account) return { ok: false, reason: "publish-refused" };
-    // The one signed word that the card leaves out.
-    if (destination.kind !== "workspace" || pullRequest.head !== "zeros/" + destination.workspaceId) return { ok: false, reason: "publish-refused" };
     const refused = await this.agreedProject(destination, project, "publish-refused", "git.push", ask);
     return refused ?? { consent: {
       push: this.signIntent({ operationId: randomUUID(), project, use: "push" }),
@@ -3030,7 +3106,10 @@ export class RemoteHostSession {
       }
       delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
-    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    if (operation === "workspace.archive") this.controller.noteArchived(request.destination);
+    // A computer first asks GitHub what a new workspace begins from, for up to 30 s.
+    const timeout = LONG_OPERATIONS.has(operation) ? GIT_TRANSFER_TIMEOUT_MS
+      : request.destination.kind === "repository" ? this.options.timeoutMs * 3 : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
@@ -3039,6 +3118,7 @@ export class RemoteHostSession {
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed(operation) ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
+      if (operation === "workspace.restore" && this.options.alive()) this.controller.noteRestored(request.destination);
       if (MAKES_WORKSPACE.has(operation) && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
@@ -3220,8 +3300,9 @@ export class RemoteHostSession {
     }
     if (this.options.alive()) {
       if (operation === "workspace.list") {
-        const { workspaces } = parsed.data as RemoteWorkspaceList;
+        const { workspaces, archived } = parsed.data as RemoteWorkspaceList;
         if (!this.controller.learnWorkspaces(this.host.hostId, workspaces, true, askedAt)) return refuse("binding-changed");
+        if (archived) this.controller.learnArchived(this.host.hostId, archived);
       } else if (operation === "workspace.get") {
         if (!this.controller.confirmWorkspace(this.host.hostId, parsed.data as z.infer<typeof WorkspaceRowSchema>))
           return refuse("binding-changed");

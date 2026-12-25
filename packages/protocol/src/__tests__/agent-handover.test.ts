@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentHandoverMessage, agentHandoverStartedBy, agentModelMissing,
+  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentEffortMissing, agentHandoverMessage, agentHandoverStartedBy, agentModelMissing,
   decideAgentHandover, type AgentHandover, type AgentHandoverDestination, type RemoteAutomation,
 } from "../agent-handover";
 import { WorkspaceStartedBySchema } from "../workspace-delegation";
@@ -38,6 +38,16 @@ it("names the models that a place has when it doesn't have the one that was name
   const long = Array.from({ length: 128 }, (_, at) => `${at}-`.padEnd(200, "x")), said = agentModelMissing("OpenCode", "on mac-a", "y".repeat(256), long);
   expect(said.length).toBeLessThanOrEqual(900);
   expect([said.includes(long[2]!), said.includes(long[3]!), said.includes(" and more. "), said.includes("y".repeat(101))]).toEqual([true, false, true, false]);
+});
+
+it("names the efforts that a model has there when it doesn't have the one that was named", () => {
+  expect(agentEffortMissing("Claude", "on mac-a", "claude-haiku-5-5", "max", ["low", "high"]))
+    .toBe('"claude-haiku-5-5" on mac-a has no effort "max". It has: low, high. Without an effort it takes its default.');
+  expect(agentEffortMissing("Claude", "on mac-a", "claude-haiku-5-5", "max", [])).toBe('"claude-haiku-5-5" on mac-a has no effort to choose. Leave it out, and it takes its default.');
+  expect(agentEffortMissing("Claude", "on mac-a", null, "max", [])).toBe("Claude on mac-a takes an effort only for a model that is named with it. Name the model too, or leave the effort out.");
+  const long = Array.from({ length: 16 }, (_, at) => `${at}-`.padEnd(200, "x")), said = agentEffortMissing("OpenCode", "on mac-a", "y".repeat(256), "z".repeat(32), long);
+  expect(said.length).toBeLessThanOrEqual(900);
+  expect([said.includes(long[0]!), said.includes(long[15]!), said.includes(" and more. "), said.includes("y".repeat(101))]).toEqual([true, false, true, false]);
 });
 
 describe("a handover between agents", () => {

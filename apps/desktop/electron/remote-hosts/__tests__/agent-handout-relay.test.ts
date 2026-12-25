@@ -59,7 +59,7 @@ it("takes an agent's work from one computer to another when the person's app rea
     operate: (...input) => hosts().operate(...input), read: (...input) => hosts().read(...input), status: (...input) => hosts().status(...input) },
     person, computerId: () => randomUUID(), entitled: () => true, any() {}, write: () => true,
     cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } } });
-  const handouts = new HandoutCarrier({ control, person, hosts: { list: () => hosts().list(), read: (...input) => hosts().read(...input) }, offers: id => hosts().asks(id),
+  const handouts = new HandoutCarrier({ control, person, hosts: { list: () => hosts().list(), read: (...input) => hosts().read(...input) }, offers: id => hosts().asks(id), dates: id => hosts().dates(id),
     owners: async () => new Map(all.map(({ hostId }) => [hostId, null])), cards: { show: card => { cards.push(card); service.handoutCards.show(card); }, over: askId => service.handoutCards.over(askId) } });
   const service: RemoteHostsService = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "s" }), authorizer: { entitled: () => true }, emit() {}, handouts });
   expect(service.setEnabled(owner, true)).toEqual({ enabled: true });

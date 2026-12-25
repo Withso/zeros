@@ -1,7 +1,7 @@
 import { agentHandoverEnded } from "@zeros/protocol/agent-handover";
 import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_COMES_BACK, ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
@@ -10,15 +10,19 @@ import { handoverId, notAgreed, notBegun, tooDeep, tooManyAnHour, tooManyRounds,
 import type { HandOns } from "./handovers";
 import type { HandoutNews, HandoutOutcome, HostHandouts } from "./handouts";
 import type { HostSentWork } from "./sent-work";
+import type { HostWorkOver } from "./work-over";
 
 /** The running turn whose agent asks, and the person it works for. */
 export interface ElsewhereTurn {
   chatId: string; workspaceId: string; accountId: string; mode: LocalModeLevel;
+  /** The message that began it. */
+  operationId: string;
   title(): Promise<string | null>;
   handOns(): HandOns;
   /** The turn still runs, and its person may still run agents here. */
   runs(): boolean;
 }
+type Begun = { workspaceId: string; chatId: string; organizationId?: string };
 type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 const UNNAMED = "Untitled", LISTED = 20;
 /** How long a wait goes on while nobody can say how the work stands, as while the person's app starts again, and how often it looks. */
@@ -28,6 +32,7 @@ const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "workin
   waiting: "working", asking: "needs_answer", queued: "working", running: "working", needs_answer: "needs_answer", done: "idle",
   failed: "error", refused: "error", denied: "error", "no-answer": "error", dropped: "error", stopped: "error",
 };
+const isOver = (state: HandoutStanding["state"]) => SESSION_STATES[state] === "idle" || SESSION_STATES[state] === "error";
 /** Only of a computer: in Cloud, all work stands in the queue for a moment, also what begins at once. */
 const queued = (state: string) => state === "queued" && { note: ELSEWHERE_QUEUED };
 const failed = ({ code, message, retryable }: HandedOverFailure) => new WorkspaceToolError(code, message, retryable);
@@ -42,7 +47,7 @@ const NOBODY_TELLS: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros i
 export class HostElsewhere {
   /** As each person's own apps call them, for what an agent hears. */
   private readonly names = new Map<string, string>();
-  constructor(private readonly deps: { handouts: HostHandouts; sent: HostSentWork; now(): number }) {}
+  constructor(private readonly deps: { handouts: HostHandouts; sent: HostSentWork; over: Pick<HostWorkOver, "heard" | "comes">; now(): number }) {}
 
   private nameOf({ accountId }: ElsewhereTurn, computer: string): string { return computer === CLOUD ? "Cloud" : this.names.get(`${accountId}/${computer}`) ?? "that computer"; }
 
@@ -79,17 +84,23 @@ export class HostElsewhere {
     refuse(tooDeep(turn.handOns().depth));
     const begun = await this.hand(turn, computer, { kind: "new-chat", at: computer === CLOUD ? { at: "cloud" } : { at: "computer", computerId: computer }, projectId: repository,
       workspace: workspaceId ? { kind: "existing", workspaceId } : { kind: "new", name: null, baseBranch: baseBranch ?? null },
-      provider: agent as never, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null, mode }, text, requestId, signal);
-    // A project in Cloud is named with its organization first. The workspace's own is what Zeros said, when it said it now.
-    const sessionId = computer === CLOUD ? cloudSessionId({ organizationId: begun.organizationId ?? repository.split("/")[0]!, workspaceId: begun.workspaceId, chatId: begun.chatId })
-      : remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId);
-    return { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null, ...(computer !== CLOUD && queued(begun.state)) };
+      provider: agent as never, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null, mode }, text, requestId, signal,
+      // A project in Cloud is named with its organization first. The workspace's own is what Zeros said, when it said it now.
+      ({ organizationId, workspaceId, chatId }) => computer === CLOUD ? cloudSessionId({ organizationId: organizationId ?? repository.split("/")[0]!, workspaceId, chatId }) : remoteScopedId({ hostId: computer, workspaceId }, chatId));
+    return { sessionId: begun.sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null, ...this.note(turn, computer !== CLOUD && begun.state === "queued") };
   }
 
   private async send(turn: ElsewhereTurn, sessionId: string, text: string, requestId: string, signal?: AbortSignal) {
     const { hostId: computerId, workspaceId, id: chatId } = this.place(turn, sessionId);
-    const { state } = await this.hand(turn, computerId, { kind: "chat", chat: computerId === CLOUD ? { at: "cloud", workspaceId, chatId } : { at: "computer", computerId, workspaceId, chatId } }, text, requestId, signal);
-    return { sessionId, messageId: handoverId(turn.chatId, requestId), delivery: state === "queued" && computerId !== CLOUD ? "queued" : state === "running" ? "delivered" : "starting" };
+    const { state } = await this.hand(turn, computerId, { kind: "chat", chat: computerId === CLOUD ? { at: "cloud", workspaceId, chatId } : { at: "computer", computerId, workspaceId, chatId } }, text, requestId, signal, () => sessionId);
+    return { sessionId, messageId: handoverId(turn.chatId, requestId), delivery: state === "queued" && computerId !== CLOUD ? "queued" : state === "running" ? "delivered" : "starting",
+      ...this.note(turn, computerId !== CLOUD && state === "queued") };
+  }
+
+  /** `waits`: nothing has begun there yet. */
+  private note({ accountId }: ElsewhereTurn, waits: boolean): { note?: string } {
+    const said = [...(waits ? [ELSEWHERE_QUEUED] : []), ...(this.deps.over.comes(accountId) ? [ELSEWHERE_COMES_BACK] : [])];
+    return said.length ? { note: said.join(" ") } : {};
   }
 
   /** Only sessions to which this chat's agent has handed work for this person: that work, the newest last. */
@@ -110,13 +121,28 @@ export class HostElsewhere {
     const { hostId, work } = this.place(turn, sessionId), { handoverId } = work.at(-1)!;
     if (hostId === CLOUD) return this.statusInCloud(turn, sessionId, known?.state ?? null, waitMs, signal);
     const { state } = this.told(await this.deps.handouts.state(turn.accountId, hostId, handoverId, known?.standing ?? null, waitMs, signal), this.nameOf(turn, hostId));
+    if (isOver(state)) await this.heard(turn, hostId, work, signal);
     return { sessionId, state: SESSION_STATES[state], revision: `${handoverId}:${state}`, stream: sessionId, standing: state, ...queued(state) };
+  }
+
+  /** With the newest work there, the agent hears of the end of what it had sent before. That can go on longer, when it waits for other work itself. */
+  private async heard(turn: ElsewhereTurn, hostId: string, work: ReturnType<HostSentWork["to"]>, signal?: AbortSignal): Promise<void> {
+    const ids = work.slice(-1).map(row => row.handoverId);
+    for (const { handoverId } of work.slice(0, -1).filter(row => row.followed)) {
+      const news = await this.deps.handouts.state(turn.accountId, hostId, handoverId, null, 0, signal);
+      if (news.state === "told" && news.told && isOver(news.told.state)) ids.push(handoverId);
+    }
+    this.deps.over.heard(turn.chatId, ids);
   }
 
   /** Cloud tells how the chat stands, not one piece of work: `standing` says nothing there. */
   private async statusInCloud(turn: ElsewhereTurn, sessionId: string, known: HandoverChat["state"] | null, waitMs: number, signal?: AbortSignal) {
     const { state, revision } = this.told(await this.inCloud(turn, sessionId, { messages: false, known, waitMs }, signal), "Cloud");
+    this.heardInCloud(turn, sessionId, state);
     return { sessionId, state, revision, stream: sessionId, standing: "running" as const };
+  }
+  private heardInCloud(turn: ElsewhereTurn, sessionId: string, state: HandoverChat["state"]): void {
+    if (state === "idle" || state === "error") this.deps.over.heard(turn.chatId, this.place(turn, sessionId).work.map(row => row.handoverId));
   }
   private inCloud(turn: ElsewhereTurn, sessionId: string, how: { messages: boolean; after?: string | null; known?: HandoverChat["state"] | null; waitMs?: number }, signal?: AbortSignal) {
     const { workspaceId, id: chatId } = this.place(turn, sessionId);
@@ -141,15 +167,18 @@ export class HostElsewhere {
       if (pause) await new Promise(resolve => setTimeout(resolve, pause));
       signal?.throwIfAborted();
     }
-    return elsewhereWaited(status);
+    return elsewhereWaited(status, this.deps.over.comes(turn.accountId));
   }
 
   private async cancel(turn: ElsewhereTurn, sessionId: string, signal?: AbortSignal) {
     const { hostId, work } = this.place(turn, sessionId);
     const stops = new Set<HandoutStop>();
     // Work that still waits behind other work there would start right after it: the newest goes first. Cloud ends all of a chat at once.
-    for (const { handoverId } of hostId === CLOUD ? work.slice(-1) : [...work].reverse())
-      stops.add(this.told(await this.deps.handouts.stop(turn.accountId, hostId, handoverId, signal), this.nameOf(turn, hostId)));
+    for (const { handoverId } of hostId === CLOUD ? work.slice(-1) : [...work].reverse()) {
+      const stop = this.told(await this.deps.handouts.stop(turn.accountId, hostId, handoverId, signal), this.nameOf(turn, hostId));
+      stops.add(stop);
+      if (stop !== "person-since") this.deps.over.heard(turn.chatId, hostId === CLOUD ? work.map(row => row.handoverId) : [handoverId]);
+    }
     // Work that goes on for a person counts more than other work that had ended before.
     return { sessionId, ...elsewhereStopped(HANDOUT_STOPS.find(stop => stops.has(stop))!) };
   }
@@ -160,36 +189,39 @@ export class HostElsewhere {
     const { hostId, work } = this.place(turn, sessionId), from = after ? work.findIndex(row => row.handoverId === after) + 1 : 0;
     if (after && !from) throw new WorkspaceToolError("NOT_FOUND", "Message not found.");
     const items: object[] = [];
-    let last = after ?? null, seen = 0;
+    const over: string[] = [];
+    let last = after ?? null, waits = false;
     for (const { handoverId, sentAt } of work.slice(from, from + limit)) {
       const { state, reason, result } = this.told(await this.deps.handouts.state(turn.accountId, hostId, handoverId, null, 0, signal), this.nameOf(turn, hostId)), row = { messageId: handoverId, createdAt: sentAt, senderSessionId: sessionId };
-      // What still runs has no end yet, and neither has what waits behind it.
-      if (SESSION_STATES[state] !== "idle" && SESSION_STATES[state] !== "error") break;
+      // What still runs has no end yet. What came after it can be over already, when it waits for other work itself. Then the next list begins with it.
+      if (!isOver(state)) { waits = true; continue; }
       const why = agentHandoverEnded(state, reason);
       if (result?.text) items.push({ ...row, role: "agent", text: result.text, truncated: result.cut });
       // What it had written until it was cut off is no answer.
       if (why || !result?.text) items.push({ ...row, role: "notice", text: why ?? "It ended without an answer.", truncated: false });
-      last = handoverId;
-      seen++;
+      if (!waits) last = handoverId;
+      over.push(handoverId);
     }
-    return { items, after: last, hasMore: seen === limit && from + seen < work.length };
+    this.deps.over.heard(turn.chatId, over);
+    return { items, after: last, hasMore: !waits && from + limit < work.length };
   }
 
   /** The words of both sides there, as an agent in a Local chat reads them. */
   private async messagesInCloud(turn: ElsewhereTurn, { sessionId, after, limit }: { sessionId: string; after: string | null; limit: number }, signal?: AbortSignal) {
-    const { messages, more } = this.told(await this.inCloud(turn, sessionId, { messages: true, after }, signal), "Cloud"), items = messages.slice(0, limit);
+    const { state, messages, more } = this.told(await this.inCloud(turn, sessionId, { messages: true, after }, signal), "Cloud"), items = messages.slice(0, limit), hasMore = more === true || messages.length > items.length;
+    if (!hasMore) this.heardInCloud(turn, sessionId, state);
     return { items: items.map(({ id: messageId, role, text, createdAt, cut }) => ({ messageId, role: role === "user" ? "user" : "agent", text, truncated: cut === true, createdAt, senderSessionId: role === "user" ? null : sessionId })),
-      after: items.at(-1)?.id ?? after, hasMore: more === true || messages.length > items.length };
+      after: items.at(-1)?.id ?? after, hasMore };
   }
 
-  private async hand(turn: ElsewhereTurn, computer: string, to: HandoutDraft["to"], text: string, requestId: string, signal?: AbortSignal): Promise<{ state: string; workspaceId: string; chatId: string; organizationId?: string }> {
+  private async hand(turn: ElsewhereTurn, computer: string, to: HandoutDraft["to"], text: string, requestId: string, signal: AbortSignal | undefined, named: (there: Begun) => string): Promise<{ state: string; workspaceId: string; sessionId: string }> {
     const { accountId, chatId, workspaceId, mode } = turn, { handouts, sent } = this.deps, title = (await turn.title())?.slice(0, 200) || null;
     const now = this.deps.now(), { depth, handOns, personAt, beganIn } = turn.handOns(), name = this.nameOf(turn, computer);
     if (handOns === null) throw failed({ code: "UNAVAILABLE", message: "This work began before Zeros was updated here, so Zeros can't say how often agents have handed it on. Do it here, or say what is open and end your turn. It goes on when the person writes." });
     const document = HandoutDraftSchema.safeParse({ handoverId: handoverId(chatId, requestId), beganIn, from: { workspaceId, chatId, title, depth, mode }, handOns: handOns + 1, personAt: Math.floor(personAt), to, text });
     if (!document.success) throw failed({ code: "USAGE", message: "That work can't be handed over like this." });
     const known = sent.going(document.data, accountId, computer, now);
-    if (known.state === "begun") return { state: "started", ...known.place };
+    if (known.state === "begun") return { state: "started", ...known.place, sessionId: named(known.place) };
     if (known.state === "other") throw failed({ code: "USAGE", message: "This requestId stands for other work. Use a new one." });
     if (known.state === "declined") throw failed(notAgreed(name));
     // The same bounds as on a Mac, as they are at each step: a card can stay open for long.
@@ -206,8 +238,10 @@ export class HostElsewhere {
       }
     }
     if ("chatId" in outcome && outcome.state !== "dropped") {
-      sent.begun(document.data.handoverId, outcome);
-      return outcome;
+      const sessionId = named(outcome);
+      // Only an app that can say which work is over lets its end start anything here. Otherwise nothing may wait for it.
+      sent.begun(document.data.handoverId, outcome, { sentIn: turn.operationId, sessionId, follow: handouts.hears(accountId) && turn.runs(), now: this.deps.now() });
+      return { ...outcome, sessionId };
     }
     if (outcome.state === "declined") sent.declined(document.data.handoverId);
     throw failed(this.notSent(outcome, name));

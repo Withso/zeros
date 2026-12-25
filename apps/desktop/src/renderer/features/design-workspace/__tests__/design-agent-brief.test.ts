@@ -9,6 +9,7 @@ import {
   designSourceFixBrief,
   designSyncBrief,
   designTidyBrief,
+  designWarningsBrief,
 } from "../design-agent-brief";
 
 const source = {
@@ -128,6 +129,16 @@ describe("Design agent briefs", () => {
     expect(brief.text).toContain("Ask before changing application code.");
     expect(designTidyBrief({ directory: "D", frame: "a.html", changes: [{ oid: "x", layer: "X", property: "gap", value: "1px", replaced: { value: "2px" } }] }).label)
       .toBe("Tidy 1 change in a.html");
+  });
+
+  it("asks to fix the warnings of a page, each with its place", () => {
+    const finding = { ruleId: "contrast", severity: "warning" as const, message: "Text contrast is 3:1.", file: "home.html", line: 12, column: 1, oid: "copy", fix: "Use a darker color." };
+    const one = designWarningsBrief("Shop - Design", [finding]), two = designWarningsBrief("Shop - Design", [finding, { ...finding, oid: undefined, line: 30 }]);
+    expect(one.label).toBe("Fix 1 warning in the design");
+    expect(two.label).toBe("Fix 2 warnings in the design");
+    expect(two.text).toContain('"home.html" line 12 (data-oid "copy"), "contrast": "Text contrast is 3:1." "Use a darker color."');
+    expect(two.text).toContain('"home.html" line 30, "contrast"');
+    expect(two.text).toContain("Do not stage or commit.");
   });
 
   it("asks to change a component's options through the skill, naming the frame", () => {

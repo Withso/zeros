@@ -131,6 +131,7 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
         await adapter.setMode({ sessionId, modeId });
       },
       setModel: (_agent, sessionId, value) => adapter.setModel({ sessionId, model: value }),
+      updateConfig: async (_agent, sessionId, env) => { await adapter.updateConfig({ sessionId, env }); },
       currentAgentInitialize: () => adapter.initialize(),
       answerPermission: (permissionId, response) => { adapter.respondToPermission({ permissionId, response }); return true; },
       answerQuestion: (questionId, response) => { adapter.respondToQuestion({ questionId, response }); return true; },

@@ -64,6 +64,9 @@ const errorCodes: Record<string, string> = {
   github_rate_limited: "GITHUB_RATE_LIMITED",
   github_unavailable: "GITHUB_API_ERROR",
 };
+/** The app's own code for a refusal of the control plane's. */
+export const githubErrorCode = (error: unknown): string | undefined =>
+  error instanceof Error && "code" in error && typeof error.code === "string" && Object.hasOwn(errorCodes, error.code) ? errorCodes[error.code] : undefined;
 
 export function cloudGithubPrAvailable(target: CloudWorkspaceTarget): boolean {
   return hasCloudGithubPrCapability(target);
@@ -460,13 +463,8 @@ export function requestCloudGithubPr(
         snapshots.delete(key);
         forgetPresentation(key);
       }
-      if (
-        error instanceof Error &&
-        "code" in error &&
-        typeof error.code === "string" &&
-        Object.hasOwn(errorCodes, error.code)
-      ) {
-        const code = errorCodes[error.code]!;
+      const code = githubErrorCode(error);
+      if (code) {
         if (
           op === "gh.repoAccess" &&
           !["GITHUB_API_ERROR", "GITHUB_RATE_LIMITED"].includes(code)

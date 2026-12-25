@@ -41,7 +41,7 @@ const pair = () => {
 const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, Buffer.from(message), key).toString("base64url");
 
 (process.env.TEST_DATABASE_URL ? describe : describe.skip)("work on its way to a computer, and the person's answer", () => {
-  let pool: pg.Pool, listening: pg.Pool, signals: RemoteMachineSignals, f: ExecutionFixture, contextId: string, quick: Hono, held: Hono;
+  let pool: pg.Pool, listening: pg.Pool, signals: RemoteMachineSignals, f: ExecutionFixture, contextId: string, quick: Hono, held: Hono, comeBack: boolean;
   let studio: Computer, phone: App;
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 12, statement_timeout: 5000 });
@@ -58,8 +58,9 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     contextId = (await f.dispatch(f.prompt(id()), f.viewer)).lease.contextId;
     signals = new RemoteMachineSignals(listening, ["zeros_agent_handover"]);
     await signals.start();
+    comeBack = true;
     const service = (options: { holdMs?: number }) => {
-      const delivery = new AgentHandoverDelivery(pool, f.keys, signals, options), app = new Hono();
+      const delivery = new AgentHandoverDelivery(pool, f.keys, signals, { ...options, get comeBack() { return comeBack; } }), app = new Hono();
       app.route("/", createRemoteDirectoryRoute(new RemoteMachines(pool, directorySigner([{ sequence: 1, secret: randomBytes(32) }]), signals), delivery));
       app.use("*", async (c, next) => { c.set("user", { id: c.req.header("x-user")! } as never); await next(); });
       return app.route("/", createHandoverAppRoutes(delivery));
@@ -173,8 +174,8 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
       const response = await quick.request(path, { method: "POST", headers: { "content-type": "application/json", "x-user": this.person }, body: JSON.stringify(body) });
       return { status: response.status, body: response.status === 204 ? null : await response.json() };
     }
-    async sees(deviceKeys = [this.deviceKey]): Promise<AgentHandoverQuestionsReply> {
-      const { status, body } = await this.sends(protocol.AGENT_HANDOVER_SERVER_PATHS.questions, { deviceKeys });
+    async sees(deviceKeys = [this.deviceKey], query = ""): Promise<AgentHandoverQuestionsReply> {
+      const { status, body } = await this.sends(protocol.AGENT_HANDOVER_SERVER_PATHS.questions + query, { deviceKeys });
       expect(status).toBe(200);
       return protocol.AgentHandoverQuestionsReplySchema.parse(body);
     }
@@ -281,6 +282,29 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
 
   // ── The way ──
 
+  it("asks the person's own apps whether a chat may go on that has done so too often without them, and takes their word once", async () => {
+    const paths = protocol.AGENT_HANDOVER_SERVER_PATHS, done = await running(), chat = { workspaceId: f.workspace.id, chatId: "chat" };
+    const write = (what: string) => withSystemTx(pool, async tx => { await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [f.workspace.id]); await tx.query(what, [f.workspace.id]); });
+    await write("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1");
+    await pool.query("UPDATE cloud_v2_prompt_chats SET agent_hand_ons=500 WHERE workspace_id=$1", [f.workspace.id]);
+    await pool.query("UPDATE agent_handovers SET state='done',ended_at=clock_timestamp() WHERE id=$1", [done]);
+    const asks = async (query: string, app = phone) => (await app.sees(undefined, query)).goOn;
+    // Apps from before read only what they know.
+    expect([await asks(""), await asks("?results=1")]).toEqual([undefined, undefined]);
+    const [question] = (await asks("?results=2"))!;
+    expect(question).toEqual({ ...chat, times: 500, since: expect.any(String) });
+    const { times: _, ...at } = question!, { key, privateKey } = pair(), other = new App(key, privateKey, f.creator.id);
+    expect(await asks("?results=2", other)).toBeUndefined();
+    const says = async (app: App, change = {}) => { const { status, body } = await app.sends(paths.goOn, { ...at, yes: true, ...change }); return [status, body?.error?.code]; };
+    expect(await says(other)).toEqual([404, "not_found"]);
+    expect(await says(phone, { since: "2026-01-01 00:00:00+00" })).toEqual([404, "not_found"]);
+    comeBack = false;
+    expect([await asks("?results=2"), await says(phone)]).toEqual([undefined, [404, "not_found"]]);
+    comeBack = true;
+    expect(await says(phone)).toEqual([204, undefined]);
+    expect([await asks("?results=2"), await says(phone, { yes: false })]).toEqual([undefined, [404, "not_found"]]);
+  });
+
   it("goes from the agent to the computer, asks the person, and brings back the result", async () => {
     const handoverId = await make();
     expect(await read(handoverId)).toMatchObject({ state: "waiting", mayHaveStarted: false });
@@ -294,6 +318,13 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     expect(elsewhere).toEqual([]);
     expect(question).toEqual({ handover: (arrived as { handover: AgentHandover }).handover, challenge: studio.known.get(handoverId)!.challenge, leftMs: expect.any(Number), refused: null });
     expect(question!.leftMs).toBeGreaterThan(29 * MINUTE);
+    // An app from before reads exactly those four, so only one that asks is told more.
+    expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number), comesBack: true }]);
+    comeBack = false;
+    expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
+    comeBack = true;
+    await pool.query("UPDATE agent_handovers SET returns=false WHERE id=$1", [handoverId]);
+    expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
     expect(await phone.says("yes", question)).toEqual(TAKEN);
     expect((await phone.sees()).questions).toEqual([]);
     expect(await studio.works()).toEqual(["answer"]);

@@ -28,6 +28,9 @@ export function useAdministeredMachines(surfaceActive: boolean): ReadonlyMap<str
   return useMemo(() => new Map((active && data || []).filter(row => row.administer && row.kind === "organization").map(row => [row.hostId, row])), [active, data]);
 }
 
+/** The same for one, as last heard. */
+export const administersHost = (hostId: string): boolean => !!machines.peekSnapshot(keyed()).data?.some(row => row.hostId === hostId && row.administer);
+
 /** The person's own computers, wherever they are added. */
 export function useOwnMachines(surfaceActive: boolean) {
   const active = useInternalFeatureActive("remoteWorkspaces") && !!CONTROL_PLANE_URL;

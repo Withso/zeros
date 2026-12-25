@@ -1230,7 +1230,7 @@ describe("Codex native memory capability", () => {
       },
       action: {
         type: "command",
-        source: "model",
+        source: "unifiedExec",
         command: "secret-command --token hidden",
         cwd: "/private/worktree",
       },
@@ -1274,7 +1274,11 @@ describe("Codex native memory capability", () => {
       "thread/approveGuardianDeniedAction",
       expect.objectContaining({
         threadId: "thread-memory",
-        event: expect.objectContaining({ reviewId: "review-1" }),
+        event: {
+          id: "review-1", turn_id: "turn-1", started_at_ms: 1, completed_at_ms: 2, target_item_id: "item-1", decision_source: "agent",
+          status: "denied", risk_level: "high", user_authorization: null, rationale: "Requires explicit approval",
+          action: { type: "command", source: "unified_exec", command: "secret-command --token hidden", cwd: "/private/worktree" },
+        },
       }),
     );
     await expect(
@@ -1323,7 +1327,7 @@ describe("Codex native memory capability", () => {
         },
         action: {
           type: "command",
-          source: "model",
+          source: "unifiedExec",
           command: `command-${index}`,
           cwd: "/private/worktree",
         },
@@ -1401,7 +1405,7 @@ describe("Codex native memory capability", () => {
       },
       action: {
         type: "command",
-        source: "model",
+        source: "unifiedExec",
         command: `command-${index}`,
         cwd: "/private/worktree",
       },

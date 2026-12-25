@@ -1,4 +1,5 @@
 import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state";
+import { HostArchives } from "./archives";
 import { HostScripts } from "./scripts";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
@@ -87,7 +88,7 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts">>;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts" | "recoverArchives">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
   update?: Pick<HostUpdate, "stop">;
   /** GitHub for `git` and `gh`. Present only on an enrolled host. */
@@ -202,8 +203,10 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
-    await services.port?.keepCheckouts?.();
     steps.beforeWork?.(profile);
+    await services.adapter.recoverArchives?.();
+    // Also for one that came back only now.
+    await services.port?.keepCheckouts?.();
     // Before any agent starts, so that each has them.
     await services.github?.changed();
     services.adapter.recoverPrompts?.();
@@ -391,7 +394,8 @@ export function composeHostServices(
     } catch { /* A failed notification cannot undo the owner's choice. */ }
   };
   directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
-    isolatedTerminal: forSpace => port.terminalIsolation?.(forSpace) ?? "none", isolatedRan: native => getWorkspaceMeta(native, ISOLATED_RAN) !== null }) : null;
+    isolatedTerminal: forSpace => port.terminalIsolation?.(forSpace) ?? "none", isolatedRan: native => getWorkspaceMeta(native, ISOLATED_RAN) !== null,
+    archived: native => bindings.archived(native) }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
   const access = options.access ?? directory ?? undefined;
@@ -408,15 +412,20 @@ export function composeHostServices(
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
+  const archives: HostArchives | undefined = port instanceof RealHostEnginePort ? new HostArchives({
+    identity: { hostId: options.hostId, profileId: options.profileId }, bindings, checkouts: port.checkouts,
+    end: native => adapter.endIn(native), endScripts: () => scripts?.endArchives(),
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native) || spaces?.uses(native) === true,
+  }) : undefined;
   let heard = () => false;
   // Not on Windows yet.
   const github = directory && signer && port.useGithub && process.platform !== "win32" ? new HostGithub(new HostGithubStanding({
     db, signer, hostId: options.hostId, profileId: options.profileId, now, ask: askGithubAt(directory.origin, undefined, "github-use"),
     deviceKey: id => controllers.deviceKey(id), device: key => standingDevice(controllers.device(key), directory!), repositories: () => repositories.githubCheckouts(),
-  }), { personal: () => directory!.machine?.kind === "personal", use: commands => port.useGithub!(commands) }) : null;
+  }), { personal: () => directory!.machine?.kind === "personal", use: commands => { port.useGithub!(commands); if (scripts) scripts.github = commands; } }) : null;
   if (github && detector) github.standing.onAccess = (name, token) => detector.setSource?.(name, [token]);
-  const adapter = sink.adapter = new HostAdapter({
-    update,
+  const adapter: HostAdapter = sink.adapter = new HostAdapter({
+    update, archives,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     scripts,
     ...(access ? { access } : {}),
@@ -451,11 +460,11 @@ export function composeHostServices(
       },
     } : {}),
   });
-  bindings.onChange = workspaceId => {
+  bindings.onChange = (workspaceId, everybody) => {
     adapter.workspaceChanged();
     if (directory) try {
       const binding = bindings.get(workspaceId);
-      transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
+      transport.workspaceChanged(workspaceId, binding && !everybody ? bindings.creator(binding) : undefined);
     } catch { /* A failed notification cannot undo a committed workspace change. */ }
   };
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
@@ -498,7 +507,7 @@ export function composeHostServices(
   }
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
-    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+    inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native) || archives?.busyIn(native) === true,
     endCommands: native => port.endAgentsIn(native),
   }) : null;
   const enrollment = new HostEnrollments(db, now, directory);

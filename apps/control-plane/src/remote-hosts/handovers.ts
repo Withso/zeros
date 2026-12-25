@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { HttpError } from "../authz.js";
 import { actorChanged } from "../cloud/execution/errors.js";
+import { agentHandOnsAllowed } from "../cloud/agent-hand-ons.js";
 import { senderEnded, type CloudExecutionContexts, type ExecutionWorker } from "../cloud/execution/store.js";
 import { hashCloudV2Token } from "../cloud/tokens.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../cloud/workspace-access.js";
@@ -66,6 +67,8 @@ export type AgentHandoverReceipt = {
   /** `asked`: the computer hasn't said yet what the stop did. */
   stop: "asked" | "ended" | "person-since" | null;
   endedAt: number | null;
+  /** Once it is over, this chat goes on by itself (handover-results.ts), unless its agent has heard so before. */
+  comesBack: boolean;
 };
 /** An answer that the computer didn't take, the last one of each app. */
 export type RefusedAnswer = Pick<AgentHandoverAnswer, "deviceKey" | "signature"> & { reason: AgentHandoverAnswerRefusal };
@@ -74,6 +77,7 @@ export type HandoverRow = {
   reason: AgentHandoverRefusal | null; destination_workspace_id: string | null; destination_chat_id: string | null; result: unknown; revision: number;
   counter: number; report_sha256: Buffer | null; challenge: string | null; answer: AgentHandoverAnswer | null; refused_answers: RefusedAnswer[]; created_at: Date; deadline: Date;
   stop_requested_at: Date | null; stop_result: "ended" | "person-since" | null; may_have_started: boolean; ended_at: Date | null;
+  returns: boolean; told_at: Date | null; comes_back: boolean;
   host_id: string; computer: string | null; maybe: boolean; left_ms: number; ends_as: AgentHandoverState | null;
 };
 
@@ -90,10 +94,29 @@ const ALLOWED = `(EXISTS (SELECT 1 FROM remote_machine_people q WHERE q.machine_
  * goes on there and is heard of afterwards. */
 const SENDER = `(w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS}
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND c.deleted_at IS NOT NULL))`;
+/** So often results start a turn in one chat before a person writes there. */
+const ROUNDS_WITHOUT_PERSON = 50;
+const HAND_ONS_WITHOUT_PERSON = agentHandOnsAllowed(Infinity);
+const ROUNDS = `(SELECT count(DISTINCT r.told_by) FROM agent_handovers r WHERE r.workspace_id=c.workspace_id AND r.chat_id=c.chat_id AND r.told_at>=c.person_wrote_at)`;
+/** How often its agents have gone on without the person, once that is too often. Null: they may go on. `c`: the chat. */
+export const TOO_OFTEN = `(CASE WHEN ${ROUNDS}>=${ROUNDS_WITHOUT_PERSON} THEN ${ROUNDS} WHEN c.agent_hand_ons>=${HAND_ONS_WITHOUT_PERSON} THEN c.agent_hand_ons END)::int`;
+/** Its end can still start a turn in the chat that sent it. Not after any stop, of that work or of that chat, by a person or
+ * an agent. A person's stop of the whole machine is one for the chat that worked then. */
+const comesBack = (often: string) => `(h.returns AND h.told_at IS NULL AND h.stop_requested_at IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c
+  JOIN cloud_v2_chats k ON k.workspace_id=c.workspace_id AND k.chat_id=c.chat_id AND k.row->>'archived' IS DISTINCT FROM 'true'
+  WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND NOT c.stopped_by_person
+    AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.sequence=c.next_sequence AND p.cancel_requested AND p.cancel_cause='user')
+    AND ${TOO_OFTEN} ${often}))`;
+const COMES_BACK = comesBack("IS NULL");
+/** The same, by everything that the work and its chat hang on. */
+const goesOn = (comes: string) => `(w.state<>'failed' AND ${ALLOWED} AND ${SENDER} AND ${comes})`;
+export const GOES_ON = goesOn(COMES_BACK);
+/** It would, if the person said so. */
+export const ASKS_TO_GO_ON = goesOn(comesBack("IS NOT NULL"));
 /** A row as it is now. `ends_as`: what has become of it by now; `refused` and `failed` only where that right is gone. A computer
  * that may have begun has a day to say so, as long as it remembers itself. One that hasn't asked for a week says nothing more
  * about what runs there. */
-export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
+export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe, ${COMES_BACK} AS comes_back,
     greatest(0, floor(extract(epoch FROM h.deadline-clock_timestamp())*1000))::int AS left_ms,
     CASE WHEN h.ended_at IS NOT NULL THEN NULL WHEN m.released_at IS NOT NULL THEN 'dropped'
       WHEN NOT ${ALLOWED} THEN CASE WHEN ${BEFORE} OR h.state='queued' THEN 'refused' ELSE 'failed' END
@@ -116,6 +139,7 @@ export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.e
 export const HANDOVERS_FORGOTTEN = [
   "UPDATE agent_handovers SET document=NULL WHERE ended_at IS NULL AND document IS NOT NULL AND deadline<=clock_timestamp()",
   "UPDATE agent_handovers SET result=NULL WHERE result IS NOT NULL AND ended_at<=clock_timestamp()-interval '24 hours'",
+  "UPDATE agent_handovers SET returns=false WHERE returns AND told_at IS NULL AND ended_at<=clock_timestamp()-interval '24 hours'",
   "DELETE FROM agent_handover_lookups WHERE created_at<=clock_timestamp()-interval '1 minute'",
   "DELETE FROM agent_handovers WHERE ended_at<=clock_timestamp()-interval '30 days'",
 ];
@@ -142,11 +166,19 @@ const refusal = (reason: AgentHandoverRefusal) => new HttpError(409, "handover_r
 /** As a person's screen shows a name, or nothing. */
 export const label = (value: string | null | undefined) => [...(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim()].slice(0, 200).join("").trim() || null;
 
+/** Whether that was new for the agent. */
+async function told(tx: Tx, rows: readonly HandoverRow[]): Promise<boolean> {
+  const over = rows.filter(({ ended_at, returns, told_at }) => ended_at && returns && !told_at).map(({ id }) => id);
+  return over.length > 0 && !!(await tx.query("UPDATE agent_handovers SET told_at=clock_timestamp() WHERE id=ANY($1) AND told_at IS NULL", [over])).rowCount;
+}
+
 /** Work that an agent in a Cloud workspace hands to one of the person's computers: making it, what became of it, and its
  * stop. The computer decides whether it does it, and the server only carries it there. */
 export class AgentHandovers {
   constructor(readonly pool: pg.Pool, private readonly keys: CloudAgentCredentialKeys, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly execution: Pick<CloudExecutionContexts, "authorizedContext">, private readonly options: { holdMs?: number } = {}) {}
+    private readonly execution: Pick<CloudExecutionContexts, "authorizedContext">,
+    /** `comeBack`: results come by themselves. */
+    private readonly options: { holdMs?: number; comeBack?: boolean } = {}) {}
 
   // ── The Cloud workspace's side ──
 
@@ -217,9 +249,10 @@ export class AgentHandovers {
       if (open >= OPEN_PER_PERSON)
         throw new HttpError(429, "handovers_limited", `${OPEN_PER_PERSON} pieces of this person's work are under way on other computers, the most at once. Wait until one has finished.`);
       const work = await this.document(tx, { userId, workspaceId, chatId: input.chatId, messageId }, { handoverId, computerId, to, text });
-      await tx.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline)
-        VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+$8*interval '1 millisecond')`,
-      [handoverId, userId, workspaceId, input.chatId, computer.id, hash, sealHandover(work, { kind: "document", id: handoverId, userId }, this.keys), L.answerWithinMs]);
+      await tx.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline,returns,sent_by,history_revision)
+        VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+$8*interval '1 millisecond',$9,$10,
+          coalesce((SELECT (row->'historyState'->>'revision')::bigint FROM cloud_v2_chats WHERE workspace_id=$3 AND chat_id=$4),0))`,
+      [handoverId, userId, workspaceId, input.chatId, computer.id, hash, sealHandover(work, { kind: "document", id: handoverId, userId }, this.keys), L.answerWithinMs, this.options.comeBack === true, messageId]);
       const row = await this.row(tx, handoverId);
       if (row.ends_as) throw actorChanged();
       return { receipt: this.receipt(row), replay: false };
@@ -242,15 +275,18 @@ export class AgentHandovers {
     } finally { waiting.close(); }
   }
 
-  /** What this chat sent that chat on a computer, the oldest first, as far as it began there. */
+  /** What this chat sent that chat on a computer, the oldest first, as far as it began there. Every look of its agent asks this,
+   * so whatever is over here has been told. `read` tells nothing: an agent that only hands work on uses it too. */
   async inChat(worker: ExecutionWorker, { chatId, computerId, chat }: z.infer<typeof AgentHandoverChatSchema>): Promise<{ handovers: AgentHandoverReceipt[] }> {
     return withSystemTx(this.pool, async tx => {
       const { id } = await this.workspace(tx, worker), values = [id, chatId, computerId, chat.workspaceId, chat.chatId];
       const which = `h.id IN (SELECT a.id FROM agent_handovers a JOIN remote_machines c ON c.id=a.machine_id WHERE a.workspace_id=$1 AND a.chat_id=$2
         AND c.host_id=$3 AND a.destination_workspace_id=$4 AND a.destination_chat_id=$5 ORDER BY a.created_at DESC,a.id DESC LIMIT ${L.items})`;
       await tx.query(settle(which), values);
-      const { rows } = await tx.query<HandoverRow>(`${SNAPSHOT} WHERE ${which} ORDER BY h.created_at,h.id`, values);
+      const read = async () => (await tx.query<HandoverRow>(`${SNAPSHOT} WHERE ${which} ORDER BY h.created_at,h.id`, values)).rows;
+      let rows = await read();
       if (!rows.length) throw notFound();
+      if (await told(tx, rows)) rows = await read();
       return { handovers: rows.map(row => this.receipt(row)) };
     });
   }
@@ -260,7 +296,8 @@ export class AgentHandovers {
     return withSystemTx(this.pool, async tx => {
       await this.owned(tx, worker, chat, handoverId);
       await tx.query("UPDATE agent_handovers SET stop_requested_at=clock_timestamp() WHERE id=$1 AND ended_at IS NULL AND stop_requested_at IS NULL", [handoverId]);
-      return this.current(tx, handoverId);
+      const receipt = await this.current(tx, handoverId);
+      return await told(tx, [await this.row(tx, handoverId)]) ? this.current(tx, handoverId) : receipt;
     });
   }
 
@@ -277,6 +314,7 @@ export class AgentHandovers {
       SELECT min(CASE WHEN ends_as IS NOT NULL THEN clock_timestamp() WHEN deadline>clock_timestamp() THEN deadline
         WHEN document IS NOT NULL THEN clock_timestamp() WHEN maybe THEN deadline+interval '24 hours' END) AS at FROM (${SNAPSHOT} WHERE h.ended_at IS NULL) open
       UNION ALL SELECT min(ended_at)+interval '24 hours' FROM agent_handovers WHERE result IS NOT NULL
+      UNION ALL SELECT min(ended_at)+interval '24 hours' FROM agent_handovers WHERE returns AND told_at IS NULL AND ended_at IS NOT NULL
       UNION ALL SELECT min(created_at)+interval '1 minute' FROM agent_handover_lookups
       UNION ALL SELECT min(ended_at)+interval '30 days' FROM agent_handovers WHERE ended_at IS NOT NULL) due`), { consistentRead: true });
     return due?.ms === null || due?.ms === undefined ? null : Math.max(0, Number(due.ms));
@@ -382,12 +420,16 @@ export class AgentHandovers {
       mayHaveStarted: row.ended_at ? row.may_have_started : row.maybe, refusal: row.reason && { reason: row.reason, message: AGENT_HANDOVER_REFUSALS[row.reason] },
       chat: row.destination_workspace_id && row.destination_chat_id ? { workspaceId: row.destination_workspace_id, chatId: row.destination_chat_id } : null,
       result: row.result === null ? null : openHandover(row.result, Result, { kind: "result", id: row.id, userId: row.user_id }, this.keys),
-      stop: row.stop_result ?? (row.stop_requested_at && !row.ended_at ? "asked" : null), endedAt: row.ended_at?.getTime() ?? null,
+      stop: row.stop_result ?? (row.stop_requested_at && !row.ended_at ? "asked" : null), endedAt: row.ended_at?.getTime() ?? null, comesBack: !!this.options.comeBack && row.comes_back,
     };
   }
 }
 
-/** Ends and forgets each at its time, and looks again whenever something that one hangs on may have changed. */
-export function handoverUpkeep(handovers: Pick<AgentHandovers, "sweep" | "nextDue">): CloudWorkerScheduler {
-  return new CloudWorkerScheduler(60_000, () => handovers.sweep(), () => console.error("[agent-handovers] upkeep_unavailable"), () => handovers.nextDue(), { readBeforeRun: true });
+/** Ends and forgets each at its time, and looks again whenever something that one hangs on may have changed. `results`: then
+ * chats whose work is over go on. */
+export function handoverUpkeep(handovers: Pick<AgentHandovers, "sweep" | "nextDue">, results?: { start(): Promise<void>; nextDue(): Promise<number | null> }): CloudWorkerScheduler {
+  return new CloudWorkerScheduler(60_000, async () => { await handovers.sweep(); await results?.start(); }, () => console.error("[agent-handovers] upkeep_unavailable"), async () => {
+    const due = [await handovers.nextDue(), await results?.nextDue() ?? null].filter(ms => ms !== null);
+    return due.length ? Math.min(...due) : null;
+  }, { readBeforeRun: true });
 }

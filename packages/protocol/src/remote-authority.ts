@@ -70,6 +70,8 @@ export const RemoteWorkspaceReassignParamsSchema = z.strictObject({
 export const RemotePromptResultSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('started'), turnId: uuid }),
   z.strictObject({ state: z.literal('queued'), ahead: z.int().nonnegative().max(32) }),
+  /** Only with `replaces`: that message no longer waits, so nothing was sent. */
+  z.strictObject({ state: z.literal('gone') }),
 ]);
 /** Another person's steer joins the queue. `turn-ended`: nothing was sent. `interrupted`: it may have been read. */
 export const RemoteSteerResultSchema = z.discriminatedUnion('state', [
@@ -101,11 +103,15 @@ export const RemoteChatQueueSchema = z.strictObject({
   chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
   /** In order. `cut`: the text is longer than what is shown here. */
   waiting: z.array(z.strictObject({ sender: RemoteSenderSchema, text: z.string().max(REMOTE_QUEUE_TEXT_LENGTH), cut: z.boolean() })).max(32),
+  /** One's own waiting message in full, only when asked for (`whole`). Null: it no longer waits, or is somebody else's. */
+  whole: z.strictObject({ operationId: uuid, text: RemoteTranscriptTextSchema }).nullable().optional(),
   /** What the chat's next turn runs with, only when asked for (`includeChoice`). Left out where its agent offers no choice. */
   choice: RemoteAgentChoiceSchema.optional(),
+  /** What waits starts once other agents on the host are done. Only when asked for (`includeReason`). */
+  waitsForOthers: z.literal(true).optional(),
 });
 export type RemoteChatQueue = z.infer<typeof RemoteChatQueueSchema>;
-/** The queue was paused, or goes on (`null`). Also sent, with the pause as it is, when the chat's choice changed. */
+/** The queue was paused, or goes on (`null`). Also sent, with the pause as it is, when the chat's choice changed, or what it waits for. */
 export const RemoteQueueEventSchema = z.strictObject({
   kind: z.literal('queue'), workspaceId: uuid, chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
 });

@@ -4,6 +4,7 @@
 // CONCISE renders only each turn's prompt and its concluding answer. Both
 // must drop exactly what the chat itself never shows (queued sends, resume
 // notices, legacy mode_switch rows) and must never splat binary payloads.
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { describe, it, expect } from "vitest";
 
 import {
@@ -474,6 +475,13 @@ describe("formatTranscript — full", () => {
     ]).text;
     expect(out).toContain("## User · sent by Zeros (create-pr)");
     expect(out).toContain("Attachments: shot.png (image/png)");
+  });
+
+  it("writes that work elsewhere is over as a note, with the sessions it names", () => {
+    const retryText = agentHandoverOver([{ sessionId: "host/workspace/one", ended: "completed" }]);
+    const out = run([text("user", AGENT_HANDOVER_OVER_LABEL, { autoAction: AGENT_HANDOVER_OVER_ACTION, retryText })]).text;
+    expect(out).toContain("## Zeros note\n\n[Zeros] Work you handed on is over:\n- host/workspace/one: completed");
+    expect(out).not.toContain("## User");
   });
 
   it("names another agent's message and a Zeros Local note instead of calling them the user's", () => {

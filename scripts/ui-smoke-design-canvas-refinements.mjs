@@ -1511,7 +1511,7 @@ export async function runDesignFlowPendingSaveSmoke({ page, check }) {
       .toBe(cancelled ? "home-hero" : "home-main");
     await expect
       .poll(() => heading.evaluate((el) => getComputedStyle(el).position))
-      .toBe(cancelled ? "relative" : "absolute");
+      .toBe(cancelled ? "static" : "absolute");
     await expect
       .poll(() =>
         heading.evaluate(

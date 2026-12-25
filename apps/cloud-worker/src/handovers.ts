@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_HANDOVER_REFUSALS, agentHandoverEnded, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
 import { AGENT_HANDOVER_ENDS, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, type AgentHandoverState } from "@zeros/protocol/agent-handover-server";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_ENDED, ELSEWHERE_GOES_ON, ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_COMES_BACK, ELSEWHERE_ENDED, ELSEWHERE_GOES_ON, ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { z } from "zod";
 
 /** One call to the server's `agent-handovers` routes. A refusal is thrown with its `status` and what the server `said`. */
@@ -20,7 +20,7 @@ const place = z.object({ workspaceId: z.string(), chatId: z.string() });
 const Receipt = z.object({
   handoverId: z.string(), revision: z.number(), state: z.enum(AGENT_HANDOVER_STATES), computer: z.object({ name: z.string().nullable() }), leftMs: z.number().nullable(), mayHaveStarted: z.boolean(),
   refusal: z.object({ reason: z.string(), message: z.string() }).nullable(), chat: place.nullable(), result: z.object({ text: z.string(), cut: z.boolean() }).nullable(),
-  stop: z.enum(["asked", "ended", "person-since"]).nullable(), endedAt: z.number().nullable(),
+  stop: z.enum(["asked", "ended", "person-since"]).nullable(), endedAt: z.number().nullable(), comesBack: z.boolean().optional(),
 });
 type Receipt = z.infer<typeof Receipt>;
 const Computers = z.object({ computers: z.array(z.object({ computerId: z.string(), name: z.string(), state: z.string(), online: z.boolean() })) });
@@ -33,6 +33,8 @@ const unsure = () => new WorkspaceToolError("OUTCOME_UNKNOWN", "No answer came f
 const INSTEAD = "Do it here, or say what is open and end your turn.";
 /** It had begun, and then that computer was removed or fell silent for a week. */
 const OUT_OF_SIGHT = "Zeros doesn't hear from that computer about this work any more. It may still run there.";
+/** What the server alone knows. Without it the agent hears the ordinary sentence. */
+const noteOf = ({ state, comesBack }: Receipt) => state === "queued" ? { note: ELSEWHERE_QUEUED } : comesBack ? { note: ELSEWHERE_COMES_BACK } : {};
 const nameOf = (receipt: Receipt) => receipt.computer.name ?? "The other computer";
 
 /** Null for a server that is only away for the moment. */
@@ -77,8 +79,8 @@ export class CloudElsewhere {
         const { workspaceId, chatId, computerId } = this.place(sessionId);
         this.check(true);
         await this.work(sessionId, signal);
-        const { handoverId, state } = await this.settled(await this.hand(computerId, { kind: "chat", workspaceId, chatId }, action.input.text, action.requestId, signal), signal);
-        return { sessionId, messageId: handoverId, delivery: state === "queued" ? "queued" : "delivered" };
+        const receipt = await this.settled(await this.hand(computerId, { kind: "chat", workspaceId, chatId }, action.input.text, action.requestId, signal), signal);
+        return { sessionId, messageId: receipt.handoverId, delivery: receipt.state === "queued" ? "queued" : "delivered", ...noteOf(receipt) };
       }
       default: throw new WorkspaceToolError("NOT_FOUND", "That isn't possible with a session on another computer.");
     }
@@ -105,8 +107,7 @@ export class CloudElsewhere {
     const receipt = await this.settled(await this.hand(computer, { kind: "new-chat", repositoryId: repository,
       workspace: workspaceId ? { kind: "existing", workspaceId } : { kind: "new", name: null, baseBranch: baseBranch ?? null },
       provider: agent, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null }, text, requestId, signal), signal), chat = receipt.chat!;
-    return { sessionId: remoteScopedId({ hostId: computer, workspaceId: chat.workspaceId }, chat.chatId), workspaceId: chat.workspaceId, name: name ?? UNNAMED, agent, link: null,
-      ...(receipt.state === "queued" && { note: ELSEWHERE_QUEUED }) };
+    return { sessionId: remoteScopedId({ hostId: computer, workspaceId: chat.workspaceId }, chat.chatId), workspaceId: chat.workspaceId, name: name ?? UNNAMED, agent, link: null, ...noteOf(receipt) };
   }
 
   /** Until that computer has begun, which its question to the person can take half an hour to allow. */
@@ -171,7 +172,7 @@ export class CloudElsewhere {
   private async wait(sessionId: string, signal?: AbortSignal) {
     for (const until = performance.now() + ELSEWHERE_WAIT_MS;;) {
       const work = await this.work(sessionId, signal), status = this.stands(sessionId, work), left = until - performance.now();
-      if (!elsewhereGoesOn(status) || left <= 0) return elsewhereWaited(status);
+      if (!elsewhereGoesOn(status) || left <= 0) return elsewhereWaited(status, work.some(({ state, comesBack }) => !ENDED.has(state) && comesBack));
       // They run in their order, so the oldest one is the next to change.
       const oldest = work.find(({ state }) => !ENDED.has(state))!, hold = Math.min(left, HOLD_MS), asked = performance.now();
       const { revision } = await this.next(oldest, hold, signal);

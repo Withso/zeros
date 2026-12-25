@@ -137,13 +137,17 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   const menu = await box(page.getByRole("listbox"));
   check("a menu is as high as it needs, past the card", menu.bottom > (await box(card)).bottom || menu.height > 250, JSON.stringify([menu, await box(card)]));
   await page.keyboard.press("Escape");
-  await card.getByRole("button", { name: "Edit fill" }).click();
-  const colors = await box(page.locator("[data-design-popover]").first());
+  const was = await box(card);
+  await card.getByRole("button", { name: "Edit color" }).click();
+  const colors = card.locator("[data-design-card-page]");
+  await expect(colors).toBeVisible();
   const has = await box(card);
-  check("a color opens beside the card, which stays", (colors.x >= has.right || colors.right <= has.x) && await card.getAttribute("data-aside") === null, JSON.stringify([colors, has]));
+  check("a color opens inside the card, in the place of its rows", has.x === was.x && has.width === was.width && near((await box(colors)).y, has.y) &&
+    await card.locator("[data-design-style-panel]").isHidden(), JSON.stringify([was, has]));
   await shot("3-color");
   await page.keyboard.press("Escape");
-  await expect(page.locator("[data-design-popover]")).toHaveCount(0);
+  await expect(colors).toHaveCount(0);
+  check("Escape goes back to the rows, not away", near((await box(card)).height, was.height), JSON.stringify([was, await box(card)]));
 
   const still = await surface(page, "read");
   await page.mouse.move(has.x + 60, has.y + 80);
@@ -181,7 +185,7 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await card.getByRole("button", { name: "All properties" }).click();
   await expect(panel).toBeVisible();
   await expect(card).toHaveCount(0);
-  check("its button opens the full panel instead", await panel.getByRole("tab").count() > 0);
+  check("its button opens the full panel instead", await panel.locator("input").count() > 0);
   await canvas.focus();
   await page.keyboard.press("Shift+S");
   await shown();
@@ -330,6 +334,95 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await parent.click();
   await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
   check("its name selects it", true);
+
+  // What a layer could have waits behind the plus in the head.
+  await settled();
+  const field = (name) => card.getByRole("textbox", { name, exact: true });
+  const plus = card.locator("[data-design-card-add]"), offer = (name) => page.getByRole("menuitem", { name, exact: true });
+  await plus.click();
+  const offered = await page.getByRole("menuitem").allInnerTexts();
+  await offer("Radius").click();
+  const radius = field("Radius");
+  await expect(radius).toBeFocused();
+  check("a row added from the head is there at once, its number ready", offered.includes("Radius") && await radius.inputValue() === "0", JSON.stringify(offered));
+  await page.keyboard.type("12");
+  await page.keyboard.press("Enter");
+  await settled();
+  await plus.focus();
+  await page.keyboard.press("Enter");
+  await expect(offer("Stroke")).toBeVisible();
+  check("what the layer has now isn't offered again", await offer("Radius").count() === 0);
+  await offer("Stroke").press("Enter");
+  await expect(field("Stroke weight")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await settled();
+  await canvas.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(field("Stroke weight")).toHaveCount(0);
+  await plus.click();
+  check("undone, it is offered again", await offer("Stroke").count() === 1);
+  await offer("Shadow").click();
+  await card.getByRole("button", { name: "Edit drop shadow" }).click();
+  const blur = card.getByRole("slider", { name: "Drop shadow blur" }), soft = await blur.getAttribute("aria-valuenow");
+  await blur.focus();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(blur).toHaveAttribute("aria-valuenow", String(Number(soft) + 10));
+  await card.getByRole("button", { name: "Edit drop shadow color" }).click();
+  await expect(card.locator("[data-design-card-page]").last()).toHaveAttribute("aria-label", "Drop shadow color");
+  check("a page can open one more, and only that shows", await blur.isHidden());
+  await page.keyboard.press("Escape");
+  await expect(blur).toBeVisible();
+  await card.getByRole("button", { name: "Remove drop shadow" }).click();
+  await expect(card.getByRole("button", { name: "Edit drop shadow" })).toHaveCount(0);
+  check("removed, the card is back at its rows", await card.locator("[data-design-card-page]").count() === 0 && await radius.isVisible());
+
+  // A component's controls are rows of the card like every other value.
+  await open("newDesignTab&panelClosed&styleOrigins&componentOptions");
+  await surface(page, "view", { zoom: 0.4, panX: 280, panY: 90 });
+  await surface(page, "select", { frame: HOME });
+  await canvas.focus();
+  await page.keyboard.press("l");
+  await layers.locator('[data-design-layer-id="home-composer"]').click();
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await settled();
+  const controls = card.locator('[data-design-component-options="instance"]');
+  const control = (name) => controls.locator("[data-option-row]").filter({ has: page.locator("[data-option-row-label]", { hasText: new RegExp(`^${name}$`) }) }).first();
+  const value = async (name) => (await control(name).locator("[data-option-row-value]").innerText()).replace(/\s+/g, "");
+  check("a copy has its controls as rows, without a heading or boxes",
+    await value("Variant") === "Default" && await value("Mode") === "Plan" && await card.getByText("Controls", { exact: true }).count() === 0 &&
+    (await controls.locator("[data-option-row]").evaluateAll((all) => all.every((element) => element.offsetHeight === 28 && window.getComputedStyle(element).backgroundColor === "rgba(0, 0, 0, 0)"))));
+  const press = async (name, by) => {
+    const at = await box(control(name));
+    await page.mouse.move(at.x + 24, at.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 24 + by, at.y + 14, { steps: 8 });
+  };
+  await press("Corner radius", 43);
+  const slid = await value("Corner radius");
+  check("pulling one slides, and the card stays", Number(slid) > 8 && await control("Corner radius").locator("[data-pull-track]").count() === 1 && await card.isVisible(), slid);
+  await page.mouse.up();
+  await settled();
+  check("it stays when let go", await value("Corner radius") === slid);
+  const reset = control("Corner radius").locator("[data-design-component-option-reset]");
+  const seen = () => reset.evaluate((element) => window.getComputedStyle(element).opacity);
+  await control("Mode").hover();
+  const away = await seen();
+  await control("Corner radius").hover();
+  check("what a copy changed can go back, with the pointer on its row", away === "0" && await seen() === "1");
+  await reset.click();
+  await expect.poll(() => value("Corner radius")).toBe("8");
+  await expect(reset).toHaveCount(0);
+  await press("Corner radius", 0);
+  await page.mouse.up();
+  check("a press alone types", await control("Corner radius").locator("input").evaluate((input) => input === document.activeElement && input.selectionEnd === input.value.length));
+  await page.keyboard.press("Escape");
+  await press("Easing", 0);
+  await page.mouse.up();
+  await page.getByRole("menuitemradio", { name: "Spring" }).click();
+  await expect.poll(() => value("Easing")).toBe("Spring");
+  check("a curve and a spring are one choice", await control("Bounce").count() === 1);
+  await shot("7-component");
 
   await open("panelClosed");
   await surface(page, "select", HEADING);
