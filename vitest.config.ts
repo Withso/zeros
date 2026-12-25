@@ -120,7 +120,8 @@ export default defineConfig({
     // Each test spins up a temp repo; allow up to 20s for the slow
     // ones (initial `git init` + first commit can run long on cold
     // CI).
-    testTimeout: 20_000,
+    testTimeout: process.platform === "win32" ? 60_000 : 20_000,
+    ...(process.platform === "win32" && { hookTimeout: 60_000 }),
     // Agents re-run a few suites after every edit. Reusing transformed modules
     // across runs (keyed by content and config, stored under node_modules)
     // removes most transform time from those reruns. CI keeps transforming

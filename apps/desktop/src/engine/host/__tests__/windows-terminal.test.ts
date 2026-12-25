@@ -18,7 +18,7 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
   /** Each path's whole security descriptor (owner, group, DACL with its control flags), in one PowerShell run. */
   function descriptors(paths: string[]): string[] {
     const system = process.env.SystemRoot!;
-    const script = "$ErrorActionPreference = 'Stop'; foreach ($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { " +
+    const script = "$ErrorActionPreference = 'Stop'; Import-Module Microsoft.PowerShell.Utility; foreach ($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { " +
       "$s = if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }; " +
       "[Console]::Out.WriteLine($s.GetSecurityDescriptorSddlForm('Owner, Group, Access')) }";
     return execFileSync(join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),

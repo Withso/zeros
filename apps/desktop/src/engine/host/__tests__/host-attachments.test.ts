@@ -16,7 +16,7 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { agentWorld } from "./agent-people";
 import { EVERYTHING, git } from "./people-fixtures";
-import { itDirectHost, profileRoot } from "./profile-fixtures";
+import { profileRoot } from "./profile-fixtures";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const PNG = Buffer.from("a picture, for all that the computer knows");
@@ -266,7 +266,7 @@ it("takes away after a week what nobody sent, and counts anew when a message com
   expect([c.rows(), c.db.prepare("SELECT * FROM host_prompt_attachments").all()]).toEqual([[], []]);
 });
 
-itDirectHost("names a message's files to its agent, and keeps the person's own words in the chat", async () => {
+it("names a message's files to its agent, and keeps the person's own words in the chat", async () => {
   const w = await agentWorld(), mine = await w.workspace("ada"), chatId = await w.chat("ada", mine);
   const attach = async (name: string, mimeType: string) => {
     const { attachmentId, piece } = fileOf(PNG, { name, mimeType });
@@ -318,7 +318,7 @@ itDirectHost("names a message's files to its agent, and keeps the person's own w
   expect(await w.must(w.operate("ben", "chats.detach", mine, { attachmentId: late }))).toEqual({ attachmentId: late, detached: false });
 }, 60_000);
 
-itDirectHost("takes a file without a word, and a message with neither from nobody", async () => {
+it("takes a file without a word, and a message with neither from nobody", async () => {
   const w = await agentWorld(), mine = await w.workspace("ada"), chatId = await w.chat("ada", mine);
   const attach = async () => {
     const { attachmentId, piece } = fileOf(PNG);
@@ -341,7 +341,7 @@ itDirectHost("takes a file without a word, and a message with neither from nobod
     expect(await w.operate("ada", operation, mine, { chatId, prompt: "", ...(attachments && { attachments }), ...more })).toMatchObject({ ok: false });
 }, 60_000);
 
-itDirectHost("keeps the files of a waiting message when it is changed or given to the running turn, also by an app that knows no files", async () => {
+it("keeps the files of a waiting message when it is changed or given to the running turn, also by an app that knows no files", async () => {
   const w = await agentWorld(), mine = await w.workspace("ada"), chatId = await w.chat("ada", mine);
   const attach = async (name: string) => {
     const { attachmentId, piece } = fileOf(PNG, { name });
@@ -386,7 +386,7 @@ itDirectHost("keeps the files of a waiting message when it is changed or given t
   expect(await waiting()).toEqual([["And this"]]);
 }, 60_000);
 
-itDirectHost("sends no message whose file was taken away while its computer looked for the agent", async () => {
+it("sends no message whose file was taken away while its computer looked for the agent", async () => {
   const w = await agentWorld(), mine = await w.workspace("ada"), chatId = await w.chat("ada", mine), { attachmentId, piece } = fileOf(PNG);
   await w.must(w.operate("ada", "chats.attach", mine, piece()));
   const { port } = (w.services.adapter as unknown as { deps: { port: { agentAvailable(chatId: string): Promise<boolean> } } }).deps;
@@ -427,7 +427,7 @@ async function backWorld() {
   return { ...w, mine, chatId, attach, people, files, at, turn };
 }
 
-itDirectHost("keeps the files of a sent message that another takes the place of, unless an app says which are left", async () => {
+it("keeps the files of a sent message that another takes the place of, unless an app says which are left", async () => {
   const w = await backWorld(), [one, two, three] = [await w.attach("ada", "one.png"), await w.attach("ada", "two.png"), await w.attach("ada", "three.png")];
   const first = await w.turn("ada", { prompt: "Look", attachments: [one, two] });
   // An app that knows no files says nothing of them.
@@ -444,7 +444,7 @@ itDirectHost("keeps the files of a sent message that another takes the place of,
   expect(await w.must(w.operate("ada", "chats.detach", w.mine, { attachmentId: one }))).toEqual({ attachmentId: one, detached: false });
 }, 60_000);
 
-itDirectHost("lets the workspace's owner change somebody else's message with its files, and nobody else", async () => {
+it("lets the workspace's owner change somebody else's message with its files, and nobody else", async () => {
   const w = await backWorld(), [hers, his] = [await w.attach("ada", "hers.png"), await w.attach("ben", "his.png")];
   const first = await w.turn("ada", { prompt: "Hers", attachments: [hers] }), second = await w.turn("ben", { prompt: "His", attachments: [his] });
   const denied = { ok: false, error: { code: "turn-not-owned" } }, missing = { ok: false, error: { code: "attachment-missing" } };
@@ -459,7 +459,7 @@ itDirectHost("lets the workspace's owner change somebody else's message with its
   expect((await w.turn("ada", { prompt: "Again", rewinds: w.at(changed.seq) })).files).toEqual(["his.png", "hers.png"]);
 }, 60_000);
 
-itDirectHost("takes nothing back when the new message can't have its files", async () => {
+it("takes nothing back when the new message can't have its files", async () => {
   const w = await backWorld(), picture = await w.attach("ada", "one.png"), first = await w.turn("ada", { prompt: "Look", attachments: [picture] });
   const edit = (attachments?: string[]) => w.operate("ada", "AGENT_PROMPT", w.mine, { chatId: w.chatId, prompt: "x", rewinds: w.at(first.seq), ...(attachments && { attachments }) });
   expect(await edit([picture, randomUUID()])).toMatchObject({ ok: false, error: { code: "attachment-missing" } });
@@ -474,7 +474,7 @@ itDirectHost("takes nothing back when the new message can't have its files", asy
   expect(await w.must(w.read("ada", "chats.attachment", w.mine, { attachmentId: picture, offset: 0, maxBytes: 100 }))).toMatchObject({ base64: PNG.toString("base64") });
 }, 60_000);
 
-itDirectHost("shows a file's name to everybody who can open the chat, and its content to nobody else", async () => {
+it("shows a file's name to everybody who can open the chat, and its content to nobody else", async () => {
   const w = await agentWorld(), mine = await w.workspace("ada"), chatId = await w.chat("ada", mine), { attachmentId, piece } = fileOf(PNG);
   await w.must(w.operate("ada", "chats.attach", mine, piece()));
   await w.must(w.operate("ada", "AGENT_PROMPT", mine, { chatId, prompt: "Look", attachments: [attachmentId] }));

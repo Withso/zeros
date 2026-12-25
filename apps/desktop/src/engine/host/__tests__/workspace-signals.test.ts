@@ -2,15 +2,14 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect, onTestFinished } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import { HostAdminChannel } from "../admin-channel";
 import { generateDeviceKey } from "../device-keys";
 import { readHostDeviceKey } from "../device-key-store";
 import { connectDevice, git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
-itDirectHost.each([false, true])("refreshes a person's other devices on creation and retirement (personal %s)", async personal => {
+it.each([false, true])("refreshes a person's other devices on creation and retirement (personal %s)", async personal => {
   const cleanup: Array<() => unknown> = [];
   onTestFinished(async () => { for (const stop of cleanup.reverse()) await stop(); });
   const w = await peopleOnOneHost(["owner", "other"], stop => cleanup.push(stop), personal);

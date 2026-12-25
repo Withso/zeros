@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteArchivedWorkspace, RemoteWorkspaceArchiveResult } from "@zeros/protocol/remote-archive";
 import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import { openZerosDb } from "../../db";
@@ -11,7 +11,6 @@ import { HostWorkspaceBindings } from "../bindings";
 import { HostCredentialTripwire } from "../credential-sources";
 import { HostWorkspaceAdmin } from "../workspace-removal";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -57,7 +56,7 @@ const asked = (reply: Awaited<ReturnType<Awaited<ReturnType<typeof world>>["arch
 };
 
 describe("a workspace archived from an app", () => {
-  itDirectHost("keeps the notes that Git ignores, and brings them back", async () => {
+  it("keeps the notes that Git ignores, and brings them back", async () => {
     const w = await world(), at = (name: string) => join(w.folder, ".context", name), plan = at("plan.md"), kept = join(w.running.profile.layout.root, "archived-contexts");
     const copies = () => readdirSync(kept, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith("plan.md")).map(name => readFileSync(join(kept, name), "utf8"));
     writeFileSync(join(w.folder, ".gitignore"), ".context/\n");
@@ -79,7 +78,7 @@ describe("a workspace archived from an app", () => {
     expect([existsSync(plan), copies()]).toEqual([false, []]);
   }, 60_000);
 
-  itDirectHost("goes for everybody and comes back with its chats and what nobody committed", async () => {
+  it("goes for everybody and comes back with its chats and what nobody committed", async () => {
     const w = await world(), apps = { arun: await w.connect("arun"), priya: await w.connect("priya") };
     const told = (who: "arun" | "priya") => apps[who].frames.filter(frame => frame.type === "access")
       .map(frame => { const { changed, removed } = frame as unknown as RemoteAccessFrame; return { changed: changed.map(row => row.workspaceId), removed }; });
@@ -117,7 +116,7 @@ describe("a workspace archived from an app", () => {
     expect(await w.restore("arun")).toEqual({ ok: true, result: { workspaceId: w.id, branch, conflicts: 0 } });
   }, 60_000);
 
-  itDirectHost("is its owner's to archive and restore, and an administrator's", async () => {
+  it("is its owner's to archive and restore, and an administrator's", async () => {
     const w = await world(), own = await w.workspace("priya");
     expect(await w.archive("priya")).toMatchObject({ ok: false, error: { code: "archive-not-yours" } });
     expect(await w.archive("sam")).toMatchObject({ ok: false, reason: "unknown-workspace" });
@@ -133,7 +132,7 @@ describe("a workspace archived from an app", () => {
     expect(await w.archive("arun", {}, own)).toMatchObject({ ok: false, reason: "unknown-workspace" });
   }, 60_000);
 
-  itDirectHost("asks once, by name, while somebody else's agent works there, and never about one's own", async () => {
+  it("asks once, by name, while somebody else's agent works there, and never about one's own", async () => {
     const w = await world();
     await w.works("arun");
     const chatId = await w.works("priya");
@@ -152,7 +151,7 @@ describe("a workspace archived from an app", () => {
     expect(w.services.adapter.runsAgentIn(w.own)).toBe(false);
   }, 60_000);
 
-  itDirectHost("asks while somebody else's script runs there, and says that it is no agent", async () => {
+  it("asks while somebody else's script runs there, and says that it is no agent", async () => {
     const w = await world(), started = join(w.parent, "started"), ended = join(w.parent, "ended");
     w.settings(`[scripts]\nsetup="trap 'echo > ${ended}; exit' TERM; echo > ${started}; sleep 60 & wait"\n`);
     await w.permit();
@@ -165,7 +164,7 @@ describe("a workspace archived from an app", () => {
     expect([existsSync(w.folder), existsSync(ended)]).toEqual([false, true]);
   }, 60_000);
 
-  itDirectHost("asks before work goes that only a submodule has", async () => {
+  it("asks before work goes that only a submodule has", async () => {
     const w = await world(), library = join(w.parent, "library");
     mkdirSync(library);
     git(library, "init", "-q"); writeFileSync(join(library, "index.txt"), "one\n");
@@ -180,7 +179,7 @@ describe("a workspace archived from an app", () => {
     expect(await w.restore("arun")).toMatchObject({ ok: true });
   }, 60_000);
 
-  itDirectHost("counts for no limit, and \"Restore\" says when there is no room", async () => {
+  it("counts for no limit, and \"Restore\" says when there is no room", async () => {
     const w = await world(), limit = (workspaceLimit: number) => ({ arun: { projects: [{ projectId: w.projectId, revision: 2, capabilities: ["read", "edit", "create-workspace"] as const, otherWorkspaces: true, workspaceLimit }] } });
     await w.publish(limit(1) as never);
     expect(await w.operate("arun", "workspace.create", null, {})).toMatchObject({ ok: false, error: { code: "workspace-limit" } });
@@ -192,7 +191,7 @@ describe("a workspace archived from an app", () => {
     expect(await w.restore("arun")).toMatchObject({ ok: true });
   }, 60_000);
 
-  itDirectHost("asks before commits go that were never pushed, where the repository deletes its branch", async () => {
+  it("asks before commits go that were never pushed, where the repository deletes its branch", async () => {
     const w = await world();
     w.settings("[git]\ndelete_branch_on_archive = true\n");
     writeFileSync(join(w.folder, "done.txt"), "committed\n");
@@ -211,7 +210,7 @@ describe("a workspace archived from an app", () => {
     expect(git(w.folder, "rev-parse", "HEAD")).toBe(commit);
   }, 60_000);
 
-  itDirectHost("never comes back on a branch that a colleague made under its name", async () => {
+  it("never comes back on a branch that a colleague made under its name", async () => {
     const w = await world(), other = await w.workspace("priya");
     w.settings("[git]\ndelete_branch_on_archive = true\n");
     const { branch } = getWorkspaceById(w.own)!;
@@ -227,7 +226,7 @@ describe("a workspace archived from an app", () => {
     expect(existsSync(join(w.folder, "secret.txt"))).toBe(false);
   }, 60_000);
 
-  itDirectHost("stays as it is while somebody else's lock keeps Git from letting it go", async () => {
+  it("stays as it is while somebody else's lock keeps Git from letting it go", async () => {
     const w = await world(), locked = join(git(w.folder, "rev-parse", "--absolute-git-dir"), "locked");
     writeFileSync(join(w.folder, "new.txt"), "never added\n");
     expect(readFileSync(locked, "utf8")).toBe("Zeros workspace\n");
@@ -240,7 +239,7 @@ describe("a workspace archived from an app", () => {
     expect(readFileSync(locked, "utf8")).toBe("Zeros workspace\n");
   }, 60_000);
 
-  itDirectHost("takes an \"Undo\" while it still runs, and one that comes twice", async () => {
+  it("takes an \"Undo\" while it still runs, and one that comes twice", async () => {
     const w = await world(), [first, second, undo] = await Promise.all([w.archive("arun"), w.archive("arun"), w.restore("arun")]);
     expect([first.ok, second.ok, undo.ok]).toEqual([true, true, true]);
     expect([existsSync(w.folder), getWorkspaceById(w.own)!.archivedAt]).toEqual([true, null]);
@@ -249,7 +248,7 @@ describe("a workspace archived from an app", () => {
 });
 
 describe("the repository's archive script on a computer", () => {
-  itDirectHost("runs for whoever may run its setup, and is left out for others", async () => {
+  it("runs for whoever may run its setup, and is left out for others", async () => {
     const w = await world(), log = join(w.parent, "archived");
     w.settings(`[scripts]\narchive="pwd >> ${log}"\n`);
     expect(await w.archive("arun")).toEqual({ ok: true, result: { workspaceId: w.id, archivedAt: expect.any(Number), script: "not-allowed" } });
@@ -264,7 +263,7 @@ describe("the repository's archive script on a computer", () => {
     expect(readFileSync(log, "utf8")).toBe(`${w.folder}\nno\n`);
   }, 90_000);
 
-  itDirectHost("stops the archive where the repository needs it", async () => {
+  it("stops the archive where the repository needs it", async () => {
     const w = await world();
     w.settings('[scripts]\narchive="exit 3"\narchive_required=true\n');
     expect(await w.archive("arun")).toMatchObject({ ok: false, error: { code: "archive-script-required" } });
@@ -279,7 +278,7 @@ describe("the repository's archive script on a computer", () => {
     expect(await w.archive("arun")).toEqual({ ok: true, result: { workspaceId: w.id, archivedAt: expect.any(Number) } });
   }, 90_000);
 
-  itDirectHost("leaves the workspace as it was when the computer went down while it ran and the repository needs it", async () => {
+  it("leaves the workspace as it was when the computer went down while it ran and the repository needs it", async () => {
     const w = await world(), started = join(w.parent, "started");
     w.settings(`[scripts]\narchive="echo >> ${started}; sleep 60"\narchive_required=true\narchive_timeout_seconds=120\n`);
     await w.permit();
@@ -301,7 +300,7 @@ describe("the repository's archive script on a computer", () => {
     expect(await next.services.adapter.read(w.principals.arun, { principal: w.principals.arun, operation: "workspace.list", params: { archived: true } })).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId: w.id }], archived: [] } });
   }, 60_000);
 
-  itDirectHost("ends with the computer, which then waits for nothing", async () => {
+  it("ends with the computer, which then waits for nothing", async () => {
     const w = await world(), started = join(w.parent, "started");
     w.settings(`[scripts]\narchive="echo > ${started}; sleep 60"\narchive_timeout_seconds=120\n`);
     await w.permit();
@@ -321,7 +320,7 @@ describe("the repository's archive script on a computer", () => {
 });
 
 describe("the owner's commands for an archived workspace", () => {
-  itDirectHost("keep what was never committed unless told otherwise", async () => {
+  it("keep what was never committed unless told otherwise", async () => {
     const w = await world();
     writeFileSync(join(w.folder, "new.txt"), "never added\n");
     await w.must(w.archive("arun"));

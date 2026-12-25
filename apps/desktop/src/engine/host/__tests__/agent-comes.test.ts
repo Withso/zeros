@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { searchExecutable } from "../agent-cli";
 import { HostAgentInventory } from "../agent-inventory";
 import * as pins from "../agent-releases";
@@ -17,7 +17,6 @@ import { RealHostEnginePort } from "../engine-port";
 import type { HostInstalls } from "../host-installs";
 import type { ComposedHostServices } from "../serve";
 import { peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -72,8 +71,9 @@ async function world({ own, signedIn = true }: { own: boolean; signedIn?: boolea
   return { ...w, chatId, workspaceId: workspace, home, mine, signIn, inventory, downloads, opened, prompts, send, codex, waiting, installs, look, ours: join(home, ".zeros-host/agent-runtimes/codex", OURS, "here/codex") };
 }
 
-describe("Zeros' own version of an agent on another computer", () => {
-  itDirectHost("has a message wait only where no program is there, and starts it once", async () => {
+// The program here is a script of the Unix shell.
+describe.skipIf(process.platform === "win32")("Zeros' own version of an agent on another computer", () => {
+  it("has a message wait only where no program is there, and starts it once", async () => {
     const w = await world({ own: false });
     expect(await w.codex()).toMatchObject({ unavailable: ["not-installed"], coming: {} });
     // Only an app that asks can read it, and nothing is loaded before somebody needs it.
@@ -90,7 +90,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     expect([w.opened, await w.waiting(), (await w.codex()).coming]).toEqual([[w.ours], [], undefined]);
   }, 60_000);
 
-  itDirectHost("lets the installed one go on where nothing can be loaded", async () => {
+  it("lets the installed one go on where nothing can be loaded", async () => {
     const w = await world({ own: true }), looking = w.look();
     await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
     w.downloads[0]!.fails();
@@ -101,7 +101,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     expect(existsSync(w.ours)).toBe(false);
   }, 60_000);
 
-  itDirectHost("works with the installed one while Zeros' own still comes, and changes between two turns", async () => {
+  it("works with the installed one while Zeros' own still comes, and changes between two turns", async () => {
     const w = await world({ own: true }), looking = w.look();
     await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
     expect((await w.must<{ state: string }>(w.send("first"))).state).toBe("started");
@@ -118,7 +118,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     expect(existsSync(w.mine)).toBe(true);
   }, 60_000);
 
-  itDirectHost("keeps the message until somebody signed in", async () => {
+  it("keeps the message until somebody signed in", async () => {
     const w = await world({ own: false, signedIn: false });
     await w.must(w.send("go"));
     await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
@@ -135,7 +135,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     await vi.waitFor(() => expect(w.opened).toEqual([w.ours]), wait);
   }, 60_000);
 
-  itDirectHost("says why the program doesn't come, and takes no message for one that can't start here", async () => {
+  it("says why the program doesn't come, and takes no message for one that can't start here", async () => {
     const w = await world({ own: false });
     await w.must(w.send("go"));
     await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
@@ -149,7 +149,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     expect(await w.send("more")).toMatchObject({ ok: false, error: { code: "agent-unavailable" } });
   }, 60_000);
 
-  itDirectHost("leaves a message waiting once somebody cancelled the program, until another one is sent", async () => {
+  it("leaves a message waiting once somebody cancelled the program, until another one is sent", async () => {
     const w = await world({ own: false });
     await w.must(w.send("go"));
     await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
@@ -165,7 +165,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     await vi.waitFor(() => expect(w.prompts.map(({ text }) => text)).toEqual(["go"]), wait);
   }, 60_000);
 
-  itDirectHost("keeps a waiting message whatever else changes there, also when its last look is long ago", async () => {
+  it("keeps a waiting message whatever else changes there, also when its last look is long ago", async () => {
     const w = await world({ own: false });
     await w.must(w.send("go"));
     await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
@@ -180,7 +180,7 @@ describe("Zeros' own version of an agent on another computer", () => {
     await vi.waitFor(() => expect(w.prompts.map(({ text }) => text)).toEqual(["go"]), wait);
   }, 60_000);
 
-  itDirectHost.each([[false, false], [false, true], [true, true]])("takes work from an agent elsewhere only for one that can start now: own program %s, signed in %s", async (own, signedIn) => {
+  it.each([[false, false], [false, true], [true, true]])("takes work from an agent elsewhere only for one that can start now: own program %s, signed in %s", async (own, signedIn) => {
     const w = await world({ own, signedIn }), adapter = (w.running.services as ComposedHostServices).adapter, tower = randomUUID();
     const from = { at: "computer" as const, computerId: tower, workspaceId: randomUUID(), chatId: randomUUID() };
     const work = { version: 1, handoverId: randomUUID(), sentBy: "agent", startedBy: { accountId: w.people.arun.accountId, name: null, chat: from }, from: { chat: from, title: null, depth: 0, mode: "ask" }, handOns: 1, personAt: Date.now(),

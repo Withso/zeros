@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteCapability, RemoteGrant, RemotePrincipal } from "@zeros/protocol/remote-host";
 import { HostAdminChannel } from "../admin-channel";
 import { runHostCli } from "../cli";
@@ -14,7 +14,7 @@ import {
   cleanUpHostProcesses, connectController, git, gitWorktrees, markFixtureProfile, remoteRequest, spawnHostProcess, stopAfterTest, tempDir,
 } from "./host-process-fixtures";
 import { gitServer, type GitServer } from "./git-http-fixture";
-import { describeDirectHost } from "./profile-fixtures";
+import { madeProfileRoot } from "./profile-fixtures";
 
 const servers: GitServer[] = [];
 const savedEnv = { ...process.env };
@@ -25,7 +25,7 @@ beforeEach(() => {
   remotes = path.join(t, "remotes");
   folder = path.join(t, "code");
   fs.mkdirSync(path.join(remotes, "org"), { recursive: true });
-  fs.mkdirSync(folder);
+  madeProfileRoot(folder);
   profile = markFixtureProfile(path.join(t, "p"));
 });
 afterEach(async () => {
@@ -50,6 +50,8 @@ function remote(name: string, change: (seed: string) => void = () => undefined):
   git(t, "clone", "-q", "--bare", seed, bare);
   return bare;
 }
+/** Git's settings take a backslash for the start of something else. */
+const inGit = (at: string) => at.replaceAll("\\", "/");
 const fileUrl = (at: string) => pathToFileURL(at).href;
 async function httpServer(options?: Parameters<typeof gitServer>[1]) {
   const server = await gitServer(remotes, options);
@@ -85,7 +87,7 @@ const failure = (code: string) => ({ ok: false, reason: "failed", error: { code,
 /** Everything in the clone folder, hidden staging included. */
 const left = () => fs.readdirSync(folder);
 
-describeDirectHost("preparing a repository on an empty host", () => {
+describe("preparing a repository on an empty host", () => {
   it("clones once, starts a workspace in it, and uses the same checkout from then on", async () => {
     const source = fileUrl(remote("org/web"));
     const { controllers, connect } = await serve();
@@ -297,7 +299,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
       fs.writeFileSync(path.join(at, "post-checkout"), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
     }
     fs.writeFileSync(hostGitPaths(hostProfileLayout(profile)).globalConfig,
-      `[init]\n\ttemplateDir = ${template}\n[core]\n\thooksPath = ${path.join(t, "hooks")}\n[submodule]\n\trecurse = true\n[protocol "file"]\n\tallow = always\n`);
+      `[init]\n\ttemplateDir = ${inGit(template)}\n[core]\n\thooksPath = ${inGit(path.join(t, "hooks"))}\n[submodule]\n\trecurse = true\n[protocol "file"]\n\tallow = always\n`);
     const a = await connect([fileUrl(remotes)]);
     const { result } = await prepare(a, fileUrl(source));
     const root = path.join(folder, result!.repositoryId as string);
@@ -308,7 +310,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
   });
 });
 
-describeDirectHost("preparing a repository over HTTP", () => {
+describe("preparing a repository over HTTP", () => {
   it("clones a public repository, and follows no redirect to another origin", async () => {
     remote("org/web");
     const origin = await httpServer(), elsewhere = await httpServer(), moved = await httpServer({ redirect: elsewhere.url });
@@ -349,7 +351,7 @@ describeDirectHost("preparing a repository over HTTP", () => {
     const server = await httpServer({ login });
     const store = (at: string) => {
       fs.writeFileSync(at, `${server.url.replace("//", `//${login.user}:${login.password}@`)}\n`, { mode: 0o600 });
-      return at;
+      return inGit(at);
     };
     // The account running the host could sign in every one of these ways.
     const helper = path.join(t, "ambient.sh");
@@ -493,6 +495,9 @@ describeDirectHost("preparing a repository over HTTP", () => {
     child.child.kill("SIGKILL");
     await child.exited;
     gate.release();
+    // On Windows its Git still holds the folder until it notices.
+    const unfinished = path.join(folder, left()[0]!);
+    await vi.waitFor(() => { fs.renameSync(unfinished, `${unfinished}.free`); fs.renameSync(`${unfinished}.free`, unfinished); });
     const mine = path.join(folder, "mine");
     fs.mkdirSync(mine);
 
@@ -508,7 +513,7 @@ describeDirectHost("preparing a repository over HTTP", () => {
   }, 60_000);
 });
 
-describeDirectHost("changing the permission while a device works", () => {
+describe("changing the permission while a device works", () => {
   const WORKING: RemoteCapability[] = ["read", "create-workspace", "edit", "run-agent"];
   /** A device with its agent waiting for an answer in a repository it brought, and in one its owner granted. */
   async function working() {

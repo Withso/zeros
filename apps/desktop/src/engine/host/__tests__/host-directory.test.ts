@@ -33,6 +33,7 @@ import { composeHostServices, serveHost, type ComposedHostServices, type HostSer
 import { hostTurnLimits } from "../turn-limits";
 import { loopbackDirectory } from "./directory-fixtures";
 import { connectDevice } from "./people-fixtures";
+import { madeProfileRoot, posixOnly } from "./profile-fixtures";
 
 vi.mock("../turn-limits", async load => {
   const real = await load<typeof import("../turn-limits")>();
@@ -60,8 +61,8 @@ function computer() {
 
 async function enrolledHost(options: { kind?: "organization" | "personal"; before?: (db: Database.Database) => void; members?: (keys: { arun: string; priya: string }) => Member[]; port?: (port: ScriptedPort) => void } = {}) {
   const kind = options.kind ?? "organization";
-  const dir = tempDir("zhd-"), repo = tempDir("zhd-repo-");
-  cleanups.push(() => { for (const at of [dir, repo]) fs.rmSync(at, { recursive: true, force: true }); });
+  const own = tempDir("zhd-"), dir = madeProfileRoot(path.join(own, "h")), repo = tempDir("zhd-repo-");
+  cleanups.push(() => { for (const at of [own, repo]) fs.rmSync(at, { recursive: true, force: true }); });
   execFileSync("git", ["init", "-q", repo], { env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
   fs.mkdirSync(path.join(dir, "runtime"), { mode: 0o700 });
   let key: KeyObject | null = null;
@@ -299,6 +300,8 @@ async function connect(host: Host, who: "arun" | "priya", announce = ["authority
   const principal = host.people[who], client = await connectDevice(host.services.transport.socketPath!, host.keys[who], principal, host.hostKey, announce);
   cleanups.push(() => client.close());
   const frames = () => client.frames.filter(frame => frame.type === "access") as unknown as RemoteAccessFrame[];
+  // A pipe on Windows brings the first one a moment after the welcome.
+  if (process.platform === "win32") for (let look = 0; look < 50 && !frames().length; look++) await new Promise(done => setTimeout(done, 10));
   const moved = () => frames().flatMap(frame => [...frame.changed.map(row => ({ changed: row.workspaceId })), ...frame.removed.map(id => ({ removed: id }))]);
   const ask = (operation: string, workspaceId?: string, params?: object) =>
     client.call("read", { request: { principal, operation, ...(workspaceId ? { destination: workspaceDestination(workspaceId) } : {}), ...(params && { params }) } });
@@ -1466,7 +1469,8 @@ describe("agents on the computer itself", () => {
   };
   const size = { cols: 80, rows: 24 };
 
-  it("lets an administrator sign one in with no workspace, and shows everyone else nothing", async () => {
+  // Its Codex is a shell script.
+  posixOnly("lets an administrator sign one in with no workspace, and shows everyone else nothing", async () => {
     const host = await administered(), { as } = withAgents(host), arun = as(host.people.arun), priya = as(host.people.priya);
     expect(await list(host, host.people.arun)).toMatchObject({ result: { workspaces: [] } });
     expect(await arun.codex()).toMatchObject({ allowed: true, offered: true, ways: ["link", "terminal"], signIn: "signed-out", unavailable: ["signed-out"], runtime: { version: "0.179.0" } });
@@ -1521,7 +1525,7 @@ describe("agents on the computer itself", () => {
     expect(install).toHaveBeenCalledTimes(3);
   });
 
-  it("shows another administrator that one runs, and nothing else of it", async () => {
+  posixOnly("shows another administrator that one runs, and nothing else of it", async () => {
     const host = await administered();
     host.plane.publish({ members: [{ ...host.arun, role: "admin" }, { ...host.priya, role: "admin" }] });
     await answered(host);
@@ -1534,7 +1538,7 @@ describe("agents on the computer itself", () => {
     expect((await arun.read("hostAgents.signInState", { signInId })).result.state).toBe("waiting");
   });
 
-  it("ends a sign-in when its administrator stops being one, and keeps nothing typed in it", async () => {
+  posixOnly("ends a sign-in when its administrator stops being one, and keeps nothing typed in it", async () => {
     const host = await administered(), { as, ptys } = withAgents(host), arun = as(host.people.arun);
     const { terminalId } = (await arun.change("hostAgents.signIn", { provider: "codex", ...size })).result;
     expect(await arun.change("hostAgents.write", { terminalId, data: "one-time-code" })).toMatchObject({ ok: true });
@@ -1548,7 +1552,7 @@ describe("agents on the computer itself", () => {
     expect(await arun.read("hostAgents.terminal", { terminalId })).toEqual({ ok: false, reason: "capability-not-granted" });
   });
 
-  it("keeps an agent off for every device once it is turned off, also after a restart", async () => {
+  posixOnly("keeps an agent off for every device once it is turned off, also after a restart", async () => {
     const host = await administered("personal"), { as, home } = withAgents(host), arun = as(host.people.arun);
     expect(await arun.change("hostAgents.allow", { provider: "codex", allowed: false })).toMatchObject({ ok: true, result: { provider: "codex", allowed: false } });
     expect(await arun.codex()).toMatchObject({ allowed: false, unavailable: expect.arrayContaining(["not-allowed"]) });

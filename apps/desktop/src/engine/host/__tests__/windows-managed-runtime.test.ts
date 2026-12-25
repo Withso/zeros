@@ -19,7 +19,7 @@ vi.mock("../windows-profile", async original => ({
 
 function folder() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zwm-"));
-  onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", dir]); rmSync(dir, { recursive: true, force: true }); });
+  onTestFinished(() => { if (process.platform !== "win32") execFileSync("chmod", ["-R", "u+rwX", dir]); rmSync(dir, { recursive: true, force: true }); });
   return dir;
 }
 
@@ -60,7 +60,8 @@ describe("OpenCode's Windows x64 host runtime", () => {
     expect(windowsTar("C:\\Windows")).toEqual({
       tar: "C:\\Windows\\System32\\tar.exe", env: { SystemRoot: "C:\\Windows", PATH: "C:\\Windows\\System32" },
     });
-    for (const system of [undefined, "", "D:\\Apps", "\\\\server\\Windows", "C:\\Windows\\..\\Users"]) expect(() => windowsTar(system)).toThrow();
+    if (process.platform !== "win32") expect(() => windowsTar(undefined)).toThrow();
+    for (const system of ["", "D:\\Apps", "\\\\server\\Windows", "C:\\Windows\\..\\Users"]) expect(() => windowsTar(system)).toThrow();
   });
 });
 
@@ -84,7 +85,7 @@ describe("Windows managed runtime storage", () => {
     const check = storage();
     await prepareWindowsManagedFolder(base, join(root, "opencode", "2.4.4"), check.deps);
     expect(check.created).toEqual([]);
-    expect(statSync(root).mode & 0o777).toBe(0o750);
+    if (process.platform !== "win32") expect(statSync(root).mode & 0o777).toBe(0o750);
   });
 
   it("refuses an existing folder that isn't private, and creates nothing inside it", async () => {
@@ -95,7 +96,7 @@ describe("Windows managed runtime storage", () => {
     await expect(prepareWindowsManagedFolder(base, join(root, "opencode", "2.4.4"), check.deps)).rejects.toThrow();
     expect(check.created).toEqual([]);
     expect(readdirSync(root)).toEqual([]);
-    expect(statSync(root).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect(statSync(root).mode & 0o777).toBe(0o755);
   });
 
   it("refuses a linked or non-folder base or root, and a target outside it", async () => {

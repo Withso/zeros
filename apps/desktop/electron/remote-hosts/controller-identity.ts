@@ -165,7 +165,9 @@ export function writeNewPrivateFile(file: string, content: string): void {
   closeSync(fd);
 }
 
+/** Windows has no folder handle to flush. */
 export function syncDirectory(dir: string): void {
+  if (process.platform === "win32") return;
   const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(fd);
