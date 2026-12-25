@@ -76,18 +76,20 @@ beforeAll(async () => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     if (!req.url?.endsWith("/responses")) return void res.writeHead(404).end();
-    const text = Buffer.concat(chunks).toString();
+    const text = Buffer.concat(chunks).toString(), request = JSON.parse(text);
     bodies.push(text);
-    for (const item of JSON.parse(text).input ?? [])
+    for (const item of request.input ?? [])
       if (item.type === "function_call_output" || item.type === "custom_tool_call_output") outputs.set(item.call_id, String(item.output?.content ?? item.output ?? ""));
-    const next = script.shift();
+    // In Approve for me Codex asks its checker, which is this model too. It allows everything.
+    const checks = JSON.stringify(request.text ?? {}).includes("user_authorization");
+    const next = checks ? undefined : script.shift();
     next?.before?.();
     const step = next && { ...next, before: undefined, script: undefined };
     const response = { id: `r${bodies.length}` };
     const item = step && next.script
       ? { type: "custom_tool_call", name: "exec", call_id: `c${bodies.length}`, input: `const r = await tools.exec_command(${JSON.stringify(step)}); text(r.output);` }
       : step ? { type: "function_call", name: "exec_command", call_id: `c${bodies.length}`, arguments: JSON.stringify(step) }
-      : { type: "message", role: "assistant", id: `m${bodies.length}`, content: [{ type: "output_text", text: "done" }] };
+      : { type: "message", role: "assistant", id: `m${bodies.length}`, content: [{ type: "output_text", text: checks ? '{"outcome":"allow"}' : "done" }] };
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (const event of [{ type: "response.created", response }, { type: "response.output_item.done", item }, { type: "response.completed", response }])
       res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
