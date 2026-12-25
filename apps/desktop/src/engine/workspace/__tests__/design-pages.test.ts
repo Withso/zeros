@@ -434,6 +434,18 @@ describe("page operations through WorkspaceService", () => {
       expect(shown(replies[3])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item, replies[3].item] });
       expect(shown(replies[4])).toMatchObject({ title: "Three", items: [replies[1].item, replies[3].item] });
     });
+
+    it("completes Undo and Redo while the replies of other changes wait for the same lane", async () => {
+      const { frame } = await call("design.frame.create", { title: "First" });
+      const title = (reply: Scoped) => reply.snapshot.frames.find(({ file }) => file === frame.file)?.title;
+      for (let round = 0; round < 5; round++) {
+        const rename = (name: string) => call("design.frame.rename", { frame: frame.file, title: name });
+        const [, , undone, , redone] = await Promise.all([rename("One"), rename("Two"), call("design.history.undo"),
+          call("design.history.undo"), call("design.history.redo"), call("design.history.undo")]);
+        expect([title(undone), title(redone)]).toEqual(["One", "One"]);
+      }
+      expect(title(await call("design.history.undo"))).toBeUndefined();
+    });
   });
 
   it("refuses a catalog inverse after an external metadata edit without consuming it", async () => {

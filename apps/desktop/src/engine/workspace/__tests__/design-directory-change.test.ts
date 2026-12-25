@@ -136,6 +136,30 @@ describe("changing a workspace's Design folders", () => {
     expect(existsSync(file(first))).toBe(false);
   });
 
+  it.each(["design.history.undo", "design.history.redo", "design.frame.rename"])("loses no step when %s comes at the same moment as a rename", async (op) => {
+    for (const wait of [0, 6, 14]) {
+      const directory = (await listing()).active;
+      const { frame } = await call<Reply & { frame: Frame }>("design.frame.create", { title: "Steps" });
+      const title = async () => (await snapshot()).frames.find(({ file: name }) => name === frame.file)?.title;
+      for (const next of ["One", "Two", "Three"]) await call("design.frame.rename", { frame: frame.file, title: next });
+      if (op === "design.history.redo") await call("design.history.undo");
+      const step = call(op, { frame: frame.file, title: "Four" }).catch(() => {});
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      await change({ kind: "rename", directory, name: `Moved ${wait}` });
+      await step;
+      const titles = ["Steps", "One", "Two", "Three", "Four"];
+      const last = op === "design.frame.rename" ? 0 : 3;
+      for (let at = titles.indexOf((await title())!); at < last; at++) {
+        await call("design.history.redo");
+        expect(await title()).toBe(titles[at + 1]);
+      }
+      for (let at = titles.indexOf((await title())!); at > 0; at--) {
+        await call("design.history.undo");
+        expect(await title()).toBe(titles[at - 1]);
+      }
+    }
+  });
+
   it("keeps the selected layer and the warnings measured in a frame", async () => {
     const { frames } = (await call("design.frame.create", { title: "Hero" })).snapshot;
     const { file: frame, sourceVersion } = frames[0]!;

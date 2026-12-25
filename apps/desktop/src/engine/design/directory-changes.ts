@@ -208,7 +208,8 @@ function nameTaken(root: string, directory: string, except?: string): boolean {
   try {
     entries = readdirSync(onDisk(root, path.posix.dirname(directory)));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    // Nothing there yet, or a file where a folder would have to be.
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
     throw error;
   }
   const name = portableDesignName(path.posix.basename(directory));
