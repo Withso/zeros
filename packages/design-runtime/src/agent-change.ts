@@ -102,7 +102,7 @@ export class DesignFrameDraft {
     return [...this.touches.values()].flatMap(({ file, id, kind, name, from }): DesignTouch[] => {
       if (id === undefined) return [{ file, kind }];
       const before = from ?? this.keyBefore(file, id);
-      if (kind === "removed") return [{ file, layer: before?.layer ?? id, kind, name: name! }];
+      if (kind === "removed") return [{ ...(before ?? { file, layer: id }), kind, name: name! }];
       const now = this.page(file).ids.get(id);
       // Something around it was replaced or removed later in the same change.
       if (!now) return [];
