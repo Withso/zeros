@@ -3,14 +3,16 @@ import { bodyLimit } from "hono/body-limit";
 import { Hono } from "hono";
 import type pg from "pg";
 import { z } from "zod";
+import { cloudAgentModels } from "../agent-credentials/agent-models.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { AgentHandoverSchema, agentHandoverMessage, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
+import { AgentHandoverSchema, agentHandoverMessage, agentModelMissing, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { AGENT_CHAIN_LIMITS, agentHandOnsAllowed, AGENT_MESSAGES_PER_HOUR, chainWorking, type AgentChain } from "./agent-hand-ons.js";
 import { askerOf, AskerSchema, type Asker } from "./agent-handover-reads.js";
+import { CLOUD_AGENT_NAMES } from "./agent-options.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
 import { apiInput } from "./api/contract.js";
 import type { CloudApiPrompt, CloudV2PromptOutbox } from "./prompt-outbox.js";
@@ -163,6 +165,11 @@ export class CloudAgentHandovers {
     if (within && (place ? place.organizationId : fresh && repositoryOf(to.projectId)?.organizationId) !== within) throw new Refused(fresh ? "no-access" : "no-chat");
     const agent = fresh ? to : await this.agentOf(workspaceId!, chatId), agentId = CloudV2AgentSchema.safeParse(agent.provider);
     if (!agentId.success) throw new Refused("not-possible");
+    // Handed over work never runs on another model than the one that was named.
+    if (fresh && to.model !== null) {
+      const has = cloudAgentModels(agentId.data);
+      if (!has.includes(to.model)) throw new HttpError(409, "model_unavailable", agentModelMissing(CLOUD_AGENT_NAMES[agentId.data], "in Cloud", to.model, has));
+    }
     const prompt: CloudApiPrompt = { chatId, userMessageId: handoverId, agentId: agentId.data, message: agentHandoverPrompt(handover.text),
       ...(agent.model && { model: agent.model }), ...(agent.effort && { effort: agent.effort }), ...(fresh && to.name && { sessionName: to.name }),
       handedOver: { id: handoverId, digest, computerId: (from.chat as { computerId: string }).computerId, planOnly: fresh && to.mode === "plan",
