@@ -18,7 +18,7 @@ import { writesCommit } from "./git-author";
 import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemotePerson, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
-import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
+import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type PromptChat, type RunningPrompt } from "./prompt-queue";
 import type { HostAutomationChoices } from "./automation";
 import type { HandoutApp, HostHandouts } from "./handouts";
 import { HostElsewhere } from "./elsewhere";
@@ -30,8 +30,9 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HANDED_WORK_READS, HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
 import { handoverDigest, handoverEnd, handoverLevel, handoverMode, sendingLevel, type AgentHandoverResult, type HandoverCutOff, type HandoverGoal, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
-import type { HostModeChoice, HostPromptChoice, HostSessionProvider, HostSteerOutcome } from "./agent-sessions";
+import type { HostModeChoice, HostPromptChoice, HostSessionProvider, HostSessionStart, HostSteerOutcome } from "./agent-sessions";
 import { askedSettings, type HostModelAsk } from "./model-settings";
+import type { RemoteRewindRequest, RemoteRewound, RemoteRewoundEventSchema, RemoteRewoundRange } from "@zeros/protocol/remote-rewinds";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
 import { decideLaunch, mayActFreely, type LaunchDecision, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostKeptApprovals, TurnApprovals } from "./kept-approvals";
@@ -103,6 +104,7 @@ import {
 import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
 import type { MacActivityView } from "./mac-activity";
+import type { HostRewinds } from "./rewinds";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
 /**
@@ -249,12 +251,14 @@ export interface HostEnginePort {
   /** The mode the chat's open session is in now, whatever the chat has saved. */
   runningMode?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
+  /** The chat's next turn starts a new session of its agent. False while one works. */
+  forgetSession?(chatId: string): boolean;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
   /**
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; /** It fails rather than run on another model than `choice` names. */ exactModel?: boolean; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean; approvals?: TurnApprovals }): Promise<boolean>;
+  startTurn(input: { /** What was said in the chat before this turn. */ said?: HostSessionStart["said"]; canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; /** It fails rather than run on another model than `choice` names. */ exactModel?: boolean; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean; approvals?: TurnApprovals }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** At the start: locks the workspaces' worktrees that aren't yet, so that Git keeps them. */
   keepCheckouts?(): Promise<void>;
@@ -403,6 +407,7 @@ export type HostAgentEvent =
 export type RemoteHostEvent =
   | z.infer<typeof RemoteMessageEventSchema>
   | (z.infer<typeof RemoteQueueEventSchema> & { turnId?: never })
+  | (z.infer<typeof RemoteRewoundEventSchema> & { turnId?: never })
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
   | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string; options?: RemotePermissionOption[]; publish?: RemotePublishRequest }
   | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string; questions?: RemoteQuestion[] }
@@ -520,7 +525,9 @@ export interface HostAdapterDeps {
   now?: () => number;
   newId?: () => string;
   recordPayer?(turnId: string, provider: string): void;
-  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded"> & Partial<Pick<HostTranscript, "ended">>;
+  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded"> & Partial<Pick<HostTranscript, "ended" | "said">>;
+  /** Where chats went on from an earlier point. Without it nobody goes back. */
+  rewinds?: Pick<HostRewinds, "reach" | "take" | "undo" | "undoable" | "ranges">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** The host's own log; see HostDiagnostic. */
@@ -661,6 +668,9 @@ const reachesArchived = (operation: string) => operation === "workspace.archive"
 class OutcomeUnknown extends Error {}
 
 type WorkspaceTarget = Extract<RemoteResolvedTarget, { kind: "workspace" }>;
+type RewoundWindow = HostTranscriptWindow & { rewound?: RemoteRewound };
+/** The most messages of a chat that a new session of its agent is given. */
+const SAID_BEFORE = 60;
 const isHandover = (operation: string) => operation === "agent.handover" || operation === "agent.handoverApart";
 /** The workspace here that a document's work goes to, or null for one that this host makes for it. */
 const handoverWorkspace = ({ to }: AgentHandover) => to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
@@ -1232,7 +1242,7 @@ export class HostAdapter {
     return this.deps.port.openHistory?.(notify);
   }
 
-  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory): Promise<HostResult> {
+  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory, rewinds = false): Promise<HostResult> {
     const parsed = ReadEnvelopeSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const { principal, operation, destination, params } = parsed.data;
@@ -1246,7 +1256,7 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
     try {
-      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history);
+      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history, rewinds);
     } catch {
       return hostFailed();
     }
@@ -2030,7 +2040,7 @@ export class HostAdapter {
    * moved during collection, collection runs again; when it moved after,
    * `capture` returns null and the transport prepares again.
    */
-  async prepareSnapshot(session: RemotePrincipal): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult | null }> {
+  async prepareSnapshot(session: RemotePrincipal, rewinds = false): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult | null }> {
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return { ok: false, reason: "wrong-host" };
     const standing = this.answers(session);
     if (!standing.ok) return { ok: false, reason: standing.reason };
@@ -2048,13 +2058,13 @@ export class HostAdapter {
     const rowsCollected = collected;
     return {
       ok: true,
-      capture: () => (revision === this.membershipRevision ? this.captureSnapshot(session, rowsCollected) : null),
+      capture: () => (revision === this.membershipRevision ? this.captureSnapshot(session, rowsCollected, rewinds) : null),
     };
   }
 
   /** The synchronous half of a snapshot, bounded as a whole (`HOST_SNAPSHOT_LIMITS`). */
   private captureSnapshot(
-    session: RemotePrincipal, collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>>,
+    session: RemotePrincipal, collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>>, rewinds: boolean,
   ): HostResult {
     const limits = this.deps.snapshotLimits ?? HOST_SNAPSHOT_LIMITS;
     const now = this.now();
@@ -2089,7 +2099,7 @@ export class HostAdapter {
       budget -= cost;
       workspaces.push(entry);
     }
-    const transcripts: Array<{ workspaceId: string; chatId: string; unrecorded?: number } & HostTranscriptWindow> = [];
+    const transcripts: Array<{ workspaceId: string; chatId: string; unrecorded?: number } & RewoundWindow> = [];
     let transcriptsTruncated = false;
     const activity = new Map<string, HostTranscriptWindow>();
     if (this.deps.port.macOwner) for (const turn of this.turns.values()) {
@@ -2101,11 +2111,11 @@ export class HostAdapter {
       const row = listed.get(workspace.workspaceId)!;
       const generation = row.target.kind === "workspace" ? row.target.bindingGeneration : 0;
       for (const chat of workspace.chats) {
-        const window = this.deps.transcript?.window({
+        const window: RewoundWindow | undefined = this.chatPage({
           workspaceId: row.workspaceId, bindingGeneration: generation, chatId: chat.chatId, limit: limits.transcriptEntries,
-        }) ?? activity.get(chat.chatId);
+        }, rewinds) ?? activity.get(chat.chatId);
         const gap = this.unrecordedOf(row.workspaceId, generation, chat.chatId);
-        if (!window?.entries.length && !("unrecorded" in gap)) continue;
+        if (!window?.entries.length && !window?.rewound && !("unrecorded" in gap)) continue;
         const entry = { workspaceId: row.workspaceId, chatId: chat.chatId, ...(window ?? { entries: [], hasOlder: false }), ...gap };
         const cost = size(entry);
         if (cost > budget) {
@@ -2133,6 +2143,18 @@ export class HostAdapter {
     };
   }
 
+  /** A page of a chat's record. `rewinds`: its app knows of going back, and hears what is left out here. Any other one gets it whole. */
+  private chatPage(input: Parameters<HostTranscript["window"]>[0], rewinds: boolean): RewoundWindow | undefined {
+    const { transcript, rewinds: store } = this.deps, { before } = input;
+    const window = transcript?.window({ ...input, whole: !rewinds });
+    if (!window || !rewinds || !store) return window;
+    const ranges = store.ranges(input, window.hasOlder ? window.entries[0]!.seq : 0, before ?? Number.MAX_SAFE_INTEGER);
+    const undo = before === undefined ? store.undoable(input) : null;
+    if (!ranges.length) return window;
+    const named = ranges.map(({ by, ...range }) => ({ ...range, ...(by && { by: { ...by, name: this.prompts?.named({ ...by, operationId: "" }).name ?? null } }) }));
+    return { ...window, rewound: { ranges: named, ...(undo && { undo }) } };
+  }
+
   /** Agents are listed to a controller with Run agent in at least one granted repository. */
   private agentListRefusal(session: RemotePrincipal): HostRefusal | null {
     const grant = this.deps.grant(session.controllerId);
@@ -2141,7 +2163,7 @@ export class HostAdapter {
     return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
 
-  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory): Promise<HostResult> {
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory, rewinds = false): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
       const standing = this.answers(session);
@@ -2447,10 +2469,10 @@ export class HostAdapter {
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
-      const window = this.deps.transcript.window({
+      const window = this.chatPage({
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation, chatId,
         ...(before === undefined ? {} : { before }), ...(limit === undefined ? {} : { limit }),
-      });
+      }, rewinds)!;
       const unrecorded = this.unrecordedOf(binding.workspaceId, binding.generation, chatId);
       // The read can take long enough for the grant to lapse: access is checked again before delivery.
       const delivering = this.finalCheck(session, "read", target, binding.workspaceId);
@@ -2527,7 +2549,7 @@ export class HostAdapter {
     const has: Record<HostFeature, boolean> = {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
-      names: !!port.renameChat, archive: !!this.deps.archives, agents: !!port.listAgents, chatAgent: !!port.chatAgent, choices: !!port.setChatMode && !!port.setChatModel,
+      names: !!port.renameChat, rewinds: !!this.deps.rewinds && !!port.forgetSession && !!this.prompts, archive: !!this.deps.archives, agents: !!port.listAgents, chatAgent: !!port.chatAgent, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
@@ -3319,6 +3341,60 @@ export class HostAdapter {
       binding.profileId === this.deps.profileId ? binding : undefined;
   }
 
+  /** What a shared workspace leaves to one person: also what others wrote there. */
+  private ownsWorkspace(session: RemotePrincipal, workspaceId: string, { accountId }: Pick<HostSender, "accountId">): boolean {
+    const binding = this.visibleBinding(session, workspaceId);
+    return !!accountId && !!binding && this.deps.access?.sharing(binding)?.owner === accountId;
+  }
+
+  /** Whether this chat may go on from another point now. Its agent's session is let go: that one knows what the chat no longer says. */
+  private letSessionGo(chat: PromptChat): boolean {
+    const { port } = this.deps, { workspaceId, chatId, target } = chat;
+    if (!this.prompts || this.queueClosed || !port.forgetSession || this.unrecordedOf(workspaceId, target.bindingGeneration, chatId).unrecorded)
+      throw new HostFailure("host-operation-failed");
+    return !this.prompts.active(chat) && ![...this.turns.values()].some(turn => turn.chatId === chatId) && port.forgetSession(chatId);
+  }
+
+  /**
+   * Goes on from an earlier message. Nothing is taken back before `take`, which the next message's own step may save with it.
+   * `taken` tells those who show the chat.
+   */
+  private rewind(chat: PromptChat, request: RemoteRewindRequest, sender: HostSender, owner: boolean) {
+    const { rewinds } = this.deps, { workspaceId, chatId, target } = chat, of = { workspaceId, chatId, bindingGeneration: target.bindingGeneration };
+    if (!rewinds) throw new HostFailure("host-operation-failed");
+    const reached = rewinds.reach(of, request, sender, owner);
+    if (reached === "denied") throw new HostFailure("turn-not-owned");
+    if (typeof reached === "string") return reached;
+    if (!this.letSessionGo(chat)) return "working" as const;
+    const rewindId = this.newId(), range = { from: request.from, to: reached.to }, { ofOthers } = reached;
+    return {
+      rewindId, ...range,
+      take: () => rewinds.take(rewindId, of, { ...range, ofOthers }, sender),
+      taken: (alone = true) => {
+        this.publishRewound(chat, range, false);
+        if (alone) this.personWrote(chatId, sender.accountId);
+      },
+    };
+  }
+
+  private undoRewind(chat: PromptChat, rewindId: string, sender: HostSender): "undone" | "gone" | "working" {
+    const { rewinds } = this.deps, of = { workspaceId: chat.workspaceId, chatId: chat.chatId, bindingGeneration: chat.target.bindingGeneration };
+    if (!rewinds) throw new HostFailure("host-operation-failed");
+    const last = rewinds.undoable(of);
+    if (last?.rewindId !== rewindId) return "gone";
+    if (!sameSender(last.by, sender)) throw new HostFailure("turn-not-owned");
+    if (!this.letSessionGo(chat)) return "working";
+    const range = rewinds.undo(of, rewindId, sender);
+    if (typeof range === "string") return "gone";
+    this.publishRewound(chat, range, true);
+    return "undone";
+  }
+
+  private publishRewound({ workspaceId, chatId, target }: PromptChat, range: RemoteRewoundRange, undone: boolean): void {
+    this.deps.publish?.({ hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript" },
+      { kind: "rewound", workspaceId, chatId, ...range, undone }, { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: 0 });
+  }
+
   private matchesTurn(turn: Turn, workspaceId: string, chatId: string, target: WorkspaceTarget) {
     return turn.chatId === chatId && turn.workspaceId === workspaceId && turn.repositoryId === target.repositoryId &&
       turn.nativeWorkspaceId === target.nativeWorkspaceId && turn.bindingGeneration === target.bindingGeneration;
@@ -3540,6 +3616,20 @@ export class HostAdapter {
       if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
       return { chat: chatResult(claim.chat) };
     }
+    if (operation === "chats.rewind" || operation === "chats.undoRewind") {
+      const { chatId } = params as { chatId: string };
+      const sender = this.sender(session, target.repositoryId, operationId);
+      await this.requireChatIn(chatId, native);
+      this.assertAccess(session, "run-agent", target, workspaceId);
+      this.assertAccess(session, "read", target, workspaceId);
+      if (!this.accountCurrent(sender, target.repositoryId)) throw new AccessChanged("identity-changed");
+      if (operation === "chats.undoRewind") return { state: this.undoRewind({ workspaceId, chatId, target }, (params as { rewindId: string }).rewindId, sender) };
+      const back = this.rewind({ workspaceId, chatId, target }, (params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.rewind"]>).at, sender, this.ownsWorkspace(session, workspaceId, sender));
+      if (typeof back === "string") return { state: back };
+      back.take();
+      back.taken();
+      return { state: "rewound", rewindId: back.rewindId, from: back.from, to: back.to };
+    }
     if (operation === "AGENT_UNQUEUE" || operation === "AGENT_RESUME_QUEUE") {
       const { chatId } = params as { chatId: string };
       const sender = this.sender(session, target.repositoryId, operationId);
@@ -3553,15 +3643,13 @@ export class HostAdapter {
         this.deps.handovers?.stop(chatId, false);
         return { resumed: this.prompts.resume(chat) };
       }
-      const binding = this.visibleBinding(session, workspaceId);
-      const sharing = binding && this.deps.access?.sharing(binding);
-      const owner = !!sender.accountId && sharing?.owner === sender.accountId;
+      const owner = this.ownsWorkspace(session, workspaceId, sender);
       const removed = this.prompts.remove(chat, (params as { operationId: string }).operationId, sender, owner);
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };
     }
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
-      const { chatId, prompt, modeId, modelId, effort, speed, replaces } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      const { chatId, prompt, modeId, modelId, effort, speed, replaces, rewinds } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
       this.assertAccess(session, "read", target, workspaceId);
       const sender = admitted?.sender ?? this.sender(session, target.repositoryId, operationId);
@@ -3569,6 +3657,8 @@ export class HostAdapter {
       this.assertAccess(session, capability, target, workspaceId);
       this.assertAccess(session, "read", target, workspaceId);
       if (!this.accountCurrent(sender, target.repositoryId)) throw new AccessChanged("identity-changed");
+      // Without a queue it would be sent as one that goes last.
+      if (rewinds && !(authority && this.prompts)) throw new HostFailure("host-operation-failed");
       if (!authority && this.prompts && (this.prompts.busy({ chatId, workspaceId, target }) ||
           [...this.turns.values()].some(turn => turn.chatId === chatId))) throw new HostFailure("host-operation-failed");
       if (!authority && this.prompts && this.deps.port.agentAvailable && !await this.deps.port.agentAvailable(chatId))
@@ -3624,8 +3714,11 @@ export class HostAdapter {
           if (placed === "denied") throw new HostFailure("turn-not-owned");
           return placed === "gone" ? { state: "gone" } : placed;
         }
-        const over = this.tellingOver.get(operationId), accepted = this.prompts.send(message, over ?? wrote, !!over);
+        const back = rewinds && this.rewind(message, rewinds, sender, this.ownsWorkspace(session, workspaceId, sender));
+        if (typeof back === "string") return { state: back };
+        const over = this.tellingOver.get(operationId), accepted = this.prompts.send(message, () => { if (back) back.take(); (over ?? wrote)(); }, !!over, !!back);
         if (!accepted) throw new HostFailure("queue-full");
+        if (back) back.taken(false);
         return accepted;
       }
       if (operation === "AGENT_STEER" || this.queueClosed || (admitted && this.prompts?.stopped(admitted.turnId))) throw new HostFailure("host-operation-failed");
@@ -3680,6 +3773,7 @@ export class HostAdapter {
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
           room: () => this.room(sender, turnId),
+          said: () => this.deps.transcript?.said?.({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId, limit: SAID_BEFORE }) ?? { messages: [], older: false },
           dispatch: dispatch && (() => dispatch(() => {
             if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
             const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };

@@ -1,3 +1,4 @@
+import { RemoteRewindRequestSchema } from "@zeros/protocol/remote-rewinds";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
@@ -72,7 +73,7 @@ const modelSettings = { effort: RemoteAgentEffortSchema.nullable().optional(), s
 const promptParams = z.strictObject({
   chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
   modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(), ...modelSettings,
-  replaces: uuid.optional(),
+  replaces: uuid.optional(), rewinds: RemoteRewindRequestSchema.optional(),
 });
 const EmptyParams = z.object({}).strict();
 
@@ -102,6 +103,8 @@ export const HOST_OPERATION_PARAMS = {
   "workspace.archive": RemoteWorkspaceArchiveParamsSchema,
   "workspace.restore": RemoteWorkspaceRestoreParamsSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
+  "chats.rewind": z.strictObject({ chatId: uuid, at: RemoteRewindRequestSchema }),
+  "chats.undoRewind": z.strictObject({ chatId: uuid, rewindId: uuid }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
   "workspace.create": z.object({
@@ -112,14 +115,14 @@ export const HOST_OPERATION_PARAMS = {
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
-  AGENT_PROMPT: promptParams,
+  AGENT_PROMPT: promptParams.refine(({ replaces, rewinds }) => !replaces || !rewinds, "A message takes one place"),
   /** Work from an agent elsewhere (agent-handover.ts). `agreed`: the person's yes to this exact document.
    * `carried`: an agent on another computer sent it, and the app says so. */
   "agent.handover": handoverParams,
   "agent.handoverApart": handoverParams,
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
-  AGENT_STEER: promptParams.extend({ turnId: uuid }),
+  AGENT_STEER: promptParams.omit({ rewinds: true }).extend({ turnId: uuid }),
   AGENT_CANCEL: turn.extend({ before: z.array(uuid).min(1).max(32).optional() }),
   AGENT_COMPACT: turn,
   AGENT_STOP_BACKGROUND_TASK: task,

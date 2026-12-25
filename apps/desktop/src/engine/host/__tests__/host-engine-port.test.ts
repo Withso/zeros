@@ -1879,6 +1879,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       /** Each session's variables with the mark by which the host finds what it leaves running. */
       marked: [] as Record<string, string>[],
       binding: undefined as ProviderBinding | undefined,
+      /** What each turn gave its agent. */
+      given: [] as string[][],
       answers: [] as unknown[],
       cancels: 0,
       finish: new Map<string, (reason: "end_turn" | "cancelled") => void>(),
@@ -1903,7 +1905,10 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
         state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env), loaded: binding });
         return { executionId: `session-${state.opened.length}`, providerBinding: binding, ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
-      prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
+      prompt: (_agentId, sessionId, prompt) => {
+        state.given.push(prompt.map(block => block.type === "text" ? block.text : block.type));
+        return new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason })));
+      },
       async cancel(_agentId, sessionId) { state.cancels += 1; state.finish.get(sessionId)?.("cancelled"); },
       async endSession() {},
       answerPermission(_id, response) { state.answers.push(response); return true; },
@@ -2317,6 +2322,53 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     } finally {
       await second.running.stop();
     }
+  });
+
+  it("goes on from an earlier message with a new session that knows only what the chat still says, also after a restart", async () => {
+    const w = world(), fake = fakeGateway();
+    fake.state.binding = { version: 1, providerId: "claude", kind: "native", resumeId: "claude-native-1" };
+    const chatId = randomUUID();
+    let workspaceId = "", grant: { controllerId: string; secret: string };
+    const open = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
+      grant ??= running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, grant.controllerId, grant.secret);
+      expect(await a.client.call("read", { request: { principal: a.principal, operation: "session.capabilities", params: { announce: ["agent-sessions", "authority", "chat-rewinds"] } } })).toMatchObject({ ok: true });
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const say = async (prompt: string, rewinds?: { from: number; lastPrompt: number }) => {
+        const opened = fake.state.given.length;
+        const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt, ...(rewinds && { rewinds }) }) as { turnId: string };
+        await vi.waitFor(() => expect(fake.state.given.length).toBe(opened + 1));
+        fake.state.events!.onSessionUpdate("claude", { sessionId: [...fake.state.finish.keys()].at(-1)!, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answer to ${prompt}` } } });
+        fake.state.finish.get([...fake.state.finish.keys()].at(-1)!)!("end_turn");
+        await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done" && (frame as unknown as EventFrame).event.turnId === turnId);
+        return fake.state.given.at(-1)!;
+      };
+      return { ...a, say };
+    };
+    const first = await served(w, undefined, fake);
+    let rewindId: string;
+    try {
+      const a = await open(first.running);
+      ({ workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string });
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "claude" } });
+      expect([await a.say("one"), await a.say("two")]).toEqual([["one"], ["two"]]);
+      const [before, edited, ...rest] = await a.say("three", { from: 4, lastPrompt: 4 });
+      expect([before!.match(/<user>.*|<assistant>.*/g), edited, rest]).toEqual([["<user>one</user>", "<assistant>Answer to one</assistant>"], "three", []]);
+      // The chat's new session is taken up again like any other.
+      expect(await a.say("four")).toEqual(["four"]);
+      ({ rewindId } = await a.operate("chats.rewind", workspaceDestination(workspaceId), { chatId, at: { from: 10, lastPrompt: 10 } }) as { rewindId: string });
+      expect(getChat(chatId)?.providerBinding).toBeNull();
+      await a.client.close();
+    } finally { await first.running.stop(); }
+    const second = await served(w, undefined, fake);
+    try {
+      const a = await open(second.running);
+      expect(await a.operate("chats.undoRewind", workspaceDestination(workspaceId), { chatId, rewindId })).toEqual({ state: "undone" });
+      const [before, next] = await a.say("five");
+      expect([before!.match(/<user>.*/g), next]).toEqual([["<user>one</user>", "<user>three</user>", "<user>four</user>"], "five"]);
+      expect(fake.state.opened.some(session => session.loaded)).toBe(false);
+      await a.client.close();
+    } finally { await second.running.stop(); }
   });
 
   it("refuses choices and provider detection when access ends during chat lookup", async () => {

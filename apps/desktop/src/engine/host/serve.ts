@@ -30,6 +30,7 @@ import { askGithubAt, HostGithubAccess } from "./github-access";
 import { HostGithub } from "./github-commands";
 import { HostGithubStanding, standingDevice } from "./github-standing";
 import { HostDirectory } from "./host-directory";
+import { HostRewinds } from "./rewinds";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
@@ -439,7 +440,7 @@ export function composeHostServices(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
-    transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
+    transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)), rewinds: new HostRewinds(db, new SqliteTranscriptSenders(db), now),
     promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), personModes: new HostPersonModes(db), keptApprovals: new HostKeptApprovals(db, now), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),

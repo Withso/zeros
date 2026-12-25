@@ -408,6 +408,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
     'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent', 'chats.rename': 'run-agent',
+    'chats.rewind': 'run-agent', 'chats.undoRewind': 'run-agent',
     // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
     'agents.list': 'run-agent',
     // A provider's own login in a host terminal, from a workspace: the host also requires Read, Edit and Terminal there.
