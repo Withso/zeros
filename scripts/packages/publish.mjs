@@ -30,10 +30,10 @@ export function githubRelease(repository, gh = (...args) => execFileSync("gh", a
   };
 }
 
-export function publishPackages(folder, release, key) {
+export function publishPackages(folder, release, keys) {
   const { version, commit } = JSON.parse(readFileSync(join(folder, "version.json"), "utf8"));
   const lists = SYSTEMS.map(system => {
-    const text = readFileSync(join(folder, listName(system)), "utf8"), { header, files } = readList(text, key);
+    const text = readFileSync(join(folder, listName(system)), "utf8"), { header, files } = readList(text, keys);
     if (header !== `zeros-host-v1 ${system.replace("-", " ")}`) throw Error(`The list for ${system} is one for another system.`);
     for (const file of files) if (digest(readFileSync(join(folder, file.digest))) !== file.digest) throw Error("A signed file changed on its way.");
     return { system, text, files };
@@ -63,7 +63,7 @@ export function publishPackages(folder, release, key) {
   // The newest three versions stay whole. Anything else in the release that isn't ours stays too.
   there = release.list();
   const kept = [...new Set(versionsOf(there))].sort((a, b) => b - a).slice(0, KEEP), used = new Set(wanted);
-  for (const { id, name } of there) if (SYSTEMS.some(system => kept.some(n => name === listName(system, n)))) for (const file of readList(release.read(id), key).files) used.add(file.digest);
+  for (const { id, name } of there) if (SYSTEMS.some(system => kept.some(n => name === listName(system, n)))) for (const file of readList(release.read(id), keys).files) used.add(file.digest);
   for (const { id, name } of there) if (DIGEST.test(name) ? !used.has(name) : versionsOf([{ name }]).some(n => !kept.includes(n))) release.remove(id);
   return { version, uploaded: uploads.length, kept };
 }

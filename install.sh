@@ -7,6 +7,8 @@ zeros_install() {
   umask 077
   from=https://github.com/Withso/zeros/releases/download/zeros-alpha
   key=AAAAC3NzaC1lZDI1NTE5AAAAIElJ1+pbNxBP3OdQkhPUfgOUSOOcvF/j+Hdfk1JW1One # gitleaks:allow
+  # A second one that counts as well, for the day when the first one has to go. Alpha has none.
+  spare=
   fail() { printf '%s\n' "Zeros wasn't installed. $1" >&2; exit 1; }
   [ -n "$key" ] || fail 'There is no package yet.'
   case $(uname -s) in
@@ -44,7 +46,7 @@ zeros_install() {
   load "zeros-$os-$arch" list 32768 || fail 'Its packages could not be loaded. Check the connection and try again.'
   sed '/^-----BEGIN SSH SIGNATURE-----$/,$d' "$tmp/list" > "$tmp/index"
   sed -n '/^-----BEGIN SSH SIGNATURE-----$/,$p' "$tmp/list" > "$tmp/index.sig"
-  printf 'zeros ssh-ed25519 %s\n' "$key" > "$tmp/allowed"
+  for one in $key $spare; do printf 'zeros ssh-ed25519 %s\n' "$one"; done > "$tmp/allowed"
   ssh-keygen -Y verify -f "$tmp/allowed" -I zeros -n zeros-host-release -s "$tmp/index.sig" < "$tmp/index" >/dev/null 2>&1 ||
     fail 'Its signature does not match. Nothing was started. This needs OpenSSH 8.2 or newer.'
   {

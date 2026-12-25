@@ -10,6 +10,9 @@ import { inPowerShell } from "./internal-release/windows-program.mjs";
 
 const standalone = process.argv[2] === "--standalone";
 assert.equal(process.argv.length, standalone ? 3 : 2, "Expected only [--standalone]");
+// How the records are written, for the first version and for the ones after it: ZEROS_RELEASE_FORMS=2, or 1,2 for the change.
+const forms = (process.env.ZEROS_RELEASE_FORMS ?? "1").split(",");
+const contents = file => { const { payload } = JSON.parse(readFileSync(file, "utf8")); return JSON.parse(payload); };
 const windows = process.platform === "win32";
 const node = windows ? "node.exe" : "node";
 const command = windows ? "zeros.cmd" : "zeros";
@@ -42,7 +45,7 @@ const build = (n, name, signer = approved) => {
   const args = ["scripts/build-internal-release.mjs", String(n), folder];
   if (standalone && n <= 2) args.push("--standalone");
   const child = spawnSync(process.execPath, args, {
-    input: signer, encoding: "utf8", timeout: 120_000, env: clean,
+    input: signer, encoding: "utf8", timeout: 120_000, env: { ...clean, ZEROS_RELEASE_FORM: forms[Math.min(n, forms.length) - 1] },
   });
   assert.equal(child.status, 0, "release build");
   return folder;
@@ -84,7 +87,8 @@ try {
     assert.equal(existsSync(root), false, "The trusted installer must pin this exact release");
     const receipt = join(a, "bootstrap.json"), record = readFileSync(receipt);
     const altered = JSON.parse(record);
-    altered.signature = (altered.signature.startsWith("a") ? "b" : "a") + altered.signature.slice(1);
+    const signed = altered.signatures?.[0] ?? altered;
+    signed.signature = (signed.signature.startsWith("a") ? "b" : "a") + signed.signature.slice(1);
     writeFileSync(receipt, JSON.stringify(altered));
     invoke(install, [root], false);
     assert.equal(existsSync(root), false);
@@ -150,8 +154,8 @@ try {
   assert.match(run("--help"), /Zeros internal CLI/);
   assert.match(run("update", "--automatic"), /disabled/);
   const next = build(3, "automatic");
-  const assets = new Set(["update.json", "release.json",
-    ...JSON.parse(JSON.parse(readFileSync(join(next, "release.json"), "utf8")).payload)[4].map(file => file.name)]);
+  const [tag, said, , , listed] = contents(join(next, "release.json")), newer = tag.endsWith(".v2");
+  const assets = new Set(["release.json", ...(newer ? [] : ["update.json"]), ...(newer ? said.files : listed).map(file => file.name)]);
   const feed = createServer((request, response) => {
     const name = request.url.slice(1);
     if (!assets.has(name)) return response.writeHead(404).end();
