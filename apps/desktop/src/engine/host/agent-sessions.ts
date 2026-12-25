@@ -12,7 +12,7 @@ import type { HostGithubCommands } from "./github-commands";
 import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOffer, type PublishOutcome } from "./publish-tool";
+import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { catalogModelName, catalogModels } from "./catalog-models";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -46,6 +46,7 @@ import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
 import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permission-defaults";
+import type { PublishOffer } from "./publish-tool";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 
