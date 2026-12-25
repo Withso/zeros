@@ -120,7 +120,7 @@ const handoverPipe = attachHandovers(message => { void handovers.receive(message
 const handouts = new HandoutCarrier({
   control: handovers, person, hosts: { list: () => service.handoverHosts().list(), read: (...input) => service.handoverHosts().read(...input) },
   offers: host => service.handoverHosts().asks(host), dates: host => service.handoverHosts().dates(host), owners: () => service.handoverHosts().owners(),
-  cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
+  cards: { show: card => service.handoutCards.show(card), goOn: question => service.handoutCards.goOn(question), over: askId => service.handoutCards.over(askId) },
   log: line => console.warn(`[remote-hosts] ${line}`),
 });
 

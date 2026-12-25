@@ -9,7 +9,7 @@ import { generateDeviceKey } from "../device-keys";
 import { RealHostEnginePort } from "../engine-port";
 import type { ComposedHostServices } from "../serve";
 import { HostTextTurns } from "../text-turns";
-import { HostWorkOver } from "../work-over";
+import { HostWorkOver, RESULT_ROUNDS } from "../work-over";
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
@@ -46,9 +46,10 @@ async function world() {
   const workspaceId = await w.workspace("person"), chatId = randomUUID();
   await w.must(w.operate("person", "chats.upsert", workspaceId, { chat: { chatId, agentId: "claude" } }));
   const there = new Map<string, HandoutEnd["ended"]>(), sent: string[] = [];
-  /** The person's app opens, which asks for everything that is over. */
-  const app = async (person: RemotePrincipal = w.principals.person) => {
-    const line = adapter().openHandouts(person, frame => { if ("ask" in frame) setImmediate(() => answer(frame.ask)); })!;
+  /** The person's app opens, which asks for everything that is over. `goOn`: it also shows whether agents may go on, in `asked`. */
+  const app = async (person: RemotePrincipal = w.principals.person, goOn = false) => {
+    const asked = new Map<string, HandoutAsk>(), show = (ask: HandoutAsk) => { asked.set(ask.askId, ask); };
+    const line = adapter().openHandouts(person, frame => { if ("over" in frame) asked.delete(frame.over); else if (frame.ask.kind === "goOn") show(frame.ask); else setImmediate(() => answer(frame.ask)); })!;
     const read = (operation: string, params: object) => line.read({ principal: person, operation, destination: { kind: "host", hostId: w.hostId }, params });
     const answer = (ask: HandoutAsk) => {
       const say = (value: object) => read("handout.answer", { askId: ask.askId, answer: value });
@@ -56,11 +57,16 @@ async function world() {
       if (ask.kind === "send") { sent.push(ask.draft.handoverId); say({ sent: { state: "started", workspaceId: randomUUID(), chatId: ask.draft.handoverId } }); }
       if (ask.kind === "over") say({ over: ask.work.map(({ handoverId }) => ({ handoverId, ended: there.get(handoverId) ?? null, endedAt: there.get(handoverId) ? Date.now() : null })) });
     };
-    expect(read("handout.open", { follows: true, ends: true })).toEqual({ ok: true, result: { asks: [] } });
+    const opened = read("handout.open", { follows: true, ends: true, ...(goOn && { goOn: true }) }) as { ok: true; result: { asks: HandoutAsk[] } };
+    expect([opened.ok, opened.result.asks.filter(ask => !goOn || ask.kind !== "goOn")]).toEqual([true, []]); opened.result.asks.forEach(show);
     await settled();
-    return line;
+    return { ...line, asked, press: (askId: string, yes: boolean) => read("handout.press", { askId, yes }) };
   };
-  const settled = () => new Promise(resolve => setTimeout(resolve, 150));
+  /** From here on, agents have passed work on 50 times since the person wrote. */
+  const tooOften = () => db().prepare(`INSERT INTO host_results_told (operation_id, chat_id, account_id, hand_ons, person_at, told_at)
+    SELECT ?, chat_id, account_id, ?, wrote_at, ? FROM host_chat_people WHERE chat_id = ? AND account_id = ?`).run(randomUUID(), 2 * RESULT_ROUNDS, Date.now(), chatId, w.people.person.accountId);
+  /** Many short waits, not one: a machine that stands still for a moment would let a single one end before anything else ran. */
+  const settled = async () => { for (let at = 0; at < 10; at++) await new Promise(resolve => setTimeout(resolve, 15)); };
   /** The next turn, once the agent has begun it. */
   const turn = async (count: number) => { await vi.waitFor(() => expect(turns.map(row => row.prompt)).toHaveLength(count), wait); return turns[count - 1]!; };
   /** This turn's agent hands work on. Its session's ID. */
@@ -70,7 +76,10 @@ async function world() {
     expect(said.ok).toBe(true);
     return said.data.sessionId;
   };
-  const prompt = (text: string, chat = chatId) => w.must(w.operate("person", "AGENT_PROMPT", workspaceId, { chatId: chat, prompt: text }));
+  const prompt = (text: string, chat = chatId) => {
+    const { request, params } = operation(person, "AGENT_PROMPT", { kind: "workspace", hostId: w.hostId, workspaceId }, { chatId: chat, prompt: text });
+    return w.must(adapter().operate(person, request, params));
+  };
   const stop = ({ turnId }: Turn, chat: string = chatId) => w.must(w.operate("person", "AGENT_CANCEL", workspaceId, { chatId: chat, turnId }));
   const over = async (ended: HandoutEnd["ended"] = "completed", device?: RemotePrincipal, work: string | string[] = sent.at(-1)!) => { for (const id of [work].flat()) there.set(id, ended); (await app(device)).close(); };
   /** Another device of the same person. */
@@ -95,7 +104,7 @@ async function world() {
     const { request, params } = operation(person, "hostAutomation.set", { kind: "host", hostId: w.hostId }, { setting: { agents } });
     await w.must(adapter().operate(person, request, params));
   };
-  return { ...w, workspaceId, chatId, chat, turns, modes, exact, kept, elsewhere, sent, services, adapter, db, app, turn, handOn, prompt, stop, over, ends, arrive, settled, second, nativeId: native, restart };
+  return { ...w, workspaceId, chatId, chat, turns, modes, exact, kept, elsewhere, sent, services, adapter, db, app, turn, handOn, prompt, stop, over, ends, arrive, settled, second, tooOften, nativeId: native, restart };
 }
 const over = (sessionId: string, ended: "completed" | "failed" = "completed") => agentHandoverOver([{ sessionId, ended }]);
 
@@ -169,6 +178,35 @@ describe("a chat on this computer whose work elsewhere is over", () => {
     await w.over("completed", other); expect(w.turns).toHaveLength(1);
     expect(w.db().prepare("SELECT follow FROM host_sent_work").pluck().get()).toBe("closed");
   }, 60_000);
+});
+
+describe("a chat on this computer whose agents have gone on too often without its person", () => {
+  itDirectHost("asks them in both of their apps, of which a yes in each starts one turn, and nobody else who may write in that chat", async () => {
+    const w = await world(); await w.share("person", w.workspaceId, "shared", ["other"]); const theirs = await w.app(w.principals.other, true), mine = await w.app(undefined, true), second = await w.app(await w.second(), true); await w.prompt("Go");
+    const first = await w.turn(1), session = await w.handOn(first); await w.ends(first, "I sent it.");
+    await w.must(w.operate("other", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "How is it?" })); await w.ends(await w.turn(2), "It runs.");
+    w.tooOften(); await w.over(); expect(w.turns).toHaveLength(2);
+    const [ask] = [...mine.asked.values()]; expect(ask).toEqual({ askId: expect.any(String), kind: "goOn", workspaceId: w.workspaceId, chatId: w.chatId, times: RESULT_ROUNDS });
+    expect([[...second.asked.values()], [...theirs.asked.values()], [...(await w.app(w.principals.other, true)).asked.values()]]).toEqual([[ask], [], []]);
+    expect([theirs.press(ask!.askId, true), theirs.press(ask!.askId, false)]).toEqual(Array(2).fill({ ok: true, result: { go: false } })); await w.settled(); expect([w.turns.length, mine.asked.size]).toEqual([2, 1]);
+    expect([mine.press(ask!.askId, true), second.press(ask!.askId, true)]).toEqual([{ ok: true, result: { go: true } }, { ok: true, result: { go: false } }]);
+    const third = await w.turn(3); await w.settled(); expect([third.prompt, w.turns.length, mine.asked.size, second.asked.size]).toEqual([over(session), 3, 0, 0]);
+    // The count began anew: it hands work on again, and goes on by itself.
+    const next = await w.handOn(third); await w.ends(third, "I sent more."); await w.over(); expect([(await w.turn(4)).prompt, mine.asked.size]).toEqual([over(next), 0]);
+  }, 90_000);
+
+  itDirectHost("asks again after a restart, not on a device that may only read there, and after a no starts nothing for it any more", async () => {
+    const w = await world(), before = await w.app(undefined, true), reads = await w.second(); await w.prompt("Go");
+    const first = await w.turn(1); await w.handOn(first); await w.ends(first, "I sent it."); w.tooOften(); await w.over(); expect(before.asked.size).toBe(1);
+    w.services().controllers.regrant(reads.controllerId, { repositories: { web: ["read"] } }); await w.restart();
+    // It may run agents in another repository, so it has such a line.
+    const own = w.adapter() as unknown as { automationOf(session: RemotePrincipal): object | undefined }, automationOf = own.automationOf.bind(own);
+    own.automationOf = session => automationOf(session) ?? (session.controllerId === reads.controllerId ? { accountId: w.people.person.accountId } : undefined);
+    const mine = await w.app(undefined, true), other = await w.app({ ...reads, grantEpoch: w.services().controllers.grant(reads.controllerId)!.epoch }, true), [askId] = [...mine.asked.keys()];
+    expect([mine.asked.size, other.asked.size, before.asked.has(askId!), other.press(askId!, true)]).toEqual([1, 0, false, { ok: true, result: { go: false } }]);
+    mine.press(askId!, false); await w.settled(); expect([w.turns.length, mine.asked.size]).toEqual([1, 0]);
+    await w.prompt("Something else"); await w.ends(await w.turn(2), "Done."); await w.over(); expect([w.turns.length, mine.asked.size]).toEqual([2, 0]);
+  }, 90_000);
 });
 
 describe("work that came here and waits for work of its own", () => {

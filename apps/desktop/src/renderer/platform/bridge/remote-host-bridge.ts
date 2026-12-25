@@ -648,7 +648,8 @@ export class RemoteHostBridge implements RemoteRouter {
     const content = this.content(target.hostId);
     if (!content || !this.connectedHost(target.hostId)) return null;
     const activity = workspaceActivity(content, target.workspaceId);
-    return activity !== "input" && this.handouts.some(card => card.hostId === target.hostId && card.draft.from.workspaceId === target.workspaceId) ? "approval" : activity;
+    const asks = [...this.handouts.map(({ hostId, draft: { from } }) => ({ hostId, workspaceId: from.workspaceId })), ...this.goingOn];
+    return activity !== "input" && asks.some(({ hostId, workspaceId }) => hostId === target.hostId && workspaceId === target.workspaceId) ? "approval" : activity;
   }
 
   /** What an agent in that chat asks to hand to another computer. */
@@ -664,16 +665,17 @@ export class RemoteHostBridge implements RemoteRouter {
     return at && this.handoutsElsewhere.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id)?.computer || null;
   }
 
-  /** That chat in Cloud has gone on often without the person, and asks whether it may again. `pressHandout` takes the answer. */
+  /** That chat has gone on often without the person, and asks whether it may again. `pressHandout` takes the answer. */
   goOn(chatKey: string): HandoutGoOn | null {
-    const at = parseCloudScopedId(chatKey);
-    return at && this.goingOn.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id) || null;
+    const remote = parseRemoteScopedId(chatKey), at = remote ?? parseCloudScopedId(chatKey);
+    if (!at || (remote && !this.connectedHost(remote.hostId))) return null;
+    return this.goingOn.find(({ hostId, workspaceId, chatId }) => hostId === remote?.hostId && workspaceId === at.workspaceId && chatId === at.id) ?? null;
   }
 
   /** Every chat in Cloud that waits for this person so. `askId`: null for one that another device answers. */
   cloudHandouts(): { workspaceId: string; chatId: string; askId: string | null }[] {
     return [...this.handouts.flatMap(({ hostId, askId, draft: { from: { workspaceId, chatId } } }) => hostId === null ? [{ workspaceId, chatId, askId }] : []),
-      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null })), ...this.goingOn.map(({ workspaceId, chatId, askId }) => ({ workspaceId, chatId, askId }))];
+      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null })), ...this.goingOn.flatMap(({ hostId, workspaceId, chatId, askId }) => hostId === undefined ? [{ workspaceId, chatId, askId }] : [])];
   }
 
   /** With what the person pressed on that card. */

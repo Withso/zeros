@@ -64,8 +64,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `carried`: the app only carries it for another computer. 3: it finds a named model with or without the mark for a long context. */
   'agent.handover': 3,
   'agent.handoverApart': 3,
-  /** 2: the app can say how that work stands, and stop it. 3: Cloud is a place for it too. 4: and which of it is over. */
-  'handout.open': 4,
+  /** 2: the app can say how that work stands, and stop it. 3: Cloud is a place for it too. 4: and which of it is over. 5: and whether agents may go on without the person. */
+  'handout.open': 5,
   /** `ends`: when that work was over. */
   'agent.handoverState': 2,
   'hostUpdate.start': 2,

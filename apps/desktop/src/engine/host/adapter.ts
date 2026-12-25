@@ -2724,8 +2724,8 @@ export class HostAdapter {
       if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
       if (!accountId || (app && app.accountId !== accountId)) { close(); return refuse("capability-not-granted"); }
       if (operation === "handout.open") {
-        const { follows, ends } = params.data as { follows?: true; ends?: true };
-        app ??= { accountId, follows: !!follows, ends: !!ends, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
+        const { follows, ends, goOn } = params.data as { follows?: true; ends?: true; goOn?: true };
+        app ??= { accountId, follows: !!follows, ends: !!ends, ...(goOn && { goOn: workspaceId => this.mayRunIn(session, workspaceId) }), send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
         const asks = handouts.open(app);
         // It hears the answer first, so that this app knows its line before it is asked.
         if (app.ends) setImmediate(() => void this.workOver?.opened(accountId).catch(() => {}));
@@ -3001,6 +3001,12 @@ export class HostAdapter {
   private personWrote(chatId: string, accountId: string | null): void {
     this.workOver?.wrote(chatId);
     for (const handoverId of this.deps.handovers?.person(chatId, accountId, this.now()) ?? []) this.handoverChanged(handoverId);
+  }
+
+  /** Whether this device could write to an agent in that workspace now. */
+  private mayRunIn(session: RemotePrincipal, workspaceId: string): boolean {
+    const binding = this.trustedBinding(workspaceId), target = binding && workspaceTarget(binding);
+    return !!target && (["run-agent", "read"] as const).every(capability => this.finalCheck(session, capability, target, workspaceId).ok);
   }
 
   /** The device from which a chat's person last wrote there, or whose app brought work into it. What an agent starts by itself runs with its rights. */
