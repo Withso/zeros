@@ -189,7 +189,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       if (selectedRef.current) setSelectedId(null);
       draftRef.current();
     },
-    initialContent: useRef(content(queues?.drafts.get(chatId) ?? "")).current,
+    initialContent: useRef(content(queues?.drafts.get(chatId)?.text ?? "")).current,
   });
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft.
   draftRef.current = () => {
@@ -199,7 +199,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   };
   useEffect(() => draftRef.current(), [queues, composer.editor]);
   const showEarlier = useLatestCallback(() => {
-    const draft = queues?.drafts.get(chatId);
+    const draft = queues?.drafts.get(chatId)?.text;
     if (draft && !editingRef.current && draft !== composer.serialize()?.displayText) composer.setContent(content(draft));
   });
   useEffect(() => {

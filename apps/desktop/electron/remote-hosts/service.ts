@@ -1,4 +1,6 @@
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
+import { saysSomething, type AttachmentPiece, type AttachmentRead } from "../../shared/remote-attachment-contract";
+import { readPiece, sendPiece } from "./checkout-transfer";
 import type { GithubDialog } from "./github-dialog";
 import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
@@ -495,7 +497,7 @@ export class RemoteHostsService {
       return this.openPromptQueue(caller, () => this.generation === generation ? attachment : undefined);
     },
     unqueue: ({ hostId, workspaceId, chatId }, operationId) => this.promptOperation(hostId, "AGENT_UNQUEUE", { kind: "workspace", hostId, workspaceId }, { chatId, operationId }),
-    change: ({ hostId, workspaceId, chatId }, replaces, text) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, replaces }),
+    change: ({ hostId, workspaceId, chatId }, replaces, text, files) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, ...(files && { attachments: files.map(file => file.attachmentId) }), replaces }),
     // Its computer takes the waiting message's own words and files, whatever is said here.
     steer: ({ hostId, workspaceId, chatId }, replaces, turnId) => this.promptOperation(hostId, "AGENT_STEER", { kind: "workspace", hostId, workspaceId }, { chatId, turnId, prompt: "Send now", replaces }),
     changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
@@ -551,9 +553,9 @@ export class RemoteHostsService {
     if (!account || !host || !queue) return refuse("not-connected");
     const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
     try {
-      if (action.do === "keep-draft") await queue.keepDraft(chat, action.text || null, live);
-      const text = action.do === "draft" ? await queue.draft(chat) : null;
-      return live() ? { ok: true, result: { text } } : refuse("host-changed");
+      if (action.do === "keep-draft") await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+      const kept = action.do === "draft" ? await queue.draft(chat) : null;
+      return live() ? { ok: true, result: { text: null, ...kept } } : refuse("host-changed");
     } catch (error) {
       return refuse(!live() ? "host-changed" : error instanceof WorkspaceStorageError && error.code === "locked" ? "storage-locked" : "unavailable");
     }
@@ -2169,10 +2171,18 @@ export class RemoteHostsService {
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown, ask?: GithubDialog,
   ): Promise<RemoteCallResult & { operationId?: string }> {
     let agreed = false;
-    const reply = await this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params, ask && (async (...about) => agreed = await ask(...about))));
+    const reply = await this.on(caller, hostId, destination, "change", session => operation === "chats.attach" ? this.attachPiece(session, destination, params as AttachmentPiece)
+      : session.operate(operation, destination, params, ask && (async (...about) => agreed = await ask(...about))));
     // The same yes counts for programs there, from now on and not only from the next connection.
     if (agreed) void this.deps.github?.connected(hostId);
     if (reply.ok && destination.kind === "repository" && operation.startsWith("workspace.create")) this.githubUsed(hostId, destination.repositoryId);
+    return reply;
+  }
+
+  /** The window sends one piece after the other, and a piece may come again: one that got no answer is nobody's to look after. */
+  private async attachPiece(session: RemoteHostSession, destination: RemoteDestination, piece: AttachmentPiece): Promise<RemoteCallResult & { operationId?: string }> {
+    const reply = await sendPiece(session, "chats.attach", destination, piece);
+    if (reply.reason === "uncertain" && reply.operationId) try { this.current()?.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
     return reply;
   }
 
@@ -2181,7 +2191,7 @@ export class RemoteHostsService {
   ): Promise<RemoteCallResult> {
     const result = await this.on(caller, hostId, destination, operation === "workspace.list" ? "list" : "read", session => operation === "messages.window"
       ? session.read(operation, destination, params, "confirm-transcript")
-      : session.read(operation, destination, params));
+      : operation === "chats.attachment" ? readPiece(session, operation, destination!, params as AttachmentRead) : session.read(operation, destination, params));
     if (result.ok && operation === "workspace.list") {
       const { workspaces } = result.result as RemoteWorkspaceList;
       for (const { workspaceId, access } of workspaces) if (access) this.noteShown(hostId, workspaceId, access.accessRevision);

@@ -8,7 +8,8 @@ import { changedChoice, RemoteChatQueues, type RemoteChatChoice, type RemoteChoi
 const HOST = "host-1", CHAT = "chat-1", DEVICE = "device-1";
 const id = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
 const person = (n: number, name: string | null) => ({ accountId: id(100 + n), controllerId: id(200 + n), operationId: id(n), name });
-const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state });
+type OwnMessage = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; files?: { attachmentId: string; name: string; mimeType: string; size: number }[] };
+const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state }) as OwnMessage;
 
 type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice; waitsForOthers?: true };
 function setup(change: Partial<There> = {}, hasQueue = true) {
@@ -157,6 +158,17 @@ it("keeps this device's own while the computer can't be reached, and nothing it 
   w.at.connected = true;
   w.queues.changed(HOST);
   await vi.waitFor(() => expect(w.shown()).toEqual(["hers (Priya, waiting)", "mine 2 (me, waiting)", "mine 5 (me, unsent)"]));
+});
+
+it("knows the files of this device's own messages, wherever they are, and of one that came back", async () => {
+  const files = [{ attachmentId: id(9), name: "plan.png", mimeType: "image/png", size: 12 }];
+  const w = setup({
+    waiting: [{ sender: person(1, "Priya"), text: "first", cut: false }, { sender: person(2, null), text: "mine 2", cut: false }],
+    prompts: [{ ...own(2, "waiting"), files }, { ...own(5, "unsent"), text: "", files }],
+  });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.messages.map(({ text, files }) => [text, files?.length])).toEqual([["first", undefined], ["mine 2", 1], ["", 1]]));
+  w.queues.device(CHAT, { prompts: [], failed: [{ operationId: id(6), text: "", files }], deviceId: DEVICE });
+  expect(w.queues.view(CHAT)?.failed).toEqual([{ operationId: id(6), text: "", files }]);
 });
 
 it("shows only this device's own on a computer that keeps no queue, and nothing after everyone left", async () => {
