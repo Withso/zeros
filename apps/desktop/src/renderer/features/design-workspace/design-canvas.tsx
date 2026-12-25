@@ -278,6 +278,7 @@ import {
 import { useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
 import { cancelDesignFrameIntentDwell, clearDesignFrameIntent, noteDesignFrameIntent, noteDesignPointerMoved, primeDesignFrameIntent,
   useDesignFrameIntent } from "./state/design-frame-intent";
+import { useDesignFramesToRead } from "./state/design-frame-roots";
 import { useDesignFrameResidency } from "./state/use-design-frame-residency";
 import { designFramePreparationProblem, designFrameViews, designFramesAtPresentedGeometry, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
@@ -1366,8 +1367,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const layersCard = useDesignCard(newDesignTab ? workspaceId : null, "layers");
   const layersShown = newDesignTab ? layersCard !== null : view.propertiesOpen && view.layersDrawerOpen;
   const layersFrame = layersCard?.frame ?? null;
+  const framesToRead = useDesignFramesToRead(active ? workspaceId : null);
   const layersOpenFiles = useMemo(
     () => [
+      ...framesToRead,
       ...(currentPlayback ? [currentPlayback.file] : []),
       // Closed, Layers consumes no tree.
       ...Object.entries(layersShown ? layerDisclosures : {})
@@ -1377,7 +1380,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       ...(nestLiveFile ? [nestLiveFile] : []),
       ...(intentFile && !currentPlayback ? [intentFile] : []),
     ],
-    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
+    [agentDraftFiles, currentPlayback, framesToRead, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
   );
   // The internal recorded canvas draws every passive frame from its Skia
   // recording on the GPU; bitmap pictures, covers and source surfaces stay off.
@@ -1488,7 +1491,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // more frames visible than sources can admit, as a picture of its prepared
   // generation, so all of them are demanded, centre first.
   useDesignFramePreparation(workspaceId,
-    [...(selectedDescription ? [selectedDescription.file] : []), ...liveFrameFiles, ...preparationOrder],
+    [...(selectedDescription ? [selectedDescription.file] : []), ...framesToRead, ...liveFrameFiles, ...preparationOrder],
     active, snapshot?.preparation?.epoch);
   // Preview targets and demand follow the committed camera. The painted
   // gesture camera is up to 80ms ahead; using it here retargets picture

@@ -1259,7 +1259,16 @@ async function main() {
     const near = currentWorkspaceSnapshot.frames.map((frame, index) => ({ ...frame, frameId: `f${index}`, pageId: "main", kind: "frame" as const }));
     const distant = Array.from({ length: measureContinuityHarness ? 0 : 254 }, (_, index) => ({ ...near[0]!, file: `distant-${index}.html`, frameId: `d${index}`,
       title: `Distant ${index}`, x: 20_000 + index * 1600, z: 0 }));
-    for (const frame of distant) performanceSources.set(frame.file, homeSource);
+    // A layer dragged out to the canvas is such a frame: its root keeps a size in pixels.
+    const sized = new URLSearchParams(window.location.search).has("sizedFrames");
+    const homeFoundation = foundationReplies.get(designFoundationKey(workspaceId, "home.html", HOME_SOURCE_VERSION))!;
+    for (const { file } of distant) {
+      performanceSources.set(file, sized
+        ? homeSource.replace("data-zeros-frame-root", 'data-zeros-frame-root style="width: 1440px; height: 900px"') : homeSource);
+      if (sized) publishFoundation(designFoundationKey(workspaceId, file, HOME_SOURCE_VERSION), { ...homeFoundation,
+        summary: { ...homeFoundation.summary, documentId: `harness:${file}`, entryFile: file },
+        foundation: { ...homeFoundation.foundation, documentId: `harness:${file}` } });
+    }
     const frames = [...near, ...distant];
     currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, directoryId: "design_harness", directory: "North One - Design", frames,
       pages: [{ id: "main", title: "Design", folder: "", frameFiles: frames.map((frame) => frame.file), frameIds: frames.map((frame) => frame.frameId) }],
@@ -3219,6 +3228,7 @@ async function main() {
           hold: holdPreparation,
           release: () => releasePreparation?.(),
           refresh: () => designWorkspaceSnapshotCache.invalidate(workspaceId),
+          source: (file: string) => performanceSources.get(file),
         } : undefined,
         frames(frames: DesignWorkspaceSnapshotWire["frames"]) {
           if (frames.length > DESIGN_MAX_FRAMES_PER_PAGE) throw new Error("Performance fixtures keep one page within its frame limit.");
