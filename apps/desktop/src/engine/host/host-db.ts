@@ -1390,6 +1390,16 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
     `,
   },
+  {
+    version: 36,
+    name: "the codes an invitation gave",
+    sql: `
+      ALTER TABLE host_relay_routes ADD COLUMN offers INTEGER NOT NULL DEFAULT 0 CHECK (offers >= 0);
+      CREATE TRIGGER host_relay_offers_counted BEFORE UPDATE OF offers ON host_relay_routes
+        WHEN NEW.offers < OLD.offers
+        BEGIN SELECT RAISE(ABORT, 'An invitation cannot give a code again'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

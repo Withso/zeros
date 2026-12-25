@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { concatBytes, sha256Hash, utf8Encode } from "../crypto/primitives";
+import {
+  concatBytes,
+  fromBase64,
+  sha256Hash,
+  utf8Encode,
+} from "../crypto/primitives";
 import {
   RemoteGrantSummarySchema,
   RemoteAccessEndedReasonSchema,
@@ -15,7 +20,7 @@ import {
   uuid,
   validSignature,
 } from "./credentials";
-import { transcriptIdentity } from "./admission";
+import { codeCommitment, commitmentOf, transcriptIdentity } from "./admission";
 import { passSchema } from "./passes";
 const grant = {
   controllerId: uuid,
@@ -38,6 +43,7 @@ const reply = z.discriminatedUnion("type", [
     type: z.literal("pair-offer"),
     pairingId: uuid,
     expiresAt: z.int().positive(),
+    number: encoded(32).optional(),
   }),
   z.strictObject({
     type: z.literal("pair-ended"),
@@ -91,8 +97,11 @@ export function verifyReply(
       throw new Error("identity-changed");
   } else if (body.type !== "access-ended" && identity.mode !== "pair")
     throw new Error("wrong-mode");
-  if (body.type === "pair-offer" && !(now < body.expiresAt))
-    throw new Error("expired");
+  if (body.type === "pair-offer") {
+    if (!(now < body.expiresAt)) throw new Error("expired");
+    if (!body.number !== !commitmentOf(transcript))
+      throw new Error("invalid-offer");
+  }
   if (body.type === "welcome" || body.type === "pair-verdict") {
     const { session, reentry, grant } = body;
     if (
@@ -109,12 +118,30 @@ export function verifyReply(
   return body;
 }
 
-export function comparisonCode(transcript: string, pairingId: string) {
+/**
+ * The code a person compares. Once the controller has committed itself, it is
+ * made of both sides' numbers too: neither side can then still choose
+ * anything when it learns what the code becomes. Every part has a fixed length.
+ */
+export function comparisonCode(
+  transcript: string,
+  pairingId: string,
+  numbers?: { controller: string; host: string },
+) {
+  const commitment = commitmentOf(transcript);
+  if (commitment !== (numbers && codeCommitment(numbers.controller)))
+    throw new Error("wrong-number");
   const digest = sha256Hash(
     concatBytes(
-      domain("comparison-code"),
+      domain(numbers ? "committed-code" : "comparison-code"),
       sha256Hash(utf8Encode(transcript)),
-      utf8Encode(pairingId),
+      utf8Encode(uuid.parse(pairingId)),
+      ...(numbers
+        ? [
+            fromBase64(numbers.controller),
+            fromBase64(encoded(32).parse(numbers.host)),
+          ]
+        : []),
     ),
   );
   const word = new DataView(digest.buffer, digest.byteOffset, 4).getUint32(0);
@@ -122,11 +149,19 @@ export function comparisonCode(transcript: string, pairingId: string) {
     .map((shift) => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(word >>> shift) & 31])
     .join("");
 }
-const decision = z.strictObject({
-  type: z.enum(["confirm", "cancel"]),
-  pairingId: uuid,
-  signature: encoded(64),
-});
+const decision = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("confirm"),
+    pairingId: uuid,
+    number: encoded(32).optional(),
+    signature: encoded(64),
+  }),
+  z.strictObject({
+    type: z.literal("cancel"),
+    pairingId: uuid,
+    signature: encoded(64),
+  }),
+]);
 export function respondToOffer(
   pin: RemotePinnedHost,
   device: RemoteDeviceSigner,
@@ -134,36 +169,54 @@ export function respondToOffer(
   offer: unknown,
   type: "confirm" | "cancel",
   now: number,
+  number?: string,
 ) {
   const verified = verifyReply(pin, transcript, offer, now);
   if (verified.type !== "pair-offer") throw new Error("invalid-offer");
-  const { pairingId, expiresAt } = verified;
-  const signature = device.sign(
-    signedBytes("controller-pair-" + type, { pairingId }, transcript),
+  const { pairingId, expiresAt, number: host } = verified;
+  const code = comparisonCode(
+    transcript,
+    pairingId,
+    host && number ? { controller: number, host } : undefined,
   );
-  return {
-    code: comparisonCode(transcript, pairingId),
-    expiresAt,
-    frame: { type, pairingId, signature },
+  const body = {
+    pairingId,
+    ...(host && type === "confirm" && { number }),
   };
+  const signature = device.sign(
+    signedBytes("controller-pair-" + type, body, transcript),
+  );
+  return { code, expiresAt, frame: { type, ...body, signature } };
 }
+/** Gives the host its code as well: with a commitment there is none before the controller's number. */
 export function verifyDecision(
   controllerKey: string,
   transcript: string,
-  id: string,
+  offered: { pairingId: string; number?: string },
   frame: unknown,
-) {
-  const { type, pairingId, signature } = decision.parse(frame);
+): { type: "cancel" } | { type: "confirm"; code: string } {
+  const { type, signature, ...body } = decision.parse(frame);
+  const number = "number" in body ? body.number : undefined;
   if (
-    pairingId !== id ||
+    body.pairingId !== offered.pairingId ||
     !validSignature(
       controllerKey,
-      signedBytes("controller-pair-" + type, { pairingId }, transcript),
+      signedBytes("controller-pair-" + type, body, transcript),
       signature,
     )
   )
     throw new Error("invalid-decision");
-  return type;
+  if (type === "cancel") return { type };
+  return {
+    type,
+    code: comparisonCode(
+      transcript,
+      body.pairingId,
+      number && offered.number
+        ? { controller: number, host: offered.number }
+        : undefined,
+    ),
+  };
 }
 
 // SSH handoff to an already enabled room. Neither direction is valid
