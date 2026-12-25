@@ -290,6 +290,13 @@ export const DESIGN_TOOL_ERRORS = {
   unavailable: "Design is not available here.",
 } as const;
 export type DesignToolErrorCode = keyof typeof DESIGN_TOOL_ERRORS;
+
+/** A refusal the agent reads: nothing was written. */
+export class DesignAgentToolError extends Error {
+  constructor(readonly code: DesignToolErrorCode, readonly target?: string, message: string = DESIGN_TOOL_ERRORS[code]) {
+    super(message);
+  }
+}
 const code = z.enum(Object.keys(DESIGN_TOOL_ERRORS) as [DesignToolErrorCode, ...DesignToolErrorCode[]]);
 
 /** What a change did, for the agent, the chat's "show" and its "undo".

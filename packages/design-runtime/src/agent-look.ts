@@ -1,7 +1,7 @@
 import { designShadowHostOfContent } from "@zeros/design-web";
 import { identifyDesignHtmlNodes } from "@zeros/design-web/html";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import { designLayerKeys, type DesignLookRow } from "./agent-tools";
+import { DESIGN_TOOL_LIMITS, designLayerKeys, type DesignLookRow } from "./agent-tools";
 import { designNodeRecords, healDesignOids, isShadowDesignNodeElement } from "./node-identities";
 
 type Element = DefaultTreeAdapterTypes.Element;
@@ -106,9 +106,9 @@ function describe(layer: DesignFrameLayer, boxes: DesignFrameLookOptions["boxes"
   if (box) row.box = box;
   // The page's own measuring does not reach into a shadow root.
   else if (boxes && !boxes.has(renderId) && !isShadowDesignNodeElement(element)) row.hidden = true;
-  const name = attribute(element, "data-name")?.trim() || attribute(element, "aria-label")?.trim();
+  const name = givenName(element);
   if (name) row.name = name;
-  const text = oneLine(element.childNodes.map(child => (child.nodeName === "#text" ? (child as DefaultTreeAdapterTypes.TextNode).value : "")).join(" "));
+  const text = ownText(element);
   if (text) row.text = text;
   const component = element.tagName.startsWith("zd-") && components?.get(element.tagName.slice(3));
   if (component) row.component = component;
@@ -116,6 +116,14 @@ function describe(layer: DesignFrameLayer, boxes: DesignFrameLookOptions["boxes"
   if (line) row.line = line;
   return row;
 }
+
+const givenName = (element: Element) => attribute(element, "data-name")?.trim() || attribute(element, "aria-label")?.trim();
+const ownText = (element: Element) =>
+  oneLine(element.childNodes.map(child => (child.nodeName === "#text" ? (child as DefaultTreeAdapterTypes.TextNode).value : "")).join(" "));
+
+/** What people call a layer: its name, else its words, else its tag. */
+export const designLayerName = (element: Element): string =>
+  givenName(element) || Array.from(ownText(element)).slice(0, DESIGN_TOOL_LIMITS.textChars).join("") || element.tagName;
 
 /** A file breaks its lines where it likes; a search goes by what people read. */
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();

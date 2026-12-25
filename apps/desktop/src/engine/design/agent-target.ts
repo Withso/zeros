@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { DESIGN_TOOL_ERRORS, formatDesignAddress, parseDesignAddress, type DesignAddress, type DesignToolErrorCode } from "@zeros/design-runtime/agent-tools";
+import { DesignAgentToolError, formatDesignAddress, parseDesignAddress, type DesignAddress } from "@zeros/design-runtime/agent-tools";
 import { discoverDesignDirectories } from "./directory";
+
+export { DesignAgentToolError };
 
 /** One checkout below an agent's working folder. */
 export interface DesignAgentCheckout {
@@ -25,13 +27,6 @@ export function designAgentPlace(workingFolder: string, checkouts: readonly { id
   const top = inside?.path ?? workingFolder;
   return { workingFolder: top, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root }) =>
     ({ workspaceId: id, root, prefix: root === top ? "" : `${path.relative(top, root).split(path.sep).join("/")}/` })) };
-}
-
-/** A refusal the agent reads: nothing was written. */
-export class DesignAgentToolError extends Error {
-  constructor(readonly code: DesignToolErrorCode, readonly target?: string, message: string = DESIGN_TOOL_ERRORS[code]) {
-    super(message);
-  }
 }
 
 export interface DesignAgentFolder {
