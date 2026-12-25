@@ -543,8 +543,8 @@ const CASES = [
 
 /** The type rows of the small card; the full panel has all there are. */
 export function DesignTypographyRows({
-  details, selection, selectionCount = 1, textLayer, disabled, renderField, onPreview, onCancelPreview, onCommit,
-}: Omit<DesignTypographySectionProps, "isAuthored">) {
+  details, selection, selectionCount = 1, textLayer, disabled, isAuthored, renderField, onPreview, onCancelPreview, onCommit,
+}: Omit<DesignTypographySectionProps, "isAuthored"> & Partial<Pick<DesignTypographySectionProps, "isAuthored">>) {
   const panel = useContext(DesignCardContext) === "panel";
   const textStyle = useDesignTextStyle(details, selection, selectionCount);
   const colorToken = useDesignStyleToken(details, "color");
@@ -625,11 +625,11 @@ export function DesignTypographyRows({
             <DesignColorField value={read("color", "currentColor")} label="Color" property="color" disabled={disabled} mixed={mixed("color")} {...colorToken}
               onPreview={(color) => onPreview?.({ color })} onCancelPreview={onCancelPreview} onCommit={(color) => onCommit({ color }, "text color")} />
           </DesignCardRow>
-          <DesignPanelRare of="Text">
+          <DesignPanelRare of="Text" used={isAuthored && [...TYPE_RARE, ...TYPE_RARE_NUMBERS.map(([, property]) => property)].some(isAuthored)}>
             {TYPE_RARE.map((property) => (
               <DesignCardRow key={property} label={TYPE_SELECTS[property].label}>{setting(property)}</DesignCardRow>
             ))}
-            {([["Indent", "text-indent", "0px"], ["Word gap", "word-spacing", "0px"], ["Stretch", "font-stretch", "100%"]] as const).map(([label, property, fallback]) => (
+            {TYPE_RARE_NUMBERS.map(([label, property, fallback]) => (
               <React.Fragment key={property}>
                 {renderField(label, property, mixed(property) ? "" : read(property, fallback), { compact: true, row: true, mixed: mixed(property) })}
               </React.Fragment>
@@ -655,9 +655,9 @@ export function DesignTypographyRows({
 
 /** Text in the full panel. A layer without words of its own can still set how
  * the words inside it look, once it is asked to. */
-export function DesignTypographyGroup({ isAuthored, ...rows }: DesignTypographySectionProps) {
+export function DesignTypographyGroup(rows: DesignTypographySectionProps) {
   const [asked, setAsked] = useState(false);
-  const open = rows.textLayer || asked || DESIGN_TYPOGRAPHY_PROPERTIES.some(isAuthored);
+  const open = rows.textLayer || asked || DESIGN_TYPOGRAPHY_PROPERTIES.some(rows.isAuthored);
   return (
     <DesignPanelGroup title="Text" data-design-typography-section=""
       actions={open ? undefined : <DesignPanelMark kind="add" label="Text" disabled={rows.disabled} onClick={() => setAsked(true)} />}>
@@ -878,6 +878,7 @@ const TYPE_SELECTS = {
 
 /** What the full panel keeps behind Rarely used. */
 const TYPE_RARE = ["white-space", "word-break", "overflow-wrap", "hyphens", "vertical-align", "writing-mode", "-webkit-font-smoothing"] as const;
+const TYPE_RARE_NUMBERS = [["Indent", "text-indent", "0px"], ["Word gap", "word-spacing", "0px"], ["Stretch", "font-stretch", "100%"]] as const;
 
 /** A select over one property; Mixed while the selected layers differ. */
 function TypeSelect({ property, mixed, read, disabled, choose }: {

@@ -1063,6 +1063,11 @@ function DesignTransformEditor({
         skipRawCommitRef.current = true;
         onCancelPreview?.();
       }}
+      onCloseAutoFocus={(event) => {
+        // It has no trigger of its own to give the keyboard back to.
+        event.preventDefault();
+        if (document.activeElement === document.body) anchorRef.current?.querySelector<HTMLElement>("button:enabled")?.focus({ preventScroll: true });
+      }}
     >
       {calm ? (
         <>
