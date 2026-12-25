@@ -1852,7 +1852,8 @@ export class ZerosEngine {
     // over the same WebSocket the renderer is already listening on.
     // Credentials never cross this boundary; the agent owns its own auth.
     this.localOrchestration = this.createLocalOrchestration();
-    this.handoverLine.hears = { ended: sessionId => this.localOrchestration?.service.elsewhereEnded(sessionId), back: hostId => this.localOrchestration?.service.elsewhereBack(hostId) };
+    this.handoverLine.hears = { ended: sessionId => this.localOrchestration?.service.elsewhereEnded(sessionId), back: hostId => this.localOrchestration?.service.elsewhereBack(hostId),
+      off: () => this.localOrchestration?.service.elsewhereSettled() };
     this.releaseWorkspaceLinkResolver = setWorkspaceLinkResolver(
       (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
     );

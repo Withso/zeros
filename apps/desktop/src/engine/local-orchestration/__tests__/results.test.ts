@@ -33,7 +33,7 @@ function setup() {
       if (now === "silent") throw new Error("Nobody answers");
       return now;
     }),
-    ready: vi.fn(() => ready.is), on: vi.fn(async () => answers.on), tell: vi.fn(async (_chatId: string, _over: readonly AgentHandoverOver[]) => answers.tell), held: vi.fn(),
+    ready: vi.fn(() => ready.is), on: vi.fn(async () => answers.on), tell: vi.fn(async (_chatId: string, _over: readonly AgentHandoverOver[]) => answers.tell), held: vi.fn(), settled: vi.fn(),
   };
   const make = () => { const made = new ElsewhereResults(deps); onTestFinished(() => made.close()); return made; };
   let results = make();
@@ -281,6 +281,17 @@ describe("work elsewhere that is over", () => {
     const asked = s.deps.look.mock.calls.length;
     await minutes(60);
     expect([localElsewhere("open"), s.deps.look.mock.calls.length, s.told()]).toEqual([[], asked, []]);
+  });
+
+  it("holds its chat open for that day and no longer, whoever still looks after a restart", async () => {
+    const s = setup();
+    s.results.started("me", "one", CLOUD); s.restart();
+    await minutes(24 * 60 - 1);
+    expect([s.results.waits("me"), s.deps.settled.mock.calls]).toEqual([true, []]);
+    await minutes(1);
+    expect([s.results.waits("me"), localElsewhere("open").length]).toEqual([false, 1]);
+    s.results.arm(); await minutes(1);
+    expect([s.deps.settled.mock.calls, localElsewhere("open")]).toEqual([[["me"]], []]);
   });
 
   it(`asks the person after ${RESULT_ROUNDS} times without them, and goes on once they write`, async () => {
