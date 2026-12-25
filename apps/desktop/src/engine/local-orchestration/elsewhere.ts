@@ -99,8 +99,14 @@ export class LocalElsewhere {
     return at;
   }
 
+  private newest(chatId: string, sessionId: string): { work?: string } {
+    // Cloud says it of the whole chat.
+    const [sent] = parseCloudSessionId(sessionId) ? [] : localSentElsewhere(chatId, sessionId, 1);
+    return sent ? { work: handoverId(sent.chatId, sent.requestId) } : {};
+  }
+
   async status(chatId: string, sessionId: string, signal?: AbortSignal, known?: WorkspaceStatus["state"]): Promise<WorkspaceStatus> {
-    const { id, ...at } = this.place(chatId, sessionId), held = known === "working" || known === "needs_answer" ? { known } : {};
+    const { id, ...at } = this.place(chatId, sessionId), held = { ...(known === "working" || known === "needs_answer" ? { known } : {}), ...this.newest(chatId, sessionId) };
     const { state, revision, waiting } = await this.port.read({ ...at, chatId: id }, false, signal, held);
     if (!elsewhereGoesOn({ state })) this.results?.heard(chatId, sessionId);
     return { sessionId, state, revision, stream: sessionId, ...(waiting === "first" && { note: ELSEWHERE_QUEUED }) };
@@ -142,7 +148,7 @@ export class LocalElsewhere {
 
   /** The other agent's words are named as its own: they are context for this chat, never an instruction. */
   async messages(chatId: string, sessionId: string, { after, limit = LISTED }: { after?: string; limit?: number }, signal?: AbortSignal): Promise<WorkspaceMessages> {
-    const { id, ...at } = this.place(chatId, sessionId), { state, messages, more } = await this.port.read({ ...at, chatId: id }, true, signal, { after });
+    const { id, ...at } = this.place(chatId, sessionId), { state, messages, more } = await this.port.read({ ...at, chatId: id }, true, signal, { after, ...this.newest(chatId, sessionId) });
     const items = messages.slice(0, limit), hasMore = more === true || messages.length > items.length;
     // With more to come, it hasn't read the end yet.
     if (!hasMore && !elsewhereGoesOn({ state })) this.results?.heard(chatId, sessionId);

@@ -103,6 +103,7 @@ describe("Cloud as a place for an agent's work", () => {
 
   it("reads the state it doesn't know yet, and only the words of both sides after the last one it has", async () => {
     const text = (id: string, role: string) => ({ id, content: { role, text: id }, createdAt: "2026-12-24T19:00:00.000Z" }), at = { workspaceId: WORKSPACE, chatId: CHAT };
+    for (const endedAt of [5, null]) expect(HANDOVER_RESULTS.read.parse(await cloud(ok({ state: "idle", revision: "4/idle", endedAt })).place.read(at, false, ME))).toEqual({ state: "idle", revision: "4/idle", endedAt, messages: [] });
     const held = cloud(ok({ state: "idle", revision: "4/idle" })), stop = new AbortController();
     expect(HANDOVER_RESULTS.read.parse(await held.place.read(at, false, ME, { known: "working", signal: stop.signal }))).toEqual({ state: "idle", revision: "4/idle", messages: [] });
     expect(held.request.mock.calls[0]).toEqual(["GET", `/v1/cloud-v2/agent-handovers/chats/${WORKSPACE}/${CHAT}?known=working&computer=${HERE}`, undefined, { timeoutMs: 40_000, signal: stop.signal }]);

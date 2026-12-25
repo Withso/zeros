@@ -7,6 +7,7 @@ import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
   CLOUD, HANDOVER_START_MS, HANDOVER_STOPS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent, type HandoverStopped,
 } from "../../shared/agent-handover";
+import { AGENT_HANDOVER_ENDS } from "@zeros/protocol/agent-handover-server";
 import { HANDED_WORK_READS } from "../../shared/agent-handout";
 
 import { HandoverRefused, type CloudHandovers } from "./cloud-handovers";
@@ -269,7 +270,16 @@ export class AgentHandoverControl {
     return missing ? "nothing" : null;
   }
 
-  private async read({ hostId, workspaceId, chatId, messages: whole, after }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
+  /** Whether that computer itself says that this work goes on, although the turn there has ended. An older one doesn't say. */
+  private async goesOn(hostId: string, work: string): Promise<boolean> {
+    const from = this.deps.person();
+    if (!from) return false;
+    const reply = await this.deps.hosts.read(hostId, "agent.handoverState", { kind: "host", hostId }, { handoverId: work, from: this.deps.computerId(from.accountId), known: null, waitMs: 0 }).catch(() => null);
+    const standing = reply?.ok ? HANDED_WORK_READS["agent.handoverState"].result.safeParse(reply.result).data?.standing : null;
+    return !!standing && !(AGENT_HANDOVER_ENDS as readonly string[]).includes(standing.state);
+  }
+
+  private async read({ hostId, workspaceId, chatId, messages: whole, after, work }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
     const at = { kind: "workspace" as const, hostId, workspaceId }, { hosts } = this.deps;
     const window = async (from: { before?: number; limit?: number }) => {
       const reply = await hosts.read(hostId, "messages.window", at, { chatId, ...from });
@@ -317,7 +327,8 @@ export class AgentHandoverControl {
     const needs = (asks.result as { requests: { chatId: string; workspaceId: string }[] }).requests.some(ask => ask.chatId === chatId && ask.workspaceId === workspaceId);
     // What waits after a Stop hasn't ended either: it goes on once the person writes there.
     const waiting = !sent.waiting.length || (broken && sent.paused) ? undefined : needs || running ? "behind" as const : "first" as const;
-    const state = needs ? "needs_answer" as const : running || waiting ? "working" as const : broken ? "error" as const : "idle" as const;
-    return { state, ...(waiting && { waiting }), revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
+    const busy = running || !!waiting || (!needs && !!work && await this.goesOn(hostId, work));
+    const state = needs ? "needs_answer" as const : busy ? "working" as const : broken ? "error" as const : "idle" as const;
+    return { state, ...(waiting && { waiting }), endedAt: needs || busy ? null : last?.recordedAt ?? null, revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
   }
 }

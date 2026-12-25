@@ -17,7 +17,8 @@ const answer = z.union([
   z.object({ state: z.enum(["queued", "running", "started", "dropped"]), organizationId: uuid, workspaceId: uuid, chatId: uuid }),
 ]);
 const places = z.object({ organizations: z.array(z.object({ id: uuid, name: z.string(), agents: z.array(z.string()), projects: z.array(z.object({ projectId: id, name: z.string(), always: z.boolean().default(false) })) })) });
-const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string() });
+/** `endedAt`: an older server doesn't say it. */
+const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string(), endedAt: z.number().nullable().optional() });
 const stopped = z.object({ result: z.enum(HANDOVER_STOPS) });
 const messages = z.object({ data: z.array(z.object({ id: z.string(), content: z.unknown(), createdAt: z.string() })), hasMore: z.boolean() });
 

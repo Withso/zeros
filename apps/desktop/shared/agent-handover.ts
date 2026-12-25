@@ -31,9 +31,10 @@ export const HandoverRequestSchema = z.discriminatedUnion("action", [
    * computer from now on. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("send"), draft, agreed: z.boolean(), always: z.boolean().optional() }),
   /** `messages`: false for the state alone. An agent that waits asks for it every few seconds. `after`: the last one it has read.
-   * `known`: the state it has. Cloud then answers once there is another one, a computer at once. */
+   * `known`: the state it has. Cloud then answers once there is another one, a computer at once. `work`: the number of the newest
+   * work that this Mac sent there. A computer alone knows whether that is over: what its agent handed on may still wake it. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("read"), hostId: place, workspaceId: uuid, chatId: uuid, messages: z.boolean(),
-    after: id.optional(), known: z.enum(HANDOVER_CHAT_STATES).optional() }),
+    after: id.optional(), known: z.enum(HANDOVER_CHAT_STATES).optional(), work: uuid.optional() }),
   /** Ends what a chat there does for the chats that handed it work. All of theirs, by number, the newest first. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("stop"), hostId: place, handoverIds: z.array(uuid).min(1).max(HANDOVER_STOPS_AT_ONCE) }),
 ]);
