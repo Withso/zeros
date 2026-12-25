@@ -8,7 +8,6 @@ import { createContext, useMemo } from "react";
 import { readWorkspaceFile } from "../../platform/files";
 import type { DesignWorkspaceSnapshotWire } from "../../platform/git";
 import type { DesignRuleQuery } from "./design-code-place";
-import { designStyleShorthands } from "./design-style-provenance";
 import { designFrameViews, designPresentedFrame } from "./state/design-frame-view";
 import { designMainComponentOf } from "./state/design-main-component";
 import { designComponentPartHost } from "./state/design-component-parts";
@@ -68,16 +67,17 @@ export function designCodeSteps(
     : nodeId ? { path: inFolder(file), nodeId: designComponentPartHost(nodeId) } : null;
   const steps: DesignCodeStep[] = [];
   if (style && layer) {
-    const { authored } = style, properties = [style.property, ...designStyleShorthands(style.property)];
+    const { authored } = style;
     if (authored.origin === "inline") {
-      for (const property of new Set([authored.declared ?? style.property, ...properties])) steps.push({ path: layer.path, layer: { nodeId: layer.nodeId, property } });
+      for (const property of new Set([style.property, authored.declared ?? style.property])) steps.push({ path: layer.path, layer: { nodeId: layer.nodeId, property } });
     } else if (authored.selector) {
       const component = authored.component && frame?.instances && Object.hasOwn(frame.instances.components, authored.component)
         ? frame.instances.components[authored.component]!.file : null;
       const source = authored.sourceId ? snapshot?.styleSources?.find(({ id }) => id === authored.sourceId)?.path : null;
       const path = authored.origin === "source" ? source : authored.origin === "linked" ? authored.file && inFolder(authored.file)
         : authored.component ? component && inFolder(component) : inFolder(file);
-      if (path) steps.push({ path, rule: { selector: authored.selector, properties, value: authored.value } });
+      const size = frame ? { size: { width: frame.width, height: frame.height } } : {};
+      if (path) steps.push({ path, rule: { selector: authored.selector, property: style.property, value: authored.value, ...size } });
     }
   }
   if (layer) steps.push({ path: layer.path, layer: { nodeId: layer.nodeId } });

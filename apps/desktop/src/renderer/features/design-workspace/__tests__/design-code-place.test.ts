@@ -50,6 +50,8 @@ describe("the place of a layer", () => {
     expect(designLayerPlace(SOURCE, "title", "width")).toEqual({ line: 18, column: 11 });
     expect(text(designLayerPlace(SOURCE, "title", "max-width"))).toBe("max-width: 2");
     expect(designLayerPlace(SOURCE, "title", "color")).toBeNull();
+    expect(designLayerPlace('<p data-oid="a" style="padding-left: 1px; width: 1px; width: 2px; padding: 0">x</p>', "a", "width")?.column).toBe(55);
+    expect(designLayerPlace('<p data-oid="a" style="padding-left: 1px; width: 1px; width: 2px; padding: 0">x</p>', "a", "padding-left")?.column).toBe(67);
   });
   it("is the body for the page itself", () => {
     expect(text(designLayerPlace(SOURCE, "::zeros-document-body"))).toBe("<body>");
@@ -57,30 +59,37 @@ describe("the place of a layer", () => {
 });
 
 describe("the place of a rule", () => {
-  const at = (selector: string, properties: string[], value: string) => text(designRulePlace(SOURCE, { selector, properties, value }, true));
+  const at = (selector: string, property: string, value: string) => text(designRulePlace(SOURCE, { selector, property, value }, true));
   it("is the declaration that says the value", () => {
-    expect(at(".card", ["width"], "calc(100% - 48px)")).toBe("width: calc(");
-    expect(at(".card", ["width"], "100%")).toBe("width: 100%;");
-    expect(at(".card, .panel", ["row-gap", "gap"], "8px")).toBe("gap: 8px }");
+    expect(at(".card", "width", "calc(100% - 48px)")).toBe("width: calc(");
+    expect(at(".card", "width", "100%")).toBe("width: 100%;");
+    expect(at(".card, .panel", "row-gap", "8px")).toBe("gap: 8px }");
   });
   it("reads every style element, also one on a single line", () => {
-    expect(at(".card", ["height"], "24px")).toBe("height:24px}");
-    expect(at(".late", ["padding-left", "padding"], "8px")).toBe("padding:4px ");
+    expect(at(".card", "height", "24px")).toBe("height:24px}");
+    expect(at(".late", "padding-left", "8px")).toBe("padding:4px ");
   });
   it("knows a selector as the browser writes it", () => {
     const css = "a:before , nav>a[href='x']\n{ color: red }\n[data-oid=hero] { top: 0 }";
-    expect(designRulePlace(css, { selector: 'a::before, nav > a[href="x"]', properties: ["color"], value: "red" }, false)).toEqual({ line: 2, column: 3 });
-    expect(designRulePlace(css, { selector: '[data-oid="hero"]', properties: ["top"], value: "0px" }, false)).toEqual({ line: 3, column: 19 });
+    expect(designRulePlace(css, { selector: 'a::before, nav > a[href="x"]', property: "color", value: "red" }, false)).toEqual({ line: 2, column: 3 });
+    expect(designRulePlace(css, { selector: '[data-oid="hero"]', property: "top", value: "0px" }, false)).toEqual({ line: 3, column: 19 });
   });
   it("says nothing for a rule that isn't there, or a file it can't read", () => {
-    expect(at(".flex", ["display"], "flex")).toBeNull();
-    expect(designRulePlace("@mixin a { {{ ", { selector: ".a", properties: ["top"], value: "0" }, false)).toBeNull();
+    expect(at(".flex", "display", "flex")).toBeNull();
+    expect(designRulePlace("@mixin a { {{ ", { selector: ".a", property: "top", value: "0" }, false)).toBeNull();
+  });
+  it("finds what a wider shorthand sets, and the last of equal values outside of layers", () => {
+    const place = (css: string, property: string, value: string) => designRulePlace(css, { selector: ".a", property, value }, false)?.column;
+    expect(place(".a { border: 1px solid red; margin: 0 }", "border-top-width", "1px")).toBe(6);
+    expect(place(".a { width: 1px } .a { width: 1px }", "width", "1px")).toBe(24);
+    expect(place(".a { width: 1px } @layer b { .a { width: 1px } }", "width", "1px")).toBe(6);
+    expect(place(".a { width: 1px } .a { min-width: 1px }", "width", "1px")).toBe(6);
   });
 });
 
 describe("where the code of a layer is looked up", () => {
   const snapshot = {
-    frames: [{ file: "home.html", sourceVersion: "a", instances: { hosts: { copy: { component: "card" } }, components: { card: { file: "card.html", frame: true } } } }],
+    frames: [{ file: "home.html", width: 390, height: 844, sourceVersion: "a", instances: { hosts: { copy: { component: "card" } }, components: { card: { file: "card.html", frame: true } } } }],
     styleSources: [{ id: "app", path: "src/app.css" }],
   } as unknown as DesignWorkspaceSnapshotWire;
   const steps = (nodeId: string | null, authored?: Partial<DesignRuntimeAuthoredStyle>, property = "padding-left") =>
@@ -99,7 +108,8 @@ describe("where the code of a layer is looked up", () => {
     expect(paths({ selector: ".a", origin: "linked", file: "tokens.css" })).toEqual(["Design/tokens.css", ...frame]);
     expect(paths({ selector: ".a", component: "card" })).toEqual(["Design/card.html", ...frame]);
     expect(paths({ selector: ".a", origin: "source", sourceId: "gone" })).toEqual(frame);
-    expect(steps("title", { origin: "inline", declared: "padding" }).map(({ layer }) => layer?.property)).toEqual(["padding", "padding-left", undefined, undefined]);
+    expect(steps("title", { origin: "inline", declared: "padding" }).map(({ layer }) => layer?.property)).toEqual(["padding-left", "padding", undefined, undefined]);
+    expect(steps("title", { selector: ".a" })[0]?.rule).toEqual({ selector: ".a", property: "padding-left", value: "1px", size: { width: 390, height: 844 } });
   });
 
   it("goes on where a file doesn't say it, and reads each file once", async () => {

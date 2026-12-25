@@ -50,6 +50,7 @@ import {
   useDesignPopoverSide,
 } from "./design-inspector-kit";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
+import { DESIGN_TYPOGRAPHY_PROPERTIES } from "./design-style-advanced";
 import { readDesignComputedStyle } from "./design-style-values";
 import {
   DesignStyleOriginLabelContext,
@@ -99,19 +100,6 @@ interface DesignTypographySectionProps {
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string | null>, label: string) => void;
 }
-
-const TYPOGRAPHY_PROPERTIES = [
-  "font-family",
-  "font-size",
-  "font-weight",
-  "line-height",
-  "letter-spacing",
-  "text-align",
-  "color",
-  "font-style",
-  "text-transform",
-  "text-decoration",
-] as const;
 
 export const DESIGN_FONT_WEIGHTS = [
   { value: "100", label: "Thin" },
@@ -347,7 +335,7 @@ export function DesignTypographySection({
   const weightOrigin = useDesignFieldOrigin("font-weight");
   const overlays = useDesignFieldOverlays();
   const verticalAlignable = textLayer && BLOCK_TEXT_DISPLAYS.has(read("display", "block"));
-  const authoredTypography = TYPOGRAPHY_PROPERTIES.some((property) =>
+  const authoredTypography = DESIGN_TYPOGRAPHY_PROPERTIES.some((property) =>
     isAuthored(property),
   );
   const [expanded, setExpanded] = useState(false);

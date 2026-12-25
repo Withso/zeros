@@ -3,6 +3,7 @@
 // here), a parent, a reset, or a rule forcing it. One pure model per runtime
 // details object, so every field reads its answer in constant time.
 
+import { cssPropertyLonghands } from "@zeros/design-core/css-longhands";
 import type {
   DesignRuntimeAuthoredStyle,
   DesignRuntimeNodeDetails,
@@ -261,7 +262,7 @@ export function designComputedFunction(value: string): string | undefined {
 /** "Reset", or what it removes when that is a whole shorthand. */
 function removalText(property: string, declared: string, action: "Reset" | "Clear"): string {
   return declared === property || !designStyleShorthands(property).includes(declared)
-    ? action
+    ? declared === property ? action : `${action}s ${declared}`
     : `${action}s ${declared} on all sides`;
 }
 
@@ -322,7 +323,7 @@ function originOfStyle(
       if (style.scope === "inline" && !computed) card.clear = { properties: [key], text: removalText(property, key, "Clear") };
       return withWritten({ kind: "set-here", from: "this layer", card }, style.value, computed);
     }
-    const declared = style.declared ?? property;
+    const declared = style.declared ?? key;
     const card: DesignStyleCard = {
       rows: [
         { key: "Value", text: `${tokenPhrase(style.value, style.tokens, (name) => name)}, changed on this layer` },
@@ -443,13 +444,22 @@ const MODELS = new WeakMap<
   { context: DesignStyleOriginsContext; model: DesignStyleOrigins }
 >();
 
-/** The property a layer's file sets a value with: its own, or a shorthand. */
+/** The property a layer's file sets a value with: its own, or a shorthand,
+ * the narrowest first (`border-top` before `border`). */
 export function designWrittenStyle(
   details: Pick<DesignRuntimeNodeDetails, "authoredStyles">,
   property: string,
 ): string | undefined {
   const styles = details.authoredStyles ?? {};
-  return styles[property] ? property : designStyleShorthands(property).find((shorthand) => styles[shorthand]);
+  if (styles[property]) return property;
+  return designStyleShorthands(property).find((shorthand) => styles[shorthand]) ??
+    Object.keys(styles).filter((declared) => declared !== "all" && setsWhole(declared, property))
+      .sort((a, b) => cssPropertyLonghands(a).size - cssPropertyLonghands(b).size)[0];
+}
+
+function setsWhole(declared: string, property: string): boolean {
+  const longhands = cssPropertyLonghands(declared);
+  return longhands.size > 1 && [...cssPropertyLonghands(property)].every((longhand) => longhands.has(longhand));
 }
 
 /** One model per details object and context; fields ask it per property. */
