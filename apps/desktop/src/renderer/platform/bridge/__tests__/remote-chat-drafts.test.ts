@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RemoteChatDrafts, type RemoteDraftAction } from "../remote-chat-drafts";
+import { RemoteRefusedError } from "../remote-unavailable";
+
+const CHAT = "remote:host:workspace:chat";
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
+/** Main, with what an earlier start left. */
+function main(left: string | null = null) {
+  const kept = { text: left }, asked: string[] = [], refuse = { with: "" };
+  const answer = async (_chat: string, action: RemoteDraftAction) => {
+    asked.push(action.do === "draft" ? "read" : `keep ${action.text}`);
+    if (refuse.with) throw new RemoteRefusedError(refuse.with);
+    if (action.do === "keep-draft") kept.text = action.text || null;
+    return { text: kept.text };
+  };
+  return { kept, asked, refuse, drafts: new RemoteChatDrafts(answer) };
+}
+
+it("keeps what is written a moment later, once for many letters, and reads it after a restart", async () => {
+  const { kept, asked, drafts } = main();
+  for (const text of ["h", "ha", "half"]) drafts.set(CHAT, text);
+  expect([drafts.get(CHAT), kept.text]).toEqual(["half", null]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect([kept.text, asked]).toEqual(["half", ["read", "keep half"]]);
+  const again = main("half");
+  await again.drafts.load(CHAT);
+  expect(again.drafts.get(CHAT)).toBe("half");
+  again.drafts.set(CHAT, "");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(again.kept.text).toBeNull();
+});
+
+it("saves at once when the app quits", async () => {
+  const { kept, drafts } = main();
+  await drafts.load(CHAT);
+  drafts.set(CHAT, "half");
+  await drafts.save();
+  expect(kept.text).toBe("half");
+});
+
+it("never writes over what an earlier start left, also where main answers late", async () => {
+  const { kept, asked, refuse, drafts } = main("from yesterday");
+  refuse.with = "revalidating";
+  const loaded = drafts.load(CHAT);
+  // An empty box says nothing about it.
+  drafts.set(CHAT, "");
+  drafts.set(CHAT, "typed at once");
+  await vi.advanceTimersByTimeAsync(600);
+  expect([kept.text, asked.includes("keep typed at once")]).toEqual(["from yesterday", false]);
+  refuse.with = "";
+  await vi.advanceTimersByTimeAsync(3_000);
+  await loaded;
+  expect([drafts.get(CHAT), kept.text]).toEqual(["from yesterday\n\ntyped at once", "from yesterday\n\ntyped at once"]);
+});
+
+it("saves with the next letter what couldn't be saved, and asks a locked keychain once", async () => {
+  const { kept, refuse, drafts, asked } = main();
+  await drafts.load(CHAT);
+  refuse.with = "unavailable";
+  drafts.set(CHAT, "a");
+  await vi.advanceTimersByTimeAsync(500);
+  refuse.with = "";
+  drafts.set(CHAT, "ab");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(kept.text).toBe("ab");
+  refuse.with = "storage-locked";
+  asked.length = 0;
+  await expect(drafts.load("other")).rejects.toMatchObject({ reason: "storage-locked" });
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(asked).toEqual(["read"]);
+});
+
+it("forgets what an earlier start left of a chat that is gone, without reading it", async () => {
+  const { kept, asked, drafts } = main("secret");
+  drafts.forget(CHAT);
+  await vi.advanceTimersByTimeAsync(0);
+  expect([kept.text, asked, drafts.get(CHAT)]).toEqual([null, ["keep "], undefined]);
+});

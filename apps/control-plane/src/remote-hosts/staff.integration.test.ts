@@ -163,7 +163,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
       return [(await call("POST", path)).status, nobody.status];
     };
     const without = service(pool, false), paths = routesOf(service()).filter(route => !routesOf(without).includes(route)).map(route => route.split(" ")[1]!);
-    expect(paths).toEqual(["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/answer", "/v1/remote-hosts/handovers/questions", "/v1/remote-hosts/handovers/report"]);
+    expect(paths).toEqual(["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/answer", "/v1/remote-hosts/handovers/go-on", "/v1/remote-hosts/handovers/questions", "/v1/remote-hosts/handovers/report"]);
     for (const path of paths) expect([path, await asks(without, path)]).toEqual([path, [404, 401]]);
     for (const path of ["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/report"]) expect([path, await asks(service(), path)]).toEqual([path, [400, 400]]);
   });

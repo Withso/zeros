@@ -99,6 +99,10 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
   return whole.success ? whole.data : null;
 }
 
+/** Whether agents may go on without the person, the same question on this Mac and in Cloud. `passed`: "50 times". */
+export const goOnQuestion = (passed: string) => `Agents passed work on ${passed} without you. Continue?`;
+export const GO_ON = "Continue", GO_ON_NOT = "Stop here";
+
 /** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. `owner`: the organization in
  * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. `model`: the name that the place which
  * runs it has for the model. `goesOn`: where the asking chat is, if it goes on by itself once the work is over. */

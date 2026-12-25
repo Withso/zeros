@@ -10,7 +10,7 @@ import type { CloudWorkspaceResources } from "@zeros/protocol/cloud-v2-relay";
 const state = vi.hoisted(() => ({
   documents: {} as Record<string, CloudWorkspaceDocument>, reads: [] as string[], activePage: "workspace",
   projects: {} as Record<string, Project>, cloudAccess: true, renderCloudDetails: false,
-  resources: null as CloudWorkspaceResources | null, resourceMode: "off",
+  resources: null as CloudWorkspaceResources | null, resourceMode: "off", renames: false,
 }));
 vi.mock("../../shared/ui/primitives/popover", async importOriginal => {
   const actual = await importOriginal<typeof import("../../shared/ui/primitives/popover")>();
@@ -51,6 +51,7 @@ vi.mock("../conversation/session-switcher", () => ({
   SessionActionsMenu: () => null,
 }));
 vi.mock("../../features/remote-hosts/remote-workspaces-sync", () => ({ useRemoteMachines: () => [] }));
+vi.mock("../pr/remote-checkout", () => ({ useRemoteCheckout: () => ({ renames: state.renames }) }));
 vi.mock("../../state/use-active-workspace", () => ({ useActiveWorkspace: () => ({ workspace: null, folder: null }) }));
 vi.mock("../../state/use-projects", () => ({ useProjectForFolder: (folder: string) => state.projects[folder] ?? null }));
 vi.mock("../../state/workspace-store", () => ({ selectActiveFolder: () => null, useWorkspaceStore: (select: (value: typeof state) => unknown) => select(state) }));

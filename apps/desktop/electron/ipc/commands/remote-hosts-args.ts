@@ -40,11 +40,15 @@ export const ReadArgs = z.object({
 });
 export const ForgetArgs = HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() });
 export const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
+/** More than a message may have, so that one too long to send isn't lost. */
+const DRAFT_LENGTH = 200_000;
 const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
 export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("list") }),
   z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
+  z.strictObject({ do: z.literal("draft") }),
+  z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH) }),
 ]) });
 export const HistoryArgs = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("keep"), on: z.boolean() }),
