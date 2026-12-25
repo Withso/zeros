@@ -5954,6 +5954,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               return { x: world.x - frame.x, y: world.y - frame.y };
             } : undefined,
             isCurrent: () => nudgeLifetimeRef.current === lifetime,
+            makeRoom: newDesignTab,
             paint: (geometry, parent) => {
               const box = designSelectionBox(geometry);
               paintDesignNodeOverlayGeometry(
@@ -6442,6 +6443,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       childGeometryDetails,
       folder,
       liveDesignZoom,
+      newDesignTab,
       parentOutlineDetails,
       peerGeometryDetails,
       savedEditingSession,
