@@ -154,6 +154,9 @@ export const designSourceVectorKey = (target: DesignSourceVectorTarget) => JSON.
   ...(target.variant ? [target.variant] : []),
 ]);
 export const DESIGN_SOURCE_VECTOR_IDLE_MS = 24 * 60 * 60_000;
+/** A loaded image keeps a whole SVG document in memory. Once a canvas showed
+ * nothing for this long, its images go and its source stays. */
+export const DESIGN_WARM_IMAGE_IDLE_MS = 10 * 60_000;
 
 /** Navigation releases display leases, not completed source. A small warm
  * image pool also reuses already loaded elements before the return paint;
@@ -161,7 +164,8 @@ export const DESIGN_SOURCE_VECTOR_IDLE_MS = 24 * 60 * 60_000;
  * Displayed and inactive entries share that pool. A new destination therefore
  * spends the remaining warm capacity instead of adding to a full hidden pool.
  * Display leases stay protected; only inactive loaded elements can be retired.
- * No hidden browsing contexts, bitmap copies or recurring work are retained.
+ * No hidden browsing contexts or bitmap copies are retained, and one timer
+ * runs only while inactive images are loaded.
  * Chromium owns rasterization: these estimates are not physical GPU quotas. */
 export class DesignSourceVectorCache {
   private readonly index = new Map<string, VectorEntry>();
@@ -171,9 +175,13 @@ export class DesignSourceVectorCache {
   private readonly maxEntries: number;
   private readonly maxImages: number;
   private readonly maxImageBytes: number;
+  private readonly setTimer: (callback: () => void, ms: number) => unknown;
+  private resting = false;
   private sequence = 0;
-  constructor(private readonly budget: DesignSourceVectorBudget, options: { now?: () => number; maxEntries?: number; maxImages?: number; maxImageBytes?: number } = {}) {
+  constructor(private readonly budget: DesignSourceVectorBudget, options: { now?: () => number; maxEntries?: number; maxImages?: number; maxImageBytes?: number;
+    setTimer?: (callback: () => void, ms: number) => unknown } = {}) {
     this.now = options.now ?? Date.now;
+    this.setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
     this.maxEntries = options.maxEntries ?? 2048;
     this.maxImages = options.maxImages ?? 512;
     this.maxImageBytes = options.maxImageBytes ?? 32 * 1024 * 1024;
@@ -268,6 +276,7 @@ export class DesignSourceVectorCache {
         released = true; entry.leases--; this.touch(entry);
         if (!entry.leases && (!entry.confirmed || entry.retired)) this.retire(entry);
         this.trimImages();
+        this.restImages();
       },
     };
   }
@@ -296,6 +305,22 @@ export class DesignSourceVectorCache {
       if (entry.leases) continue;
       count--; bytes -= this.imageWeight(entry); this.dropImage(entry);
     }
+  }
+  private restImages() {
+    if (this.resting || ![...this.entries].some(entry => entry.image && !entry.leases)) return;
+    this.resting = true;
+    this.setTimer(() => {
+      this.resting = false;
+      // A frame panned out of view stays loaded while its canvas shows others.
+      const shown = new Map<string, number>();
+      for (const entry of this.entries) {
+        const owner = ownerKey(entry.target);
+        shown.set(owner, Math.max(shown.get(owner) ?? 0, entry.leases ? Infinity : entry.touched));
+      }
+      const deadline = this.now() - DESIGN_WARM_IMAGE_IDLE_MS;
+      for (const entry of this.entries) if (entry.image && shown.get(ownerKey(entry.target))! <= deadline) this.dropImage(entry);
+      this.restImages();
+    }, DESIGN_WARM_IMAGE_IDLE_MS);
   }
   private sweep() {
     const deadline = this.now() - DESIGN_SOURCE_VECTOR_IDLE_MS;

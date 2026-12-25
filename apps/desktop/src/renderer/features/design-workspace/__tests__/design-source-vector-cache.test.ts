@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { acquireDesignSourceVectorImage, DesignSourceVectorBudget, DesignSourceVectorCache, type DesignSourceVectorTarget } from "../design-source-vector";
+import { acquireDesignSourceVectorImage, DESIGN_WARM_IMAGE_IDLE_MS, DesignSourceVectorBudget, DesignSourceVectorCache, type DesignSourceVectorTarget } from "../design-source-vector";
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>Frame</text></svg>';
 const target: DesignSourceVectorTarget = { workspaceId: "personal-local", folder: "/work/personal", directoryId: "design-one",
@@ -199,6 +199,39 @@ describe("completed Design source cache", () => {
     const restored = cache.open({ ...target, file: "1.html" });
     expect(restored.cached).not.toBeNull(); expect(restored.cached!.image).toBeNull(); restored.cached!.release(); restored.close();
     expect(budget.usage().entries).toBe(2);
+  });
+
+  it("lets go of loaded images some minutes after their canvas was left, and keeps the source", async () => {
+    let now = 0; const timers: { at: number; run: () => void }[] = [];
+    const cache = new DesignSourceVectorCache(new DesignSourceVectorBudget(svg.length * 16, { create: () => "blob:frame", revoke: vi.fn() }),
+      { now: () => now, setTimer: (run, ms) => timers.push({ at: now + ms, run }) });
+    const pass = async () => { const timer = timers.shift()!; now = timer.at; timer.run(); await Promise.resolve(); };
+    const display = (file: string, directoryId = target.directoryId) => {
+      const request = cache.open({ ...target, directoryId, file }), lease = request.cached ?? request.publish(svg)!;
+      const image = lease.image ?? { isConnected: false, setAttribute: vi.fn() } as unknown as HTMLImageElement;
+      lease.confirm(image);
+      return { image, leave: () => { lease.release(); request.close(); } };
+    };
+    const away = display("away.html"), shown = display("shown.html"), other = display("other.html", "design-two");
+    expect(timers).toHaveLength(0);
+    away.leave(); other.leave();
+    expect(timers).toHaveLength(1);
+    await pass();
+    // The other canvas showed nothing; this one still has a frame in view.
+    expect(other.image.setAttribute).toHaveBeenCalledWith("src", "");
+    expect(away.image.setAttribute).not.toHaveBeenCalled();
+    now += 1; shown.leave();
+    await pass();
+    expect(now).toBe(2 * DESIGN_WARM_IMAGE_IDLE_MS);
+    expect(cache.usage()).toMatchObject({ entries: 3, warmImages: 2 });
+    await pass();
+    expect(away.image.setAttribute).toHaveBeenCalledWith("src", "");
+    expect(cache.usage()).toMatchObject({ entries: 3, warm: 3, warmImages: 0 });
+    expect(timers).toHaveLength(0);
+    const back = display("away.html");
+    expect(back.image).not.toBe(away.image);
+    back.leave();
+    expect(timers).toHaveLength(1);
   });
 
   it.each([3, 10])("charges newly displayed images against retained images before navigation can double a pool capped at %i entries", async maxImages => {
