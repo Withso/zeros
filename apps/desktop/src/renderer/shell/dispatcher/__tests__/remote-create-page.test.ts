@@ -430,6 +430,18 @@ it("says what would let an agent start there: signing one in, else installing on
   }
 });
 
+it("takes an agent whose program is still to come only when it is chosen, or no other can start", async () => {
+  const comes = agent("claude", { runtime: null, signIn: "unavailable", unavailable: ["not-installed"], coming: {} });
+  c.agents.splice(0, c.agents.length, comes, agent("opencode") as never);
+  let leave = await show();
+  expect([!!button("Model: OpenCode, Default model"), line()]).toEqual([true, ""]);
+  leave();
+  c.agents.splice(0, c.agents.length, comes as never);
+  leave = await show();
+  expect([!!button("Model: Claude, Default model"), line()]).toEqual([true, ""]);
+  leave();
+});
+
 it("leads whoever may sign an agent in to that computer's page, and sends a member to its administrator", async () => {
   c.agents.splice(0, c.agents.length, agent("claude", { signIn: "signed-out" }) as never);
   onTestFinished(() => { h.page = undefined; });

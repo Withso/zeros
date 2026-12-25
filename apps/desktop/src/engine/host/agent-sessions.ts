@@ -597,13 +597,13 @@ export class HostAgentSessions {
 
   /**
    * The models a chat may choose from now: those the provider lists, and the
-   * catalog's its program here knows (`PROVIDER_SESSIONS`). Nothing is started
-   * to read them.
+   * catalog's its program here knows (`PROVIDER_SESSIONS`), or the one of
+   * `version` that is still to come. Nothing is started to read them.
    */
-  async models(provider: HostSessionProvider): Promise<RemoteAgentModel[] | null> {
+  async models(provider: HostSessionProvider, version?: string): Promise<RemoteAgentModel[] | null> {
     const listed = await this.listed(provider), { catalog } = PROVIDER_SESSIONS[provider];
     if (!catalog || (listed && catalog === "until-listed")) return listed;
-    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : [];
+    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : version ? catalogModels(provider, version) : [];
     // In the catalog's order, with what the provider says about each, then what only the provider has.
     const models = [...known.map(model => listed?.find(({ id }) => id === model.id) ?? model), ...(listed ?? []).filter(({ id }) => !known.some(model => model.id === id))];
     return models.length ? models.slice(0, HOST_MODELS_MAX) : null;
@@ -795,6 +795,12 @@ export class HostAgentSessions {
   /** Whether a turn of this agent runs. */
   runs(provider: HostSessionProvider): boolean {
     return [...this.turns.values()].some(turn => turn.provider === provider);
+  }
+
+  /** Whether a turn of this agent is being prepared, or a command that a change of its program would end. */
+  opens(provider: string): boolean {
+    return [...this.turns.values()].some(turn => turn.provider === provider && !turn.sessionId) ||
+      [...this.sessions.values()].some(session => session.provider === provider && session.commands.compacting);
   }
 
   get activeForUpdate(): boolean {

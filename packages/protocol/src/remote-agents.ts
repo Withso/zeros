@@ -263,6 +263,9 @@ export type RemoteAgentModel = z.infer<typeof RemoteAgentModelSchema>;
  * account; `runtime` is what a session would run, which can be a packaged
  * runtime with the same account's login.
  */
+/** Why the program of an agent couldn't be installed. `not-started`: it doesn't run there, or could no longer read the sign-in. */
+export const RemoteAgentInstallFailureSchema = z.enum(['no-space', 'download-failed', 'not-started', 'failed']);
+
 export const RemoteAgentRowSchema = z.object({
   provider: RemoteAgentProviderSchema,
   installed: z.object({ version: semver.nullable(), supported: z.boolean() }).strict().nullable(),
@@ -280,6 +283,11 @@ export const RemoteAgentRowSchema = z.object({
     .max(16).refine(modes => distinct(modes.map(mode => mode.id)), 'Each mode once').optional(),
   /** The one a new chat of this person starts in, when that isn't the first. Only to a session that announced `agent-modes`. */
   startModeId: RemoteAgentModeIdSchema.optional(),
+  /**
+   * No program is there that can run, and Zeros brings its own as soon as a message needs it: the message waits for it. `failed`: how
+   * the last try ended. After `cancelled` it takes another message, or a press. Only when asked for (`coming`).
+   */
+  coming: z.strictObject({ failed: z.enum([...RemoteAgentInstallFailureSchema.options, 'cancelled']).optional() }).optional(),
   /** The last sign-in to this provider from any controller since the host started. */
   lastSignIn: z.object({ outcome: RemoteAgentSignInOutcomeSchema, at: time }).strict().optional(),
 }).strict().refine(row => row.actsWithoutAsking === undefined || row.provider === 'cursor', 'Only Cursor acts without asking');
@@ -301,8 +309,8 @@ export const RemoteAgentChoiceSchema = z.strictObject({
   effort: RemoteAgentEffortSchema.optional(), speed: RemoteAgentSpeedSchema.optional(),
 });
 
-/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists, `speeds` how fast each can answer. */
-export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional(), speeds: z.literal(true).optional() }).strict();
+/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists, `speeds` how fast each can answer, `coming` which programs Zeros still brings. */
+export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional(), speeds: z.literal(true).optional(), coming: z.literal(true).optional() }).strict();
 export const RemoteAgentsListResultSchema = z.object({
   agents: z.array(RemoteAgentRowSchema).max(REMOTE_AGENT_PROVIDERS.length).refine(rows => distinct(rows.map(row => row.provider)), 'Each provider once'),
   checkedAt: time,

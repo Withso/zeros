@@ -59,8 +59,9 @@ import type {
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
+import { agentReleases, isInstallableAgent } from "./agent-releases";
 import type { HostSessionsOptions } from "./agent-gateway";
-import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings, type HostSessionProvider } from "./agent-sessions";
 import { askedSettings, type HostModelAsk, type HostModelSettings } from "./model-settings";
 import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
@@ -241,7 +242,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ) {
     if (agents) this.listAgents = (params, person) => this.agentRows(agents, params, person);
     this.signIns = signIns ?? null;
-    this.installs = agents ? new HostInstalls(agents) : null;
+    this.installs = agents ? new HostInstalls(agents, { opens: provider => !!this.sessions?.opens(provider) }) : null;
     if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns, this.installs!);
     this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot, { profileId } = repositories;
@@ -826,7 +827,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean; speeds?: true },
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean; speeds?: true; coming?: true },
     { free, last }: NonNullable<Parameters<NonNullable<HostEnginePort["listAgents"]>>[1]> = { free: false, last: () => null }): Promise<RemoteAgentsList> {
     const list = await agents.list(params);
     const sessions = this.sessions;
@@ -835,9 +836,10 @@ export class RealHostEnginePort implements HostEnginePort {
         return row.allowed ? { ...row, allowed: false, unavailable: [...row.unavailable, "not-allowed" as const] } : row;
       }
       const modes = hostModes(row.provider, free), startModeId = firstMode(row.provider, free, last(row.provider));
-      const listed = params.models ? await sessions.models(row.provider) : null;
+      const coming = params.coming && await this.installs?.coming(row);
+      const listed = params.models ? await this.modelsOf(row.provider, !!coming) : null;
       const models = params.speeds ? listed : listed?.map(({ speeds: _, ...model }) => model);
-      return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}) };
+      return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}), ...(coming && { coming }) };
     }));
     return { ...list, agents: rows };
   }
@@ -855,16 +857,39 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.textTurns?.allows(scope) ?? true;
   }
 
-  async agentAvailable(chatId: string, named?: string): Promise<boolean> {
+  async agentAvailable(chatId: string, named?: string, now = false): Promise<boolean> {
     const provider = named ?? this.chatProvider(chatId);
     if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
-    return !!this.agents.runtime(provider);
+    if (this.agents.runtime(provider)) return true;
+    if (now || !await this.comes(provider)) return false;
+    this.installs?.wanted(provider);
+    return true;
+  }
+
+  /** Whether Zeros brings its program once a message waits for it. */
+  private async comes(provider: HostSessionProvider): Promise<boolean> {
+    const row = (await this.agents?.list())?.agents.find(agent => agent.provider === provider), coming = row && await this.installs?.coming(row);
+    return !!coming && coming.failed !== "not-started";
+  }
+
+  watchAgents(changed: () => void): void { if (this.agents) this.agents.changed = changed; }
+
+  agentLacking(chatId: string): boolean {
+    const provider = this.chatProvider(chatId);
+    if (!this.sessions || !this.agents || !isHostSessionProvider(provider) || this.agents.runtime(provider)) return false;
+    const row = this.agents.lacking(provider);
+    if (row) void this.installs?.bring(row).catch(() => undefined);
+    return !!row;
+  }
+
+  private modelsOf(provider: HostSessionProvider, coming: boolean) {
+    return this.sessions!.models(provider, coming && isInstallableAgent(provider) ? agentReleases(provider)[0]?.version : undefined);
   }
 
   async modelOffered(provider: string, modelId: string, effort?: string): Promise<boolean> {
-    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null, model = models?.find(({ id }) => id === modelId);
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.modelsOf(provider, await this.comes(provider)) : null, model = models?.find(({ id }) => id === modelId);
     return effort ? !!model?.efforts?.includes(effort) : !models || !!model;
   }
 

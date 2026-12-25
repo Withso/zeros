@@ -2575,6 +2575,20 @@ describe("commands on an observed provider session", () => {
     await h.sessions.stop();
   });
 
+  it("opens a session only until the agent has it, and not once its turn works", async () => {
+    const h = harness(), newSession = h.gateway.newSession.bind(h.gateway);
+    let opens!: () => void;
+    h.gateway.newSession = async (...args) => { await new Promise<void>(resolve => { opens = resolve; }); return newSession(...args); };
+    h.start();
+    await vi.waitFor(() => expect(opens).toBeTypeOf("function"));
+    expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
+    opens();
+    await h.session();
+    await vi.waitFor(() => expect(h.sessions.opens("claude")).toBe(false));
+    expect(h.sessions.runs("claude")).toBe(true);
+    await h.sessions.stop();
+  });
+
   it("only starts compact for the last turn's sender, once, without launching or racing a turn", async () => {
     const h = harness();
     const { turnId } = h.start({ controllerId: "mine" });
@@ -2590,11 +2604,15 @@ describe("commands on an observed provider session", () => {
     await h.done(turnId);
     await expect(compact("other")).resolves.toBeNull();
     await expect(compact("mine", randomUUID())).resolves.toBeNull();
+    expect(h.sessions.opens("claude")).toBe(false);
     const first = compact();
     expect(h.start().started).toBe(false);
     await expect(compact()).resolves.toBeNull();
+    // Another version of its program must not come now, which would end it.
+    expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
     release();
     await expect(first).resolves.toEqual({ ...params, started: true });
+    expect(h.sessions.opens("claude")).toBe(false);
     await expect(compact()).resolves.toBeNull();
     expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);
     await h.sessions.stop();

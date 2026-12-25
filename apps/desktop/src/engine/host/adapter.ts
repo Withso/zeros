@@ -245,8 +245,12 @@ export interface HostEnginePort {
   /** Native provider sessions need the device's command grants even before the first prompt. */
   readonly requiresCommandAccess?: boolean;
   promptScopeAllowed?(scope: RemotePrincipal & { repositoryId: string }): boolean;
-  /** `provider`: for a chat that isn't there yet. */
-  agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
+  /** Whether a message can be taken: its agent can start, or comes for it. `provider`: for a chat that isn't there yet. `now`: only one that can start. */
+  agentAvailable?(chatId: string, provider?: string, now?: boolean): Promise<boolean>;
+  /** Asked for a message that waits in the chat: its agent can't start now. Where only the program is missing, this has it brought. */
+  agentLacking?(chatId: string): boolean;
+  /** `changed`: called once somebody signed in, or a program or a rule changed. */
+  watchAgents?(changed: () => void): void;
   /** Whether the provider has this model here. Yes as well while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
   modelOffered?(provider: string, modelId: string, effort?: string): Promise<boolean>;
   chatProvider?(chatId: string): string | null;
@@ -747,7 +751,7 @@ export class HostAdapter {
         if (this.lostAccess(accountId, { repositoryId, workspaceId })) this.cutOff(operationId, "no-access");
       },
       available: ({ chatId, sender }) => !this.localPriority.has(chatId) && !deps.port.macOwner?.busy(chatId) &&
-        ![...this.turns.values()].some(turn => turn.chatId === chatId) && (this.room(sender) || "others"),
+        ![...this.turns.values()].some(turn => turn.chatId === chatId) && !deps.port.agentLacking?.(chatId) && (this.room(sender) || "others"),
       start: async (message, dispatch) => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
           this.originalPrincipal(message), message.workspaceId, "run-agent", message, dispatch);
@@ -757,6 +761,7 @@ export class HostAdapter {
       interrupted: message => this.recordTranscript({ ...message, bindingGeneration: message.target.bindingGeneration },
         { kind: "done", stopReason: "interrupted" }),
     });
+    deps.port.watchAgents?.(() => { queueMicrotask(() => this.prompts?.recheck()); });
   }
 
   get supportsAuthority(): boolean { return !!this.prompts; }
@@ -3037,7 +3042,8 @@ export class HostAdapter {
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
     const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
       (!carried || (handover.from.chat.at === "computer" && handovers.workedIn(chatId, handover.from.chat.computerId, sender.accountId ?? "")));
-    const available = (!port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider)) &&
+    // Whoever hands work over is told only of agents that can start now, and couldn't sign one in here.
+    const available = (!port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider, true)) &&
       // Which model an effort without one would be for, nobody knows here.
       (to.kind === "chat" || (to.model === null ? to.effort === null : port.modelOffered ? await port.modelOffered(to.provider, to.model, to.effort ?? undefined) : to.effort === null));
     this.assertAccess(session, "run-agent", place, destination);

@@ -78,6 +78,16 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await drive("behind", false);
   await expect(reason).toHaveCount(0);
   check("What waits for other agents on that computer says so", true);
+  const program = card.getByText("Starts when Claude is ready on studio-linux.");
+  await drive("program", {});
+  await expect(program).toBeVisible();
+  await shot("program");
+  // Nobody tells the app how it goes on there: it asks for as long as it shows this.
+  await drive("program", { failed: "no-space" }, false);
+  await expect(program).toContainText("There isn’t enough space there now.", { timeout: 10_000 });
+  await drive("program", null, false);
+  await expect(program).toHaveCount(0, { timeout: 10_000 });
+  check("What waits for its agent's program says so, and how that goes on", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");
