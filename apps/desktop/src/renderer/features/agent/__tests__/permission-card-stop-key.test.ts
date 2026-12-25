@@ -93,3 +93,44 @@ it("leaves Shift+Command+Backspace to Stop instead of answering No", async () =>
   press({});
   expect(onRespond).toHaveBeenCalledWith({ outcome: { outcome: "selected", optionId: "no" } });
 });
+
+it("approves nothing with the Enter of a message that goes on after a pause, and answers at once for somebody who only answers", async () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(0), onRespond = vi.fn();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(TooltipProvider, null, createElement(PermissionCard, { request, onRespond, chatId: "c", cwd: null }))));
+  const press = (at: number, key: string, more: object = {}) => {
+    now.mockReturnValue(at);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
+  };
+  // The next word begins only after the card's first moment.
+  press(600, "o"); press(700, "k"); press(850, "Enter"); press(900, "Backspace");
+  expect(onRespond).not.toHaveBeenCalled();
+  press(2_000, "c", { metaKey: true });
+  press(2_050, "Enter");
+  expect(onRespond).toHaveBeenCalledOnce();
+});
+
+it("sends a question's own answer with the Enter right after its last letter", async () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(0), onRespond = vi.fn();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  Element.prototype.scrollIntoView = () => {};
+  const question = {
+    sessionId: "s", questionId: "q", nativeRequestId: "n", source: "native_rpc", blocking: true,
+    questions: [{ id: "a", prompt: "Which one?", allowOther: true, options: [{ id: "one", label: "One" }] }],
+  } as unknown as QuestionRequest;
+  await act(async () => root!.render(createElement(TooltipProvider, null, createElement(QuestionCard, { request: question, onRespond }))));
+  const press = (at: number, key: string) => act(async () => {
+    now.mockReturnValue(at);
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await press(1_000, "0");
+  const field = host.querySelector<HTMLInputElement>("input, textarea")!;
+  await act(async () => { field.focus(); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, "Both"); field.dispatchEvent(new Event("input", { bubbles: true })); });
+  await press(1_500, "h");
+  await press(1_550, "Enter");
+  expect(onRespond).toHaveBeenCalledOnce();
+});
