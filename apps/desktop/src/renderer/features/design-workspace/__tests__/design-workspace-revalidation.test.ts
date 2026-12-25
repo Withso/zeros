@@ -278,6 +278,28 @@ it("lints confirmed frames only once while the files lint reads beside them stay
   expect(await settledLint()).toBe(16);
 });
 
+it("asks once more, later, for the lint of a request that failed", async () => {
+  confirmsAll("personal");
+  const later = vi.spyOn(globalThis, "setTimeout");
+  const retries = () => later.mock.calls.filter(([, ms]) => ms === 5_000).map(([run]) => run as () => void);
+  producer.lint.mockImplementation(async (_workspace: string, _directory: string, frames: LintAsk) => {
+    if (frames.some(frame => frame.file === "frame-20.html")) throw new Error("timed out");
+    return lintReply(frames, "Fresh", ["frame-2.html", "frame-39.html"]);
+  });
+  await load("personal");
+  await vi.waitFor(() => expect(retries()).toHaveLength(1));
+  // The first request's rows are shown, the rest waits.
+  await vi.waitFor(() => expect(shownRows("personal")).toEqual(["frame-2.html Fresh"]));
+  expect(waitingForLint("personal")).toHaveLength(24);
+  expect(producer.lint).toHaveBeenCalledTimes(2);
+  retries()[0]!();
+  await vi.waitFor(() => expect(waitingForLint("personal")).toEqual([]));
+  expect(shownRows("personal")).toEqual(["frame-2.html Fresh", "frame-39.html Fresh"]);
+  expect(producer.lint).toHaveBeenCalledTimes(4);
+  expect(retries()).toHaveLength(1);
+  later.mockRestore();
+});
+
 it("lints every confirmed frame when the files lint reads moved between two requests", async () => {
   const { before } = settled("personal", 300);
   let moved = "1".repeat(64);
