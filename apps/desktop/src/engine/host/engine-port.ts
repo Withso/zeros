@@ -822,6 +822,11 @@ export class RealHostEnginePort implements HostEnginePort {
     return !!this.agents.runtime(provider);
   }
 
+  async modelOffered(provider: string, modelId: string): Promise<boolean> {
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null;
+    return !models || models.some(model => model.id === modelId);
+  }
+
   chatProvider(chatId: string) {
     return getChat(chatId)?.agentId ?? null;
   }
@@ -888,7 +893,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, exactModel: input.exactModel, controllerId: input.scope?.controllerId,
       authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals,
     });
   }

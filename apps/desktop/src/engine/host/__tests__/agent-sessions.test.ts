@@ -3,7 +3,7 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
+import type { AgentSessionConfigOption, PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
@@ -53,6 +53,8 @@ class FakeGateway implements HostSessionGateway {
   modes?: (opts: HostSessionOpen) => { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
   /** The models the provider's adapter lists, as `_meta.models`; null when it lists none yet. */
   advertised: unknown[] | null = null;
+  /** The options a new session reports, its model among them. */
+  options?: AgentSessionConfigOption[];
   failMode = false;
 
   async newSession(agentId: string, opts: HostSessionOpen) {
@@ -60,7 +62,7 @@ class FakeGateway implements HostSessionGateway {
     const sessionId = randomUUID();
     opts.onExecutionCreated?.(sessionId);
     this.sessions.push({ agentId, sessionId, opts });
-    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}), ...(this.modes ? { modes: this.modes(opts) } : {}) };
+    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}), ...(this.modes ? { modes: this.modes(opts) } : {}), ...(this.options ? { configOptions: this.options } : {}) };
   }
   async loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen) {
     this.calls.push(`load:${binding.resumeId}`);
@@ -1716,6 +1718,49 @@ describe("host session modes and models", () => {
     const three = await turn(h);
     expect(h.texts(three.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
     expect(choices.rows.get("chat-1")?.modelId).toBeNull();
+  });
+
+  it("fails a turn that named its model before the agent hears anything of it, instead of taking the default", async () => {
+    const missing = (model: string) => `The model "${model}" isn't available on the host now, so this work didn't start.`;
+    const choices = choiceStore(), h = harness({ choices, bindings: bindingStore() }), choice = { modeId: null, modelId: "claude-retired" };
+    h.gateway.newBinding = () => binding("native-1");
+    await turn(h);
+    h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
+    const { turnId } = h.start({ choice, exactModel: true });
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect([h.texts(turnId), h.gateway.calls.filter(call => call.endsWith(`:${turnId}`))]).toEqual([[missing("claude-retired")], []]);
+    // The chat goes on, and a person's own message there still runs, on the default.
+    const own = await turn(h, { choice });
+    expect([h.texts(own.turnId), h.gateway.sessions.length]).toEqual([[HOST_MODEL_RESET_TEXT], 1]);
+    // One that names none, or one that is there, is a turn like any other.
+    await turn(h, { choice: { modeId: null, modelId: null }, exactModel: true });
+    await turn(h, { choice: { modeId: null, modelId: "claude-opus" }, exactModel: true });
+    expect(h.gateway.calls).toContain(`model:${own.sessionId}:claude-opus`);
+
+    // OpenCode names its models only once a session is open: nothing is sent to that one, and it is ended.
+    h.gateway.options = [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "big-pickle", options: [{ value: "big-pickle", name: "Big Pickle" }] }];
+    const late = h.start({ chatId: "chat-2", provider: "opencode", choice: { modeId: null, modelId: "nope/none" }, exactModel: true });
+    expect(await h.done(late.turnId)).toMatchObject({ stopReason: "failed" });
+    const opened = h.gateway.sessions.at(-1)!.sessionId;
+    expect([h.texts(late.turnId), h.gateway.calls.filter(call => call.includes(opened))]).toEqual([[missing("nope/none")], [`end:${opened}`]]);
+    await h.sessions.stop();
+  });
+
+  it("opens Cursor so that it takes no other model by itself, only for work that named one", async () => {
+    const h = harness({ choices: choiceStore(), bindings: bindingStore() }), named = { modeId: null, modelId: "grok-4.6" };
+    h.gateway.newBinding = () => binding("native-1", "cursor");
+    const exact = () => h.gateway.sessions.map(({ opts }) => opts.env.ZEROS_REQUIRE_EXACT_MODEL);
+    await turn(h, { provider: "cursor", choice: named, exactModel: true });
+    await turn(h, { provider: "cursor", choice: named, exactModel: true });
+    expect(exact()).toEqual(["1"]);
+    // Its session is resumed for a person's own message, as Cursor keeps this for as long as one is open.
+    await turn(h, { provider: "cursor", choice: named });
+    expect(exact()).toEqual(["1", undefined]);
+    for (const [index, modelId] of [null, "auto", "default"].entries())
+      await turn(h, { chatId: `chat-${index + 2}`, provider: "cursor", choice: { modeId: null, modelId }, exactModel: true });
+    await turn(h, { chatId: "claude", choice: { modeId: null, modelId: "claude-opus" }, exactModel: true });
+    expect(exact()).toEqual(["1", undefined, undefined, undefined, undefined, undefined]);
+    await h.sessions.stop();
   });
 
   it("saves a choice for the chat's next turn: the running turn keeps its mode, and the next one is changed before its prompt", async () => {

@@ -2374,6 +2374,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
     const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus" } as const;
     expect([await port.agentAvailable(chatId, "claude"), await port.agentAvailable(chatId, "codex"), await port.agentAvailable(chatId)]).toEqual([true, false, false]);
+    // Only by the whole ID, and a provider that has listed none yet may have any.
+    expect(await Promise.all((["claude/claude-haiku-5-5", "claude/haiku", "opencode/haiku"]).map(id => port.modelOffered(id.split("/")[0]!, id.split("/")[1]!)))).toEqual([true, false, true]);
     await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice });
     expect(port.chatChoice(chatId)).toEqual(choice);
     await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice: { modeId: "default", modelId: null } });

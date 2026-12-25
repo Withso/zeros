@@ -2950,6 +2950,33 @@ describe("shared host turns", () => {
       expect((await host.hand(host.handover())).state).toBe("ask");
     });
 
+    it("refuses a model that isn't there before the person is asked, and at their yes when it has gone since", async () => {
+      const host = await handing(), models = ["claude-opus"], { to } = host.handover();
+      Object.assign(host.port, { modelOffered: async (provider: string, modelId: string) => provider === "claude" && models.includes(modelId) });
+      if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      const work = (model: string | null) => host.handover({ to: { ...to, model } }), no = { state: "refused", reason: "not-possible" };
+      const short = work("opus"), going = work("claude-opus");
+      for (const agreed of [false, true]) expect(await host.hand(short, agreed)).toEqual(no);
+      expect([await host.hand(work(null)), await host.hand(going)]).toEqual([{ state: "ask" }, { state: "ask" }]);
+      models.pop();
+      expect(await host.hand(going, true)).toEqual(no);
+      // Also where nobody is asked.
+      await choose(host, always);
+      expect([await host.hand(work("claude-opus")), (await host.hand(work(null))).state]).toEqual([no, "started"]);
+      expect([await host.port.chatWorkspace(short.handoverId), await host.port.chatWorkspace(going.handoverId)]).toEqual([null, null]);
+    });
+
+    it("lets work begin only on the model of the chat that was made for it, and leaves a person's messages and chats as they are", async () => {
+      const host = await handing(), { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      const end = async () => { const { chatId, turnId } = host.start.mock.calls.at(-1)![0]; host.port.provider.cancel(chatId, turnId); await flush(); };
+      const { chatId } = await host.begin(host.handover({ to: { ...to, model: "claude-opus" } })); await flush(); await end();
+      await host.begin(host.handover({ to: host.toChat(chatId!), handOns: 2, text: "Second" })); await flush(); await end();
+      await host.run(request("AGENT_PROMPT", host.destination, { chatId, prompt: "My own" })); await flush(); await end();
+      await host.begin(host.handover({ to: host.toChat(host.chatId), text: "Into their chat" })); await flush();
+      expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { exactModel?: boolean }).exactModel]))
+        .toEqual([["Run the benchmarks", true], ["Second", true], ["My own", false], ["Into their chat", false]]);
+    });
+
     it("holds to a Stop that comes while a yes is on its way", async () => {
       const host = await handing(), { chatId } = await host.begin(host.handover());
       const next = host.handover({ to: host.toChat(chatId!), handOns: 2, text: "After the stop" });
