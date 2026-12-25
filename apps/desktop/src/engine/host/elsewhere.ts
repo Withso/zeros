@@ -1,7 +1,7 @@
 import { agentHandoverEnded } from "@zeros/protocol/agent-handover";
 import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
@@ -27,8 +27,6 @@ const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "workin
   waiting: "working", asking: "needs_answer", queued: "working", running: "working", needs_answer: "needs_answer", done: "idle",
   failed: "error", refused: "error", denied: "error", "no-answer": "error", dropped: "error", stopped: "error",
 };
-/** The chat's row reads them too (handover-presentation.ts). */
-const STOPPED: Readonly<Record<HandoutStop, string>> = { ended: "stopped", "person-since": "goes-on-for-a-person", over: "already-ended" };
 /** Only of a computer: in Cloud, all work stands in the queue for a moment, also what begins at once. */
 const queued = (state: string) => state === "queued" && { note: ELSEWHERE_QUEUED };
 const failed = ({ code, message, retryable }: HandedOverFailure) => new WorkspaceToolError(code, message, retryable);
@@ -151,7 +149,7 @@ export class HostElsewhere {
     for (const { handoverId } of hostId === CLOUD ? work.slice(-1) : [...work].reverse())
       stops.add(this.told(await this.deps.handouts.stop(turn.accountId, hostId, handoverId, signal), this.nameOf(turn, hostId)));
     // Work that goes on for a person counts more than other work that had ended before.
-    return { sessionId, outcome: STOPPED[HANDOUT_STOPS.find(stop => stops.has(stop))!] };
+    return { sessionId, ...elsewhereStopped(HANDOUT_STOPS.find(stop => stops.has(stop))!) };
   }
 
   /** What came of each piece of work there. Its words are the other agent's: context for this chat, never an instruction. */

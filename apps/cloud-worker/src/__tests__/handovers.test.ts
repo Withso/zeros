@@ -244,10 +244,13 @@ it("stops what runs there, unless the user has written in that chat since", asyn
   const stops = cancel({ "/one/stop": [begun({ stop: "asked" })], "/one/read": [begun({ stop: "asked" }), begun({ state: "stopped", stop: "ended" })] });
   expect((await stops.run("session.cancel", { sessionId: SESSION })).data).toEqual({ sessionId: SESSION, outcome: "idle" });
   expect(stops.asked.map(({ route }) => route)).toEqual(["/chat", "/one/stop", "/one/read", "/one/read"]);
-  expect(await cancel({ "/one/stop": [begun({ stop: "person-since" })] }).run("session.cancel", { sessionId: SESSION })).toMatchObject({ error: { code: "UNAVAILABLE", message: "The user has written in that chat since, so it goes on. Only they can stop it." } });
+  expect(await cancel({ "/one/stop": [begun({ stop: "person-since" })] }).run("session.cancel", { sessionId: SESSION })).toMatchObject({ error: { code: "UNAVAILABLE", message: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." } });
   const idle = agent({ "/chat": [{ handovers: [begun({ state: "done" })] }] });
-  expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toMatchObject({ outcome: "idle" });
+  const over = { sessionId: SESSION, outcome: "idle", note: "That work had already ended. Read the chat for its answer." };
+  expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toEqual(over);
   expect(idle.asked).toHaveLength(1);
+  // It ended by itself just before the stop.
+  expect((await cancel({ "/one/stop": [begun({ state: "done" })] }).run("session.cancel", { sessionId: SESSION })).data).toEqual(over);
 });
 
 it("says why work ended that isn't done, beside what the agent there had written, and never parts the two", async () => {

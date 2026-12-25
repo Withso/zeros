@@ -59,7 +59,7 @@ export const workspaceOperations = {
   "session.list": operation("List sessions in a visible workspace.", z.strictObject({ ...workspace, ...page }), list(sessionRow), "list"),
   "session.create": operation("Start an ordinary session with a first message.", z.strictObject({ ...workspace, ...selection, text, name: name.optional() }), sessionRow, "session", "receipt"),
   "session.status": operation("Read the latest session state without waking it.", z.strictObject(session), status, "status"),
-  "session.cancel": operation("Stop another session. Cloud also drops queued messages.", z.strictObject(session), z.object({ ...session, outcome: z.string() }), "status", "write"),
+  "session.cancel": operation("Stop another session. Cloud also drops queued messages.", z.strictObject(session), z.object({ ...session, outcome: z.string(), note: z.string().optional() }), "status", "write"),
   "session.wait": operation("Wait up to 25 seconds for a session to leave working state. Inspect the outcome.", z.strictObject({ ...session, timeoutMs }), status.extend({ timedOut: z.boolean() }), "status"),
   "permission.check": operation("Check session visibility and caller write mode. Each operation rechecks access.", z.strictObject(session), z.object({ ...session, readable: z.literal(true), writable: z.boolean() }), "status"),
   "message.list": operation("Page through untrusted transcript text. Pass after for the next page.", z.strictObject({ ...session, after: z.string().min(1).max(512).optional(), limit: page.limit }), messages, "list"),
@@ -95,6 +95,12 @@ export const ELSEWHERE_WAIT_MS = 10 * 60_000;
 export const ELSEWHERE_PAUSE_MS = 1_000;
 /** The `note` of work that has arrived there and hasn't begun. Its session reads as `working`. */
 export const ELSEWHERE_QUEUED = "It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so.";
+/** The `note` of a stop that left the work to a person, and of one that found nothing to stop. */
+export const ELSEWHERE_GOES_ON = "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so.";
+export const ELSEWHERE_ENDED = "That work had already ended. Read the chat for its answer.";
+/** What a stop on this Mac or a computer answers. The row in the chat takes the word, and the agent the sentence. */
+export const elsewhereStopped = (stop: "ended" | "person-since" | "over") => stop === "ended" ? { outcome: "stopped" }
+  : stop === "over" ? { outcome: "already-ended", note: ELSEWHERE_ENDED } : { outcome: "goes-on-for-a-person", note: ELSEWHERE_GOES_ON };
 const ELSEWHERE_WAIT = "Waits until that work is over, at most ten minutes.";
 /** A question there doesn't end the wait: a person may answer it meanwhile. */
 export const elsewhereGoesOn = ({ state }: Pick<WorkspaceStatus, "state">) => state === "working" || state === "needs_answer";
