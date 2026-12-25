@@ -123,6 +123,8 @@ export const SavedWorkspaceSchema = z.strictObject({
   status: label.optional(),
   /** The last work there. 0 for none. */
   updatedAt: z.number().nonnegative(),
+  /** It is among the archived ones. */
+  archivedAt: z.number().nonnegative().optional(),
 });
 export type SavedWorkspace = z.infer<typeof SavedWorkspaceSchema>;
 const savedWorkspaces = z.strictObject({
