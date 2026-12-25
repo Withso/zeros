@@ -397,6 +397,19 @@ describe("starting a create in one scope (account, Mac, repository)", () => {
     expect(drafts.get(scope)).toEqual({ text: "Keep me" });
   });
 
+  it("begins with an agent whose program that computer brings for the first message, and not with one it can't bring", async () => {
+    const claude: RemoteAgentRow = { ...ready, provider: "claude", runtime: null, signIn: "unavailable", unavailable: ["not-installed"] };
+    const run = async (coming: RemoteAgentRow["coming"]) => {
+      const host = fakeHost(), ops = { ...host.ops, ...admitted(async () => ({ agents: [{ ...claude, coming }], checkedAt: 1 })) }, { drafts, creates } = setup(ops);
+      drafts.set(scope, { text: "Begin" });
+      const flow = flowOf(startRemoteCreate({ ...scope, agentId: "claude" }, { ops, creates, drafts, id: () => CHAT }));
+      return { ended: (await flow.run()).phase, sent: host.operations() };
+    };
+    expect(await run({})).toEqual({ ended: "done", sent: ["workspace.create", "chats.upsert", "AGENT_PROMPT"] });
+    expect(await run({ failed: "not-started" })).toEqual({ ended: "failed", sent: [] });
+    expect(await run(undefined)).toEqual({ ended: "failed", sent: [] });
+  });
+
   it("says that there is no space left, not that the agent can't start", async () => {
     const host = fakeHost(), ops = { ...host.ops, ...admitted(async () => { throw new RemoteRefusedError("no-space"); }) };
     const { drafts, creates } = setup(ops);
