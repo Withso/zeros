@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { parseRemoteWorkspaceKey, remoteScopedId } from "@zeros/protocol/remote-host";
-import type { RemoteChatChoice } from "../platform/bridge/remote-chat-queues";
+import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange } from "../platform/bridge/remote-chat-queues";
 import type { ChatThread } from "./store";
 
 export const NEW_CHAT_TITLE = "Untitled";
@@ -31,8 +31,8 @@ export const useIsNewRemoteChat = (id: string) => useSyncExternalStore(subscribe
 export const newRemoteChoice = (id: string) => choices.get(id) ?? DEFAULTS;
 export const useNewRemoteChoice = (id: string) => useSyncExternalStore(subscribe, () => newRemoteChoice(id), () => DEFAULTS);
 /** Another agent starts from its own defaults. */
-export function chooseForNewRemoteChat(id: string, change: Partial<RemoteChatChoice> | null): void {
-  choices.set(id, change ? { ...newRemoteChoice(id), ...change } : DEFAULTS);
+export function chooseForNewRemoteChat(id: string, change: RemoteChoiceChange | null): void {
+  choices.set(id, change ? changedChoice(newRemoteChoice(id), change) : DEFAULTS);
   changed();
 }
 

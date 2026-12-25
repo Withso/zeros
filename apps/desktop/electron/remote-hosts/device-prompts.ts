@@ -1,3 +1,4 @@
+import type { RemoteAgentSpeed } from "@zeros/protocol/remote-agents";
 import type { DevicePrompt } from "@zeros/protocol/workspace-client";
 import type { RemoteCallResult, RemoteHostEventView, RemoteScope } from "./controller";
 import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
@@ -6,7 +7,7 @@ export interface DevicePromptChat { hostId: string; workspaceId: string; chatId:
 export type DevicePromptAction =
   | { do: "list" }
   /** A new prompt, or another text for one not sent yet. */
-  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null }
+  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed }
   /** Takes back one not sent yet, or one that waits on the host. */
   | { do: "cancel"; operationId: string }
   /** Sends one again that the host says it never got. */

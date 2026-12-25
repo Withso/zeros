@@ -313,6 +313,22 @@ it("keeps the repository, model and mode picked when the person comes back to it
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
 });
 
+it("creates with a model's effort and Fast as they are on the button", async () => {
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }] }));
+  const leave = await show();
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await click("Model: Codex, Deep High");
+  await act(async () => document.querySelector<HTMLElement>("[data-model-fast-switch]")!.click());
+  await write("Plan it");
+  leave();
+  await show();
+  expect(button("Model: Codex, Deep High Fast")).toBeDefined();
+  await click("Create");
+  expect(c.calls.filter(call => call.operation === "AGENT_SET_MODEL").map(call => call.params)).toEqual([{ chatId: expect.any(String), modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modelId: "deep", effort: "high", speed: "fast" }]);
+});
+
 it("forgets what one account typed only when that account forgets the computer", () => {
   const typed = (account: string) => ({ account, hostId: HOST, repositoryId: "web" });
   const texts = () => ["ann", "ben"].map(account => createDrafts.get(typed(account))?.text);

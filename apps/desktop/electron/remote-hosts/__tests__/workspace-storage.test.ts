@@ -145,9 +145,9 @@ describe("device prompt queue", () => {
   it("edits in order, durably cancels and claims once across competing clients and restart", async () => {
     const { queue, open } = fixture();
     const next = { operationId: randomUUID(), text: "second" };
-    // An edit names no mode or model, and keeps the ones it was written with.
-    const edited = { ...draft, text: "edited", modeId: "plan", modelId: null };
-    await queue.putUnsent(remote, { ...draft, modeId: "plan", modelId: null });
+    // An edit names none of what the message runs with, and keeps what it was written with.
+    const edited = { ...draft, text: "edited", modeId: "plan", modelId: "opus", effort: null, speed: "fast" as const };
+    await queue.putUnsent(remote, { ...edited, text: draft.text });
     await queue.putUnsent(remote, next);
     await queue.putUnsent(remote, { ...draft, text: "edited" });
     expect(await open().queue.list(remote)).toEqual([{ ...edited, state: "unsent" }, { ...next, state: "unsent" }]);

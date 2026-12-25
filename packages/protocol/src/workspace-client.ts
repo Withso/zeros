@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { WorkspaceHistoryStateSchema, WorkspaceMessageRowSchema, transcriptFits } from "./workspace-transcript";
-import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
+import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS, type RemoteAgentSpeed } from "./remote-agents";
 import { RemoteOperationNameSchema, UnsupportedOperationSchema, type UnsupportedOperation } from "./remote-operation-catalog";
 import {
   RemoteOperationOutcomeSchema, RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
@@ -237,7 +237,7 @@ export interface RemotePromptQueue {
 export type PromptHold = "pairing-changed" | "workspace-changed";
 /** `waiting`: the host has it in its own queue. The device keeps its copy until the turn starts or the host drops it. */
 export type DevicePrompt = QueuedPrompt & {
-  modeId?: string | null; modelId?: string | null; state: "unsent" | "uncertain" | "waiting"; held?: PromptHold;
+  modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed; state: "unsent" | "uncertain" | "waiting"; held?: PromptHold;
 };
 
 /**
