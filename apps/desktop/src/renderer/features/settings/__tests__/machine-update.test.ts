@@ -58,6 +58,22 @@ it("shows nothing for a computer that can't say", async () => {
   expect((await show()).parent.textContent).toBe("");
 });
 
+it("offers a newer version that the computer only finds once somebody looks, and doesn't ask on and on", async () => {
+  there = { version: "0.4.1", state: "idle" };
+  const { parent } = await show();
+  expect([parent.textContent, button("Update")]).toEqual([expect.stringContaining("Version 0.4.1"), null]);
+  there = newer;
+  await settle(3_000);
+  expect(parent.textContent).toContain("0.4.2 available");
+  expect(button("Update")).not.toBeNull();
+  there = { version: "0.4.2", state: "idle" };
+  page.generation++;
+  await show();
+  hostUpdate.show.mockClear();
+  await settle(600_000);
+  expect(hostUpdate.show).toHaveBeenCalledTimes(2);
+});
+
 it("waits with the computer, follows it through its restart, and names what was installed", async () => {
   hostUpdate.start.mockImplementation(async () => { there = { ...newer, state: "waiting" }; });
   const { parent, draw } = await show();
