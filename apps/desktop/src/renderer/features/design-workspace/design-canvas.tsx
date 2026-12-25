@@ -199,6 +199,7 @@ import {
 } from "./design-layer-tree";
 import { layerRowKey } from "./design-layer-panel-rows";
 import { startDesignLayoutDrag } from "./design-layout-drag-gesture";
+import { designLayersAreOrdered, startDesignOrderKeys, type DesignOrderKey, type DesignOrderKeys } from "./design-order-keys";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
@@ -1096,6 +1097,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const pendingFrameCopySlotsRef = useRef(new Map<number, { pageId: string | undefined; x: number; y: number; width: number; height: number }>());
   const [selectionOverlaySuppressed, setSelectionOverlaySuppressed] =
     useState(false);
+  const [changingOrder, setChangingOrder] = useState(false);
   const nudgeGestureRef = useRef<
     | (({
         mode: "move";
@@ -1132,6 +1134,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         height: number;
         dw: number;
         dh: number;
+      }
+    | {
+        mode: "order";
+        frame: DesignCanvasFrameWire;
+        selectionKey: string;
+        order: DesignOrderKeys;
       }) & {
         owner: ReturnType<typeof captureDesignPageOwner>;
         selectionEvent: number | undefined;
@@ -1166,6 +1174,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     frames: boolean;
     dx: number;
     dy: number;
+    /** The arrows behind the distance, for layers that change places. */
+    keys: DesignOrderKey[];
     released: boolean;
   } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
@@ -2831,7 +2841,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const nudgeSelectedNode = useCallback(
-    (deltaX: number, deltaY: number) => {
+    (deltaX: number, deltaY: number, keys: readonly DesignOrderKey[], held = false) => {
       if (!workspaceId || !selectedFrame) return false;
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
@@ -2842,10 +2852,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           owner: captureDesignPageOwner(workspaceId), frame: selectedFrame.file,
           selectionEvent: selection.selectionEvent, lifetime: nudgeLifetimeRef.current, theme: selection.activeTheme,
           frames: selection.selectedTargets.every((target) => !target.nodeId),
-          dx: 0, dy: 0, released: false,
+          dx: 0, dy: 0, keys: [], released: false,
         };
         queued.dx += deltaX;
         queued.dy += deltaY;
+        if (!held || !queued.keys.length) queued.keys.push(...keys);
         queued.released = false;
         queuedNudgeRef.current = queued;
         return true;
@@ -2901,6 +2912,31 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const selectionKey = nodes.map((node) => node.nodeId).join("\u0000");
       const current = nudgeGestureRef.current;
+      if (newDesignTab && designLayersAreOrdered(nodes.map((node) => node.details), selectedRuntimeTree)) {
+        type Ordering = Extract<NonNullable<typeof nudgeGestureRef.current>, { mode: "order" }>;
+        let ordering = current?.mode === "order" && current.selectionKey === selectionKey ? current : null;
+        if (!ordering) {
+          const started: Ordering = {
+            ...context, mode: "order", frame: selectedFrame, selectionKey,
+            order: startDesignOrderKeys({
+              workspaceId, frame: selectedFrame, nodeIds: topLevelIds,
+              isCurrent: () => !started.retired && started.canvasLifetime === canvasLifetimeRef.current,
+              paint: (geometries) => {
+                for (const geometry of geometries) {
+                  const overlay = frameElementsRef.current.get(selectedFrame.file)?.querySelector<HTMLElement>(`[data-design-element-overlay="${CSS.escape(geometry.oid)}"]`);
+                  if (overlay) paintDesignNodeOverlayGeometry(overlay, designSelectionOverlayFrame(designSelectionBox(geometry)));
+                }
+              },
+              failed: (error) => toast.error("Couldn’t change the order", { description: errorMessage(error) }),
+            }),
+          };
+          ordering = started;
+          nudgeGestureRef.current = started;
+          setChangingOrder(true);
+        }
+        for (const key of keys) ordering.order.step(key, held);
+        return true;
+      }
       const gesture: NonNullable<typeof nudgeGestureRef.current> =
         current?.mode === "move" &&
         current.frame.file === selectedFrame.file &&
@@ -2947,6 +2983,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       selectedNodeDetailsList,
       selectedRuntimeTree,
       nudgeSelectedFrames,
+      newDesignTab,
       pendingEdits,
       workspaceId,
     ],
@@ -3033,6 +3070,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       return;
     }
     gesture.retired ||= cancelled || gesture.lifetime !== nudgeLifetimeRef.current || designWorkspaceView(workspaceId).selectionEvent !== gesture.selectionEvent;
+    if (gesture.mode === "order") {
+      const settled: Promise<void> = (gesture.retired ? gesture.order.cancel() : gesture.order.finish()).finally(() => {
+        if (nudgeCommitRef.current === settled) nudgeCommitRef.current = null;
+        if (nudgeGestureRef.current?.mode !== "order") setChangingOrder(false);
+        setNudgeCommitVersion((version) => version + 1);
+      });
+      nudgeCommitRef.current = settled;
+      savedEditingSession?.retain(settled);
+      return;
+    }
     // Canvas frames move by metadata alone. Layer edits retain the exact live
     // document and layout revision they previewed in.
     const isCurrent = () => !gesture.retired && gesture.canvasLifetime === canvasLifetimeRef.current &&
@@ -3127,7 +3174,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       (selection.selectedTargets.some((target) => target.nodeId) &&
         selection.selectedTargets.some((target) => target.nodeId && !selectedNodeDetailsList.some((details) => details.oid === target.nodeId && details.sourceVersion === queued.sourceVersion))))) return;
     queuedNudgeRef.current = null;
-    nudgeSelectedNode(queued.dx, queued.dy);
+    nudgeSelectedNode(queued.dx, queued.dy, queued.keys);
     if (queued.released) finishNodeNudge();
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
@@ -7014,6 +7061,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             : event.key === "ArrowDown"
               ? step
               : 0,
+          [event.key as DesignOrderKey],
+          event.repeat,
         );
         if (handled) event.preventDefault();
         return;
@@ -10074,7 +10123,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignSelectionTools workspaceId={workspaceId} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
-            moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
+            moving={selectionOverlaySuppressed || changingOrder} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
             mainAction={mainAction} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}

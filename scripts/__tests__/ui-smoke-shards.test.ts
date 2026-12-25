@@ -89,6 +89,7 @@ const originalOrder = [
   "design-show-code",
   "design-right-click",
   "design-full-panel",
+  "design-arrow-order",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

@@ -1,0 +1,100 @@
+import { expect } from "@playwright/test";
+
+// The new Design tab (a staff switch, off by default): an arrow key on a layer
+// in a row, a column or a grid changes its place in that order.
+// DESIGN_ORDER_SHOTS=<dir> saves pictures for review.
+const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
+const ID = "ws_design_harness";
+
+export async function runDesignArrowOrderSmoke({ page, check }) {
+  const origin = new URL(page.url()).origin;
+  const canvas = page.locator("[data-design-canvas-viewport]");
+  const frame = page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
+  const layer = (id) => frame.locator(`[data-oid="${id}"]`);
+  const outline = (id) => page.locator(`[data-design-element-overlay="${id}"]`);
+  const order = () => layer("home-hero").evaluate((hero) => [...hero.children].map((child) => child.getAttribute("data-oid").slice(5)).join());
+  const written = (id) => layer(id).evaluate((node) => ["position", "left", "top", "order"].map((name) => node.style.getPropertyValue(name)).join("|"));
+  const shot = async (name) => {
+    if (process.env.DESIGN_ORDER_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_ORDER_SHOTS}/${name}.png` });
+  };
+  const open = async (query = "") => {
+    await page.goto(`${origin}/${HARNESS}?layoutGestures&newDesignTab&panelClosed${query}`, { waitUntil: "networkidle" });
+    await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
+    await page.evaluate((id) => {
+      const ui = window.__zerosHarnessDesignSurface.ui.getState();
+      ui.setViewport(id, { zoom: 0.5, panX: 300, panY: 120 });
+      ui.setPanels(id, { propertiesOpen: false, layersDrawerOpen: false });
+    }, ID);
+  };
+  const select = async (...ids) => {
+    await page.evaluate(async ([workspaceId, targets]) => {
+      const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+      const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+      const { folder } = useDesignRuntimeStore.getState().byWorkspace[workspaceId];
+      await selectDesignTargets({ workspaceId, folder, targets });
+    }, [ID, ids.map((nodeId) => ({ frame: "home.html", nodeId }))]);
+    for (const id of ids) await expect(outline(id)).toBeVisible();
+    await canvas.focus();
+  };
+  /** The outline lies on its layer, as it is drawn right now. */
+  const fits = (id) => expect.poll(async () => {
+    const [box, line] = [await layer(id).boundingBox(), await outline(id).boundingBox()];
+    return Math.max(...["x", "y", "width", "height"].map((side) => Math.abs(box[side] - line[side]))) < 2;
+  }).toBe(true);
+  const saved = async (id, before) => expect.poll(() => outline(id).getAttribute("data-design-overlay-source-version")).not.toBe(before);
+  const version = (id) => outline(id).getAttribute("data-design-overlay-source-version");
+
+  await open();
+  expect(await order()).toBe("heading,copy,action");
+  await select("home-copy");
+  const first = await version("home-copy"), untouched = await written("home-copy");
+  await page.keyboard.down("ArrowLeft");
+  await expect.poll(order).toBe("copy,heading,action");
+  await fits("home-copy");
+  await expect(page.locator("[data-design-selection-tools]")).toHaveCSS("opacity", "0");
+  await shot("1-held");
+  await page.keyboard.up("ArrowLeft");
+  await saved("home-copy", first);
+  check("an arrow key takes the layer one place on, and its outline with it", await order() === "copy,heading,action");
+  check("only the order changes, no style", await written("home-copy") === untouched, await written("home-copy"));
+  await fits("home-copy");
+
+  await page.keyboard.press("Control+z");
+  await expect.poll(order).toBe("heading,copy,action");
+  await expect.poll(() => version("home-copy")).toBe(first);
+  await fits("home-copy");
+  check("one press is one undo", true);
+
+  // The next press waits for the save of the one before.
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(order).toBe("heading,action,copy");
+  await fits("home-copy");
+  await page.waitForTimeout(400);
+  check("quick presses all count", await order() === "heading,action,copy", await order());
+
+  await select("home-heading");
+  await page.keyboard.down("ArrowRight");
+  await expect.poll(order).toBe("action,heading,copy");
+  await page.keyboard.press("Escape");
+  await expect.poll(order).toBe("heading,action,copy");
+  await fits("home-heading");
+  await page.keyboard.up("ArrowRight");
+  await page.waitForTimeout(300);
+  check("Escape puts it back", await order() === "heading,action,copy" && await outline("home-heading").count() === 1);
+
+  const before = await written("home-heading");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(400);
+  check("across the row, and at its end, nothing happens", await order() === "heading,action,copy" && await written("home-heading") === before, await written("home-heading"));
+
+  await select("home-heading", "home-action");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(order).toBe("copy,heading,action");
+  await fits("home-heading");
+  await fits("home-action");
+  check("several layers go together", true);
+  await shot("2-two");
+}
