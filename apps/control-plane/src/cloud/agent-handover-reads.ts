@@ -5,6 +5,7 @@ import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { memberOnHoldSql } from "../organization-seats.js";
+import { resultsOutstanding } from "../remote-hosts/handover-results.js";
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { heldOpen } from "../request-timing.js";
 import { securityStreamAuthority } from "../security-events.js";
@@ -18,7 +19,10 @@ import type { CloudV2PromptSignals } from "./prompt-signals.js";
 
 const HOLD_MS = 25_000, PROJECTS = 200;
 const StateSchema = z.enum(["idle", "working", "needs_answer", "error"]);
-type ChatState = { state: z.infer<typeof StateSchema>; revision: string };
+/** `results`: false while no result comes back by itself. An app that brings one to a chat of its own then doesn't. */
+type Results = { results?: false };
+/** `endedAt`: when its work was over, null while it isn't. */
+type ChatState = Results & { state: z.infer<typeof StateSchema>; revision: string; endedAt: number | null };
 export type HandoverPlace = { id: string; name: string; personal: boolean; agents: CloudV2Agent[]; projects: { projectId: string; name: string; always: boolean }[] };
 const notHere = () => new HttpError(404, "not_found", "That work isn't here.");
 
@@ -45,9 +49,12 @@ async function handedOver(tx: Tx, user: AuthedUser, workspaceId: string, chatId:
 
 /** What the person's app reads for an agent that hands work to Cloud: where it can go, and what became of it. */
 export class CloudAgentHandoverReads {
-  constructor(private readonly deps: { pool: pg.Pool; api: Pick<CloudApiReads, "activity" | "messages">; observer: CloudV2PromptSignals; projects: boolean }) {}
+  constructor(private readonly deps: { pool: pg.Pool; api: Pick<CloudApiReads, "activity" | "messages">; observer: CloudV2PromptSignals; projects: boolean;
+    /** Results of work that a chat handed on come back to it by themselves. */
+    comeBack?: boolean }) {}
 
-  /** `known`: the state the agent has. Then the answer comes with another one, or after 25 seconds. */
+  /** Its work is over once its turn has ended and no result of what it handed on can start another one. Until then it works.
+   * `known`: the state the agent has. Then the answer comes with another one, or after 25 seconds. */
   async state(user: AuthedUser, workspaceId: string, chatId: string, known: ChatState["state"] | undefined, signal: AbortSignal, by: Asker = {}): Promise<ChatState> {
     const { api, observer } = this.deps, end = performance.now() + HOLD_MS;
     const scope = await this.scope(user, workspaceId, chatId, by);
@@ -56,13 +63,18 @@ export class CloudAgentHandoverReads {
       // Before the read, so that no change falls between. A notice says only that something changed.
       const waiting = left ? observer.wait(activityKey(workspaceId, chatId, known !== "working"), left, signal) : null;
       try {
+        // First: a turn that such a result starts in between is then found by the next read.
+        const { waits, endedAt } = await withSystemTx(this.deps.pool, tx => resultsOutstanding(tx, workspaceId, chatId), { consistentRead: true });
         const { status } = await api.activity(scope, workspaceId, chatId, { timeoutMs: 0, sequence: 0 }, async tx => { await handedOver(tx, user, workspaceId, chatId, by); });
-        const state = StateSchema.catch("idle").parse(status.state);
-        if (!waiting || state !== known || signal.aborted) return { state, revision: status.revision };
+        const stands = StateSchema.catch("idle").parse(status.state), on = !!this.deps.comeBack && waits && stands !== "needs_answer", state = on ? "working" : stands;
+        if (!waiting || state !== known || signal.aborted)
+          return { state, revision: on ? `${status.revision}/results` : status.revision, endedAt: state === "working" || state === "needs_answer" ? null : endedAt, ...this.results() };
         await heldOpen(waiting.wait);
       } finally { waiting?.dispose(); }
     }
   }
+
+  results(): Results { return this.deps.comeBack ? {} : { results: false }; }
 
   /** The words of both sides. What a tool did there stays there. */
   async messages(user: AuthedUser, workspaceId: string, chatId: string, query: unknown, by: Asker = {}) {
@@ -107,7 +119,7 @@ export function createCloudAgentHandoverReadRoutes(reads: CloudAgentHandoverRead
   app.use(`${path}/*`, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
   app.get(`${path}/places`, async c => {
     const { organization } = apiInput(z.strictObject({ organization: z.uuid().optional() }), c.req.query());
-    return c.json({ organizations: await reads.places(c.get("user"), organization ?? null) });
+    return c.json({ organizations: await reads.places(c.get("user"), organization ?? null), ...reads.results() });
   });
   app.get(chat, async c => {
     const { known, ...by } = apiInput(AskerSchema.extend({ known: StateSchema.optional() }), c.req.query());

@@ -116,6 +116,7 @@ import { CloudWorkspaceGithubReadTokens } from "./workspace-sync/github-read-tok
 import { CLOUD_V2_LIVE_ACCESS, requireWorkspaceCreator } from "./workspace-access.js";
 import { AgentHandoverDelivery } from "../remote-hosts/handover-delivery.js";
 import { AgentHandovers, handoverUpkeep, handsOver } from "../remote-hosts/handovers.js";
+import { HandoverResults } from "../remote-hosts/handover-results.js";
 import { RemoteMachineSignals } from "../remote-hosts/machine-signals.js";
 
 import { executionWorkerRequired } from "./execution/errors.js";
@@ -839,14 +840,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   const relay = roles.relay ? connections : null;
   const handoverSignals = handovers ? new RemoteMachineSignals(listenerPool, ["zeros_agent_handover"], () => handoverChecks?.notify()) : undefined;
-  const agentHandovers = handoverSignals && new AgentHandovers(pool, keys, handoverSignals, execution);
+  const handoverResults = handoverSignals && v2.promptOutbox && v2.agentHandoverResults !== false ? new HandoverResults(pool, store.prompts) : undefined;
+  const agentHandovers = handoverSignals && new AgentHandovers(pool, keys, handoverSignals, execution, { comeBack: !!handoverResults });
   if (agentHandovers && v2.promptOutbox) {
     routes.agentHandovers = new CloudAgentHandovers({ pool, routes, prompts: store.prompts, store });
-    routes.agentHandoverReads = new CloudAgentHandoverReads({ pool, api: store.api, observer, projects: !!routes.projects });
+    routes.agentHandoverReads = new CloudAgentHandoverReads({ pool, api: store.api, observer, projects: !!routes.projects, comeBack: !!handoverResults });
   }
   const handoverDelivery = handoverSignals && new AgentHandoverDelivery(pool, keys, handoverSignals);
   if (handoverDelivery) localDevices.alsoWaiting = (tx, userId) => handoverDelivery.waiting(tx, userId);
-  const handoverChecks = agentHandovers && roles.lifecycle ? handoverUpkeep(agentHandovers) : undefined;
+  const handoverChecks = agentHandovers && roles.lifecycle ? handoverUpkeep(agentHandovers, handoverResults) : undefined;
   // Without it a change is still seen when a question ends, within 25 seconds.
   void handoverSignals?.start().catch(() => console.error("[agent-handovers] notifications_unavailable"));
   const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
