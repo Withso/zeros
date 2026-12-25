@@ -257,7 +257,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "parity")
         XCTAssertTrue(eventually { row(1).isShown && !row(2).isShown })
-        XCTAssertTrue(field.isShown && home.isShown)
+        // iOS opens the keyboard again if it was open before, and the bar then stays under it.
+        XCTAssertTrue(eventually { field.isShown && home.isShown != app.showsKeyboard })
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
         // Apple's X clears the field and closes the keyboard, and only the workspace just opened is recent.
@@ -313,7 +314,9 @@ final class LaunchTests: XCTestCase {
         home.tap()
         XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(eventually { app.frame.width > app.frame.height && search.isShown })
+        XCTAssertTrue(eventually { app.frame.width > app.frame.height })
+        // Asked while the iPhone still turns, whether the bar can be tapped is an error.
+        waitUntilStill(search)
         search.tap()
         XCTAssertTrue(eventually { found().isShown })
         waitUntilStill(search)
