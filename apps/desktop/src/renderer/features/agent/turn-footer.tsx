@@ -85,6 +85,7 @@ import { Badge } from "@/renderer/shared/ui/primitives";
 import { turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
 import type { TurnSummary } from "@zeros/protocol/turns";
@@ -586,13 +587,13 @@ export const TurnFooter = memo(function TurnFooter({
     () => readTurnRow(chatId, turnId),
     { maxAgeMs: TURN_ROW_MAX_AGE_MS, enabled: !live && surfaceActive && checkpoints && !provisional },
   );
-  // Sleeping cloud history already contains this summary. Never mount a turn
+  // Sleeping cloud history already contains this summary, and so does a chat on another computer. Never mount a turn
   // read that would connect to or wake its worker just to paint the footer.
   const turn = useMemo(() => {
-    const cloudOwner = parseCloudScopedId(chatId);
-    return cloudOwner && recordedSummary ? {
-      ...recordedSummary, chatId, turnId,
-      folder: cloudWorkspaceKey(cloudOwner), workspaceId: cloudWorkspaceKey(cloudOwner),
+    const cloudOwner = parseCloudScopedId(chatId), remote = parseRemoteScopedId(chatId);
+    const owner = cloudOwner ? cloudWorkspaceKey(cloudOwner) : remote && remoteWorkspaceKey(remote);
+    return owner && recordedSummary ? {
+      ...recordedSummary, chatId, turnId, folder: owner, workspaceId: owner,
       preSnapshot: null, postSnapshot: null,
     } : turnRead.data ? { ...turnRead.data, folder: folder ?? turnRead.data.folder } : null;
   }, [chatId, turnId, recordedSummary, turnRead.data, folder]);

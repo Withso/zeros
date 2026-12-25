@@ -11,7 +11,7 @@ const source = { repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/), branch: z.l
 export const AlphaBuildMetadata = z.object({ version: z.literal(1), channel: z.literal("alpha"), ...source,
   releaseVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*$/), cloudEnabled: z.boolean() }).strict();
 export const AlphaProducerProof = z.object({ version: z.literal(1), ...source, kind: z.literal("desktop"),
-  producerId: integer, producerAttempt: integer.nullable(), artifactId: integer }).strict();
+  producerId: integer, producerAttempt: integer.nullable(), artifactId: integer, ran: z.string().nullable() }).strict();
 export type ProducerProof = z.infer<typeof AlphaProducerProof>;
 type Kind = ProducerProof["kind"];
 const producers = {
@@ -54,6 +54,11 @@ function producerJob(kind: Kind, jobs: any[], env: NodeJS.ProcessEnv) {
   return job;
 }
 
+/** When and where a finished job ran. A rerun of a run's failed jobs lists the others again with new IDs and the new
+ * attempt, but with this unchanged. A build that really ran again never has it. */
+const ranAs = (job: any) => typeof job.started_at === "string" && typeof job.completed_at === "string" && integer.safeParse(job.runner_id).success
+  ? `${job.started_at} ${job.completed_at} ${job.runner_id}` : null;
+
 async function buildSnapshot(kind: Kind, env: NodeJS.ProcessEnv, read: Read): Promise<ProducerProof | false> {
   // A job awaiting its environment marks the live parent `waiting`. That is
   // not ready yet, never a trust failure; terminal states still refuse.
@@ -74,7 +79,7 @@ async function buildSnapshot(kind: Kind, env: NodeJS.ProcessEnv, read: Read): Pr
   if (!await live()) return false;
   return AlphaProducerProof.parse({ version: 1, repository: env.GITHUB_REPOSITORY, branch: "main",
     sourceSha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT, runNumber: env.GITHUB_RUN_NUMBER,
-    kind, producerId: job.id, producerAttempt: job.run_attempt ?? null, artifactId: matches[0].id });
+    kind, producerId: job.id, producerAttempt: job.run_attempt ?? null, artifactId: matches[0].id, ran: ranAs(job) });
 }
 
 /** One bounded handoff, not a lock: the reusable call already owns the entire
@@ -127,11 +132,12 @@ export async function validateAlphaBuildMetadata(metadata: unknown, proof: unkno
   const parsed = AlphaBuildMetadata.safeParse(metadata), evidence = AlphaProducerProof.safeParse(proof);
   requireCheck(parsed.success && evidence.success, "Alpha signed-build metadata or producer proof is invalid");
   const value = parsed.data, recorded = evidence.data;
+  const copied = recorded.producerAttempt !== null && recorded.producerAttempt > Number(value.runAttempt);
   requireCheck(recorded.kind === "desktop" && value.repository === env.GITHUB_REPOSITORY && value.branch === "main" && value.sourceSha === env.GITHUB_SHA &&
     value.runId === env.GITHUB_RUN_ID && value.runNumber === env.GITHUB_RUN_NUMBER && Number(value.runAttempt) <= Number(env.GITHUB_RUN_ATTEMPT) &&
     value.releaseVersion.endsWith(`-alpha.${env.GITHUB_RUN_NUMBER}`) && value.releaseVersion === env.ALPHA_PREPARED_VERSION &&
     ["repository", "branch", "sourceSha", "runId", "runNumber"].every(key => value[key as keyof typeof value] === recorded[key as keyof ProducerProof]) &&
-    recorded.runAttempt === env.GITHUB_RUN_ATTEMPT && (recorded.producerAttempt === null || recorded.producerAttempt === Number(value.runAttempt)),
+    recorded.runAttempt === env.GITHUB_RUN_ATTEMPT && (recorded.producerAttempt === null || copied || recorded.producerAttempt === Number(value.runAttempt)),
   "Alpha signed-build metadata belongs to another source, run, producing attempt or version");
   // The parent can enter an environment wait during these reads. Then every
   // check repeats once it resumes, so no producer or artifact evidence is stale.
@@ -142,7 +148,7 @@ export async function validateAlphaBuildMetadata(metadata: unknown, proof: unkno
     requireSameProducer(recorded, current);
     const jobs = await jobPages(read, `/actions/runs/${value.runId}/attempts/${value.runAttempt}/jobs`);
     const producer = producerJob("desktop", jobs, { ...env, GITHUB_RUN_ATTEMPT: value.runAttempt });
-    requireCheck(producer && producer.id === recorded.producerId, "Alpha metadata's recorded attempt has no matching successful producer");
+    requireCheck(producer && (copied ? current.ran !== null && ranAs(producer) === current.ran : producer.id === recorded.producerId), "Alpha metadata's recorded attempt has no matching successful producer");
     const run = await authenticatedAlphaParent(env, read, { waiting: true });
     requireCheck(Date.now() < deadline, "Release readiness timed out; no downstream publication is authorized");
     return run.status !== "waiting" ? value : false;

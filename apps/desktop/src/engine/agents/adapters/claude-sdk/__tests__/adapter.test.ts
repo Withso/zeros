@@ -12,9 +12,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ClaudeSdkAdapter } from "../adapter";
+import { FULL_ACCESS_STAYS_MS } from "../../shared/constants";
 import * as containedProcess from "../contained-process";
 import { HostExecutionBoundary } from "../../../containment/host-boundary";
 import {
@@ -5285,7 +5286,43 @@ describe("ClaudeSdkAdapter", () => {
 
     // The user switches the pill to "Full Access" — local id "full" must map
     // to bypass AND auto-resolve the pending request so the turn proceeds.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     await adapter.setMode({ sessionId: session.sessionId, modeId: "full" });
+    vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS);
+    expect((await decision).behavior).toBe("allow");
+    await adapter.dispose();
+  });
+
+  it.each([
+    ["a command, by passing Full Access on the way to another mode", "Bash", { command: "rm -rf build" }, "default"],
+    ["a plan, by passing it", "ExitPlanMode", { plan: "# Add a line" }, "default"],
+    ["a plan, by staying in it", "ExitPlanMode", { plan: "# Add a line" }, null],
+  ] as const)("never approves %s", async (_name, tool, input, next) => {
+    const perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], perms), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.setMode({ sessionId: session.sessionId, modeId: "plan" });
+    void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("plan it")] as never });
+    await tick();
+    const canUseTool = captured[0]?.canUseTool as (
+      t: string, i: Record<string, unknown>, o: { signal: AbortSignal; toolUseID?: string },
+    ) => Promise<{ behavior: string }>;
+    const decided = vi.fn(), decision = canUseTool(tool, input, { signal: new AbortController().signal, toolUseID: "t1" });
+    void decision.then(decided);
+    await tick();
+    expect(perms).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    await adapter.setMode({ sessionId: session.sessionId, modeId: "bypass" });
+    vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+    if (next) await adapter.setMode({ sessionId: session.sessionId, modeId: next });
+    vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS);
+    await Promise.resolve();
+    expect(decided).not.toHaveBeenCalled();
+    // The card's own button still decides.
+    expect(adapter.respondToPermission({ permissionId: perms[0]!.id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } as never })).toBe(true);
     expect((await decision).behavior).toBe("allow");
     await adapter.dispose();
   });

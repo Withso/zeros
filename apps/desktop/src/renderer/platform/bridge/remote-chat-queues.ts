@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
 import { RemoteResumeQueueResultSchema, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteChatEvent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
@@ -6,7 +7,7 @@ import { RemoteRefusedError } from "./remote-unavailable";
 const id = z.string().min(1), choice = z.string().nullable().optional();
 const DevicePromptsSchema = z.object({
   prompts: z.array(z.object({
-    operationId: id, text: z.string(), modeId: choice, modelId: choice,
+    operationId: id, text: z.string(), modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
     state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(),
   }).strict()),
   failed: z.array(z.object({ operationId: id, text: z.string() }).strict()),
@@ -17,11 +18,33 @@ type DevicePrompts = z.infer<typeof DevicePromptsSchema>;
 /** As main's `DevicePromptAction`. */
 export type RemotePromptAction =
   | { do: "list" }
-  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null }
+  | ({ do: "save"; operationId: string; text: string } & Partial<SentChoice>)
   | { do: "cancel" | "retry" | "dismiss"; operationId: string };
 
-/** The permission mode and model a chat's next message runs with. Null: the host's own default. */
+/**
+ * The permission mode and model a chat's next message runs with, and the model's effort and speed. Null: the host's own
+ * default. Without an effort or a speed the model runs as its agent starts it.
+ */
 export type RemoteChatChoice = NonNullable<RemoteChatQueue["choice"]>;
+/** As a computer is told: also what isn't chosen, so that it doesn't keep what the chat had. */
+export type SentChoice = Omit<RemoteChatChoice, "effort"> & { effort?: string | null };
+/** A mode, or a model with all that goes with it. */
+export type RemoteChoiceChange = Pick<SentChoice, "modeId"> | Omit<SentChoice, "modeId">;
+
+const kindOf = (change: RemoteChoiceChange) => "modeId" in change ? "mode" : "model";
+/** The choice once `change` counts. */
+export function changedChoice({ modeId, modelId, effort, speed }: RemoteChatChoice, change: RemoteChoiceChange): RemoteChatChoice {
+  if ("modeId" in change) return { modeId: change.modeId, modelId, ...(effort && { effort }), ...(speed && { speed }) };
+  return { modeId, modelId: change.modelId, ...(change.effort && { effort: change.effort }), ...(change.speed && change.speed !== "off" && { speed: change.speed }) };
+}
+
+/** What a person picked for a chat that isn't there yet. What is missing they left open. */
+export type RemoteChatPicks = Partial<RemoteChatChoice>;
+export function withPick(picks: RemoteChatPicks, change: RemoteChoiceChange): RemoteChatPicks {
+  if ("modeId" in change) return { ...picks, modeId: change.modeId };
+  const { modeId } = picks, { modeId: _, ...model } = changedChoice({ modeId: null, modelId: null }, change);
+  return { ...(modeId !== undefined && { modeId }), ...model };
+}
 
 export interface RemoteQueuedMessage {
   operationId: string;
@@ -46,6 +69,8 @@ export interface RemoteQueueView {
   paused: RemoteChatQueue["paused"];
   /** Someone using this device paused it. */
   pausedHere: boolean;
+  /** What waits there starts once other agents on that computer are done. */
+  waitsForOthers?: true;
   /** The turn that runs there. */
   turnId: string | null;
   /** As last known, with what was chosen here since. Undefined where there is nothing to choose. */
@@ -63,7 +88,7 @@ interface Chat {
   turnId: string | null;
   choice?: RemoteChatChoice;
   /** Chosen here, and not yet saved there. */
-  wanted: Partial<RemoteChatChoice>;
+  wanted: Partial<Record<"mode" | "model", RemoteChoiceChange>>;
   choosing: boolean;
   view?: RemoteQueueView;
   starting: Map<string, RemoteQueuedMessage>;
@@ -96,13 +121,16 @@ export class RemoteChatQueues {
     turn(chatKey: string): string | null;
     /** `before`: what this device sent before Stop and may not have left it yet. */
     stop(chatKey: string, turnId: string, before: readonly string[]): Promise<unknown>;
-    choose(chatKey: string, change: Partial<RemoteChatChoice>): Promise<unknown>;
+    choose(chatKey: string, change: RemoteChoiceChange): Promise<unknown>;
+    /** What a chat had when its computer last answered, also before the app's start. */
+    lastChoice?(chatKey: string): RemoteChatChoice | undefined;
+    keepChoice?(chatKey: string, choice: RemoteChatChoice | undefined): void;
   }) {}
 
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set(), saving: new Set() };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), choice: this.deps.lastChoice?.(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set(), saving: new Set() };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -118,6 +146,12 @@ export class RemoteChatQueues {
   /** The same object until something in it changes. Undefined until this device's own messages were read. */
   view(chatKey: string): RemoteQueueView | undefined {
     return this.chats.get(chatKey)?.view;
+  }
+
+  /** What was chosen for the chat, as far as this device knows, also before its own messages were read. */
+  choice(chatKey: string): RemoteChatChoice | undefined {
+    const chat = this.chats.get(chatKey);
+    return chat?.view ? chat.view.choice : chat?.choice ?? this.deps.lastChoice?.(chatKey);
   }
 
   /** The turn that runs there, also before this device's own messages were read. */
@@ -158,28 +192,28 @@ export class RemoteChatQueues {
   }
 
   /** Saves the mode or model for the chat's next message. Of several made quickly, only the last is sent. */
-  async choose(chatKey: string, change: Partial<RemoteChatChoice>): Promise<void> {
+  async choose(chatKey: string, change: RemoteChoiceChange): Promise<void> {
     const chat = this.chats.get(chatKey);
     if (!chat?.choice || !this.deps.connected(chat.hostId)) return;
-    this.show(chat, { wanted: { ...chat.wanted, ...change } });
+    this.show(chat, { wanted: { ...chat.wanted, [kindOf(change)]: change } });
     if (chat.choosing) return;
     chat.choosing = true;
     const failures: unknown[] = [];
     for (;;) {
-      const [next] = Object.entries(chat.wanted) as [keyof RemoteChatChoice, string | null][];
+      const [next] = Object.values(chat.wanted);
       if (!next) break;
-      const [kind, value] = next;
+      const kind = kindOf(next);
       let saved = false;
       try {
-        await this.deps.choose(chatKey, { [kind]: value });
+        await this.deps.choose(chatKey, next);
         saved = true;
       } catch (error) {
         failures.push(error);
       }
       const { [kind]: newest, ...rest } = chat.wanted;
       this.show(chat, {
-        wanted: newest === value ? rest : chat.wanted,
-        ...(saved && chat.choice && { choice: { ...chat.choice, [kind]: value } }),
+        wanted: newest === next ? rest : chat.wanted,
+        ...(saved && chat.choice && { choice: changedChoice(chat.choice, next) }),
       });
       // Also discards a read that began before this was saved.
       void this.read(chatKey, chat);
@@ -244,8 +278,11 @@ export class RemoteChatQueues {
     return chat.reading ??= (async () => {
       while (chat.again) {
         chat.again = false;
-        const host = await this.deps.waiting(chatKey).catch(() => null);
-        if (!chat.again && this.deps.connected(chat.hostId)) this.show(chat, { host: host ?? undefined, choice: host?.choice });
+        const host = await this.deps.waiting(chatKey).catch(() => undefined);
+        if (chat.again || !this.deps.connected(chat.hostId)) continue;
+        // Without an answer nobody knows whether the choice moved.
+        this.show(chat, { host: host ?? undefined, ...(host !== undefined && { choice: host?.choice }) });
+        if (host !== undefined) this.deps.keepChoice?.(chatKey, host?.choice);
       }
     })().finally(() => { chat.reading = undefined; });
   }
@@ -254,7 +291,7 @@ export class RemoteChatQueues {
     Object.assign(chat, change);
     if (!chat.device) return;
     const view: RemoteQueueView = {
-      ...merge(chat.device, chat.host, chat.turnId, chat.starting), ...(chat.choice && { choice: { ...chat.choice, ...chat.wanted } }),
+      ...merge(chat.device, chat.host, chat.turnId, chat.starting), ...(chat.choice && { choice: Object.values(chat.wanted).reduce(changedChoice, chat.choice) }),
     };
     if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
     chat.view = view;
@@ -269,11 +306,13 @@ function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: Remo
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
     const own = mine.get(sender.operationId);
     mine.delete(sender.operationId);
-    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender, state: "waiting" };
+    // This device's own, also where it no longer keeps it.
+    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender: sender.controllerId === deviceId ? null : sender, state: "waiting" };
   });
   const paused = host?.paused ?? null;
   return {
     messages: [...starting.values(), ...[...there, ...mine.values()].filter(message => !starting.has(message.operationId))], failed, ...(problem !== undefined && { problem }),
     paused, pausedHere: paused?.reason === "stopped" && paused.by.controllerId === deviceId, turnId,
+    ...(host?.waitsForOthers && !turnId && { waitsForOthers: true }),
   };
 }

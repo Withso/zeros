@@ -63,7 +63,7 @@ export interface ZerosEventEnvelope {
 
 let mainWindow: BrowserWindow | null = null;
 let localNavigationReady = false;
-let pendingLocalNavigation: string | null = null;
+let pendingLocalNavigation: { url: string; wanted?: () => boolean } | null = null;
 let openLocalNavigationWindow: (() => void) | undefined;
 
 /** Window construction stays in main, shared with macOS dock activation. */
@@ -73,9 +73,9 @@ export function setLocalNavigationWindowOpener(open: () => void): void {
 
 /** Navigation is one latest intent, not a replay of windowless agent traffic.
  * The renderer subscribes before consuming it through local_navigation_ready. */
-export function emitLocalNavigation(url: string): void {
+export function emitLocalNavigation(url: string, wanted?: () => boolean): void {
   if (!getMainWindow() || !localNavigationReady) {
-    pendingLocalNavigation = url;
+    pendingLocalNavigation = { url, wanted };
   } else {
     emitEvent("local-navigation", url);
   }
@@ -92,7 +92,8 @@ export function takePendingLocalNavigation(): string | null {
   localNavigationReady = true;
   const pending = pendingLocalNavigation;
   pendingLocalNavigation = null;
-  return pending;
+  // What waited for a window may no longer be wanted once there is one.
+  return pending && pending.wanted?.() !== false ? pending.url : null;
 }
 
 export function suspendLocalNavigation(): void {

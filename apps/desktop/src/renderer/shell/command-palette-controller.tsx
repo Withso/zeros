@@ -41,6 +41,7 @@ import { openRemoteWorkspace, remoteChatThread } from "../features/remote-hosts/
 import { knownRemoteChats } from "../features/remote-hosts/remote-preview";
 import { useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { isRemoteDestinationValue } from "../state/remote-destination";
+import { useRemoteChange } from "../state/use-remote-change";
 import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import type { Workspace } from "../platform/git";
 import {
@@ -369,6 +370,7 @@ function CommandPaletteSession({
     internalUser: false,
     localStorageSupported: isLocalStorageSupported(),
   };
+  const archiveThere = useRemoteChange(ownedActive?.path ?? "", "workspace.archive") === "yes";
   const capabilityInput = {
     workspace: ownedActive,
     folder: active.folder,
@@ -387,6 +389,7 @@ function CommandPaletteSession({
     chatSteps,
     gitShortcuts: gitShortcutsFor(gitTarget),
     canManage: !ownedActive || workspaceCanManage(ownedActive),
+    archiveThere,
     run: canRequestRun(),
     macFolder,
     updates: isElectron() && canRequestUpdateCheck(),

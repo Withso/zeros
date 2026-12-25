@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { publishFacts, someFiles } from "../publish-request";
-import { publishTools, publishText, type PublishAsk, type PublishOutcome } from "../publish-tool";
+import { publishTools, publishText, type PublishAsk, type PublishOffer, type PublishOutcome } from "../publish-tool";
 import { gitHost } from "./host-git-fixture";
 import { windowsTimeout } from "./profile-fixtures";
 
@@ -50,6 +50,21 @@ it("offers what this computer can do when the session starts, and gives the othe
   expect(hand).toHaveBeenCalledExactlyOnceWith("s1", "CallWorkspaceTool", input, expect.any(AbortSignal));
   for (const [client, name] of [[publish.client, "CallWorkspaceTool"], [only.client, "open_pull_request"], [both.client, "run"]] as const) expect(await client.callTool({ name, arguments: input }).then(reply => reply.isError, () => true)).toBe(true);
   expect(hand).toHaveBeenCalledOnce();
+});
+
+it("forbids git push and gh only where they don't reach GitHub", async () => {
+  const read = async (offer: PublishOffer) => {
+    const tools = (await publishTools(workspace => workspace === "native" && offer, vi.fn() as never)({ executionId: "s1", workspaceId: "native", cwd: "/x", signal: new AbortController().signal }))!;
+    onTestFinished(() => tools.dispose());
+    const [server] = tools.mcpServers as unknown as [{ url: string }], client = new Client({ name: "agent", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: Object.values(tools.env)[0]! } } }));
+    onTestFinished(() => client.close());
+    return [(await client.listTools()).tools[0]!.description!, String(await tools.preparePrompt!())];
+  };
+  for (const text of await read(true)) expect(text).toContain("Don't use git push or gh");
+  const beside = await read("beside-git");
+  for (const text of beside) expect(text).not.toMatch(/Don't|gh\b/);
+  expect(beside[0]).toContain("asks them first in a chat that asks");
 });
 
 it("refuses words that can't be on GitHub, and another caller", async () => {

@@ -15,8 +15,8 @@ import { resolveClaudeCli } from "../../agents/adapters/claude-sdk/binary-resolv
  * Opt-in: ZEROS_TEST_CLAUDE_SDK=1 runs a host chat's plan through the real
  * Claude adapter and the pinned Claude Code, against a loopback model with no
  * login: that its two questions at once reach the person and their answers
- * reach Claude, what it does once a person on a controller approves its plan,
- * and that the edit after it still asks.
+ * reach Claude, and that it carries out a plan that a person on a controller
+ * approved in the mode the chat was in before.
  */
 const run = process.env.ZEROS_TEST_CLAUDE_SDK === "1" && process.platform !== "win32";
 
@@ -75,7 +75,11 @@ afterAll(() => {
 });
 
 describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
-  it("asks while it plans, then carries out the approved plan in Default: the edit after it asks, and a denied edit changes nothing", async () => {
+  it.each([
+    ["Manual: the edit after it asks, and a denied edit changes nothing", null, true], ["Accept Edits, where the chat was before: the edit after it doesn't ask", "accept-edits", false],
+  ] as const)("asks while it plans, then carries out the approved plan in %s", async (_name, before, asks) => {
+    writeFileSync(path.join(checkout, "README.md"), "before\n");
+    results.length = 0;
     const cli = resolveClaudeCli().path;
     if (!cli) throw new Error("The pinned Claude Code runtime is not installed.");
     const home = path.join(root, "home");
@@ -127,15 +131,18 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
         await adapter.setMode({ sessionId, modeId });
       },
       setModel: (_agent, sessionId, value) => adapter.setModel({ sessionId, model: value }),
+      updateConfig: async (_agent, sessionId, env) => { await adapter.updateConfig({ sessionId, env }); },
       currentAgentInitialize: () => adapter.initialize(),
       answerPermission: (permissionId, response) => { adapter.respondToPermission({ permissionId, response }); return true; },
       answerQuestion: (questionId, response) => { adapter.respondToQuestion({ questionId, response }); return true; },
       dispose: () => adapter.dispose(),
     };
     const saved: Record<string, { modeId: string | null; modelId: string | null }> = { "chat-1": { modeId: "plan", modelId: null } };
+    let earlier: string | null = before;
     const choices: HostChatChoices = {
       get: chatId => saved[chatId] ?? { modeId: null, modelId: null },
       set: (chatId, choice) => { saved[chatId] = { ...(saved[chatId] ?? { modeId: null, modelId: null }), ...choice }; },
+      beforePlan: { get: () => earlier, set: (_chatId, modeId) => { earlier = modeId; } },
     };
     const published: HostAgentEvent[] = [];
     const sessions: HostAgentSessions = new HostAgentSessions(
@@ -153,7 +160,7 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
     try {
       expect(sessions.start({
         chatId: "chat-1", turnId: "00000000-0000-4000-8000-000000000001", provider: "claude", cwd: checkout, nativeWorkspaceId: "ws-1",
-        prompt: "Plan, then change README.md.", authorize: () => true,
+        prompt: "Plan, then change README.md.", authorize: () => true, mayActFreely: () => !asks,
       })).toBe(true);
       await vi.waitFor(() => expect(published.some(event => event.kind === "done")).toBe(true), { timeout: 90_000, interval: 100 });
     } finally {
@@ -162,20 +169,22 @@ describe.runIf(run)("a host chat's plan, with the pinned Claude Code", () => {
     }
     console.log(`Claude plan exit on a host: ${timeline.join(" ")}`);
     // All of them reached the person: both questions as one, then the plan, and the edit after it.
-    expect(timeline.filter(entry => /^(question|ask):/.test(entry))).toEqual(["question:2", "ask:ExitPlanMode", "ask:Edit"]);
+    expect(timeline.filter(entry => /^(question|ask):/.test(entry))).toEqual(["question:2", "ask:ExitPlanMode", ...(asks ? ["ask:Edit"] : [])]);
     expect(published.find(event => event.kind === "question")).toMatchObject({ questions: [
       { prompt: "Which tone?", choices: [{ label: "Formal", description: "For customers" }, { label: "Casual" }], several: false, other: true },
       { prompt: "Which parts?", choices: [{ label: "Head" }, { label: "Body" }], several: true, other: true },
     ] });
     expect(results[0]).toContain("Which tone? \u2192 Casual");
     expect(results[0]).toContain("Which parts? \u2192 Head, Body");
-    expect(readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("before\n");
+    expect(readFileSync(path.join(checkout, "README.md"), "utf8")).toBe(asks ? "before\n" : "after\n");
+    expect([saved["chat-1"]!.modeId, earlier]).toEqual([before, null]);
+    // Into that mode for the rest of the turn, and out of it with its end.
+    if (!asks) return expect(timeline.filter(entry => entry.startsWith("mode:")).slice(-2)).toEqual(["mode:accept-edits", "mode:default"]);
     // Claude left the plan for Default itself, or the host put it there, before the edit; never a mode that doesn't ask.
     const edit = timeline.indexOf("ask:Edit");
     expect(timeline.slice(0, edit).filter(entry => entry.startsWith("mode:")).at(-1)).toBe("mode:default");
     expect(timeline.filter(entry => /^(mode|set):(accept-edits|acceptEdits|auto|bypass)/.test(entry))).toEqual([]);
     // The denied edit's result reached the model; the chat doesn't plan again.
     expect(results.at(-1)).toMatch(/denied/i);
-    expect(saved["chat-1"]!.modeId).toBeNull();
   }, 120_000);
 });

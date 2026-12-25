@@ -14,16 +14,21 @@ type Waiting = { action: keyof HandoverResults; done(data: unknown): void; fail(
 export class HandoverLine {
   private readonly waiting = new Map<string, Waiting>();
   private others = false;
+  private results = false;
+  /** Set by the engine. The app heard a turn end in a chat on a computer, or reaches a place again: null for all of them. */
+  hears?: { ended(sessionId: string): void; back(hostId: string | null): void };
 
   /** Main asks what became of the work for as long as it may take to begin, and answers before this gives up. */
   constructor(private readonly write: (line: string) => void, private readonly timeoutMs = TIMEOUT_MS, private readonly startMs = HANDOVER_START_MS + TIMEOUT_MS) {}
 
   readonly available = (): boolean => this.others;
+  readonly resultsCome = (): boolean => this.results;
   readonly computers = (signal?: AbortSignal) => this.ask("computers", {}, signal);
   readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always = false) => this.ask("send", { draft, agreed, ...(always && { always }) }, signal);
-  readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen: { after?: string | undefined; known?: HandoverChat["state"] | undefined } = {}) =>
+  readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen: { after?: string | undefined; known?: HandoverChat["state"] | undefined; work?: string | undefined } = {}) =>
     this.ask("read", { ...at, messages, ...seen }, signal);
-  readonly stop = (handoverId: string, signal?: AbortSignal) => this.ask("stop", { handoverId }, signal);
+  readonly mayGoOn = () => this.ask("results", {});
+  readonly stop = (hostId: string, handoverIds: readonly string[], signal?: AbortSignal) => this.ask("stop", { hostId, handoverIds }, signal);
 
   private ask<K extends keyof HandoverResults>(action: K, fields: object, signal?: AbortSignal): Promise<HandoverResults[K]> {
     signal?.throwIfAborted();
@@ -52,8 +57,18 @@ export class HandoverLine {
   }
 
   accept(message: unknown): boolean {
-    const { type, any } = (message ?? {}) as { type?: unknown; any?: unknown };
-    if (type === "host.handover.computers") { this.others = any === true; return true; }
+    const { type, any, results } = (message ?? {}) as { type?: unknown; any?: unknown; results?: unknown };
+    if (type === "host.handover.computers") {
+      this.others = any === true; this.results = results === true;
+      if (this.others && this.results) this.hears?.back(null);
+      return true;
+    }
+    if (type === "host.handover.ended" || type === "host.handover.back") {
+      const { sessionId, hostId } = message as { sessionId?: unknown; hostId?: unknown };
+      if (type === "host.handover.ended" && typeof sessionId === "string") this.hears?.ended(sessionId);
+      if (type === "host.handover.back" && typeof hostId === "string") this.hears?.back(hostId);
+      return true;
+    }
     if (type !== "host.handover.response") return false;
     const parsed = HandoverResponseSchema.safeParse(message), waiting = parsed.success ? this.waiting.get(parsed.data.requestId) : undefined;
     if (!parsed.success || !waiting) return true;
@@ -65,7 +80,7 @@ export class HandoverLine {
 
   /** The app went, or another one came. What it was asked may have happened: a yes on its way is unclear, the rest just ends. */
   reset(): void {
-    this.others = false;
+    this.others = this.results = false;
     for (const waiting of [...this.waiting.values()]) if (waiting.action === "send") waiting.done({ state: "unknown" }); else waiting.fail(closed());
   }
 }

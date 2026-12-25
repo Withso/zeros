@@ -14,6 +14,10 @@ vi.mock("../cloud-workspace-catalog", async original => ({
   ...await original<typeof import("../cloud-workspace-catalog")>(),
   cloudWorkspaceDocument: (target: { organizationId: string; workspaceId: string }) => control.documents.get(`${target.organizationId}/${target.workspaceId}`),
 }));
+const remote = vi.hoisted(() => ({ rename: vi.fn(async (_chat: string, _title: string) => {}) }));
+vi.mock("../../platform/bridge/remote-host-bridge", async original => ({
+  ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ renameChat: remote.rename }),
+}));
 vi.mock("../../platform/cloud-v2", async original => ({
   ...await original<typeof import("../../platform/cloud-v2")>(),
   editCloudV2Chat: (target: { workspaceId: string }, chatId: string, change: unknown, _key: string, signal?: AbortSignal) => {
@@ -28,6 +32,8 @@ vi.mock("../../shared/ui/primitives/elements", async original => ({
     info: (title: string) => { control.toasts.push({ title }); },
   },
 }));
+import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { useWorkspaceStore } from "../workspace-store";
 import { editChat, hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "../cloud-chat-edits";
 import { ChatEngineMirror } from "../chat-engine-mirror";
@@ -59,6 +65,30 @@ beforeEach(() => {
   for (const existing of [...useWorkspaceStore.getState().chats]) dispatch({ type: "DELETE_CHAT", id: existing.id });
   for (const added of [chat(id(ws, "a"), folder(ws)), chat(id(ws, "b"), folder(ws)), chat(id(other, "c"), folder(other)), chat("local-chat", "/local/repo")])
     dispatch({ type: "ADD_CHAT", chat: added });
+});
+
+describe("a chat on another computer", () => {
+  const there = "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555";
+  const chatId = remoteScopedId({ hostId: "44444444-4444-4444-8444-444444444444", workspaceId: "55555555-5555-4555-8555-555555555555" }, "66666666-6666-4666-8666-666666666666");
+  it("shows its new name at once, and the old one again when that computer refuses it", async () => {
+    dispatch({ type: "ADD_CHAT", chat: chat(chatId, there) });
+    editChat(dispatch, chatId, { title: "Login" });
+    expect(row(chatId).title).toBe("Login");
+    expect(remote.rename).toHaveBeenCalledExactlyOnceWith(chatId, "Login");
+    await settle();
+    expect([row(chatId).title, control.toasts]).toEqual(["Login", []]);
+    remote.rename.mockRejectedValue(new RemoteRefusedError("capability-not-granted"));
+    editChat(dispatch, chatId, { title: "Sign-in" });
+    await settle();
+    expect(row(chatId).title).toBe("Login");
+    expect(control.toasts).toEqual([{ title: "Couldn't rename the chat", description: "You may not change names there now." }]);
+    // Somebody else's name arrived before the refusal: that one stays.
+    editChat(dispatch, chatId, { title: "Mine" });
+    dispatch({ type: "UPDATE_CHAT_TITLE", id: chatId, title: "Theirs" });
+    await settle();
+    expect(row(chatId).title).toBe("Theirs");
+    expect(control.calls).toEqual([]);
+  });
 });
 
 describe("chat rename and archive through the control plane", () => {

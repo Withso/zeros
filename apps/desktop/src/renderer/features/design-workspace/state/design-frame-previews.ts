@@ -31,6 +31,7 @@ import type {
   DesignPreviewStore,
 } from "../../../platform/design-preview-store";
 import { DesignPreviewCache, type DesignPreviewBlobImage } from "./design-preview-cache";
+import type { DesignPreviewRecall } from "./design-thumbnail-batches";
 import { DESIGN_SOURCE_SURFACE_LIMITS } from "../design-source-surfaces";
 import { DESIGN_IMAGE_DECODED_BYTES, type DesignImageResidency } from "./design-image-residency";
 
@@ -56,6 +57,7 @@ const TOUCH_FLUSH_MS = 10_000;
 const CHANGE_BATCH_MS = 100;
 const HOST_UNAVAILABLE_BACKOFF_MS = 5 * 60_000;
 const FAILURE_BACKOFF_MS = 15_000;
+const MAX_CONNECTION_BACKOFF_MS = 2 * 60_000;
 const CAPACITY_BACKOFF_MS = 2_000;
 const MAX_CAPACITY_BACKOFF_MS = 30_000;
 const MAX_FAILURES = 2;
@@ -162,11 +164,16 @@ export interface DesignFramePreviewDependencies {
       capture?: { key: string; priority: "visible" | "detail" | "nearby" };
     },
     signal?: AbortSignal,
+    /** Takes the request back as long as nothing draws it; ignored after that. */
+    recall?: DesignPreviewRecall,
   ): Promise<DesignPreviewReply>;
   /** Pictures rendered at once for this owner (default one), and with a
    * level, at once of that level. A renderer-side vector producer runs
    * several; the native capture host stays serial. */
   concurrency?(owner: DesignPreviewOwner, level?: DesignPreviewLevel): number;
+  /** Whether a picture of this level leaves its render slot when it arrives,
+   * before it is encoded (default no). For an engine that renders in batches. */
+  freesOnArrival?(owner: DesignPreviewOwner, level: DesignPreviewLevel): boolean;
   /** Remaining camera-gesture quiet time; canvas-wide notices wait for it. */
   quietMs?(): number;
   /** The canvas background lane: one task at a time, after input settles. */
@@ -179,7 +186,7 @@ export interface DesignFramePreviewDependencies {
   /** Cloud pictures render only while the VM runs; Local always may. */
   canProduce(owner: DesignPreviewOwner): boolean;
   /** Whether frames beyond one viewport render too (default yes). A cloud
-   * capture starts a browser on the VM the agents run on. */
+   * machine that draws one frame at a time pictures only the near ones. */
   rendersFar?(owner: DesignPreviewOwner): boolean;
   /** The pause after one render before the next for this owner (default
    * none), which leaves its capture host free for explicit captures. */
@@ -210,8 +217,24 @@ interface Picture {
 
 /** Encoded pictures remain cacheable independently of visible pixel leases. */
 const POOL_MAX_ENTRIES = 10_000;
-/** At most this many pictures render at once (two batches of a batching engine). */
-const DESIGN_PREVIEW_MAX_PARALLEL = 128;
+/** At most this many pictures render at once: the two batches of a batching
+ * engine and the next one, which fills meanwhile. */
+const DESIGN_PREVIEW_MAX_PARALLEL = 192;
+/** This many arrived pictures don't count while they wait for their encoding.
+ * With an encoder that stands still all places end up there, and no more is asked for. */
+const DESIGN_PREVIEW_MAX_ENCODING = 128;
+
+/** A picture in the making. */
+interface Production {
+  readonly controller: AbortController;
+  readonly recall: AbortController;
+  readonly demand: DesignPreviewDemand;
+  readonly item: DesignPreviewDemandItem;
+  readonly epoch: number;
+  readonly key: string;
+  /** Rendered, and out of its render slot. */
+  arrived?: true;
+}
 
 interface Attempt {
   failures: number;
@@ -360,6 +383,12 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The connection to a cloud machine broke or was replaced. No frame is at
+ * fault, so its whole canvas pauses and no frame uses up its attempts. */
+export function designPreviewConnectionLost(error: unknown): boolean {
+  return /design connection unavailable|cloud connection changed/i.test(errorText(error));
+}
+
 export class DesignFramePreviews {
   private readonly diskBudget: number;
   /** Encoded pictures, their object URLs and leases. */
@@ -392,8 +421,10 @@ export class DesignFramePreviews {
    * if it returns to the same owner and generation before that work ends. */
   private productionEpoch = 0;
   /** Renders in flight, and their keys so a parallel slot never repeats one. */
-  private readonly productions = new Set<{ controller: AbortController; demand: DesignPreviewDemand; item: DesignPreviewDemandItem; epoch: number; key: string }>();
+  private readonly productions = new Set<Production>();
   private readonly producingKeys = new Set<string>();
+  /** Frames near the screen, as of the last demand that met a picture in the making. */
+  private near: ReadonlySet<string> = new Set();
   private pumpTimer: unknown = null;
   private readonly attempts = new Map<string, Attempt>();
   /** Keys whose engine answer was stale; a refreshed snapshot supersedes them. */
@@ -405,6 +436,8 @@ export class DesignFramePreviews {
    * page larger than a budget cannot render in a loop. */
   private readonly made = new Set<string>();
   private readonly hostRetryAt = new Map<string, number>();
+  /** Lost connections in a row per workspace, without a picture in between. */
+  private readonly lostConnections = new Map<string, number>();
   /** workspaceId → when its last render ended, for the owner's render gap. */
   private readonly renderedAt = new Map<string, number>();
   private readonly demandKeys = new Map<DesignPreviewDemandItem, string>();
@@ -605,6 +638,7 @@ export class DesignFramePreviews {
     while (this.firstSeen.size > 4096) this.firstSeen.delete(this.firstSeen.keys().next().value!);
     this.demand = demand;
     this.cancelObsoleteProduction();
+    this.recallUnseen(demand);
     this.wanted.clear();
     for (const item of demand.items)
       this.wanted.set(designPreviewFrameKey(demand.owner, item.file, demand.theme), item.sourceVersion);
@@ -659,6 +693,18 @@ export class DesignFramePreviews {
     for (const production of this.productions)
       if (!this.canAccept(production.demand, production.item, production.epoch))
         production.controller.abort(new Error("Design preview owner or generation retired."));
+  }
+
+  /** When the camera shows frames that have no picture yet, the ones that wait
+   * for a batch and are no longer near the screen give them their slots. */
+  private recallUnseen(demand: DesignPreviewDemand): void {
+    if (!this.productions.size) return;
+    const near = new Set<string>();
+    for (const item of demand.items) if (item.near !== false) near.add(this.demandKeys.get(item)!);
+    this.near = near;
+    if (![...near].some((key) => this.missing(key))) return;
+    for (const production of this.productions)
+      if (!near.has(production.key)) production.recall.abort(new Error("Design preview made way for a frame on the screen."));
   }
 
   // ── Owners ─────────────────────────────────────────────
@@ -938,6 +984,12 @@ export class DesignFramePreviews {
 
   // ── Production ─────────────────────────────────────────
 
+  /** Neither here, on the way, on disk, nor known to have moved on. */
+  private missing(key: string): boolean {
+    return !(this.pictures.has(key) || this.reading.has(key) || this.stale.has(key) || this.made.has(key) ||
+      this.producingKeys.has(key) || this.index?.has(key));
+  }
+
   private next(now: number): { item: DesignPreviewDemandItem; key: string } | { waitUntil: number } | null {
     const demand = this.demand;
     if (!demand) return null;
@@ -946,7 +998,8 @@ export class DesignFramePreviews {
     // Each level has its own limit: large pictures cost far more to render,
     // decode and encode than the small ones a batch fills.
     const running = new Map<DesignPreviewLevel, number>();
-    for (const production of this.productions) running.set(production.item.level, (running.get(production.item.level) ?? 0) + 1);
+    for (const production of this.productions)
+      if (!production.arrived) running.set(production.item.level, (running.get(production.item.level) ?? 0) + 1);
     const full = new Map<DesignPreviewLevel, boolean>();
     const levelFull = (level: DesignPreviewLevel) => {
       let value = full.get(level);
@@ -960,10 +1013,8 @@ export class DesignFramePreviews {
       if (item.near === false && !far) continue;
       if (levelFull(item.level)) continue;
       const key = this.demandKeys.get(item)!;
-      if (this.pictures.has(key) || this.reading.has(key) || this.stale.has(key) || this.made.has(key) ||
-        this.producingKeys.has(key)) continue;
       // Stored but not yet read: the read in flight or the next hydrate paints it.
-      if (this.index?.has(key)) continue;
+      if (!this.missing(key)) continue;
       const attempt = this.attempts.get(key);
       if (attempt && (attempt.failures >= MAX_FAILURES || attempt.capacity > MAX_CAPACITY_RETRIES)) continue;
       if (attempt && attempt.retryAt > now) {
@@ -982,10 +1033,18 @@ export class DesignFramePreviews {
     return waitUntil === Infinity ? null : { waitUntil };
   }
 
+  /** Pictures that hold a render slot: all in the making, except the arrived
+   * ones up to their own bound. */
+  private rendering(): number {
+    let arrived = 0;
+    for (const production of this.productions) if (production.arrived) arrived++;
+    return this.productions.size - Math.min(arrived, DESIGN_PREVIEW_MAX_ENCODING);
+  }
+
   private pump(): void {
     if (!this.demand) return;
     const limit = Math.max(1, Math.min(DESIGN_PREVIEW_MAX_PARALLEL, Math.floor(this.deps.concurrency?.(this.demand.owner) ?? 1)));
-    if (this.productions.size >= limit) return;
+    if (this.rendering() >= limit) return;
     if (this.pumpTimer !== null) {
       this.deps.clearTimer(this.pumpTimer);
       this.pumpTimer = null;
@@ -1014,11 +1073,17 @@ export class DesignFramePreviews {
     }
     const { item, key } = next;
     const epoch = this.productionEpoch;
-    const production = { controller: new AbortController(), demand, item, epoch, key };
+    const production: Production = { controller: new AbortController(), recall: new AbortController(), demand, item, epoch, key };
+    const arrived = () => {
+      if (production.arrived || !this.deps.freesOnArrival?.(demand.owner, item.level)) return;
+      production.arrived = true;
+      this.pump();
+    };
     this.productions.add(production);
     this.producingKeys.add(key);
     const priority = item.near === false ? "nearby" : item.level === "detail" ? "detail" : "visible";
-    void this.deps.schedule(() => this.produce(demand, item, key, epoch, production.controller.signal, priority), {
+    void this.deps.schedule(() => this.produce(demand, item, key, epoch, production.controller.signal,
+      { signal: production.recall.signal, stands: () => !this.near.has(key) }, priority, arrived), {
       key, signal: production.controller.signal, priority, owner: demand.owner,
     })
       .catch(() => {})
@@ -1028,7 +1093,7 @@ export class DesignFramePreviews {
         this.pump();
       });
     // Fill the remaining parallel slots with the next wanted pictures.
-    if (this.productions.size < limit) this.pump();
+    if (this.rendering() < limit) this.pump();
   }
 
   private canAccept(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, epoch: number, exactLevel = false): boolean {
@@ -1041,8 +1106,8 @@ export class DesignFramePreviews {
         (candidate.near !== false || (this.deps.rendersFar?.(demand.owner) ?? true)));
   }
 
-  private async produce(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, key: string, epoch: number, signal: AbortSignal,
-    priority: "visible" | "detail" | "nearby" = "visible"): Promise<void> {
+  private async produce(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, key: string, epoch: number, signal: AbortSignal, recall: DesignPreviewRecall,
+    priority: "visible" | "detail" | "nearby", arrived: () => void): Promise<void> {
     // The lane may run this after input settled for a while; re-check that
     // the picture is still wanted and allowed.
     if (signal.aborted || !this.canAccept(demand, item, epoch, true) || this.pictures.has(key)) return;
@@ -1066,14 +1131,15 @@ export class DesignFramePreviews {
       reply = await this.deps.render(demand.owner, {
         file: item.file, sourceVersion: item.sourceVersion, theme: demand.theme,
         maxDimension: DESIGN_PREVIEW_LEVELS[renderLevel], capture: { key, priority },
-      }, signal);
+      }, signal, recall);
     } catch (error) {
-      if (this.canAccept(demand, item, epoch)) this.failed(demand.owner, key, errorText(error));
+      if (!(recall.signal.aborted && error === recall.signal.reason) && this.canAccept(demand, item, epoch)) this.failed(demand.owner, key, errorText(error));
       return;
     } finally {
       this.renderedAt.set(demand.owner.workspaceId, this.deps.now());
       if (this.renderedAt.size > 256) this.renderedAt.delete(this.renderedAt.keys().next().value!);
     }
+    this.lostConnections.delete(demand.owner.workspaceId);
     // A current generation can still use this resolution after zoom changes.
     // Another generation, owner or hidden canvas cannot adopt its result.
     if (!this.canAccept(demand, item, epoch)) return;
@@ -1085,6 +1151,7 @@ export class DesignFramePreviews {
     }
     if (reply.sourceVersion !== item.sourceVersion || reply.theme !== demand.theme) return;
     const png = new Blob([decodeBase64(reply.data)], { type: "image/png" });
+    arrived();
     const encoded = await this.deps.encode(png, renderLevel).catch(() => png);
     if (!this.canAccept(demand, item, epoch)) return;
     const rendered = { blob: encoded.size > 0 && encoded.size <= png.size ? encoded : png, width: reply.width, height: reply.height };
@@ -1144,6 +1211,14 @@ export class DesignFramePreviews {
     }
     if (/active design directory changed/i.test(message)) {
       this.stale.add(key);
+      return;
+    }
+    if (designPreviewConnectionLost(message)) {
+      // One loss answers every picture under way.
+      if ((this.hostRetryAt.get(owner.workspaceId) ?? 0) > now) return;
+      const lost = (this.lostConnections.get(owner.workspaceId) ?? 0) + 1;
+      this.lostConnections.set(owner.workspaceId, lost);
+      this.hostRetryAt.set(owner.workspaceId, now + Math.min(MAX_CONNECTION_BACKOFF_MS, FAILURE_BACKOFF_MS * 2 ** (lost - 1)));
       return;
     }
     const attempt = this.attempts.get(key) ?? { failures: 0, capacity: 0, retryAt: 0 };

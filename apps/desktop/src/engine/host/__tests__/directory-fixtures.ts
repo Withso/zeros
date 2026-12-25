@@ -1,4 +1,4 @@
-import { RemoteGithubRequestSchema, remoteGithubSigned, type RemoteGithubIntent, RemoteGithubIntentSchema } from "@zeros/protocol/remote-github";
+import { RemoteGithubRequestSchema, remoteGithubSigned, type RemoteGithubIntent, RemoteGithubIntentSchema, RemoteGithubStandingSchema, RemoteGithubUseSchema, type RemoteGithubUseReply } from "@zeros/protocol/remote-github";
 import { randomBytes } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,7 +13,9 @@ type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">
 /** A control plane on loopback that answers one host over HTTP, holding a question until it has something newer. */
 export async function loopbackDirectory(audience: RemoteDirectory["audience"], facts: Facts, holdMs = 25_000) {
   let current = facts, reachable = true, paused = false, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
-  const github: RemoteGithubIntent[] = [], received: string[] = [];
+  const github: RemoteGithubIntent[] = [], received: string[] = [], used: string[] = [];
+  /** What `git` and `gh` there get for this repository. */
+  let use: (project: string) => RemoteGithubUseReply = () => ({ state: "refused", reason: "repository-refused" });
   const asked: Array<{ after: number | null; keySequence: number }> = [];
   /** What it says to a computer that names its Relay room. An older Zeros has no such route; 30 days after a removal the computer is unknown. */
   let rooms: "older" | "kept" | "removed" | "forgotten" = "older";
@@ -22,6 +24,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   let handovers: string | null = null;
   const handoversAsked: number[] = [];
   const waiting = new Set<() => void>();
+  const signedBy = (key: string, use: Parameters<typeof remoteGithubSigned>[0], text: string, signature: string) => nodeRemoteCrypto.verify(key, remoteGithubSigned(use, text), signature);
   const wake = () => { for (const resume of [...waiting]) resume(); };
   const server = http.createServer((request, response) => {
     void (async () => {
@@ -41,12 +44,21 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
         const signed = RemoteGithubIntentSchema.parse(JSON.parse(intent.payload));
         if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
             !current.members.some(m => m.devices.includes(intent.deviceKey)) ||
-            !nodeRemoteCrypto.verify(audience.hostKey, remoteGithubSigned("request", payload), signature) ||
-            !nodeRemoteCrypto.verify(intent.deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature))
+            !signedBy(audience.hostKey, "request", payload, signature) ||
+            !signedBy(intent.deviceKey, "intent", intent.payload, intent.signature))
           return void response.writeHead(403).end();
         github.push(signed);
         if (signed.use === "fetch") return void response.destroy();
         return void response.writeHead(200).end(JSON.stringify({ state: "refused", reason: "repository-refused" }));
+      }
+      if (request.url === "/v1/remote-hosts/github-use") {
+        const { hostId, profileId, standing } = RemoteGithubUseSchema.parse(JSON.parse(payload)), signed = RemoteGithubStandingSchema.parse(JSON.parse(standing.payload));
+        if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
+            !signedBy(audience.hostKey, "use", payload, signature) ||
+            !signedBy(standing.deviceKey, "standing", standing.payload, standing.signature))
+          return void response.writeHead(403).end();
+        used.push(signed.project);
+        return void response.writeHead(200).end(JSON.stringify(current.members.some(m => m.devices.includes(standing.deviceKey)) ? use(signed.project) : { state: "refused", reason: "ended" }));
       }
       if (request.url === "/v1/remote-hosts/room") {
         if (rooms === "older") return void response.writeHead(404).end();
@@ -80,7 +92,9 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github, named,
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github, named, used,
+    /** Answers `git` and `gh` from here on. */
+    githubUse(answer: typeof use) { use = answer; },
     rooms(answer: typeof rooms) { rooms = answer; if (answer === "forgotten") wake(); },
     /** Passes the routes for work that agents hand over to a stand-in at this origin, or answers them with 404. */
     handovers(origin: string | null) { handovers = origin; },

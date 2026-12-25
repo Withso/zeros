@@ -30,7 +30,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     const draft = await box.innerText();
     await drive("ask", [{ id: "first" }]);
     await expect(card).toContainText("Let this agent hand work to tower?");
-    await expect(card.locator("[data-permission-context-item]")).toHaveText(["Codex", "New workspace in website", "Uses the sign-in on tower"]);
+    await expect(card.locator("[data-permission-context-item]")).toHaveText(["Codex · Default model", "New workspace in website", "Uses the sign-in on tower"]);
     await expect(card).toContainText("Run the benchmarks and send me the numbers.");
     await expect(no).toBeFocused();
     await expect(state).toHaveText("approval");
@@ -133,5 +133,30 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await expect(card).toHaveCount(0);
     await shoot(`elsewhere-${theme}`);
     check(`Without a pairing the call says where its question waits in ${theme}`, (await told("alerts")).length === alerts);
+
+    await page.goto(`${base}?theme=${theme}`);
+    await expect(state).toHaveText("running");
+    await drive("over");
+    const rows = page.locator("[data-local-note=done] > div");
+    await expect(rows).toHaveText([/^Chat finishedCodexBenchmarks of the new buildon tower · completed$/, /^Chat finishedon another computer · failed$/, /^Chat finishedClaudeCompare the numbers .*in Cloud · completed$/]);
+    await expect(rows.locator("[data-local-link-pill]")).toHaveCount(2);
+    await expect(page.locator("[data-user-bubble]")).toHaveCount(1);
+    await expect(page.getByText("Work you handed on is over")).toHaveCount(0);
+    await shoot(`over-${theme}`);
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 420, height: 700 });
+    await expect.poll(() => rows.evaluateAll(all => all.every(row => row.scrollWidth <= row.clientWidth && row.clientHeight < 32))).toBe(true);
+    await expect.poll(() => rows.locator("[data-tool-preview]").evaluateAll(all => all.every(end => end.scrollWidth <= end.clientWidth))).toBe(true);
+    await shoot(`over-narrow-${theme}`);
+    await page.setViewportSize(size);
+    check(`Work that is over is a row of its own and nobody's message in ${theme}`, true);
+
+    await page.goto(`${base}?theme=${theme}`);
+    await expect(state).toHaveText("running");
+    await drive("over", true);
+    await expect(rows).toHaveText([/^Chat finishedCodexBenchmarks of the new buildon tower · completed$/, /^Chat finishedLinton another computer · failed$/, /^Chat finishedClaudeCompare the numbers .*in Cloud · completed$/]);
+    await expect(page.locator("[data-user-bubble]")).toHaveCount(1);
+    await shoot(`over-local-${theme}`);
+    check(`A chat on this Mac shows the same row in ${theme}`, true);
   }
 }

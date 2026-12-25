@@ -28,6 +28,10 @@ it("takes the status its computer says, and none that this app doesn't know", ()
   expect(["in-review", "paused", undefined].map(at)).toEqual(["in-review", "in-progress", "in-progress"]);
 });
 
+it("carries since when a workspace there is archived", () => {
+  expect([undefined, 70].map(archivedAt => machineRows({ ...source, rows: [{ ...row, archivedAt }] }, [machine], "me", null, projects)[0]!.workspace.archivedAt)).toEqual([null, 70]);
+});
+
 it("refuses ambiguous, folder and malformed workspace identities", () => {
   const rows = [key, key, key + "/file", key + "/..", "/tmp/boston", "remote:invalid", "cloud://a/b"].map(key => ({ ...row, key }));
   expect(machineRows({ ...source, rows }, [machine], "me", null, projects)).toEqual([]);

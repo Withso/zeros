@@ -138,6 +138,8 @@ export function paletteCapabilities(input: {
   gitShortcuts?: ReadonlySet<GitShortcut>;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
   canManage?: boolean;
+  /** Another computer can archive its workspace now, and this person may. */
+  archiveThere?: boolean;
   /** The workspace's default run action can start (⌘R). */
   run?: boolean;
   /** The active workspace's folder on this Mac, when it has one. */
@@ -188,7 +190,7 @@ export function paletteCapabilities(input: {
     // The right-click menu's rules: the folder row has nothing to archive.
     archive:
       !!managed &&
-      !remote &&
+      (!remote || !!input.archiveThere) &&
       !input.loading &&
       !workspaceIsReadOnly(managed) &&
       !isLocalMainWorkspace(managed),

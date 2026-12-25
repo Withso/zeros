@@ -200,7 +200,7 @@ import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
-import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
+import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "./project-page";
 import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
 import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
@@ -695,8 +695,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     : "";
   const projectCloudNames = useMemo(() => (projectCloudKey ? projectCloudKey.split("\n") : NO_CLOUD_REPOSITORIES), [projectCloudKey]);
   const joinedProjects = useMemo(
-    () => (unified ? settingsProjects(projects, projectCloudNames) : NO_SETTINGS_PROJECTS),
-    [unified, projects, projectCloudNames],
+    () => (unified ? projectsByName(settingsProjects(projects, projectCloudNames), githubLevels.projects) : NO_SETTINGS_PROJECTS),
+    [unified, projects, projectCloudNames, githubLevels.projects],
   );
   // A cloud project gets its own page unless a joined page already shows it (one repository, the one its page names).
   const cloudOnlyProjects = useMemo(() => !unified || !githubLevels.projects ? NO_CLOUD_PROJECTS

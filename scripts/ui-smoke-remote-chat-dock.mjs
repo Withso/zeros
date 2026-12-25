@@ -12,9 +12,16 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   const card = page.locator("[data-queued-messages]"), box = page.getByRole("textbox", { name: "Message" });
   const button = name => page.getByRole("button", { name, exact: true });
   const calls = () => page.evaluate(() => globalThis.remoteDock.calls.filter(call => call !== "list"));
+  // For 200 ms after it got the focus, the editor takes a caret at the very start for a browser's mistake.
+  const toRows = async () => {
+    await page.waitForTimeout(250);
+    await box.press("Home");
+    await page.waitForTimeout(50);
+    await box.press("ArrowUp");
+  };
   const drive = (name, ...args) => page.evaluate(([to, values]) => globalThis.remoteDock[to](...values), [name, args]);
 
-  await expect(box).toHaveAttribute("placeholder", "Send follow up");
+  await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "Send follow up");
   await expect(card).toContainText("2 queued messages · Paused by Priya");
   const senders = card.locator("[data-queued-sender]");
   await expect(senders).toHaveText(["Priya", "You"]);
@@ -27,9 +34,50 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(2);
   check("Another person's message can only be copied", true);
 
+  // A browser may keep its clipboard from the page, as CI's does. This one only notes what is copied.
+  await page.evaluate(() => {
+    window.copiedHere = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.copiedHere.push(text); } } });
+  });
+  // With the mouse, in the middle of each button, whatever lies there: the sender's name fades out over them, and took the click.
+  const press = async (row, name) => {
+    await row.hover();
+    const at = await row.getByRole("button", { name, exact: true }).boundingBox();
+    await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  };
+  const copied = row => row.getByRole("button", { name: "Copied", exact: true }).waitFor({ timeout: 2_000 }).then(() => true, () => false);
+  const [theirs, own] = [card.locator("[data-queued-id]").first(), card.locator("[data-queued-id]").nth(1)], pressed = [];
+  for (const row of [theirs, own]) { await press(row, "Copy"); pressed.push(await copied(row)); }
+  pressed.push(await page.evaluate(() => window.copiedHere.join()) === "Add tests for the retry,Then update the changelog");
+  await press(own, "Delete");
+  // The computer reports its changed list.
+  await drive("away");
+  pressed.push(await expect(card.locator("[data-queued-id]")).toHaveCount(1, { timeout: 2_000 }).then(() => true, () => false));
+  check("Each button of a waiting message takes the mouse, also under its sender's name", pressed.every(Boolean) && (await calls()).join() === "cancel", [...pressed, ...await calls()].join());
+  const unsent = page.locator("[data-turn-failure-card] [data-queued-id]"), did = [];
+  for (const name of ["Copy", "Remove", "Edit", "Retry"]) {
+    await drive("drop");
+    await expect(unsent).toHaveCount(1);
+    await press(unsent, name);
+    if (name === "Copy") did.push(await copied(unsent));
+    else await expect(unsent).toHaveCount(0);
+  }
+  check("So does each button of a message without a sender", did.every(Boolean) &&
+    (await calls()).slice(1).join() === "dismiss,dismiss,save: Refused by the computer (null, opus, null, off),dismiss", (await calls()).slice(1).join());
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await expect(card).toContainText("2 queued messages · Paused by Priya");
+
   await button("Resume").click();
   await expect(card).not.toContainText("Paused");
   await expect(button("Resume")).toHaveCount(0);
+  const reason = card.getByText("Starts when other agents on studio-linux are done.");
+  await expect(reason).toHaveCount(0);
+  await drive("behind", true);
+  await expect(reason).toBeVisible();
+  await shot("behind");
+  await drive("behind", false);
+  await expect(reason).toHaveCount(0);
+  check("What waits for other agents on that computer says so", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");
@@ -40,32 +88,43 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(button("Stop agent")).toHaveCount(0);
   check("Stop ends the turn and pauses what waits", (await calls()).at(-1) === "AGENT_CANCEL");
 
+  const drawn = async work => {
+    await page.evaluate(() => { globalThis.streamRenderCounts = {}; });
+    await work();
+    await page.waitForTimeout(150);
+    const counts = await page.evaluate(() => globalThis.streamRenderCounts);
+    return ["ChatBox", "QueuedMessagesCard", "RemoteApprovals", "ModelPill"].map(name => counts[name] ?? 0).join();
+  };
+  await box.click();
+  const typed = [await drawn(() => page.keyboard.press("a")), await drawn(() => page.keyboard.type("bcdefghijk")), await drawn(() => drive("connect", true))];
+  await box.fill("");
+  // Send turns on with the first letter. The cards and pills have nothing new to say, then or when the computer reports again.
+  check("Typing and news without change draw no card and no pill again", typed.join(" | ") === "1,0,0,0 | 0,0,0,0 | 1,0,0,0", typed.join(" | "));
+
   await drive("connect", false);
   await expect(button("Resume")).toHaveCount(0);
   await expect(button("Model: Opus 5.6")).toBeDisabled();
   await box.fill("Written offline");
   await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveText("");
   await expect(card).toContainText("Sends by itself when studio-linux is back");
   await box.fill("half a thought");
-  await box.press("Home");
-  await box.press("ArrowUp");
+  await toRows();
   await box.press("Enter");
   await expect(page.getByText("Editing queued message")).toBeVisible();
-  await expect(box).toHaveValue("Written offline");
+  await expect(box).toHaveText("Written offline");
   await shot("editing");
   await box.fill("Written offline, edited");
   await box.press("Enter");
-  await expect(box).toHaveValue("half a thought");
+  await expect(box).toHaveText("half a thought");
   await expect(card).toContainText("Written offline, edited");
   check("A message is written and changed offline, and the draft comes back", (await calls()).at(-1) === "save: Written offline, edited");
 
-  await box.press("Home");
-  await box.press("ArrowUp");
+  await toRows();
   await box.press("Enter");
   await drive("sent");
   await expect(page.getByText("That message was already sent.")).toBeVisible();
-  await expect(box).toHaveValue("half a thought");
+  await expect(box).toHaveText("half a thought");
   check("A message sent while it is edited is not sent again", !(await calls()).slice(-1)[0].startsWith("save: half"));
 
   await drive("connect", true);
@@ -75,7 +134,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await shot("returned");
   await back.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(back).toHaveCount(0);
-  check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer (null, opus),dismiss");
+  check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer (null, opus, null, off),dismiss");
 
   const mode = name => button(`Permission mode: ${name}`), model = name => button(`Model: ${name}`);
   await expect(model("Opus 5.6")).toBeVisible();
@@ -87,12 +146,32 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(box).toBeFocused();
   check("Shift+Tab changes the permission mode as a click does", (await calls()).slice(-2).join() === 'AGENT_SET_MODE: {"modeId":"plan"},AGENT_SET_MODE: {"modeId":"default"}');
 
+  const menu = page.locator("[data-model-picker]"), entries = () => menu.locator("[data-model-key]").evaluateAll(items => items.map(item => item.dataset.modelKey)), entry = key => menu.locator(`[data-model-key="${key}"]`);
+  // Chosen before anybody could say how hard it thinks: its computer runs it as the agent starts it.
   await model("Opus 5.6").click();
-  await expect(page.getByRole("menuitemradio")).toHaveText(["Default model", "Opus 5.6", "Sonnet 5.6"]);
+  await expect(menu.locator("[data-model-options]")).toContainText("Default");
+  check("A chat's menu has the computer's models for its agent", (await entries()).join() === "claude:,claude:opus,claude:sonnet", (await entries()).join());
   await shot("models");
-  await page.getByRole("menuitemradio", { name: "Sonnet 5.6" }).click();
-  await expect(model("Sonnet 5.6")).toBeVisible();
+  await entry("claude:sonnet").click();
+  await expect(model("Sonnet 5.6 High")).toBeVisible();
   await expect(box).toBeFocused();
+  await page.keyboard.press("Meta+Shift+Slash");
+  await expect(model("Sonnet 5.6 Low")).toBeVisible();
+  await model("Sonnet 5.6 Low").click();
+  await entry("claude:opus").click();
+  await expect(model("Opus 5.6 High")).toBeVisible();
+  // For a moment after the menu closed no key belongs to the box.
+  await expect(box).toBeFocused();
+  await page.keyboard.press("Meta+Shift+KeyE");
+  await expect(model("Opus 5.6 High Fast")).toBeVisible();
+  await expect(box).toBeFocused();
+  check("A model takes its effort and Fast along, and the keys of a chat here change them", (await calls()).slice(-4).join() === [
+    '{"modelId":"sonnet","effort":"high","speed":"off"}', '{"modelId":"sonnet","effort":"low","speed":"off"}', '{"modelId":"opus","effort":"high","speed":"off"}', '{"modelId":"opus","effort":"high","speed":"fast"}',
+  ].map(change => `AGENT_SET_MODEL: ${change}`).join(), (await calls()).slice(-4).join());
+  await model("Opus 5.6 High Fast").click();
+  await shot("models-set");
+  await entry("claude:sonnet").click();
+  await expect(model("Sonnet 5.6 Low")).toBeVisible();
   await drive("refuse", true);
   await mode("Default").click();
   await expect(page.getByText("That computer doesn’t offer this now. Choose another.")).toBeVisible();
@@ -102,7 +181,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   check("A toast has the app's font", font === await page.evaluate(() => getComputedStyle(document.body).fontFamily) && font.includes("Geist"), font);
   await drive("refuse", false);
   await drive("elsewhere");
-  await expect(model("Default model")).toBeVisible();
+  await expect(model("Claude, Default model")).toBeVisible();
   await expect(mode("Plan")).toBeVisible();
   await shot("plan");
   check("A choice made on another device shows here", true);
@@ -119,45 +198,118 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(refusal.first()).toBeVisible();
   check("A pasted or dropped file is refused in words", taken.every(Boolean));
 
-  await box.fill("Keep going");
-  await drive("ask");
+  const sent = async () => { await box.press("Enter"); await expect(box).toHaveText(""); return (await calls()).at(-1); };
+  const typedText = "  /fix @src #12 $skill";
+  await box.fill("");
+  await page.keyboard.type(typedText);
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  const asTyped = await sent();
+  const code = "\tif (ready) {\n\t\treturn [\"/a\", \"@b\"];\n\t}\n\n  // see https://github.com/acme/web/pull/12 and /Users/priya/notes.md";
+  await box.evaluate((element, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    data.setData("text/html", `<pre><b>${text}</b></pre>`);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, code);
+  const asPasted = await sent();
+  const long = Array.from({ length: 80 }, (_, line) => `line ${line}`).join("\n");
+  await box.evaluate((element, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, long);
+  const asLong = await sent();
+  check("What is typed or pasted goes letter by letter", [[asTyped, typedText], [asPasted, code], [asLong, long]].every(([call, text]) => call === `save: ${text} (plan, null)`),
+    JSON.stringify([asTyped, asPasted, asLong.slice(0, 40)]));
+
+  // Somebody writes while the approval comes, and only then looks up.
   const approval = page.locator("[data-permission-card]");
+  await box.click();
+  await page.keyboard.type("Keep");
+  const quiet = (await calls()).length;
+  await drive("ask");
   await expect(approval).toContainText("pnpm test");
+  await page.keyboard.type(" on it", { delay: 90 });
+  await page.keyboard.press("Enter");
+  await expect(approval).toBeVisible();
+  await expect(box).toHaveText("Keep");
+  await expect(box).not.toBeFocused();
+  check("An approval takes the keyboard from a message that is half written, and what is typed on answers nothing", (await calls()).length === quiet, (await calls()).slice(quiet).join());
   await shot("approval");
-  await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await box.click();
+  await page.keyboard.type(" going");
+  await page.keyboard.press("Enter");
+  await expect(box).toHaveText("");
   await expect(approval).toBeVisible();
   check("Sending a message never answers the approval above it", (await calls()).at(-1) === "save: Keep going (plan, null)");
-  await approval.getByRole("button", { name: /Approve once/ }).click();
+  await box.fill("Not yet");
+  const before = (await calls()).length;
+  // For a moment after somebody typed on over it, a card takes no key.
+  await page.waitForTimeout(1_200);
+  await approval.getByRole("button", { name: /Approve once/ }).focus();
+  await page.keyboard.press("Enter");
   await expect(approval).toHaveCount(0);
-  check("The approval is answered by its own button", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
+  await expect(box).toHaveText("Not yet");
+  check("Enter on the approval answers it, and leaves the draft where it is", (await calls()).slice(before).join() === 'answer: {"decision":"allow"}', (await calls()).slice(before).join());
+
+  await drive("ask", "ExitPlanMode: # Plan␊␊Add a line");
+  await expect(page.getByText("# Plan␊␊Add a line")).toBeVisible();
+  await expect(page.getByText("Plan ready for review")).toHaveCount(0);
+  await drive("plan", "# Plan\n\nAdd a line");
+  await expect(page.getByText("Plan ready for review")).toBeVisible();
+  await expect(box).toBeVisible();
+  await shot("plan-ready");
+  await button("Approve").click();
+  await expect(page.getByText("Plan ready for review")).toHaveCount(0);
+  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
 
   for (const theme of ["", "&light"]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);
-    const agent = name => button(`Agent: ${name}`);
-    await expect(agent("Claude").or(agent("Codex"))).toBeVisible();
-    await agent("Claude").or(agent("Codex")).click();
-    await expect(page.getByRole("menuitemradio")).toHaveText(["Codex", "Claude"]);
+    const start = model("Claude, Default model").or(model("Codex, Default model"));
+    await start.click();
+    const every = await entries();
     await shot(`new${theme && "-light"}`);
-    await page.getByRole("menuitemradio", { name: "Codex" }).click();
-    await expect(agent("Codex")).toBeVisible();
+    await entry("codex:gpt").click();
+    await expect(model("GPT 6.1 High")).toBeVisible();
     await mode("Auto").click();
     await expect(mode("Full access")).toBeVisible();
     await box.fill("Fix the build");
-    check("A new chat offers only the agents that can work there, and writes nothing there", (await calls()).length === 0, (await calls()).join());
+    check("A new chat offers only the agents that can work there, and writes nothing there",
+      every.join() === "codex:,codex:gpt,claude:,claude:opus,claude:sonnet" && (await calls()).length === 0, [...every, ...await calls()].join());
     await drive("lose", true);
     await box.press("Enter");
     await expect(page.getByText("No answer came back. The message may have been sent.")).toBeVisible();
-    await expect(box).toHaveValue("Fix the build");
+    await expect(box).toHaveText("Fix the build");
     await drive("lose", false);
     await box.press("Enter");
-    await expect(box).toHaveValue("");
-    await expect(agent("Codex")).toHaveCount(0);
+    await expect(box).toHaveText("");
+    await expect(model("GPT 6.1 High")).toBeVisible();
     const [lost, made, ...rest] = await calls();
-    check("Its first message makes the chat once, with its agent and mode", made === lost && made.startsWith("chats.upsert: codex ") &&
-      rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},save: Fix the build (full, null)', [lost, made, ...rest].join());
-    await expect(box).toHaveAttribute("placeholder", "Send follow up");
+    check("Its first message makes the chat once, with its agent, mode, model and effort", made === lost && made.startsWith("chats.upsert: codex ") &&
+      rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},AGENT_SET_MODEL: {"modelId":"gpt","effort":"high"},save: Fix the build (full, gpt, high, off)', [lost, made, ...rest].join());
+    await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "Send follow up");
   }
+  // The person's own default, as in every other new chat, until they pick another for this one.
+  await page.evaluate(() => localStorage.setItem("zeros-default-model-selection", JSON.stringify({ agentId: "claude", model: "sonnet" })));
+  const first = [];
+  for (const other of [false, true]) {
+    await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new`);
+    await expect(model("Sonnet 5.6 Low")).toBeVisible();
+    if (!other) await shot("new-own-model");
+    else {
+      await model("Sonnet 5.6 Low").click();
+      await entry("claude:").click();
+      await expect(model("Claude, Default model")).toBeVisible();
+    }
+    await box.fill("Fix the build");
+    await box.press("Enter");
+    await expect(box).toHaveText("");
+    first.push(...(await calls()).slice(1));
+  }
+  check("A new chat begins with the person's own default model, unless they pick another for it",
+    first.join() === 'AGENT_SET_MODEL: {"modelId":"sonnet","effort":"low"},save: Fix the build (null, sonnet, low, off),save: Fix the build (null, null)', first.join());
+  await page.evaluate(() => localStorage.clear());
+
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new&signed-out`);
   await box.fill("Fix the build");
   await expect(button("Send message")).toHaveAttribute("aria-disabled", "true");
@@ -166,12 +318,35 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await shot("new-no-agent");
   check("Without an agent that can work there, it says so", true);
 
+  // Favorites are the person's own: here as in every other chat.
+  await page.evaluate(() => localStorage.setItem("zeros-model-dock", JSON.stringify({ v: 2, entries: [{ agentId: "codex", model: "gpt" }, { agentId: "claude", model: "opus" }], seeded: ["claude", "codex"] })));
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await model("Opus 5.6").click();
+  await expect(menu.locator("[data-model-favorite]")).toHaveCount(1);
+  const mine = await entries();
+  await shot("favorites");
+  await page.keyboard.press("ArrowRight");
+  await expect(menu.locator("[data-model-key]")).toHaveCount(3);
+  check("Favorites come first where the computer offers any, and the rest is a key away", mine.join() === "claude:,claude:opus" && await menu.locator("[data-model-favorite]").count() === 0, mine.join());
+  await page.evaluate(() => localStorage.clear());
+
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html?before`);
+  await model("Opus 5.6").click();
+  await expect(entry("claude:sonnet")).toBeVisible();
+  const nothingToSet = await menu.locator("[data-model-options]").count() === 0;
+  await entry("claude:sonnet").click();
+  await expect(model("Sonnet 5.6")).toBeVisible();
+  await box.fill("As before");
+  await box.press("Enter");
+  await expect(box).toHaveText("");
+  check("A computer from before is told of no effort and no speed", nothingToSet && (await calls()).join() === 'AGENT_SET_MODEL: {"modelId":"sonnet"},save: As before (null, sonnet)', (await calls()).join());
+
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?light`);
   await expect(card).toContainText("Paused by Priya");
   await expect(button("Model: Opus 5.6")).toBeVisible();
   await shot("light");
   await drive("empty");
-  await expect(box).toHaveAttribute("placeholder", "What do you want to work on?");
+  await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "What do you want to work on?");
   check("The message box invites a first message, then a follow-up", true);
   check("The dock runs without page errors", errors.length === 0, errors.join("; "));
 }

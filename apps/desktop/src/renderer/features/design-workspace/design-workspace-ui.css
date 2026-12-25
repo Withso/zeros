@@ -1310,6 +1310,25 @@
   will-change: auto;
 }
 
+/* A crowded overview shares one compositor layer (design-canvas-camera.ts).
+ * Chromium merges distant frames only into a layer that already spans them, so
+ * this empty box reaches past every coordinate a frame can have
+ * (SHARED_LAYER_REACH). Only its border paints, out where no frame can be. */
+[data-design-canvas-shared-layer]::before {
+  content: "";
+  position: absolute;
+  inset: -2097152px;
+  z-index: -1;
+  border: 1px solid var(--border2);
+  pointer-events: none;
+}
+/* A frame on the move or playing keeps a layer of its own, so its steps never
+ * repaint its neighbors. A 3D transform rasters at the camera's scale like the
+ * rest; will-change would raster at full size and shimmer in an overview. */
+[data-design-canvas-shared-layer] > :is([data-design-frame-gesture], [data-design-frame-playing]) {
+  transform: translateZ(0);
+}
+
 /* A screen-size control must not cover every tiny frame in an overview. Keep its
  * keyboard target and reveal it together with the label on hover or focus. */
 [data-design-frame-compact-controls]:not(:hover):not(:focus-within):not([data-design-frame-pointer]) > [data-design-frame-chrome] {
@@ -1384,6 +1403,19 @@
 .zd-design-stroke {
   box-shadow: 0 0 0
     calc(var(--design-stroke-width, 1) * 1px * var(--design-canvas-inverse-zoom))
+    var(--design-stroke-color, var(--design-selection-stroke));
+}
+
+/* A frame's own edge reads a value its contents do not inherit, so a zoom
+ * across a crowded overview restyles the frames and nothing inside them. */
+@property --design-frame-edge-scale {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.zd-design-frame.zd-design-stroke {
+  box-shadow: 0 0 0
+    calc(var(--design-stroke-width, 1) * 1px * var(--design-frame-edge-scale))
     var(--design-stroke-color, var(--design-selection-stroke));
 }
 

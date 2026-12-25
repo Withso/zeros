@@ -163,7 +163,7 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, insta
     ]);
     const calls = host.model.seen.context.length;
     plane.publish({ members: [members[0]] });
-    await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === removed.turnId && e.stopReason === "cancelled"), limit).toBe(true);
+    await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === removed.turnId && e.stopReason === "interrupted"), limit).toBe(true);
     expect((await other.answer(pending)).ok).toBe(false);
     expect((await other.read("workspace.list")).ok).toBe(false);
     mark("removal");

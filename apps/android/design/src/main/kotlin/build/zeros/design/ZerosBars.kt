@@ -38,7 +38,7 @@ public fun ZerosTopBar(
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
-        modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+        modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -82,7 +82,7 @@ public fun ZerosTabBar(
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
-        modifier.fillMaxWidth().height(64.dp).selectableGroup(),
+        modifier.fillMaxWidth().height(56.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
         content = content,

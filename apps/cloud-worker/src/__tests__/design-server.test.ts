@@ -6,6 +6,7 @@ import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, designCaptureRasterSize, type DesignBatc
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import type { DesignPictureHost } from "../design-server/pictures";
 import { resolveGitdir } from "../design-server/git-dir";
 import { opSettingsResolve, opSettingsWrite } from "../design-server/host/settings-ops";
@@ -72,6 +73,14 @@ describe("the desktop Design engine on a VM checkout", () => {
     const prepared = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId,
       catalogRevision: navigation.catalogRevision, files: [file!] }, admission) as { frames: { file: string }[] };
     expect(prepared.frames.map(frame => frame.file)).toEqual([file]);
+
+    // What the machine prepared, it confirms without preparing it again.
+    const ask = (key: string) => engine.handle("design.frames.confirm", { workspaceId: KEY, directoryId: navigation.directoryId,
+      catalogRevision: navigation.catalogRevision, frames: [{ file: file!, key }] }, admission);
+    const whole = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId, catalogRevision: navigation.catalogRevision,
+      files: [file!], surfaceCosts: true, componentOptions: true, includeComponentIdentity: true }, admission) as { frames: Parameters<typeof designPreparedFrameKey>[0][] };
+    expect(await ask(designPreparedFrameKey(whole.frames[0]!))).toMatchObject({ confirmed: [file] });
+    expect(await ask("another")).toMatchObject({ confirmed: [] });
 
     const status = await engine.handle("design.status", { workspaceId: KEY }, admission);
     expect(status).toBeTruthy();
@@ -141,6 +150,25 @@ describe("the desktop Design engine on a VM checkout", () => {
       await start(updated);
       expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
       expect(updated.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
+      const host = browser(), request = await page();
+      const filler = Buffer.alloc(600_000);
+      host.drawBatch.mockImplementation(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(item => {
+        const { id, bytes } = picture(item);
+        return { id, bytes: Buffer.concat([bytes.subarray(0, 33), filler, bytes.subarray(33)]) };
+      }) }));
+      await start(host);
+      let frames = request.frames;
+      for (let left = 3; left > 0; left--) {
+        const reply = await engine.handle("design.thumbnails.render", { ...request, frames }, admission) as DesignThumbnailsReply;
+        expect(reply.pictures).toHaveLength(1);
+        expect(reply.deferred).toHaveLength(left - 1);
+        frames = reply.deferred;
+      }
+      // Pictures left out of a reply are answered from the store.
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
     });
 
     it("runs and cancels a job of a desktop whose clock is minutes away", async () => {

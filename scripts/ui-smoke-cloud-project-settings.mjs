@@ -137,7 +137,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     await expect(page.getByRole("heading", { name: "Agents", exact: true, level: 1 })).toBeVisible();
     expect(requests).toEqual([standalone.id, standalone.id]);
 
-    await page.getByRole("tab", { name: "cloud-only", exact: true }).click();
+    await page.getByRole("tab", { name: remaining.name, exact: true }).click();
     const script = page.getByLabel("example/cloud-only workspace setup script", { exact: true });
     await expect(script).toBeDisabled();
     expect(recipeWrites).toEqual([]);

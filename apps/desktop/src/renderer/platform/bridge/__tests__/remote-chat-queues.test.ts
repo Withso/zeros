@@ -1,20 +1,20 @@
 import { expect, it, vi } from "vitest";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
-import { RemoteChatQueues, type RemoteChatChoice, type RemotePromptAction } from "../remote-chat-queues";
+import { changedChoice, RemoteChatQueues, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction } from "../remote-chat-queues";
 
 const HOST = "host-1", CHAT = "chat-1", DEVICE = "device-1";
 const id = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
 const person = (n: number, name: string | null) => ({ accountId: id(100 + n), controllerId: id(200 + n), operationId: id(n), name });
 const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state });
 
-type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice };
+type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice; waitsForOthers?: true };
 function setup(change: Partial<There> = {}, hasQueue = true) {
   const at: There = { connected: true, prompts: [], waiting: [], paused: null, turn: null, ...change };
   const prompts = vi.fn(async (_chat: string, _action: RemotePromptAction): Promise<unknown> => ({ prompts: at.prompts, failed: [], deviceId: DEVICE }));
-  const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused, ...(at.choice && { choice: at.choice }) }));
+  const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused, ...(at.choice && { choice: at.choice }), ...(at.waitsForOthers && { waitsForOthers: true }) }));
   const resume = vi.fn(async (): Promise<unknown> => { at.paused = null; return { resumed: true }; });
   const stop = vi.fn(async (_chat: string, _turn: string) => { at.paused = { reason: "stopped", by: { accountId: null, controllerId: DEVICE, name: null } }; });
-  const choose = vi.fn(async (_chat: string, change: Partial<RemoteChatChoice>) => { at.choice = { ...at.choice!, ...change }; });
+  const choose = vi.fn(async (_chat: string, change: RemoteChoiceChange) => { at.choice = changedChoice(at.choice!, change); });
   const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, resume, turn: () => at.turn, stop, choose });
   const listener = vi.fn();
   const leave = queues.subscribe(CHAT, listener);
@@ -33,6 +33,11 @@ it("shows what waits there in its order, this device's own with its whole text, 
   expect(w.queues.view(CHAT)!.paused).toMatchObject({ reason: "stopped" });
 });
 
+it("knows this device's own message also where it no longer keeps it", async () => {
+  const w = setup({ waiting: [{ sender: { ...person(1, "Priya"), controllerId: DEVICE }, text: "mine", cut: false }, { sender: person(1, "Priya"), text: "from my other Mac", cut: false }] });
+  await vi.waitFor(() => expect(w.shown()).toEqual(["mine (me, waiting)", "from my other Mac (Priya, waiting)"]));
+});
+
 it("reads the host again on each event, and at most once more for a burst of them", async () => {
   const w = setup();
   await w.settled();
@@ -49,6 +54,18 @@ it("reads the host again on each event, and at most once more for a burst of the
   await w.queues["chats"].get(CHAT)!.reading;
   expect(w.queues.view(CHAT)).toBe(view);
   expect(w.listener).toHaveBeenCalledTimes(told);
+});
+
+it("knows that what waits there waits for other agents, until it runs", async () => {
+  const w = setup({ waiting: [{ sender: person(1, "Priya"), text: "next", cut: false }] });
+  await vi.waitFor(() => expect(w.shown()).toHaveLength(1));
+  expect(w.queues.view(CHAT)).not.toHaveProperty("waitsForOthers");
+  w.at.waitsForOthers = true;
+  w.queues.event(CHAT, { kind: "queue" });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.waitsForOthers).toBe(true));
+  // Before the next read is here.
+  w.queues.event(CHAT, { kind: "text", turnId: "t" });
+  expect(w.queues.view(CHAT)).not.toHaveProperty("waitsForOthers");
 });
 
 it("goes on after a pause, and says so once the host does", async () => {
@@ -152,13 +169,34 @@ it("shows a chosen mode at once, sends only the last of several, and keeps what 
   await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null }));
 });
 
+it("keeps a model with its effort and speed, whatever else is chosen meanwhile", async () => {
+  const w = setup({ choice: { modeId: null, modelId: "opus", effort: "max", speed: "fast" } });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toBeDefined());
+  let answer!: () => void;
+  w.choose.mockImplementationOnce(() => new Promise<void>(resolve => { answer = resolve; }));
+  const first = w.queues.choose(CHAT, { modeId: "plan" });
+  void w.queues.choose(CHAT, { modelId: "opus", effort: "low", speed: "fast" });
+  void w.queues.choose(CHAT, { modelId: "opus", effort: null, speed: "off" });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: "opus" });
+  answer();
+  await first;
+  // What was turned off is said too: its computer fills in the chat's own for what isn't.
+  expect(w.choose.mock.calls).toEqual([[CHAT, { modeId: "plan" }], [CHAT, { modelId: "opus", effort: null, speed: "off" }]]);
+  await w.queues.choose(CHAT, { modelId: "opus", effort: "high", speed: "ultrafast" });
+  await w.queues.choose(CHAT, { modeId: null });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: null, modelId: "opus", effort: "high", speed: "ultrafast" });
+  // Another model starts without them.
+  await w.queues.choose(CHAT, { modelId: null });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: null, modelId: null });
+});
+
 it("goes back to what the host has when it refuses a choice, or its answer is lost", async () => {
   const w = setup({ choice: DEFAULTS });
   await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toEqual(DEFAULTS));
   w.choose.mockRejectedValueOnce(new Error("refused"));
   await expect(w.queues.choose(CHAT, { modelId: "gone" })).rejects.toThrow("refused");
   expect(w.queues.view(CHAT)!.choice).toEqual(DEFAULTS);
-  w.choose.mockImplementationOnce(async (_chat, change) => { w.at.choice = { ...DEFAULTS, ...change }; throw new Error("no answer"); });
+  w.choose.mockImplementationOnce(async (_chat, change) => { w.at.choice = changedChoice(DEFAULTS, change); throw new Error("no answer"); });
   await expect(w.queues.choose(CHAT, { modeId: "plan" })).rejects.toThrow("no answer");
   await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null }));
 });
@@ -210,4 +248,24 @@ it("keeps a message that starts until its row can be in the chat, whoever wrote 
     starts(7);
     expect(w.shown()).toEqual([]);
   } finally { vi.useRealTimers(); }
+});
+
+it("shows the choice from before the app's start, keeps it when an answer is lost, and saves what the host says", async () => {
+  const at = { connected: false, waiting: vi.fn(async (): Promise<RemoteChatQueue | null> => { throw new Error("no answer"); }) }, plan = { modeId: "plan", modelId: null }, keepChoice = vi.fn();
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts: async () => ({ prompts: [], failed: [], deviceId: DEVICE }), waiting: at.waiting,
+    resume: async () => {}, turn: () => null, stop: async () => {}, choose: async () => {}, lastChoice: () => plan, keepChoice });
+  expect(queues.choice(CHAT)).toEqual(plan);
+  queues.subscribe(CHAT, () => {});
+  expect(queues.choice(CHAT)).toEqual(plan);
+  await vi.waitFor(() => expect(queues.view(CHAT)?.choice).toEqual(plan));
+  at.connected = true;
+  queues.changed(HOST);
+  await vi.waitFor(() => expect(at.waiting).toHaveBeenCalled());
+  await queues["chats"].get(CHAT)!.reading;
+  expect(queues.view(CHAT)!.choice).toEqual(plan);
+  expect(keepChoice).not.toHaveBeenCalled();
+  at.waiting.mockResolvedValueOnce({ chatId: id(300), waiting: [], paused: null, choice: DEFAULTS });
+  queues.changed(HOST);
+  await vi.waitFor(() => expect(queues.view(CHAT)!.choice).toEqual(DEFAULTS));
+  expect(keepChoice).toHaveBeenCalledExactlyOnceWith(CHAT, DEFAULTS);
 });

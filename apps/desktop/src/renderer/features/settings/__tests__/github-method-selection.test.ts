@@ -10,6 +10,8 @@ import { githubAuthSnapshotKey } from "../github-auth-prefetch";
 
 const adapters = vi.hoisted(() => ({
   account: undefined as { state: string; login?: string } | undefined,
+  machines: null as { github?: { enabled: boolean; connected: boolean; login: string | null }; failed: boolean; set(on: boolean): Promise<void> } | null,
+  machinesMoved: vi.fn(),
   localMethod: "pat",
   cloudMethod: null as "github-app" | "pat" | null,
   localPat: true,
@@ -63,6 +65,7 @@ vi.mock("../../../state/use-recovering-read", () => ({
     "gh-cli": { configured: !!adapters.cliLogin, login: adapters.cliLogin, method: "gh-cli", health: adapters.cliLogin ? "connected" : adapters.empty ? "not-connected" : "unavailable" },
   } } }),
 }));
+vi.mock("../machine-github-store", () => ({ useMachineGithub: () => adapters.machines, machineGithubMoved: adapters.machinesMoved }));
 vi.mock("../inline-login-terminal", () => ({ InlineLoginTerminal: () => "CLI sign-in terminal" }));
 vi.mock("../use-shared-github", () => ({
   useSharedGithub: () => ({ change: adapters.cloud, invalidate: () => {}, target: () => ({ userId: "a", organizationId: "o", expected: "c".repeat(64) }), read: { readError: adapters.cloudError, data: adapters.hasCloudSnapshot ? {
@@ -81,6 +84,7 @@ beforeEach(() => {
   adapters.localError = false;
   adapters.workspaceSelection = false;
   adapters.localMethod = "pat";
+  adapters.machines = null;
   adapters.cloudMethod = null;
   adapters.localApp = true;
   adapters.localPat = true;
@@ -714,5 +718,63 @@ describe("the Zeros account's GitHub App connection", () => {
       expect(buttons(dialog, "This Mac")).toHaveLength(0);
       expect(buttons(dialog, "Disconnect")).toHaveLength(1);
     } finally { page.close(); }
+  });
+});
+
+describe("GitHub on the person's own computers", () => {
+  const mount = async () => {
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+    const render = () => act(async () => root.render(createElement(GitHubSection, { workspaceIdentity: true, accountId: "a" })));
+    await render();
+    const trigger = () => container.querySelector<HTMLButtonElement>('[aria-label="Machines method"]');
+    return { render, trigger, line: () => trigger()?.closest("[data-slot=settings-row]")?.textContent ?? container.textContent,
+      stop: () => container.querySelector<HTMLButtonElement>('[aria-label="Stop using GitHub on your machines"]'),
+      end: () => { act(() => root.unmount()); container.remove(); } };
+  };
+
+  it("has a row only while they have one, and says what is missing", async () => {
+    const at = await mount();
+    try {
+      expect(at.trigger()).toBeNull();
+      const row = async (github: { enabled: boolean; connected: boolean; login: string | null } | undefined, failed = false) => {
+        adapters.machines = { github, failed, set: vi.fn() };
+        await at.render();
+        return [at.trigger()!.disabled, at.trigger()!.textContent, !!at.stop()];
+      };
+      expect(await row({ enabled: true, connected: true, login: "octocat" })).toEqual([false, "GitHub App", true]);
+      expect(at.line()).toContain("@octocat");
+      expect(await row({ enabled: false, connected: true, login: "octocat" })).toEqual([false, "Choose method", false]);
+      expect(at.line()).toContain("No account in use");
+      // Switched on or not: without the App nothing works there.
+      for (const enabled of [true, false]) {
+        expect(await row({ enabled, connected: false, login: null })).toEqual([true, "Choose method", false]);
+        expect(at.line()).toContain("Connect the GitHub App to use GitHub on your machines.");
+      }
+      expect(await row(undefined)).toEqual([true, "Choose method", false]);
+      expect(await row(undefined, true)).toEqual([true, "Choose method", false]);
+      expect(at.line()).toContain("GitHub method unavailable");
+    } finally { at.end(); }
+  });
+
+  it("switches it off for all of them, and says how long that takes", async () => {
+    const info = vi.spyOn(toast, "info"), error = vi.spyOn(toast, "error"), set = vi.fn(async (_on: boolean) => {});
+    adapters.machines = { github: { enabled: true, connected: true, login: "octocat" }, failed: false, set };
+    const at = await mount();
+    try {
+      await act(async () => at.stop()!.click());
+      expect(set.mock.calls).toEqual([[false]]);
+      expect(info).toHaveBeenCalledExactlyOnceWith("Your computers lose access within a minute.");
+      set.mockRejectedValueOnce(new Error("away"));
+      await act(async () => at.stop()!.click());
+      expect(error).toHaveBeenCalledExactlyOnceWith("Couldn’t stop using GitHub on your machines");
+      expect(info).toHaveBeenCalledOnce();
+      adapters.machinesMoved.mockClear();
+      await act(async () => { for (const callback of adapters.appConnected) callback({ login: "octocat", installationCount: 1 }); });
+      expect(adapters.machinesMoved).toHaveBeenCalled();
+    } finally {
+      at.end();
+      info.mockRestore();
+      error.mockRestore();
+    }
   });
 });

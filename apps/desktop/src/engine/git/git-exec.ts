@@ -1656,7 +1656,7 @@ async function configuredPullRemote(cwd: string): Promise<string | null> {
   try {
     const branch = await runFile(
       "git",
-      ["-C", cwd, "symbolic-ref", "--quiet", "--short", "HEAD"],
+      ["-C", cwd, "branch", "--show-current"],
       { timeoutMs: 5_000, env: gitChildEnv() },
     );
     const branchName = branch.stdout.trim();

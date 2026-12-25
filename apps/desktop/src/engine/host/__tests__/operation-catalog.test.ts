@@ -47,7 +47,7 @@ it("says which operations this host lacks, and what its owner would turn on", ()
 });
 
 it("still offers a sign-in's own terminal on a host that opens no other", () => {
-  const catalog = (port: object) => new Map(HostAdapter.prototype.operationCatalog.call({ deps: { port }, offersPreparation: () => false } as unknown as HostAdapter)
+  const catalog = (port: object) => new Map(HostAdapter.prototype.operationCatalog.call({ deps: { port }, offersPreparation: () => false, offersGithub: () => false } as unknown as HostAdapter)
     .operations.map(row => [row.operation, row.state]));
   const signIn = async () => null, terminal = async () => null;
   const login = catalog({ terminal, signIn, terminalsEnabled: false, signInEnabled: true });
@@ -58,7 +58,7 @@ it("still offers a sign-in's own terminal on a host that opens no other", () => 
 
 it("offers enrolled GitHub transfers without a legacy publishing binding", () => {
   const state = (deps: object) => HostAdapter.prototype.operationCatalog.call({
-    deps: { port: { changeCheckout: async () => null }, ...deps }, offersPreparation: () => false,
+    deps: { port: { changeCheckout: async () => null }, ...deps }, offersPreparation: () => false, offersGithub: () => false,
   } as unknown as HostAdapter).operations.find(row => row.operation === "git.push")?.state;
   expect(state({ access: {} })).toBe("unavailable");
   expect(state({ github: {} })).toBe("unavailable");

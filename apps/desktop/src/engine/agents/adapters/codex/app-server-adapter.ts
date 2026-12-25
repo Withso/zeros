@@ -7,8 +7,8 @@ import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 
 import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
-  defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
-import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
+  defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths, type HostPermissionFacts } from "@zeros/protocol/agent-events";
+import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexApprovalsReviewer, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
@@ -28,7 +28,9 @@ import {
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
 import { fixedGitLogin } from "../../git-login";
-import { codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
+import { codexFixedArgs, codexHides, codexHostHidden, codexHostProfile, codexHostSandboxArgs, codexStillHides } from "./host-sandbox";
+import { codexCommandLeaves, type CodexLeaves } from "./own-record";
+import { codexCheckFailed, codexDeniedAction } from "./safety-review";
 
 const fixedFor = (env: Record<string, string> | undefined) => {
   const values = fixedGitLogin(env);
@@ -190,7 +192,7 @@ import type { ThreadGoal } from "./generated/v2/ThreadGoal";
 import type { ThreadGoalGetResponse } from "./generated/v2/ThreadGoalGetResponse";
 import type { ThreadGoalSetResponse } from "./generated/v2/ThreadGoalSetResponse";
 import type { ItemGuardianApprovalReviewCompletedNotification } from "./generated/v2/ItemGuardianApprovalReviewCompletedNotification";
-import type { JsonValue } from "./generated/serde_json/JsonValue";
+import type { ItemGuardianApprovalReviewStartedNotification } from "./generated/v2/ItemGuardianApprovalReviewStartedNotification";
 import {
   codexBackgroundTaskId,
   collectBackgroundTerminals,
@@ -234,45 +236,15 @@ const CANCELLED_PERMISSION_RESPONSE = {
   outcome: { outcome: "cancelled" },
 } as RequestPermissionResponse;
 
-/** The explicit grant used by Codex's "Approve for me" mode. The adapter
- * resolves native approval RPCs itself in that mode, so the renderer never
- * shows a card whose only intended action is approval. */
-const AUTO_APPROVE_PERMISSION_RESPONSE = {
-  outcome: { outcome: "selected", optionId: "accept" },
-} as RequestPermissionResponse;
+/** Who decides what this session's Codex asks. The person where the checker of its mode couldn't. */
+function reviewerFor(session: Pick<CodexSession, "policyRequirements" | "modeId" | "checkFailed" | "threadModel">, model: string | undefined): { approvalsReviewer?: CodexApprovalsReviewer } {
+  return codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel, session.checkFailed ? "ask" : session.modeId);
+}
 
-/** Methods safe to settle without a user card in `auto-edit`. Sandbox
- * escalations (`item/permissions/requestApproval` — network / arbitrary
- * filesystem paths) stay on the normal renderer gate so Approve for me keeps
- * the workspace sandbox. */
-const AUTO_EDIT_AUTO_APPROVE_METHODS = new Set<CodexApprovalMethod>([
-  "item/commandExecution/requestApproval",
-  "item/fileChange/requestApproval",
-  "execCommandApproval",
-  "applyPatchApproval",
-]);
-
-export function autoEditCanAutoApprove(
-  request: Pick<CodexApprovalRequest, "method" | "params">,
-): boolean {
-  if (request.params.kind === "humanCommand") return false;
-  if (!AUTO_EDIT_AUTO_APPROVE_METHODS.has(request.method)) return false;
-  // All envelopes (including legacy exec/patch) can carry an expansion.
-  // A one-shot accept decision does not mean that the operation stays inside
-  // the already granted sandbox. Unknown expansion shapes remain user gates.
-  for (const name of ["additionalPermissions", "additional_permissions", "networkApprovalContext", "network_approval_context", "grantRoot", "grant_root", "permissions", "sandboxPolicy", "sandbox_policy"]) {
-    if (request.params[name] != null) return false;
-  }
-  for (const name of ["sandboxPermissions", "sandbox_permissions"]) {
-    if (request.params[name] != null && request.params[name] !== "use_default") return false;
-  }
-  if (request.method !== "item/commandExecution/requestApproval") return true;
-  const available = request.params.availableDecisions;
-  // Newer app-server builds can constrain a command gate to policy-amendment
-  // decisions. Auto-edit means "approve this operation", not "silently write
-  // a persistent policy". If the server supplied an explicit list, auto-settle
-  // only when the plain one-shot accept is actually offered.
-  return !Array.isArray(available) || available.includes("accept");
+/** Whether a host session's command is to start in a folder that is hidden from it. Linux would start it in the home
+ * folder instead, so it doesn't start at all. */
+function startsHidden({ hostHidden }: Pick<CodexSession, "hostHidden">, cwd: unknown): boolean {
+  return !!hostHidden && process.platform !== "win32" && typeof cwd === "string" && codexHides(hostHidden, [cwd]);
 }
 
 /** `/review` is a harness command, not a Zeros prompt convention. Recognize
@@ -298,7 +270,7 @@ const CODEX_MODES: SessionMode[] = [
     id: "auto-edit",
     name: "Auto-Edit",
     description:
-      "Approve requested operations automatically while keeping the workspace sandbox.",
+      "Codex's own safety check decides about anything outside the workspace. You are asked when it can't run.",
   },
   {
     id: "full-access",
@@ -386,10 +358,15 @@ export interface CodexSession {
   cliBinary?: string;
   /** Admission options a Local connection change reboots this thread with. */
   readonly boot: {
+    authenticationContext?: string;
     mcpServers?: McpServerRegistration[];
     designSkill?: boolean;
     systemInstruction?: string;
   };
+  /** On a remote host, what this process hides from its commands. It can't take a new list. */
+  hostHidden?: readonly string[];
+  /** Whether Codex has written this conversation down, which it does with the first turn. Before that nothing can be resumed. */
+  recorded: boolean;
   /** A connection change that arrived during a turn; applied at the next one. */
   pendingConnection?: ProviderCredentialUpdate;
   /** A replacement thread is empty. Reject its first send before native I/O
@@ -432,8 +409,14 @@ export interface CodexSession {
     model?: string;
     effort: ReturnType<typeof mapCodexEffortFromEnv>;
     fastTier: string | null;
+    /** Who was to decide when the turn began. */
+    reviewer?: CodexApprovalsReviewer;
     pending?: Promise<void>;
   };
+  /** Everybody who was to decide in this session so far. */
+  reviewers: Set<CodexApprovalsReviewer | undefined>;
+  /** Codex's own check couldn't run: the person decides, until the mode or the model changes. */
+  checkFailed: boolean;
   /** EVERY in-flight turn in this session's app-server child, keyed
    *  threadId → turnId. The parent thread is one entry; codex collab
    *  subagents (spawn_agent / wait) run as SIBLING THREADS inside the
@@ -1057,7 +1040,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const operation = session.runtime
       .requestTyped("thread/approveGuardianDeniedAction", {
         threadId: session.threadId,
-        event: event as unknown as JsonValue,
+        event: codexDeniedAction(event),
       })
       .then(() => {
         session.guardianDeniedActions.delete(opts.retryId);
@@ -1392,7 +1375,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // the destination conversation is opened through the common resume.
         excludeTurns: true,
         deferGoalContinuation: true,
-        ...codexApprovalsReviewer(requirements),
+        ...codexApprovalsReviewer(requirements, null, codexModeFromEnv(opts.env)),
       });
       const thread = response?.thread;
       if (
@@ -1469,9 +1452,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // "unknown codex session" Error → protocol-error → red "Agent error"
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
-    const connection = staged?.turnActive ? undefined : staged?.pendingConnection;
+    const connection = !staged || staged.turnActive ? undefined
+      : staged.pendingConnection ?? (this.hidesByOldList(staged) ? { keys: [], env: {} } : undefined);
     if (staged && connection) {
-      // A connection change that landed during the previous turn.
+      // A connection change that landed during the previous turn, or a new list of what to hide.
       staged.pendingConnection = undefined;
       try {
         await this.rebootWithConnection(staged, connection);
@@ -1552,7 +1536,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // broadcast; the throw below drives the rebuild) rather than an idle
     // reconnecting flip. `childExitedMidTurn` is reset per turn.
     session.turnActive = true;
-    const turnSettings = { runtime: session.runtime, model: dispatchModel, effort, fastTier };
+    const turnSettings: NonNullable<CodexSession["activeTurnSettings"]> = { runtime: session.runtime, model: dispatchModel, effort, fastTier };
     session.activeTurnSettings = turnSettings;
     session.childExitedMidTurn = false;
     // Clock starts at the handoff to the app-server, so the number reported
@@ -1623,12 +1607,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
             this.providerLogs.get(session.threadId)?.(CODEX_FAST_CATALOG_UNAVAILABLE);
           }
         }
+        const reviewer = reviewerFor(session, dispatchModel);
+        turnSettings.reviewer = reviewer.approvalsReviewer;
+        session.reviewers.add(reviewer.approvalsReviewer);
         return session.runtime.runTurn(
             {
               threadId: session.threadId,
               input,
               approvalPolicy,
-              ...codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel),
+              ...reviewer,
               ...(this.ctx.hostSandboxDenied
                 ? { permissions: codexHostProfile(session.modeId) }
                 : codexTurnAuthority(
@@ -1673,7 +1660,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           ...settings, model: reviewModel, effort: reviewEffort ?? settings.effort,
           serviceTier: reviewFast ?? (reviewModel === chatModel ? fastTier : null),
         };
-        await session.runtime.requestTyped("thread/settings/update", reviewSettings);
+        const reviewer = reviewerFor(session, reviewModel ?? undefined);
+        turnSettings.reviewer = reviewer.approvalsReviewer;
+        session.reviewers.add(reviewer.approvalsReviewer);
+        await session.runtime.requestTyped("thread/settings/update", { ...reviewSettings, ...reviewer });
         if (model) session.threadModel = model;
         try {
           return await session.runtime.runReview(
@@ -1712,6 +1702,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
+        if (!session.cancelRequested && session.translator.stoppedByItself()) {
+          const { response } = cancelledTurn();
+          return { stopReason: "refusal", response: { ...response, stopReason: "refusal" } };
+        }
         return cancelledTurn();
       }
       if (result.status !== "completed" && result.status !== "failed") {
@@ -2101,6 +2095,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const session = this.sessions.get(opts.sessionId);
     const model = opts.model.trim();
     if (!session || !model) return;
+    if (model !== session.modelSelection.model) session.checkFailed = false;
     session.modelSelection.select(model);
     session.env = { ...(session.env ?? {}), OPENAI_MODEL: model };
   }
@@ -2122,7 +2117,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!session) return;
     const carried = { ...(session.env ?? {}) };
     const incomingModel = opts.env.OPENAI_MODEL?.trim();
-    if (incomingModel && incomingModel !== session.modelSelection.model) session.modelSelection.select(incomingModel);
+    if (incomingModel && incomingModel !== session.modelSelection.model) {
+      session.modelSelection.select(incomingModel);
+      session.checkFailed = false;
+    }
     delete carried.ZEROS_FAST_MODE;
     delete carried.ZEROS_SPEED;
     delete carried.ZEROS_THINKING_EFFORT;
@@ -2173,6 +2171,37 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return turn.pending;
   }
 
+  /** Tells running turns who decides from their next step on. Each has to be
+   * told by itself: a subagent keeps what its parent's turn began with, one
+   * that begins later too. False when the person was to decide and a turn
+   * that still runs didn't take it. */
+  private async syncReviewer(session: CodexSession, turns = [...session.activeTurns]): Promise<boolean> {
+    const { runtime } = session, { approvalsReviewer } = reviewerFor(session, session.activeTurnSettings?.model);
+    if (!approvalsReviewer) return true;
+    const told = await Promise.all(turns.map(async ([threadId, turnId]) => {
+      try {
+        await runtime.requestTyped("turn/settings/update", { threadId, turnId, approvalsReviewer }, { timeoutMs: 5_000 });
+      } catch {
+        // A turn that ended meanwhile asks nothing more.
+        return session.activeTurns.get(threadId) !== turnId || !session.runtimeAlive;
+      }
+      return true;
+    }));
+    return approvalsReviewer !== "user" || told.every(Boolean);
+  }
+
+  /** Codex counts a check that failed or took too long as a no. Nobody would be
+   * asked, and nothing outside the workspace would ever run. */
+  private onCheckFailed(session: CodexSession): void {
+    const before = reviewerFor(session, session.activeTurnSettings?.model).approvalsReviewer;
+    session.checkFailed = true;
+    const now = reviewerFor(session, session.activeTurnSettings?.model).approvalsReviewer;
+    if (now === before) return;
+    session.reviewers.add(now);
+    session.translator.reviewUnavailable();
+    void this.syncReviewer(session);
+  }
+
   /** Local connection change (API key, CLI login or saved account). The
    *  app-server reads its credential and CODEX_HOME only at spawn, so this
    *  execution's child restarts under the new connection and resumes the same
@@ -2187,9 +2216,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await this.rebootWithConnection(session, opts);
   }
 
+  /** Whether what a host session's process hides is out of date: another checkout has come beside its own, or on Linux
+   *  something it names is gone. A process whose commands still run stays, so a server the agent started isn't ended by a
+   *  new workspace. So does one that no message has reached yet: Codex couldn't take its conversation up again. */
+  private hidesByOldList(session: CodexSession): boolean {
+    if (!session.hostHidden || !this.ctx.hostSandboxDenied || !session.recorded || session.backgroundTasks.size) return false;
+    return !codexStillHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd));
+  }
+
   private async rebootWithConnection(
     session: CodexSession,
-    update: ProviderCredentialUpdate,
+    update: Omit<ProviderCredentialUpdate, "sessionId" | "authenticationContext"> & { authenticationContext?: string },
   ): Promise<void> {
     const env = withProviderConnection(session.env, update);
     const previousHome = nativeHistoryRoot("codex", session.env);
@@ -2211,7 +2248,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     const loaded = await this.loadSession({
       ...session.boot,
-      authenticationContext: update.authenticationContext,
+      ...(update.authenticationContext ? { authenticationContext: update.authenticationContext } : {}),
       executionId: zerosSessionId,
       providerBinding: providerBindingForResume(AGENT_ID, threadId, {
         scopeId: providerSessionId,
@@ -2266,13 +2303,27 @@ export class CodexAppServerAdapter implements AgentAdapter {
           message: codexPolicyBlockedMessage(session.policyRequirements, opts.modeId),
         });
       }
-      session.modeId = opts.modeId;
-      this.ctx.emit.onSessionUpdate(this.agentId, {
+      const { modeId, checkFailed } = session, model = session.activeTurnSettings?.model;
+      const before = reviewerFor(session, model).approvalsReviewer;
+      const report = () => this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: session.zerosSessionId,
-        update: {
-          sessionUpdate: "current_mode_update",
-          currentModeId: opts.modeId,
-        } as never,
+        update: { sessionUpdate: "current_mode_update", currentModeId: session.modeId } as never,
+      });
+      session.modeId = opts.modeId;
+      if (opts.modeId !== modeId) session.checkFailed = false;
+      report();
+      const now = reviewerFor(session, model).approvalsReviewer;
+      session.reviewers.add(now);
+      if (now === before || await this.syncReviewer(session)) return;
+      // The running turn would go on without asking the person.
+      if (session.modeId !== opts.modeId) return;
+      Object.assign(session, { modeId, checkFailed });
+      report();
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        stage: "setMode",
+        agentId: this.agentId,
+        message: "Codex can't change the mode while it works. Stop it, or try again when it's done.",
       });
     }
   }
@@ -2646,6 +2697,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         "[codex-app-server] Direct SSE MCP connections are unavailable in Codex. Use Streamable HTTP, or an authenticated server through the Zeros gateway. Other MCP servers remain available.",
       );
     }
+    const hostHidden = this.ctx.hostSandboxDenied ? codexHostHidden(this.ctx.hostSandboxDenied(), opts.cwd) : undefined;
     const bootRuntime = async (): Promise<CodexAppServerHandle> => {
       let booted: CodexAppServerHandle | undefined;
       try {
@@ -2657,9 +2709,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           executionBoundary: opts.executionBoundary,
           mcpServers,
           logTag: `codex-app-server:${zerosSessionId.slice(0, 8)}`,
-          ...(this.ctx.hostSandboxDenied
-            ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd, process.platform, fixedFor(opts.env)) }
-            : {}),
+          ...(hostHidden
+            ? { configArgs: codexHostSandboxArgs(hostHidden, opts.cwd, process.platform, fixedFor(opts.env)) }
+            : this.ctx.onHost ? { configArgs: codexFixedArgs(fixedFor(opts.env)) } : {}),
           onApprovalRequest: (request) =>
             this.handleApprovalRequest(session, request),
           onApprovalSettled: (permissionId) =>
@@ -2821,6 +2873,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ...codexApprovalsReviewer(
               policyRequirements,
               requireExplicitModel(opts.env, "OPENAI_MODEL") !== null ? opts.env!.OPENAI_MODEL : null,
+              startMode,
             ),
           });
           threadId = result.threadId;
@@ -2988,12 +3041,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
       env: opts.env,
       cliBinary: opts.cliBinary,
       boot: {
+        authenticationContext: opts.authenticationContext,
         mcpServers: opts.mcpServers,
         designSkill: opts.designSkill,
         systemInstruction: opts.systemInstruction,
       },
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
+      ...(hostHidden ? { hostHidden } : {}),
+      recorded: opts.kind === "resume" && !resumedFresh,
       runtime,
       translator,
       notifications,
@@ -3001,6 +3057,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       providerSessionId,
       threadModel,
       modeId: startMode,
+      reviewers: new Set([codexApprovalsReviewer(policyRequirements, threadModel, startMode).approvalsReviewer]),
+      checkFailed: false,
       policyRequirements,
       activeTurnId: null,
       activeTurns: new Map(),
@@ -3734,6 +3792,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         session.backgroundThreadIds.add(threadId);
       }
       if (threadId !== session.threadId) session.sawCollabTurns = true;
+      else session.recorded = true;
       const known = session.activeTurns.get(threadId) === turnId;
       if (!known) session.activeTurns.set(threadId, turnId);
       if (!known && session.backgroundWaiting) {
@@ -3754,7 +3813,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
         !session.turnActive && Date.now() < session.postCancelInterruptUntil;
       if (session.cancelRequested || orphanAfterCancel) {
         void runtime.interruptTurn(threadId, turnId);
+        return;
       }
+      const own = threadId === session.threadId && session.turnActive ? session.activeTurnSettings : undefined;
+      if (session.reviewers.size > 1 && (!own || own.reviewer !== reviewerFor(session, own.model).approvalsReviewer))
+        void this.syncReviewer(session, [[threadId, turnId]]);
     };
     runtime.onNotification("turn/started", (params) => {
       const p = params as { threadId?: string; turn?: { id?: string } };
@@ -3834,70 +3897,33 @@ export class CodexAppServerAdapter implements AgentAdapter {
     request: CodexApprovalRequest,
   ): void {
     session.translator.disallowTurnRetry();
-    // Approve for me auto-settles in-sandbox tool gates only. Permission-profile
-    // escalations (network / out-of-workspace paths) still require a user card.
-    if (session.modeId === "auto-edit" && autoEditCanAutoApprove(request)) {
-      let approved = false;
-      try {
-        const response = mapResponseToCodexDecision(
-          {
-            runtime: session.runtime,
-            method: request.method,
-            params: request.params,
-          },
-          AUTO_APPROVE_PERMISSION_RESPONSE,
-        );
-        session.runtime.respondToPermission(request.permissionId, response);
-        approved = true;
-      } catch {
-        // Fall through to the normal renderer gate if the native response
-        // shape changes. A failed auto-approval must never silently run or
-        // strand the turn.
-        this.ctx.emit.onAgentStderr(
-          this.agentId,
-          "[zeros] Codex auto-approval failed; requesting user approval",
-        );
-      }
-      if (approved) {
-        // Forward a metadata-only settled gate so the renderer can correlate
-        // the auto decision with the active prompt in logs/PostHog. The marker
-        // makes this observational: it never renders a card or responds twice.
-        try {
-          this.ctx.emit.onPermissionRequest(
-            this.agentId,
-            request.permissionId,
-            {
-              ...mapApprovalToCanonical(session, request),
-              autoResolution: "allow_once",
-            },
-          );
-          this.ctx.emit.onPermissionSettled?.(
-            this.agentId,
-            request.permissionId,
-            session.zerosSessionId,
-          );
-        } catch {
-          this.ctx.emit.onAgentStderr(
-            this.agentId,
-            "[zeros] Codex auto-approval telemetry emit failed",
-          );
-        }
-        // Local receipts above already describe every decision. Duplicating
-        // each command in the console adds disk I/O throughout long turns.
-        return;
-      }
+    if (request.method === "item/commandExecution/requestApproval" && startsHidden(session, request.params.cwd)) {
+      session.runtime.respondToPermission(request.permissionId, { decision: "decline" });
+      return;
     }
     session.pendingApprovals.set(request.permissionId, {
       runtime: session.runtime,
       method: request.method,
       params: request.params,
     });
-    const canonical = mapApprovalToCanonical(session, request);
-    this.ctx.emit.onPermissionRequest(
-      this.agentId,
-      request.permissionId,
-      canonical,
-    );
+    const mapped = mapApprovalToCanonical(session, request);
+    const ask = (canonical: RequestPermissionRequest) => this.ctx.emit.onPermissionRequest(this.agentId, request.permissionId, canonical);
+    if (!this.ctx.onHost) return ask(mapped);
+    if (request.method !== "item/commandExecution/requestApproval" || request.params.kind === "writeStdin") return ask({ ...mapped, host: codexHostFacts(request) });
+    const { itemId, threadId } = request.params as { itemId?: unknown; threadId?: unknown };
+    void codexCommandLeaves(() => this.recordOf(session, String(threadId)), String(itemId)).then(leaves => {
+      // Answered or taken back meanwhile.
+      if (session.pendingApprovals.has(request.permissionId)) ask({ ...mapped, ...codexCommandFacts(request, leaves, mapped.contextItems) });
+    }).catch(() => {
+      // Nobody can answer a card that couldn't be shown, such as on a full disk, so the command doesn't run.
+      if (session.pendingApprovals.delete(request.permissionId)) session.runtime.respondToPermission(request.permissionId, { decision: "decline" });
+    });
+  }
+
+  /** Codex's own file of one conversation, a subagent's included. */
+  private async recordOf(session: CodexSession, threadId: string): Promise<string | null> {
+    const read = await session.runtime.request<{ thread?: { path?: string | null } }>("thread/read", { threadId, includeTurns: false }, { timeoutMs: 1_000 });
+    return read.thread?.path ?? null;
   }
 
   /** An approval settled inside the runtime WITHOUT a respondToPermission (its
@@ -4300,17 +4326,23 @@ export class CodexAppServerAdapter implements AgentAdapter {
         translator.handle(method, params);
       });
     }
-    runtime.onNotification("item/autoApprovalReview/started", (params) => {
-      if ((params as { threadId?: unknown }).threadId !== owner.threadId) {
-        return;
+    runtime.onNotification("item/autoApprovalReview/started", (rawParams) => {
+      const params = rawParams as ItemGuardianApprovalReviewStartedNotification;
+      const session = this.sessions.get(owner.zerosSessionId), { action } = params;
+      // The checker's yes wouldn't pass through Zeros, and only the end of the turn takes its question back.
+      if (session?.runtime === runtime && (action?.type === "command" || action?.type === "execve") && startsHidden(session, action.cwd)) {
+        void runtime.interruptTurn(params.threadId, params.turnId);
+        translator.stoppedForFolder(params.threadId !== owner.threadId);
       }
+      if (params.threadId !== owner.threadId) return;
       translator.handle("item/autoApprovalReview/started", params);
     });
     runtime.onNotification("item/autoApprovalReview/completed", (rawParams) => {
       const params =
         rawParams as ItemGuardianApprovalReviewCompletedNotification;
-      if (params.threadId !== owner.threadId) return;
       const session = this.sessions.get(owner.zerosSessionId);
+      if (session?.runtime === runtime && codexCheckFailed(params.review)) this.onCheckFailed(session);
+      if (params.threadId !== owner.threadId) return;
       let retryId: string | undefined;
       if (
         session &&
@@ -4506,7 +4538,7 @@ export function buildThreadStartParams(
     ...(exact !== null ? { allowProviderModelFallback: false } : {}),
     ...(systemInstruction ? { developerInstructions: systemInstruction } : {}),
     approvalPolicy,
-    ...codexApprovalsReviewer(requirements, model ?? null),
+    ...codexApprovalsReviewer(requirements, model ?? null, modeId),
   };
 }
 
@@ -4785,6 +4817,39 @@ export function mapCodexQuestionAnswer(
     );
   }
   return { response: mapNativeQuestionAnswerToCodex(request, response) };
+}
+
+const TOOL_APPROVALS: ReadonlySet<CodexApprovalMethod> = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "execCommandApproval", "applyPatchApproval"]);
+
+/** Whether a yes to this one command or patch leaves the sandbox as it is. An expansion of an unknown shape doesn't. */
+function staysInSandbox({ method, params }: Pick<CodexApprovalRequest, "method" | "params">): boolean {
+  if (params.kind === "humanCommand" || !TOOL_APPROVALS.has(method)) return false;
+  if (["additionalPermissions", "additional_permissions", "networkApprovalContext", "network_approval_context", "grantRoot", "grant_root", "permissions", "sandboxPolicy", "sandbox_policy"].some(name => params[name] != null)) return false;
+  if (["sandboxPermissions", "sandbox_permissions"].some(name => params[name] != null && params[name] !== "use_default")) return false;
+  // Codex can offer a command only together with a rule that outlasts it.
+  return method !== "item/commandExecution/requestApproval" || !Array.isArray(params.availableDecisions) || params.availableDecisions.includes("accept");
+}
+
+/** Codex 0.180.0 names a step out of its sandbox only by its reason, a command's retry after a refusal included. */
+export function codexHostFacts(request: Pick<CodexApprovalRequest, "method" | "params">): HostPermissionFacts {
+  const { params } = request, { commandActions, availableDecisions } = params;
+  const contained = staysInSandbox(request) && params.kind !== "writeStdin" && !params.reason;
+  return {
+    contained,
+    ...(Array.isArray(commandActions) && commandActions.length > 0 && commandActions.every((action: { type?: unknown } | null) => ["read", "listFiles", "search"].includes(String(action?.type))) && { reads: true as const }),
+    ...(Array.isArray(availableDecisions) && !availableDecisions.includes("acceptForSession") && { outlastsChat: true as const }),
+  };
+}
+
+const LEAVES: Record<CodexLeaves, string | null> = {
+  no: null, yes: "Runs outside the agent's sandbox.", perhaps: "May run outside the agent's sandbox.", unknown: "Codex didn't say whether this stays in its sandbox.",
+};
+/** What the person reads about a command, and what the host may take from it. Only one that surely stays inside counts as contained.
+ * A reason alone still means that it leaves, as when Codex tries a refused command again without its sandbox. */
+export function codexCommandFacts(request: Pick<CodexApprovalRequest, "method" | "params">, leaves: CodexLeaves, items: readonly string[] = []): Pick<RequestPermissionRequest, "host" | "contextItems"> {
+  const facts = codexHostFacts(request), says = request.params.reason && leaves !== "yes" ? "perhaps" : leaves;
+  const contextItems = [...items, ...(LEAVES[says] ? [LEAVES[says]] : [])];
+  return { host: { ...facts, contained: facts.contained === true && leaves === "no" }, ...(contextItems.length > 0 && { contextItems }) };
 }
 
 export function mapApprovalToCanonical(session: CodexSession, request: CodexApprovalRequest): RequestPermissionRequest {

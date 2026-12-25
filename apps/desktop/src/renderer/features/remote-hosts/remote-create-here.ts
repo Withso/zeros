@@ -182,8 +182,9 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   if (empty || flow.snapshot().input.title) void bridge.rows.refresh(hostId);
   const chatKey = remoteScopedId(target, chatId), made = empty ? remoteWorkspaceKey(target) : chatKey, destination = { kind: "workspace" as const, ...target };
   // The chat keeps the choice for what follows. The first message carries it too, in case this is lost.
-  for (const [operation, change] of [["AGENT_SET_MODE", { modeId: choice.modeId }], ["AGENT_SET_MODEL", { modelId: choice.modelId }]] as const)
-    if (Object.values(change)[0]) await bridge.operate(destination, operation, { chatId, ...change }).catch(() => undefined);
+  const { modeId, ...model } = choice;
+  for (const [operation, change] of [...(modeId ? [["AGENT_SET_MODE", { modeId }] as const] : []), ...(model.modelId ? [["AGENT_SET_MODEL", model] as const] : [])])
+    await bridge.operate(destination, operation, { chatId, ...change }).catch(() => undefined);
   if (text.trim()) {
     let saved = false;
     if (!hold) try {

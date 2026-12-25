@@ -3,7 +3,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import type { ExecutionWorker } from "../cloud/execution/store.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
-import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema } from "./handover-contract.js";
+import { AGENT_HANDOVER_RESULTS_QUERY, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema } from "./handover-contract.js";
 import type { AgentHandoverDelivery } from "./handover-delivery.js";
 import { AgentHandoverChatSchema, AgentHandoverLookupSchema, AgentHandoverTurnSchema, NewAgentHandoverSchema, type AgentHandovers } from "./handovers.js";
 import { body, id, refused } from "./machine-routes.js";
@@ -65,7 +65,7 @@ export function createHandoverAppRoutes(handovers: AgentHandoverDelivery): Hono 
     await next();
   });
   app.post(questions, rateLimit("agent-handover-questions", 120, 60_000), async c =>
-    c.json(await handovers.questions(c.get("user").id, await body(c, AgentHandoverQuestionsRequestSchema, 8192))));
+    c.json(await handovers.questions(c.get("user").id, await body(c, AgentHandoverQuestionsRequestSchema, 8192), new URL(c.req.url).search === `?${AGENT_HANDOVER_RESULTS_QUERY}`)));
   app.post(answer, rateLimit("agent-handover-answer", 60, 60_000), async c => {
     await handovers.answer(c.get("user").id, await body(c, AgentHandoverAnswerRequestSchema, 4096));
     return c.body(null, 204);

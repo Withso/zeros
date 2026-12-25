@@ -1,6 +1,6 @@
 import { REMOTE_QUEUE_TEXT_LENGTH, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
-import { HOST_SESSION_LIMITS, type HostPromptChoice } from "./agent-sessions";
+import type { HostPromptChoice } from "./agent-sessions";
 
 export type HostSender = Pick<RemoteSender, "accountId" | "controllerId" | "operationId">;
 type Actor = Omit<HostSender, "operationId">;
@@ -42,7 +42,8 @@ type QueueHooks = {
   /** Saved together with its drop: it may not start any more, and nobody took it out. */
   denied?(message: HostPrompt): void;
   start(message: RunningPrompt, dispatch: (record?: () => void) => boolean): Promise<boolean>;
-  available?(message: HostPrompt): boolean;
+  /** Whether it can start now. `others`: once other agents on this host are done. The next recheck asks again. */
+  available?(message: HostPrompt): boolean | "others";
   interrupted(message: RunningPrompt): void;
   publish(change: Change): void;
   now?(): number;
@@ -61,6 +62,8 @@ export class HostPromptQueue {
   private readonly finishing = new Set<string>();
   private readonly recovering = new Set<string>();
   private readonly revoked = new Set<string>();
+  /** Chats whose first message waits for other agents on this host, as last announced. */
+  private readonly behind = new Set<string>();
   /** Messages the host is still checking, in no queue yet. `stopped`: who pressed Stop since they arrived. */
   private readonly arriving = new Map<string, { chatId: string; stopped?: HostSender }>();
   /** Sent before a Stop that overtook them, and in no queue yet. */
@@ -87,6 +90,13 @@ export class HostPromptQueue {
       return { sender: this.named(sender), text, cut: text.length !== prompt.length };
     });
     return { chatId: input.chatId, waiting, paused: chat ? this.paused(chat) : null };
+  }
+
+  /** Whether what waits in this chat only waits for other agents on this host. */
+  waitsForOthers(input: PromptChat): boolean {
+    const key = promptQueueKey(input), chat = this.chats.get(key), first = chat?.waiting[0];
+    return !!first && !this.closed && !chat.active && !chat.pause && !this.preparing.has(key) &&
+      !this.revoked.has(first.sender.operationId) && this.hooks.allowed(first) === true && this.hooks.available?.(first) === "others";
   }
 
   /** Has everyone who shows this chat read its queue again. */
@@ -130,13 +140,14 @@ export class HostPromptQueue {
     return [...this.chats.values()].some(chat => chat.chatId === chatId && (chat.active ? !this.finishing.has(chat.active.turnId) : chat.waiting.length > 0 && !chat.pause));
   }
 
-  private ready(message: HostPrompt) {
+  /** Every turn that starts or runs, in all chats. */
+  open(): RunningPrompt[] {
     const active = [...this.preparing.values()];
     for (const chat of this.chats.values()) if (chat.active && !this.finishing.has(chat.active.turnId)) active.push(chat.active);
-    return active.length < HOST_SESSION_LIMITS.host &&
-      active.filter(turn => turn.sender.controllerId === message.sender.controllerId).length < HOST_SESSION_LIMITS.controller &&
-      this.hooks.available?.(message) !== false;
+    return active;
   }
+
+  private ready(message: HostPrompt) { return (this.hooks.available?.(message) ?? true) === true; }
 
   close(): void { this.closed = true; }
 
@@ -275,6 +286,7 @@ export class HostPromptQueue {
         }
         const current = this.chats.get(key);
         if (current) this.launch(current);
+        this.tellBehind(key, chat);
       } catch {
         // A failed write in one chat must not block another chat's recovery.
       }
@@ -297,6 +309,14 @@ export class HostPromptQueue {
     if (incoming && result.waiting.includes(incoming) && this.active(chat)?.sender.operationId !== incoming.sender.operationId)
       this.publish({ message: incoming, state: "queued", turnId: null });
     return result;
+  }
+
+  /** What a chat waits for changes with turns elsewhere on the host too, and no event of its own says so. */
+  private tellBehind(key: string, chat: PromptChat) {
+    const waits = this.waitsForOthers(chat);
+    if (waits === this.behind.has(key)) return;
+    if (waits) this.behind.add(key); else this.behind.delete(key);
+    this.announce(chat);
   }
 
   private launch(chat: QueueState, incoming?: HostPrompt) {
@@ -341,7 +361,7 @@ export class HostPromptQueue {
     const changed = this.chats.get(key)?.pause !== chat.pause;
     this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })), record);
     if (keep) this.chats.set(key, chat);
-    else this.chats.delete(key);
+    else { this.chats.delete(key); this.behind.delete(key); }
     if (changed) this.announcePause(chat);
     for (const change of changes) {
       this.revoked.delete(change.message.sender.operationId);

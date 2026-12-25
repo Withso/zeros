@@ -117,7 +117,7 @@ export async function installOpenCode(fixture: Fixture, binary: string | { archi
           const window = await observer.read(caller, hostId, "messages.window", dest, { chatId });
           const history = window.result as { entries: { kind: string; turnId: string; stopReason?: string }[] };
           return history.entries.find(entry => entry.kind === "done" && entry.turnId === turnId)?.stopReason;
-        }, { timeout: 15_000, interval: 250 }).toBe("cancelled");
+        }, { timeout: 15_000, interval: 250 }).toBe("interrupted");
       };
     }
     expect(readFileSync(join(edited, path), "utf8")).toBe(text);

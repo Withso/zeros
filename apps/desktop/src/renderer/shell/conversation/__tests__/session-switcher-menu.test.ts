@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
@@ -17,6 +17,8 @@ vi.mock("../../../features/agent/native-subagents", () => ({
 vi.mock("../../../features/agent/sessions-hooks", async original => ({
   ...await original<typeof import("../../../features/agent/sessions-hooks")>(), useAgentSessions: () => ({}), useOptionalAgentSessions: () => null,
 }));
+const remote = vi.hoisted(() => ({ rename: null as string | null }));
+vi.mock("../../../state/use-remote-change", () => ({ useRemoteChange: (destination: string) => destination.startsWith("remote:") ? remote.rename : null }));
 vi.mock("../../../state/cloud-chat-edits", () => ({ editChat: vi.fn() }));
 import type { Workspace } from "../../../platform/git";
 
@@ -112,8 +114,11 @@ describe("rename row", () => {
 
   it.each([
     ["on this Mac", "/repo", 1],
-    ["on another computer", "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", 0],
-  ])("is only in the header's menu of a chat whose name can change: %s", (_where, folder, rows) => {
+    ["on another computer that takes a name", "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", 1, "yes"],
+    ["on one that takes none", "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", 0, null],
+    ["on one that isn't connected", "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", 0, "not-connected"],
+  ])("is only in the header's menu of a chat whose name can change: %s", (_where, folder, rows, there = null) => {
+    remote.rename = there as string | null;
     useWorkspaceStore.setState({ chats: [chat("c1", { folder })], activeChatId: "c1" });
     root = createRoot(document.body.appendChild(document.createElement("div")));
     act(() => root!.render(createElement(SessionSwitcher, { folder, placement: "local", fallback: null })));
@@ -130,6 +135,27 @@ describe("rename row", () => {
     key(input, "Enter");
     expect(editChat).toHaveBeenCalledTimes(1);
     expect(vi.mocked(editChat).mock.calls[0]?.[2]).toEqual({ title: "New name" });
+  });
+
+  it("keeps the new name when the menu closes in the moment it is saved", () => {
+    const names: unknown[] = [];
+    // The chat has its new name, and the menu is gone before the field was drawn with it.
+    function Header() {
+      const [title, setTitle] = useState("Old"), [open, setOpen] = useState(true);
+      useLayoutEffect(() => { if (title !== "Old") setOpen(false); }, [title]);
+      vi.mocked(editChat).mockImplementation((_dispatch, _id, change) => { names.push(change); if ("title" in change) setTitle(change.title); });
+      return open ? createElement(DropdownMenu, { open: true }, createElement(DropdownMenuTrigger, null, "open"),
+        createElement(DropdownMenuContent, null, createElement(RenameRow, { chat: chat("c1", { title }) }))) : null;
+    }
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(createElement(Header)));
+    const input = document.querySelector<HTMLInputElement>("[data-session-rename]")!;
+    act(() => input.focus());
+    type(input, "New name");
+    key(input, "Enter");
+    vi.mocked(editChat).mockReset();
+    expect(document.querySelector("[data-session-rename]")).toBeNull();
+    expect(names).toEqual([{ title: "New name" }]);
   });
 
   it("Escape discards the draft", () => {

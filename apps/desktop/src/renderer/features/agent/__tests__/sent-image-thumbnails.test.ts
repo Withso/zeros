@@ -15,7 +15,7 @@ vi.mock("../markdown", () => ({
   createStreamingMarkdownRenderer: () => (text: string) => [{ type: "html", html: text }],
   fileRefPath: () => null,
 }));
-vi.mock("@/renderer/state/workspace-store", () => ({ useBrowserPickerSelection: () => null }));
+vi.mock("@/renderer/state/workspace-store", async original => ({ ...await original<object>(), useBrowserPickerSelection: () => null }));
 vi.mock("../composer-editor/suggestion-popup", () => ({ ComposerSuggestionPopup: () => null }));
 
 let root: Root;

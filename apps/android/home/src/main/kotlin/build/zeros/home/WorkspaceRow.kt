@@ -71,12 +71,12 @@ internal fun WorkspaceRow(
             .clearAndSetSemantics {
                 text = AnnotatedString(row.name)
                 stateDescription = spoken
-            }.heightIn(min = if (look.isCompact) 48.dp else 64.dp)
-            .padding(horizontal = 16.dp, vertical = if (look.isCompact) 8.dp else 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            }.heightIn(min = if (look.isCompact) 44.dp else 56.dp)
+            .padding(horizontal = 16.dp, vertical = if (look.isCompact) 8.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f), Arrangement.spacedBy(16.dp)) {
+        Row(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             RowLead(row)
             if (look.isCompact) {
                 CompactWords(row, now, isLarge, Modifier.weight(1f))
@@ -108,7 +108,7 @@ internal fun WorkspaceRow(
 private fun RowLead(row: HomeRow) {
     // As high as the name, so both stand on one line at every text size.
     val height = with(LocalDensity.current) { 24.sp.toDp() }
-    Box(Modifier.width(24.dp).height(height), Alignment.Center) {
+    Box(Modifier.width(20.dp).height(height), Alignment.Center) {
         when {
             row.state == RowState.Working -> ZerosWorkingMark(row.id)
             row.state.speaks -> Dot(row.state.color, 8.dp)
@@ -203,7 +203,7 @@ private fun CompactWords(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { end() }
         }
     } else {
-        Row(modifier, Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        Row(modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             RowName(row, isLarge = false, Modifier.weight(1f))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -124,6 +124,7 @@ export function forgetLocalChat(chatId: string): void {
   const db = openZerosDb();
   db.transaction(() => {
     db.prepare("DELETE FROM local_orchestration_links WHERE chat_id = ?").run(chatId);
+    db.prepare("DELETE FROM local_orchestration_elsewhere WHERE chat_id = ?").run(chatId);
     db.prepare("DELETE FROM local_orchestration_follows WHERE follower_chat_id = ? OR target_chat_id = ?").run(chatId, chatId);
     db.prepare(
       "UPDATE local_orchestration_notifications SET state = 'retired', updated_at = ? WHERE (follower_chat_id = ? OR source_chat_id = ?) AND state = 'pending'",
@@ -618,11 +619,43 @@ export function localRequestedElsewhere(chatId: string, sessionId: string): bool
   return rows.some(requester => localRootOf(requester) === root);
 }
 
-/** The last request with which this chat's family handed work to that chat. */
-export function localLastElsewhere(chatId: string, sessionId: string): { chatId: string; requestId: string } | null {
+/** The requests with which this chat's family handed work to that chat, the newest first. */
+export function localSentElsewhere(chatId: string, sessionId: string, most: number): { chatId: string; requestId: string }[] {
   const root = localRootOf(chatId), rows = openZerosDb()
     .prepare("SELECT requester_chat_id AS chatId, request_id AS requestId FROM local_orchestration_requests WHERE target_chat_id = ? AND state = 'completed' ORDER BY created_at DESC, rowid DESC").all(sessionId) as { chatId: string; requestId: string }[];
-  return rows.find(row => localRootOf(row.chatId) === root) ?? null;
+  return rows.filter(row => localRootOf(row.chatId) === root).slice(0, most);
+}
+
+export type LocalElsewhereState = "open" | "over" | "telling" | "told" | "dropped";
+export interface LocalElsewhereRow { chatId: string; requestId: string; sessionId: string; status: string | null; heardAt: number; endedAt: number | null }
+
+/** Work of this chat began there. Asking for the same again leaves it as it stands. */
+export function keepLocalElsewhere(chatId: string, requestId: string, sessionId: string, now: number): void {
+  openZerosDb().prepare("INSERT OR IGNORE INTO local_orchestration_elsewhere (chat_id, request_id, session_id, state, heard_at) VALUES (?, ?, ?, 'open', ?)").run(chatId, requestId, sessionId, now);
+}
+
+type ElsewhereOf = { chatId?: string; sessionId?: string; requestId?: string };
+const elsewhereOf = ({ chatId, sessionId, requestId }: ElsewhereOf) => {
+  const parts = ([["chat_id", chatId], ["session_id", sessionId], ["request_id", requestId]] as const).filter(([, value]) => value !== undefined);
+  return { sql: parts.map(([column]) => ` AND ${column} = ?`).join(""), values: parts.map(([, value]) => value!) };
+};
+
+export function localElsewhere(state: LocalElsewhereState, of: ElsewhereOf = {}): LocalElsewhereRow[] {
+  const { sql, values } = elsewhereOf(of);
+  return openZerosDb().prepare(`SELECT chat_id AS chatId, request_id AS requestId, session_id AS sessionId, status, heard_at AS heardAt, ended_at AS endedAt
+    FROM local_orchestration_elsewhere WHERE state = ?${sql} ORDER BY heard_at, rowid`).all(state, ...values) as LocalElsewhereRow[];
+}
+
+/** Only from the states named, so that a Stop meanwhile wins. Returns how many moved. */
+export function moveLocalElsewhere(of: ElsewhereOf, from: readonly LocalElsewhereState[], to: LocalElsewhereState, end?: { status: string; endedAt: number }): number {
+  const { sql, values } = elsewhereOf(of), set = end ? ", status = ?, ended_at = ?" : "";
+  return openZerosDb().prepare(`UPDATE local_orchestration_elsewhere SET state = ?${set} WHERE state IN (${from.map(() => "?").join(", ")})${sql}`)
+    .run(to, ...(end ? [end.status, end.endedAt] : []), ...from, ...values).changes;
+}
+
+/** That place answered, and the work goes on. */
+export function heardLocalElsewhere(sessionId: string, now: number): void {
+  openZerosDb().prepare("UPDATE local_orchestration_elsewhere SET heard_at = ? WHERE state = 'open' AND session_id = ?").run(now, sessionId);
 }
 
 /** The name a chat on another computer got when an agent here started it. */

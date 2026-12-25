@@ -187,6 +187,15 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
   }, 90_000);
 
+  it("starts every command in the checkout, inside the sandbox, outside it and in the background", async () => {
+    const out = path.join(checkout, "background.txt");
+    try {
+      const { outputs } = await turn([bash("pwd"), bash("pwd", { dangerouslyDisableSandbox: true }), bash(`pwd > ${out}`, { run_in_background: true, dangerouslyDisableSandbox: true }), bash("sleep 1")]);
+      expect(outputs.slice(0, 2).map(output => output.includes(checkout))).toEqual([true, true]);
+      expect(readFileSync(out, "utf8")).toBe(`${checkout}\n`);
+    } finally { rmSync(out, { force: true }); }
+  }, 90_000);
+
   it("starts a command's shell as the person's own, holding the session's file, which no command can change", async () => {
     const folder = path.join(profile, "runtime", "agent-shells"), own = { zsh: path.join(home, ".zshenv"), bash: path.join(home, "env.sh") };
     for (const file of Object.values(own)) writeFileSync(file, "export OWN_FILE=read\n");
