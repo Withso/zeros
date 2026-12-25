@@ -6,6 +6,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
+import { claudeBypassHookOutput } from "@zeros/protocol/agent-questions";
 import { TurnUsageLedger } from "../shared/turn-usage";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
@@ -223,9 +224,7 @@ function claudeSettingSources(boundary?: PreparedBoundary, host = false): Claude
 function claudeBypassHook(state: { bypassHolds?: boolean; permissionMode: ClaudeMode }): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
   return {
     hooks: [async (input) =>
-      input.hook_event_name === "PreToolUse" && state.bypassHolds && state.permissionMode === "bypass" && !/^(ExitPlanMode|AskUserQuestion)$/i.test(input.tool_name)
-        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }
-        : {}],
+      input.hook_event_name === "PreToolUse" && state.bypassHolds && state.permissionMode === "bypass" ? claudeBypassHookOutput(input.tool_name) : {}],
   };
 }
 

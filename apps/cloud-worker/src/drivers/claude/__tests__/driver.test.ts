@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { access } from "node:fs/promises";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import { ClaudeDriver } from "../driver";
@@ -536,6 +536,97 @@ it("accepts an approved native Plan exit, but requires a new approval after expl
   query.push({ type: "system", subtype: "status", permissionMode: "bypassPermissions" }); await tick();
   expect(query.closed).toBe(true);
   await expect(turn).rejects.toThrow(/Plan mode/);
+});
+
+describe("Full access chosen in a turn that began in Plan", () => {
+  /** As Claude answers there: only its own launch can allow it. */
+  async function planning(refusal = "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", optionId = "reject_once") {
+    const { driver, queries } = setup(), modes: string[] = [];
+    driver.onEvent(({ update }) => { if (update.sessionUpdate === "current_mode_update") modes.push(update.currentModeId); });
+    await driver.open({ ...input, modeId: "plan", onPermission: async () => ({ outcome: { outcome: "selected", optionId } }) });
+    const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read(), waits: { gate?: Promise<void> } = {};
+    void turn.catch(() => {});
+    query.setPermissionMode = async mode => {
+      if (mode === "bypassPermissions") { await waits.gate; throw new Error(refusal); }
+      query.modes.push(mode);
+      query.push({ type: "system", subtype: "status", permissionMode: mode });
+      await tick();
+      return undefined;
+    };
+    const hook = query.args.options.hooks!.PreToolUse![0]!.hooks[0]!;
+    /** Whether a step goes on without a question. */
+    const free = async (tool_name: string) => "hookSpecificOutput" in await hook({ hook_event_name: "PreToolUse", tool_name, tool_input: {} } as never, "t", { signal: new AbortController().signal });
+    return { driver, query, queries, modes, waits, free, end: async () => { query.push(result(sent.uuid)); await turn; } };
+  }
+
+  it("holds for the rest of it, but never for a plan or a question, and ends with Plan", async () => {
+    const f = await planning();
+    expect(await f.free("Bash")).toBe(false);
+    await f.driver.setMode("bypass");
+    expect([await f.free("Bash"), await f.free("Write"), await f.free("ExitPlanMode"), await f.free("AskUserQuestion")]).toEqual([true, true, false, false]);
+    expect([f.query.modes, f.query.closed, f.modes.at(-1)]).toEqual([["default"], false, "bypass"]);
+    // Claude can go back into Plan by itself.
+    f.query.push({ type: "system", subtype: "status", permissionMode: "plan" }); await tick();
+    expect(await f.free("Bash")).toBe(false);
+    await f.driver.setMode("bypass");
+    const back = f.driver.setMode("plan");
+    expect(await f.free("Bash")).toBe(false);
+    await back;
+    expect([await f.free("Bash"), f.query.modes.at(-1)]).toEqual([false, "plan"]);
+    await f.end();
+  });
+
+  it("doesn't take Claude out of Plan for a choice that the person has changed meanwhile", async () => {
+    const f = await planning();
+    let answer!: () => void; f.waits.gate = new Promise(resolve => { answer = resolve; });
+    const first = f.driver.setMode("bypass"); await tick();
+    const second = f.driver.setMode("plan"); answer();
+    await Promise.all([first, second]);
+    expect([f.query.modes, await f.free("Bash"), f.modes.at(-1)]).toEqual([["plan"], false, "plan"]);
+    await f.end();
+  });
+
+  it.each([
+    ["Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration", "Full access is turned off in Claude’s settings."],
+    ["Bypass permissions is on hold in this session and can't be turned on from here.", "Full access is turned off in Claude’s settings."],
+    ["Query closed", "Couldn’t change the mode. Try again."],
+  ])("is refused after: %s", async (refusal, words) => {
+    const f = await planning(refusal);
+    await expect(f.driver.setMode("bypass")).rejects.toThrow(words);
+    expect([f.query.modes, await f.free("Bash"), f.modes]).toEqual([[], false, []]);
+    // Claude may still not leave Plan by itself.
+    f.query.push({ type: "system", subtype: "status", permissionMode: "default" }); await tick();
+    expect(f.query.closed).toBe(true);
+  });
+
+  it.each([[undefined, true], ["helper", false]])("comes with the person's yes to a plan of the chat itself (agent %s: %s)", async (agentID, free) => {
+    const f = await planning(undefined, "allow_once"), leave = () => f.query.args.options.canUseTool!("ExitPlanMode", { plan: "Write a test" }, { signal: new AbortController().signal, toolUseID: "plan", ...(agentID && { agentID }) } as never);
+    expect(await leave()).toMatchObject({ behavior: "allow" });
+    expect(await f.free("Bash")).toBe(false);
+    f.query.push({ type: "system", subtype: "status", permissionMode: "default" }); await tick();
+    expect([await f.free("Bash"), await f.free("ExitPlanMode"), f.query.modes]).toEqual([free, false, []]);
+    await f.end();
+  });
+
+  it("ends with Plan also when the person goes back to it right after their yes to a plan", async () => {
+    const f = await planning(undefined, "allow_once"); let answer!: () => void; f.waits.gate = new Promise(resolve => { answer = resolve; });
+    const approved = f.query.args.options.canUseTool!("ExitPlanMode", { plan: "Write a test" }, { signal: new AbortController().signal, toolUseID: "plan" } as never); await tick();
+    await f.driver.setMode("plan"); answer(); await approved;
+    expect(await f.free("Bash")).toBe(false);
+    // The next Full access isn't taken for that plan's, which Claude would be leaving by itself.
+    await f.driver.setMode("bypass");
+    expect([f.query.modes, await f.free("Bash")]).toEqual([["plan", "default"], true]);
+    await f.end();
+  });
+
+  it("is Claude's own from the next message on", async () => {
+    const f = await planning();
+    await f.driver.setMode("bypass"); await f.end();
+    const next = f.driver.prompt(text("go on")), rebuilt = f.queries[1], sent = await rebuilt.read();
+    expect(rebuilt.args.options).toMatchObject({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true });
+    expect(rebuilt.args.options.hooks?.PreToolUse).toBeUndefined();
+    rebuilt.push(result(sent.uuid)); await next;
+  });
 });
 
 it("does not publish an older live mode reply over the user's later selection", async () => {
