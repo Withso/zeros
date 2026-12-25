@@ -34,6 +34,12 @@ struct WorkspaceHome: View {
     /// From the touch that moves the list until it rests.
     @State private var moving = false
     @State private var kept = Kept()
+    /// The list's width and the safe area under it.
+    private nonisolated struct Room: Equatable { var width: CGFloat = 0, bottom: CGFloat = 0 }
+    @State private var room = Room()
+    /// The safe area with the bottom bar. The composer keeps its place while the bar leaves and comes back with a workspace
+    /// over Home.
+    @State private var bottomWithBar: CGFloat = 0
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
     /// The notice VoiceOver last spoke.
@@ -56,7 +62,7 @@ struct WorkspaceHome: View {
         let content = store.home, arranging = state.arranging
         Group {
             if arranging {
-                SectionOrder(store: store, today: today).toolbarVisibility(.hidden, for: .tabBar)
+                SectionOrder(store: store, today: today)
             } else {
                 ScrollViewReader { list in
                     home(store, content).onChange(of: state.toTop) {
@@ -198,7 +204,15 @@ struct WorkspaceHome: View {
             today = Date()
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            if composes { HomeComposer(action: newWorkspace, dictate: dictate).padding(.bottom, 10) }
+            if composes {
+                HomeComposer(action: newWorkspace, dictate: dictate).padding(.bottom, 10 + max(0, bottomWithBar - room.bottom))
+            }
+        }
+        .onGeometryChange(for: Room.self) {
+            Room(width: $0.size.width.rounded(), bottom: $0.safeAreaInsets.bottom.rounded())
+        } action: {
+            bottomWithBar = max($0.width == room.width ? bottomWithBar : 0, $0.bottom)
+            room = $0
         }
         // Home has no field of its own: Search's keyboard moves nothing here.
         .ignoresSafeArea(.keyboard, edges: .bottom)

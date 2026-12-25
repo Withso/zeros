@@ -59,8 +59,8 @@ struct WorkspaceShell: View {
             } label: { icon(.search) }
         }
         .tabViewSearchActivation(Self.split ? .searchTabSelection : .automatic)
-        // The bar's chosen icon is blue otherwise.
-        .tint(ZerosColor.ink)
+        // The bar's chosen icon is blue otherwise. White as Apple's other icons in it.
+        .tint(.white)
         .sheet(item: $sheet) { item in
             switch item {
             case .status(let key):
@@ -209,12 +209,14 @@ extension WorkspaceShell {
                 }
                 // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
                 .navigationDestination(isPresented: Binding { home.settingsOpen && place == here } set: { home.settingsOpen = $0 }) {
-                    SettingsView(session: session).toolbarVisibility(.hidden, for: .tabBar)
+                    SettingsView(session: session)
                 }
                 .navigationDestination(for: Route.self) { route in
-                    destination(route).tint(.blue).toolbarVisibility(.hidden, for: .tabBar)
+                    destination(route).tint(.blue)
                 }
         }
+        // Said here and not by the page over it, or the bar would come back only once that page has gone.
+        .toolbarVisibility(!path.isEmpty || home.settingsOpen || here == .home && home.arranging ? .hidden : .visible, for: .tabBar)
     }
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
@@ -382,11 +384,14 @@ private struct WorkspaceSessions: View {
         let resource = scope.workspaces.sessions(in: key)
         List {
             if scope.workspaces.detail(key)?.value == nil {
-                if scope.workspaces.detail(key)?.failed == true {
-                    Button("Couldn’t load workspace. Try again") { Task { await scope.workspaces.openWorkspace(key) } }
-                } else {
-                    ProgressView("Loading workspace")
+                Group {
+                    if scope.workspaces.detail(key)?.failed == true {
+                        Button("Couldn’t load workspace. Try again") { Task { await scope.workspaces.openWorkspace(key) } }
+                    } else {
+                        ProgressView("Loading workspace")
+                    }
                 }
+                .listRowBackground(ZerosColor.canvas)
             } else {
                 if case .unavailableInThisVersion = scope.workspaces.detail(key)?.value {
                     Label("Not available in this version", systemImage: "lock")
