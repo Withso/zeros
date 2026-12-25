@@ -249,7 +249,7 @@ final class LaunchTests: XCTestCase {
             XCTAssertTrue(eventually { app.buttons[chip].readsWellOnGlass }, chip)
         }
         type("parity", into: field)
-        XCTAssertTrue(eventually { !row(2).isShown && !home.isShown })
+        XCTAssertTrue(eventually { !row(2).isShown })
         row(1).tap()
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { !home.isShown })
@@ -280,16 +280,17 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
         backButton(app).tap()
         XCTAssertTrue(eventually { field.isShown && row(1).isShown })
-        // Search once more opens the keyboard, and the bar makes room for it.
+        // Search once more opens the keyboard, and the bar leaves under it.
         search.tap()
-        XCTAssertTrue(eventually { field.value(forKey: "hasKeyboardFocus") as? Bool == true && !home.isShown })
+        XCTAssertTrue(eventually { field.value(forKey: "hasKeyboardFocus") as? Bool == true && home.isShown != app.showsKeyboard })
         app.buttons["Close"].tap()
         XCTAssertTrue(eventually { home.isShown && search.isSelected })
         // Last, since it changes the text size, at which Home would lose its place.
         try auditNamingIssues(app)
     }
 
-    /// The iPhone turned while Search is away with words typed: its bar still stands at the bottom, under what was found.
+    /// Scrolling what was found closes the keyboard and brings the bar back, and with the iPhone turned while Search is
+    /// away with those words, its bar still stands at the bottom.
     @MainActor
     func testSearchKeepsItsPlaceWhenTurned() throws {
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
@@ -301,14 +302,20 @@ final class LaunchTests: XCTestCase {
         search.tap()
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        type("parity\n", into: field)
-        XCTAssertTrue(eventually { home.isShown })
+        type("parity", into: field)
+        func found() -> XCUIElement { app.shownButton("workspace-70000000-0000-4000-8000-000000000001") }
+        XCTAssertTrue(eventually { found().isShown })
+        // A scroll while the keyboard is still coming doesn't close it.
+        _ = eventually { app.showsKeyboard }
+        let start = found().coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 120)))
+        XCTAssertTrue(eventually { home.isShown && !app.showsKeyboard })
         home.tap()
         XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(eventually { app.frame.width > app.frame.height && search.isShown })
         search.tap()
-        XCTAssertTrue(eventually { app.shownButton("workspace-70000000-0000-4000-8000-000000000001").isShown })
+        XCTAssertTrue(eventually { found().isShown })
         waitUntilStill(search)
         XCTAssertGreaterThan(search.frame.midY, app.frame.height * 0.75)
     }
