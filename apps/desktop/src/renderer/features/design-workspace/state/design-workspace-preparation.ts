@@ -1,5 +1,6 @@
 import { designBackgroundWork } from "./design-background-work";
 import { DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designCatalogOwnerSchema, designPageHashesSchema, type DesignCatalogFrame, type DesignCatalogOwner } from "@zeros/protocol/design-catalog";
+import { DESIGN_FRAMES_CONFIRM_LIMIT, designPreparedFrameKey, type DesignFramesConfirmation } from "@zeros/design-runtime/frame-confirm";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
@@ -205,6 +206,8 @@ export interface DesignPreparationDeps {
     frames: DesignWorkspaceSnapshotWire["frames"]; errors: Array<{ file: string; message: string }>; catalogRevision: string;
     lint?: { checkedFiles: string[]; violations: DesignWorkspaceSnapshotWire["lint"]["violations"] };
   }>;
+  /** Which prepared frames the engine would prepare the same again; null when it can't say. */
+  confirm?(workspaceId: string, directoryId: string, revision: string, frames: ReadonlyArray<{ file: string; key: string }>): Promise<DesignFramesConfirmation | null>;
 }
 
 /** Rows the renderer's runtime audits own; source lint never replaces them. */
@@ -244,22 +247,65 @@ export function withSourceLintRows(lint: DesignWorkspaceSnapshotWire["lint"], li
 type PreparationReply = Awaited<ReturnType<DesignPreparationDeps["prepare"]>>;
 type Demand = { token: object; input: DesignPreparationDemand; activation: number };
 const BATCH_SIZE = 16;
+/** At most this many prepared frames wait to be published together, and not
+ * longer than this: heavy frames or a distant engine take their time. */
+const MAX_PUBLISHED_TOGETHER = 128;
+const MAX_HELD_MS = 500;
 const MAX_REVALIDATED_FRAMES = 256;
 
+/** Whether a prepared frame is the one its catalog entry describes. */
+function describes(description: FrameDescription | undefined, frame: DesignWorkspaceSnapshotWire["frames"][number]): boolean {
+  return !!description && (["frameId", "pageId", "title", "x", "y", "width", "height", "z"] as const)
+    .every(key => description[key] === frame[key]) && (description.kind ?? "frame") === (frame.kind ?? "frame");
+}
+
+/** Demanded frames that were prepared in `held` and that `next` still shows,
+ * with what the engine compares them by. */
+function confirmableFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, demand: Demand): Array<{ file: string; key: string }> {
+  const prepared = new Set(held.preparation?.current);
+  const frames = new Map(held.frames.map(frame => [frame.file, frame]));
+  const shown = new Set(next.frames);
+  const descriptions = new Map(next.preparation!.descriptions.map(frame => [frame.file, frame]));
+  return pendingFiles(next, demand).flatMap(file => {
+    const frame = frames.get(file);
+    return frame && shown.has(frame) && prepared.has(file) && describes(descriptions.get(file), frame)
+      ? [{ file, key: designPreparedFrameKey(frame) }] : [];
+  });
+}
+
+/** `lintInputs` is missing when they moved between two requests. */
+type Confirmation = Pick<DesignFramesConfirmation, "confirmed"> & Partial<DesignFramesConfirmation>;
+
+/** Confirmed frames are prepared again as they are. Lint also reads files their
+ * identity does not cover (other stylesheets, legacy components, a main's
+ * options): unless those are the ones of the last confirmation, rows stay only
+ * until the background lint replaces them. */
+function applyConfirmedFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire,
+  { confirmed, lintInputs }: Confirmation): DesignWorkspaceSnapshotWire {
+  const checked = new Set(held.lint.checkedFiles);
+  const waiting = new Set(held.preparation?.lintPending);
+  const inputs = lintInputs && JSON.stringify([lintInputs, next.styleSources ?? [], next.styleSourceErrors ?? []]);
+  const current = inputs !== undefined && inputs === held.preparation?.lintInputs;
+  const lintPending = confirmed.filter(file => !current || waiting.has(file) || !checked.has(file));
+  return { ...next, lint: withSourceLintRows(next.lint, new Set(confirmed.filter(file => checked.has(file))), held.lint.violations),
+    preparation: { ...next.preparation!, current: [...new Set([...next.preparation!.current, ...confirmed])],
+      ...(inputs ? { lintInputs: inputs } : {}), ...(lintPending.length ? { lintPending } : {}) } };
+}
+
 /** Only engine results for this exact catalog become prepared generations. */
-function applyPreparedFrames(snapshot: DesignWorkspaceSnapshotWire, files: readonly string[], result: PreparationReply, requested = new Set(files)): DesignWorkspaceSnapshotWire {
-  const preparation = snapshot.preparation!;
+function assertPreparedReply(preparation: NonNullable<DesignWorkspaceSnapshotWire["preparation"]>, files: readonly string[], result: PreparationReply): void {
   if (result.catalogRevision !== preparation.revision ||
     result.frames.length + result.errors.length !== files.length ||
     new Set([...result.frames, ...result.errors].map(frame => frame.file)).size !== files.length ||
     [...result.frames, ...result.errors].some(frame => !files.includes(frame.file)))
     throw new Error("Incomplete Design preparation response.");
   const descriptions = new Map(preparation.descriptions.map(frame => [frame.file, frame]));
-  if (result.frames.some(frame => {
-    const description = descriptions.get(frame.file);
-    return !description || (["frameId", "pageId", "title", "x", "y", "width", "height", "z"] as const)
-      .some(key => description[key] !== frame[key]) || (description.kind ?? "frame") !== (frame.kind ?? "frame");
-  })) throw new Error("Design preparation belongs to different metadata.");
+  if (result.frames.some(frame => !describes(descriptions.get(frame.file), frame)))
+    throw new Error("Design preparation belongs to different metadata.");
+}
+
+function applyPreparedFrames(snapshot: DesignWorkspaceSnapshotWire, result: PreparationReply, requested: ReadonlySet<string>): DesignWorkspaceSnapshotWire {
+  const preparation = snapshot.preparation!;
   const frames = result.frames.filter(frame => requested.has(frame.file));
   const byFile = new Map(snapshot.frames.map(frame => [frame.file, frame]));
   for (const frame of frames) byFile.set(frame.file, frame);
@@ -277,6 +323,20 @@ function applyPreparedFrames(snapshot: DesignWorkspaceSnapshotWire, files: reado
   };
 }
 
+function withoutFiles(reply: PreparationReply, files: ReadonlySet<string>): PreparationReply {
+  if (!files.size) return reply;
+  const keeps = (row: { file: string }) => !files.has(row.file);
+  return { ...reply, frames: reply.frames.filter(keeps), errors: reply.errors.filter(keeps), ...(reply.lint ? { lint: {
+    checkedFiles: reply.lint.checkedFiles.filter(file => !files.has(file)), violations: reply.lint.violations.filter(keeps) } } : {}) };
+}
+
+function joinReplies(left: PreparationReply, right: PreparationReply): PreparationReply {
+  const lint = left.lint && right.lint ? { checkedFiles: [...left.lint.checkedFiles, ...right.lint.checkedFiles],
+    violations: [...left.lint.violations, ...right.lint.violations] } : left.lint ?? right.lint;
+  return { catalogRevision: right.catalogRevision, frames: [...left.frames, ...right.frames], errors: [...left.errors, ...right.errors],
+    ...(lint ? { lint } : {}) };
+}
+
 function pendingFiles(snapshot: DesignWorkspaceSnapshotWire, demand: Demand): string[] {
   const preparation = snapshot.preparation!;
   const available = new Set(preparation.descriptions.map(frame => frame.file));
@@ -285,33 +345,68 @@ function pendingFiles(snapshot: DesignWorkspaceSnapshotWire, demand: Demand): st
 }
 
 /** One bounded preparation lane, latest demand only. A retired reply cannot
- * publish over a watcher, mutation response, page or directory replacement. */
+ * publish over a watcher, mutation response, page or directory replacement.
+ * Every publication re-renders the whole canvas, so the first batches of a
+ * demand are published at once and later ones in growing steps. */
 export class DesignFramePreparation {
   private demand: Demand | null = null;
   private activation = 0;
-  private running: Promise<PreparationReply> | null = null;
+  /** Prepared for this demand and catalog, not yet published. */
+  private held: { demand: Demand; epoch: number; directoryId: string; reply: PreparationReply; since: number } | null = null;
+  /** How many prepared frames the next publication waits for. Zero until the
+   * first batch the demand asks for is published. */
+  private step = 0;
+  private sent: readonly string[] = [];
+  /** Files that changed after their batch was sent; its reply may predate that. */
+  private readonly outdated = new Set<string>();
+  private running: Promise<unknown> | null = null;
   private revalidating = 0;
   private preparations = 0;
-  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   constructor(private readonly deps: DesignPreparationDeps) {}
   usage() { return { running: this.running ? 1 : 0, prepared: this.preparations, demanded: this.demand?.input.files.length ?? 0 }; }
   setDemand(token: object, input: DesignPreparationDemand | null): void {
-    if (!input) { if (this.demand?.token === token) this.demand = null; return; }
-    const activation = this.demand?.token === token && this.demand.input.workspaceId === input.workspaceId
-      ? this.demand.activation : ++this.activation;
-    this.demand = { token, input, activation };
+    if (!input) { if (this.demand?.token === token) this.demand = this.held = null; return; }
+    const previous = this.demand?.token === token && this.demand.input.workspaceId === input.workspaceId ? this.demand : null;
+    const demand = { token, input, activation: previous ? previous.activation : ++this.activation };
+    // Frames that are wanted first now are shown as soon as they are prepared.
+    const expected = new Set(previous ? this.nextFiles(previous) : []);
+    if (!previous || this.nextFiles(demand).some(file => !expected.has(file))) this.step = 0;
+    this.demand = demand;
     this.pump();
   }
   resume(): void { this.pump(); }
+  /** Whether the canvas asks for any of these files. */
+  demands(workspaceId: string, files: readonly string[]): boolean {
+    return this.demand?.input.workspaceId === workspaceId && this.demand.input.files.some(file => files.includes(file));
+  }
+
+  /** The sources of these frames changed: a preparation from before that is
+   * not published any more. The caller records the change before it resumes. */
+  forget(workspaceId: string, files: readonly string[]): void {
+    if (this.demand?.input.workspaceId !== workspaceId) return;
+    if (this.running) for (const file of files) this.outdated.add(file);
+    if (this.held) this.held = { ...this.held, reply: withoutFiles(this.held.reply, new Set(files)) };
+  }
 
   /** Validate a warm surface before publishing its navigation result. The
    * caller's cache retains its confirmed aggregate throughout the source read.
-   * Equal catalog metadata never carries old source authority forward. */
-  async revalidate(workspaceId: string, navigation: DesignWorkspaceSnapshotWire, isCurrent: () => boolean): Promise<DesignWorkspaceSnapshotWire> {
+   * Equal catalog metadata never carries old source authority forward: with
+   * `held`, the confirmed snapshot the navigation shares every style input
+   * with, the engine says which of its frames still hold, and only the others
+   * are prepared. */
+  async revalidate(workspaceId: string, navigation: DesignWorkspaceSnapshotWire, isCurrent: () => boolean,
+    held?: DesignWorkspaceSnapshotWire): Promise<DesignWorkspaceSnapshotWire> {
     if (!navigation.preparation || !navigation.directoryId) return navigation;
     let next = navigation;
     this.revalidating++;
     try {
+      const demanded = this.demand;
+      if (held && demanded?.input.workspaceId === workspaceId) {
+        const answer = await this.confirm(workspaceId, held, next, demanded, () => isCurrent() && this.owns(demanded));
+        if (!isCurrent()) return navigation;
+        if (answer.confirmed.length && this.owns(demanded)) next = applyConfirmedFrames(held, next, answer);
+      }
       // The normal document bound caps work even if demand changes constantly.
       for (let attempted = 0; attempted < MAX_REVALIDATED_FRAMES;) {
         const demand = this.demand;
@@ -337,7 +432,7 @@ export class DesignFramePreparation {
           continue;
         }
         if (result) {
-          next = applyPreparedFrames(next, files, result, new Set(this.demand!.input.files));
+          next = applyPreparedFrames(next, result, new Set(this.demand!.input.files));
           this.preparations += result.frames.length;
         }
       }
@@ -350,51 +445,112 @@ export class DesignFramePreparation {
   }
 
   private async prepare(workspaceId: string, snapshot: DesignWorkspaceSnapshotWire, files: readonly string[], current: () => boolean): Promise<PreparationReply | null> {
-    // Revalidation shares the cold-preparation lane. A retired waiter cannot
-    // begin another engine read, including after an A → B → A round trip.
-    while (this.running) await this.running.catch(() => {});
-    if (!current()) return null;
     const relint = new Set(snapshot.preparation!.relint);
     const checked = new Set(snapshot.lint.checkedFiles);
     const lintFiles = files.filter(file => relint.has(file) || !checked.has(file));
-    const running = lintFiles.length
-      ? this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files, lintFiles)
-      : this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files);
+    return this.inLane(current, async () => {
+      this.sent = files;
+      this.outdated.clear();
+      const reply = await (lintFiles.length
+        ? this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files, lintFiles)
+        : this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files));
+      assertPreparedReply(snapshot.preparation!, files, reply);
+      return withoutFiles(reply, this.outdated);
+    });
+  }
+
+  /** The held frames the engine confirms. A page one batch covers is prepared
+   * directly, and a request that fails confirms no more. */
+  private async confirm(workspaceId: string, held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, demand: Demand,
+    current: () => boolean): Promise<Confirmation> {
+    const { confirm } = this.deps;
+    const frames = confirm ? confirmableFrames(held, next, demand) : [];
+    const confirmed: string[] = [];
+    const inputs = new Set<string>();
+    if (!confirm || frames.length <= BATCH_SIZE) return { confirmed };
+    try {
+      for (let start = 0; start < frames.length; start += DESIGN_FRAMES_CONFIRM_LIMIT) {
+        const answer = await this.inLane(current, () => confirm(workspaceId, next.directoryId!, next.preparation!.revision,
+          frames.slice(start, start + DESIGN_FRAMES_CONFIRM_LIMIT)));
+        if (!answer) break;
+        confirmed.push(...answer.confirmed);
+        inputs.add(answer.lintInputs);
+      }
+    } catch { /* These frames are prepared instead. */ }
+    return { confirmed, lintInputs: inputs.size === 1 ? [...inputs][0] : undefined };
+  }
+
+  /** Revalidation shares the cold-preparation lane. A retired waiter cannot
+   * begin another engine read, including after an A → B → A round trip. */
+  private async inLane<T>(current: () => boolean, run: () => Promise<T>): Promise<T | null> {
+    while (this.running) await this.running.catch(() => {});
+    if (!current()) return null;
+    const running = run();
     this.running = running;
     try { return await running; }
-    finally { if (this.running === running) this.running = null; }
+    finally {
+      if (this.running === running) { this.running = null; this.sent = []; }
+    }
+  }
+
+  /** The demand's next batch, without what is prepared or on its way. */
+  private nextFiles(demand: Demand, snapshot = this.deps.snapshot(demand.input.workspaceId)): string[] {
+    if (!snapshot?.preparation) return [];
+    const known = new Set([...this.sent, ...(this.held ? [...this.held.reply.frames, ...this.held.reply.errors].map(frame => frame.file) : [])]);
+    return pendingFiles(snapshot, demand).filter(file => !known.has(file)).slice(0, BATCH_SIZE);
+  }
+
+  private wake(ms: number): void {
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.wakeTimer = setTimeout(() => { this.wakeTimer = null; this.pump(); }, ms);
   }
 
   private pump(): void {
     const demand = this.demand;
-    if (this.running || this.revalidating || !demand || !this.deps.canPrepare(demand.input.workspaceId)) return;
+    if (this.revalidating || !demand || !this.deps.canPrepare(demand.input.workspaceId)) return;
     // On a 1,000-frame page every publication re-renders the whole canvas;
     // starting batches mid-pan turned each into a dropped display frame.
     const quiet = this.deps.quietMs?.() ?? designBackgroundWork.quietRemainingMs();
-    if (quiet > 0) {
-      this.resumeTimer ??= setTimeout(() => { this.resumeTimer = null; this.pump(); }, quiet);
-      return;
-    }
+    if (quiet > 0) return this.wake(quiet);
     const { workspaceId } = demand.input;
     const snapshot = this.deps.snapshot(workspaceId);
     const preparation = snapshot?.preparation;
     if (!snapshot?.directoryId || !preparation) return;
-    const files = pendingFiles(snapshot, demand).slice(0, BATCH_SIZE);
-    if (!files.length) return;
-    void this.prepare(workspaceId, snapshot, files, () => this.owns(demand) && this.deps.canPrepare(workspaceId)).then(result => {
-      const current = this.deps.snapshot(workspaceId);
-      if (!result || current?.preparation?.epoch !== preparation.epoch || current.directoryId !== snapshot.directoryId ||
-        !this.deps.canPrepare(workspaceId) || !this.owns(demand)) return;
-      const requested = new Set(this.demand!.input.files);
-      const next = applyPreparedFrames(current, files, result, requested);
-      this.preparations += result.frames.filter(frame => requested.has(frame.file)).length;
-      this.deps.publish(workspaceId, next);
-    }).catch((error: unknown) => {
-      const current = this.deps.snapshot(workspaceId);
-      if (current?.preparation?.epoch !== preparation.epoch || !this.owns(demand) || !this.deps.canPrepare(workspaceId)) return;
-      this.deps.publish(workspaceId, { ...current, preparation: { ...current.preparation,
-        errors: { ...current.preparation.errors, ...Object.fromEntries(files.map(file => [file, error instanceof Error ? error.message : "Could not prepare this frame."])) },
-      } });
-    }).finally(() => { this.pump(); });
+    if (this.held && (this.held.epoch !== preparation.epoch || this.held.directoryId !== snapshot.directoryId || !this.owns(this.held.demand))) {
+      this.held = null;
+      this.step = 0;
+    }
+    const files = this.running ? [] : this.nextFiles(demand, snapshot);
+    // The engine prepares the next batch while the canvas renders this step.
+    if (files.length) this.send(demand, snapshot, files);
+    if (!this.held) return;
+    const { reply, since } = this.held;
+    const full = reply.frames.length + reply.errors.length >= this.step;
+    const wait = since + MAX_HELD_MS - Date.now();
+    if (this.running && !full && wait > 0) return this.wake(wait);
+    if (!this.running) this.step = 0;
+    else if (files.length && full) this.step = this.step ? Math.min(this.step * 2, MAX_PUBLISHED_TOGETHER) : BATCH_SIZE;
+    this.held = null;
+    const requested = new Set(demand.input.files);
+    this.preparations += reply.frames.filter(frame => requested.has(frame.file)).length;
+    this.deps.publish(workspaceId, applyPreparedFrames(snapshot, reply, requested));
+  }
+
+  private send(demand: Demand, snapshot: DesignWorkspaceSnapshotWire, files: readonly string[]): void {
+    const { workspaceId } = demand.input;
+    const { epoch, revision } = snapshot.preparation!;
+    void this.prepare(workspaceId, snapshot, files, () => this.owns(demand) && this.deps.canPrepare(workspaceId))
+      .catch((error: unknown): PreparationReply => withoutFiles({ catalogRevision: revision, frames: [],
+        errors: files.map(file => ({ file, message: error instanceof Error ? error.message : "Could not prepare this frame." })) }, this.outdated))
+      .then(reply => {
+        const current = this.deps.snapshot(workspaceId);
+        if (!reply || current?.preparation?.epoch !== epoch || current.directoryId !== snapshot.directoryId ||
+          !this.deps.canPrepare(workspaceId) || !this.owns(demand)) {
+          this.step = 0;
+          return;
+        }
+        this.held = { demand, epoch, directoryId: snapshot.directoryId!, since: this.held?.since ?? Date.now(),
+          reply: this.held ? joinReplies(this.held.reply, reply) : reply };
+      }).finally(() => { this.pump(); });
   }
 }

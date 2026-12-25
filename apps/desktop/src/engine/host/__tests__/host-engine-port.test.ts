@@ -711,8 +711,8 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
   it("does not adopt the branch of another registered worktree moved onto the checkout path", async () => {
     const b = await bound();
     const original = getWorkspaceById(b.native)!.branch;
-    git(b.w.repo, "worktree", "move", b.checkout, b.moved);
-    git(b.w.repo, "worktree", "move", b.sibling, b.checkout);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.checkout, b.moved);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.sibling, b.checkout);
     git(b.checkout, "switch", "-qc", "other-worktree");
     const restarted = new RealHostEnginePort(b.w.repositories, () => {});
     expect(await restarted.diff(b.native, "a", LIMITS)).toBeNull();
@@ -2333,7 +2333,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       scope: { hostId: HOST, profileId: PROFILE, controllerId: randomUUID(), grantEpoch: 1, repositoryId: "repo-1" },
       nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", authorize: () => allowed, mayRunCommand: () => true,
     });
-    const mode = port.setChatMode!(native, chatId, "default", () => allowed);
+    const mode = port.setChatMode!(native, chatId, "default", { authorize: () => allowed });
     const model = port.setChatModel!(native, chatId, null, () => allowed);
     allowed = false;
     expect(await Promise.all([mode, model])).toEqual(["not-available", "not-available"]);
@@ -2402,8 +2402,9 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: false, reason: "not-available" });
       const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
       for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
-      // A mode that acts without asking is no choice on a host.
-      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+      // A mode that acts without asking needs a person with the full terminal, and this host knows no people.
+      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "capability-not-granted" });
+      expect(await choose("AGENT_SET_MODE", { modeId: "dontAsk" })).toEqual({ ok: false, reason: "invalid-params" });
       expect(await choose("AGENT_SET_MODE", { modeId: "read-only" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
       // Not run since the host started: the catalog's models its program knows, until the provider lists its own.
@@ -2432,7 +2433,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
 
       const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
       expect(list).toMatchObject({ ok: true, result: { agents: [{
-        provider: "claude", permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+        provider: "claude", permissionModes: [{ id: "default", name: "Manual" }, { id: "plan", name: "Plan" }],
         models: expect.arrayContaining([{ id: "claude-opus", name: "Opus" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }]),
       }] } });
       const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
@@ -2499,16 +2500,16 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await setup.client.close();
       const { a, choose, turn, finish } = await connect(first.running);
 
-      // OpenCode has no mode a host offers, and no model list before one of its sessions opened.
-      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      // OpenCode offers no model list before one of its sessions opened.
+      expect(await choose("AGENT_SET_MODE", { modeId: "build" })).toMatchObject({ ok: true });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
 
       const started = await turn("session-1");
       const native = new HostWorkspaceBindings(hostDbOf(first.running)).get(workspaceId)!.nativeWorkspaceId;
-      // Its model is never a variable, and no mode is asked of it.
+      // Its model is never a variable, and it reads no mode there.
       expect(fake.state.opened).toEqual([{
         agentId: "opencode", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: first.runtime.executable,
-        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1" },
+        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1", ZEROS_PERMISSION_MODE: "build" },
       }]);
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" }))

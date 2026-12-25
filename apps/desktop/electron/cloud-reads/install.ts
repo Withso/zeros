@@ -1,5 +1,4 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron";
-import WebSocket from "ws";
 import { DESIGN_LIMITS, DesignRequestSchema, DesignReplySchema } from "@zeros/protocol/cloud-design";
 import { DESIGN_ENGINE_LIMITS, DesignEngineReplySchema, DesignEngineRequestSchema } from "@zeros/protocol/cloud-design-engine";
 import { z } from "zod";
@@ -10,8 +9,9 @@ import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import type { DeviceControl } from "../local-commands/control";
-import { DirectReads, type ReadSocket } from "./direct";
+import { DirectReads } from "./direct";
 import { provideDirectGithub } from "./github";
+import { dialReadSocket } from "./socket";
 
 const uuid = z.string().uuid();
 const DialSchema = z.object({ workspaceId: uuid, revision: z.string().max(128).optional() }).strict();
@@ -31,8 +31,7 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
       return local.control.readGrant(device, workspaceId);
     },
     // The same dial as the terminal socket's: port-auth cookie and grant headers, no redirects; the relay's frame limit.
-    dial: (url, protocol, headers) => new WebSocket(url, protocol, { headers, maxPayload: CLOUD_V2_MAX_FRAME_BYTES + 4096, perMessageDeflate: false,
-      followRedirects: false, handshakeTimeout: 10_000 }) as unknown as ReadSocket,
+    dial: (url, protocol, headers) => dialReadSocket(url, protocol, headers, CLOUD_V2_MAX_FRAME_BYTES + 4096),
     closed: workspaceId => emitEvent(CLOUD_READ_CLOSED_EVENT, { workspaceId }),
     log: line => console.info(`[cloud-reads] ${line}`),
   });
@@ -44,8 +43,7 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
       return local.control.designGrant(device, workspaceId);
     },
     // A desktop Design reply (direct-design-engine-v1) can carry a thumbnail batch.
-    dial: (url, protocol, headers) => new WebSocket(url, protocol, { headers, maxPayload: Math.max(DESIGN_LIMITS.bytes, DESIGN_ENGINE_LIMITS.replyBytes + 4096),
-      perMessageDeflate: false, followRedirects: false, handshakeTimeout: 10_000 }) as unknown as ReadSocket,
+    dial: (url, protocol, headers) => dialReadSocket(url, protocol, headers, Math.max(DESIGN_LIMITS.bytes, DESIGN_ENGINE_LIMITS.replyBytes + 4096)),
     closed: () => {},
     log: line => console.info(`[cloud-design] ${line}`),
   });

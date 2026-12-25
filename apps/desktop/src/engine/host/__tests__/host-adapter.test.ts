@@ -37,6 +37,12 @@ import type { HostPromptChoice } from "../agent-sessions";
 import { WorkspaceLimitReached } from "../host-directory";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
+import { hostTurnLimits } from "../turn-limits";
+
+vi.mock("../turn-limits", async load => {
+  const real = await load<typeof import("../turn-limits")>();
+  return { ...real, hostTurnLimits: vi.fn(real.hostTurnLimits) };
+});
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
@@ -285,7 +291,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -293,9 +299,9 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostAutomation.set", "hostAutomation.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
-      "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup",
+      "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -493,7 +499,7 @@ describe("host adapter", () => {
       expect(await host.adapter.operate(me, input, mode), answer).toMatchObject({ ok: false, reason: "failed", error: { code } });
     }
     // Only a mode some provider offers on a host, and a provider's own model id.
-    for (const params of [{ chatId, modeId: "bypass" }, { chatId, modeId: "accept-edits" }, { chatId, modeId: "full-access" }, { chatId }]) {
+    for (const params of [{ chatId, modeId: "dontAsk" }, { chatId, modeId: "acceptEdits" }, { chatId, modeId: "fullAccess" }, { chatId }]) {
       const { input } = request("AGENT_SET_MODE", destination, params);
       expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
     }
@@ -654,7 +660,7 @@ describe("host adapter", () => {
     const listAgents = vi.fn(async (_params: { refresh?: boolean }) => list as never);
     Object.assign(host.port, { listAgents });
     expect(await read(me, { params: { refresh: true } })).toEqual({ ok: true, result: list });
-    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true });
+    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true }, { free: false, last: expect.any(Function) });
     expect(await read(other)).toEqual({ ok: false, reason: "capability-not-granted" });
     expect(await read(me, { destination: ws(uuid(9)) })).toEqual({ ok: false, reason: "invalid-request" });
     expect(await read(me, { params: { refresh: "yes" } })).toEqual({ ok: false, reason: "invalid-params" });
@@ -3133,7 +3139,8 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first", "go", "next"]);
   });
 
-  it("queues the third chat at the device limit and retries when either other agent ends", async () => {
+  it("queues the third chat where two may be open, both waiting for an answer, and starts it when either ends", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 2 });
     const host = await sharedChat();
     const next = await createChat(host, host.workspaceId), third = await createChat(host, host.workspaceId);
     const secondTurn = await startTurn(host, host.workspaceId, next);
@@ -3147,7 +3154,8 @@ describe("shared host turns", () => {
     expect(host.port.provider.running(third)).toBe(true);
   });
 
-  it("resumes a paused backlog when a device slot comes free", async () => {
+  it("resumes a paused backlog when a place comes free", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 2 });
     const host = await sharedChat();
     for (const text of ["one","two","three"]) await host.run(host.send(me,text));
     await host.stop(me,host.turnId);

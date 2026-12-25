@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 import type { RemoteCapability } from "@zeros/protocol/remote-host";
-import { decideLaunch, HOST_LAUNCHES, untrustedCanEdit, type HostLaunch, type LaunchFacts } from "../launch-decision";
+import { decideLaunch, HOST_LAUNCHES, mayActFreely, untrustedCanEdit, type HostLaunch, type LaunchFacts } from "../launch-decision";
 
 const ALL: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"];
 
@@ -20,6 +20,19 @@ const row = (facts: Partial<LaunchFacts>) => HOST_LAUNCHES.map(launch => {
 const untrusted = { trusted: false, fullTerminal: false };
 const trusted = { trusted: true, fullTerminal: false };
 const trustedFull = { trusted: true, fullTerminal: true };
+
+describe("an agent that acts without asking", () => {
+  const facts: LaunchFacts = { capabilities: ALL, machine: "organization", person: trustedFull, fullTerminalAccepted: true, isolatedTerminal: "anyone", owns: true, untrustedCanEdit: false };
+
+  it("is for whoever gets this account's own shell for a script, and may run agents", () => {
+    expect([mayActFreely(facts), mayActFreely({ ...facts, machine: "personal", person: untrusted }), mayActFreely({ ...facts, isolatedTerminal: "none" })]).toEqual([true, true, true]);
+    const refused: Partial<LaunchFacts>[] = [
+      { person: trusted }, { fullTerminalAccepted: false }, { person: null }, { untrustedCanEdit: true }, { isolatedRan: true }, { person: untrusted },
+      { capabilities: ["read", "edit", "terminal"] }, { capabilities: ["read", "edit", "run-agent"] }, { machine: "personal", person: untrusted, fullTerminalAccepted: false },
+    ];
+    for (const change of refused) expect(mayActFreely({ ...facts, ...change }), JSON.stringify(change)).toBe(false);
+  });
+});
 
 describe("every launch, for everyone who may use all of a repository", () => {
   it.each([

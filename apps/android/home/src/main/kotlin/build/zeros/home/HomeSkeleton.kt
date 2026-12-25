@@ -59,11 +59,11 @@ private fun HeadingShape(
     isFirst: Boolean,
 ) {
     Row(
-        Modifier.padding(start = 16.dp, top = if (isFirst) 0.dp else 8.dp, end = 16.dp).height(48.dp),
-        Arrangement.spacedBy(16.dp),
+        Modifier.padding(start = 16.dp, top = if (isFirst) 0.dp else 8.dp, end = 16.dp).height(40.dp),
+        Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(24.dp), Alignment.Center) { Shape(20.dp, 20.dp, 6.dp) }
+        Shape(20.dp, 20.dp, 6.dp)
         Shape(width, 11.dp)
     }
 }
@@ -74,11 +74,11 @@ private fun RowShape(
     details: Dp,
 ) {
     Row(
-        Modifier.padding(horizontal = 16.dp).height(64.dp),
-        Arrangement.spacedBy(16.dp),
+        Modifier.padding(horizontal = 16.dp).height(56.dp),
+        Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(24.dp, 44.dp).padding(top = 8.dp), Alignment.TopCenter) { Shape(8.dp, 8.dp, 4.dp) }
+        Box(Modifier.size(20.dp, 44.dp).padding(top = 8.dp), Alignment.TopCenter) { Shape(8.dp, 8.dp, 4.dp) }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Shape(name, 13.dp)
             Shape(details, 10.dp)

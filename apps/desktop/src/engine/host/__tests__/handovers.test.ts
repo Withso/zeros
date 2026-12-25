@@ -3,10 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import { HostHandovers, handoverLevel, handoverMode, sendingLevel } from "../handovers";
-import { HOST_ASK_MODES, HOST_SESSION_PROVIDERS } from "../operation-params";
+import { HOST_SESSION_PROVIDERS } from "../operation-params";
+import { HOST_ASK_MODES } from "../session-modes";
 import { openSqlite } from "../../db/sqlite";
 import { hostMigrations, openHostStateDb } from "../host-db";
 
@@ -132,27 +133,20 @@ describe("a host's record of handed over work", () => {
 
   it("gives a new chat no mode that is looser than asked", () => {
     expect([handoverMode("claude", "plan"), handoverMode("codex", "plan"), handoverMode("cursor", "plan")]).toEqual(["plan", undefined, "plan"]);
-    for (const level of ["ask", "auto", "full"] as const) expect([handoverMode("claude", level), handoverMode("codex", level), handoverMode("opencode", level)]).toEqual(["default", "ask", null]);
+    for (const level of ["ask", "auto", "full"] as const) expect([handoverMode("claude", level), handoverMode("codex", level), handoverMode("opencode", level)]).toEqual(["default", "ask", "build"]);
   });
 
-  it("starts work from elsewhere in the mode that asks, by its name, whatever the work wishes and whichever modes stand first", async () => {
-    const asks = { claude: "default", codex: "ask", opencode: null, antigravity: "default", cursor: "ask" };
+  it("starts work from elsewhere in the mode that asks, by its name, whatever the work wishes beside those that don't", () => {
+    const asks = { claude: "default", codex: "ask", opencode: "build", antigravity: "default", cursor: "ask" };
     expect(HOST_ASK_MODES).toEqual(asks);
-    vi.resetModules();
-    vi.doMock("../operation-params", async original => {
-      const real = await original<typeof import("../operation-params")>(), loose = [{ id: "bypass", name: "Bypass" }, { id: "full-access", name: "Full access" }];
-      return { ...real, HOST_SESSION_MODES: Object.fromEntries(HOST_SESSION_PROVIDERS.map(provider => [provider, [...loose, ...[...real.HOST_SESSION_MODES[provider]].reverse()]])) };
-    });
-    onTestFinished(() => { vi.doUnmock("../operation-params"); vi.resetModules(); });
-    const { handoverMode: chosen } = await import("../handovers");
-    for (const provider of HOST_SESSION_PROVIDERS) for (const level of ["ask", "auto", "full"] as const) expect([provider, level, chosen(provider, level)]).toEqual([provider, level, asks[provider]]);
-    expect(chosen("claude", "plan")).toBe("plan");
+    for (const provider of HOST_SESSION_PROVIDERS) for (const level of ["ask", "auto", "full"] as const) expect([provider, level, handoverMode(provider, level)]).toEqual([provider, level, asks[provider]]);
+    expect(handoverMode("claude", "plan")).toBe("plan");
   });
 
   it("sends in the mode the turn really runs in: one that isn't offered here runs asking", () => {
     const levels = (provider: string | null, ...modes: (string | null)[]) => modes.map(mode => sendingLevel(provider, mode));
-    expect(levels("claude", null, "default", "plan", "bypass", "accept-edits", "yolo")).toEqual(["ask", "ask", "plan", "ask", "ask", "ask"]);
-    expect(levels("codex", "ask", "read-only", "full-access")).toEqual(["ask", "ask", "ask"]);
+    expect(levels("claude", null, "default", "plan", "bypass", "accept-edits", "yolo")).toEqual(["ask", "ask", "plan", "full", "auto", "ask"]);
+    expect(levels("codex", "ask", "read-only", "full-access")).toEqual(["ask", "ask", "full"]);
     expect([...levels("opencode", null, "build", "plan"), ...levels(null, "auto", null)]).toEqual(["ask", "ask", "plan", "ask", "ask"]);
   });
 

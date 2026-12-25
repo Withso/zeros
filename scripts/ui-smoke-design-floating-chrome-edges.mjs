@@ -343,6 +343,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
     check(
       "a letter on a closed select changes only the select",
       await waitFor(async () => (await weight.textContent()) === "Regular") && (await activeTool()) === "select",
+      JSON.stringify([await weight.textContent(), await activeTool(), await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160))]),
     );
     const canvasTool = (name) => page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name, exact: true });
     await canvasTool("Text tool").focus();

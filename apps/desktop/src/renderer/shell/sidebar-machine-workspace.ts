@@ -1,6 +1,5 @@
 import { parseRemoteWorkspaceKey, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { githubRepository, repositoryOriginKey } from "../state/project-identity";
-import { LIFECYCLE_STATUSES } from "../shared/lib/workspace-status";
 import type { Workspace } from "../platform/git";
 import { remoteWorkspaceRow } from "../platform/bridge/remote-panel-requests";
 import type { Project } from "../state/projects-store";
@@ -56,7 +55,7 @@ export function machineRows(source: MachineWorkspaceList | undefined, machines: 
     const machine = byHost.get(target.hostId);
     if (!machine || machine.pairing !== row.pairing) continue;
     known.set(row.key, known.has(row.key) ? null : { ...row, machine, projectId: projectOf.get(repositoryOriginKey(row.github) ?? "") ?? null,
-      workspace: { ...remoteWorkspaceRow(target, { title: row.label, branch: row.branch }), status: LIFECYCLE_STATUSES.find(({ value }) => value === row.status)?.value ?? "in-progress", lastActiveAt: row.updatedAt } });
+      workspace: { ...remoteWorkspaceRow(target, { title: row.label, branch: row.branch, status: row.status }), lastActiveAt: row.updatedAt } });
   }
   return [...known.values()].filter(row => row !== null);
 }

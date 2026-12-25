@@ -30,7 +30,7 @@ export function permissionText(
   const first = action ? `${label}: ${visible(action)}` : raw && Object.keys(raw).length ? `${label}: ${visible(stableJson(raw))}` : label;
 
   const details: string[] = [];
-  const cwd = string(raw?.cwd);
+  const cwd = commandFolder(raw);
   if (cwd && kind === "execute") details.push(`In: ${visible(project(cwd))}`);
   // Built by the provider adapter from the native request: network hosts and extra file access.
   for (const item of request.contextItems ?? []) if (item.trim()) details.push(visible(item.trim()));
@@ -93,6 +93,9 @@ function describe(kind: Kind, raw: Record<string, unknown> | null, locations: Ar
   if (kind === "web_search" && string(raw?.query)) return string(raw?.query)!;
   return unique.length ? unique.join(", ") : null;
 }
+
+/** Where a command runs. OpenCode names a folder the model chose `workdir`, and its own one `cwd`. */
+export const commandFolder = (raw: Record<string, unknown> | null): string | undefined => string(raw?.workdir) ?? string(raw?.cwd);
 
 /** A command string as given, or an argument vector quoted so each argument reads unambiguously. */
 function commandText(value: unknown): string | null {

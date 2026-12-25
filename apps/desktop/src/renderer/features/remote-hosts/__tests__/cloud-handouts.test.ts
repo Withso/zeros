@@ -62,7 +62,7 @@ describe("work that an agent in Cloud wants to hand to one of the person's compu
     const mine = card();
     await tell([mine]);
     expect(shown()).toContain("Let this agent hand work to tower?");
-    expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent)).toEqual(["Codex", "New workspace in website", "Uses the sign-in on tower"]);
+    expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent)).toEqual(["Codex · Default model", "New workspace in website", "Uses the sign-in on tower"]);
     expect([document.activeElement === button("No"), marks()]).toEqual([true, ["approval", "approval", null]]);
     await tell([mine]);
     expect(s.notified.mock.calls).toEqual([[id("other"), expect.any(String)], [id(), mine.askId]]);

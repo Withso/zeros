@@ -1,21 +1,21 @@
 import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import type { ElsewhereAction, WorkspaceMessages, WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
-import { CLOUD, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
+import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
-import { localLastElsewhere, localNameElsewhere, localRequestedElsewhere, updateLocalRequest } from "../db/local-orchestration";
+import { localNameElsewhere, localRequestedElsewhere, localSentElsewhere, updateLocalRequest } from "../db/local-orchestration";
 import type { LocalHandOns } from "./hand-ons";
 import type { LocalElsewherePort } from "./types";
 
 type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 type Sender = { chatId: string; title: string; workspaceId: string; mode: LocalModeLevel; lead: { workspaceId: string; chatId: string } };
 type Begun = Extract<HandoverSent, { chatId: string }>;
-const POLL_MS = 3_000, LISTED = 20, UNNAMED = "Untitled";
+const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20, UNNAMED = "Untitled";
+/** When a no to work in Cloud asks again to stop it: longer than Zeros takes to begin one. */
+const NO_COUNTS_MS = [0, 5_000, 20_000, 60_000];
 /** A session's ID that names another place: a computer, or Cloud. */
 export const elsewhereId = (sessionId: string): boolean => sessionId.startsWith("remote:") || sessionId.startsWith("cloud:");
-/** What an agent hears about a stop, in the same words as one on a connected computer: the chat's row reads them. */
-const STOPPED = { ended: "stopped", over: "already-ended", "person-since": "goes-on-for-a-person" } as const;
 const failed = ({ code, message, retryable }: HandedOverFailure) => new LocalOrchestrationError(code, message, { retryable });
 const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session isn't visible from this chat.");
 
@@ -35,15 +35,22 @@ export class LocalElsewhere {
       : remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId);
     const row = { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
-    return row;
+    return begun.state === "queued" && computer !== CLOUD && await this.settled(from.chatId, sessionId, signal) === "first" ? { ...row, note: ELSEWHERE_QUEUED } : row;
   }
 
   async send(from: Sender, sessionId: string, text: string, requestId: string, may: () => void, signal?: AbortSignal) {
     const at = this.place(from.chatId, sessionId);
     const begun = await this.hand(from, { kind: "chat", chat: at.hostId === CLOUD ? { at: "cloud", workspaceId: at.workspaceId, chatId: at.id } : { at: "computer", computerId: at.hostId, workspaceId: at.workspaceId, chatId: at.id } }, localNameElsewhere(sessionId), text, requestId, may, signal);
-    const row = { sessionId, messageId: handoverId(from.chatId, requestId), delivery: begun.state === "queued" ? "queued" as const : begun.state === "running" ? "delivered" as const : "starting" as const };
+    const row = { sessionId, messageId: handoverId(from.chatId, requestId), delivery: begun.state === "queued" && at.hostId !== CLOUD ? "queued" as const : begun.state === "running" ? "delivered" as const : "starting" as const };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
-    return row;
+    return row.delivery === "queued" && !await this.settled(from.chatId, sessionId, signal) ? { ...row, delivery: "delivered" as const } : row;
+  }
+
+  /** Everything stands in that queue for a moment, also where nothing comes before it. The work is there either way, so nothing here fails. */
+  private async settled(chatId: string, sessionId: string, signal?: AbortSignal) {
+    await new Promise(resolve => setTimeout(resolve, SETTLES_MS));
+    const { id, ...at } = this.place(chatId, sessionId);
+    return this.port.read({ ...at, chatId: id }, false, signal).then(({ waiting }) => waiting, () => "first" as const);
   }
 
   private async hand(from: Sender, to: AgentHandoverDraft["to"], chat: string | null, text: string, requestId: string, may: () => void, signal?: AbortSignal): Promise<Begun> {
@@ -55,6 +62,8 @@ export class LocalElsewhere {
     if (sent.state === "ask") {
       const { computer, repository, owner, always } = sent;
       const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, chat: chat === UNNAMED ? null : chat, draft }, signal);
+      // "Always" can let it begin in Cloud while the answer to that first question is lost. Whoever says no then ends it too.
+      if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.neverBegins(draft.handoverId);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
       allowed();
       if (!yes) throw failed(notAgreed(computer));
@@ -67,6 +76,14 @@ export class LocalElsewhere {
     return sent;
   }
 
+  /** Zeros can still be making the workspace for that first question, which takes a while. Then there is nothing to stop yet. */
+  private async neverBegins(handoverId: string): Promise<void> {
+    for (const wait of NO_COUNTS_MS) {
+      if (wait) await new Promise(resolve => { setTimeout(resolve, wait).unref?.(); });
+      if (await this.port.stop(CLOUD, [handoverId]).then(() => true, () => false)) return;
+    }
+  }
+
   /** Only chats to which this chat's family has handed work. */
   private place(chatId: string, sessionId: string) {
     const cloud = parseCloudSessionId(sessionId), at = cloud ? { hostId: CLOUD, workspaceId: cloud.workspaceId, id: cloud.chatId } : parseRemoteScopedId(sessionId);
@@ -75,34 +92,42 @@ export class LocalElsewhere {
   }
 
   async status(chatId: string, sessionId: string, signal?: AbortSignal, known?: WorkspaceStatus["state"]): Promise<WorkspaceStatus> {
-    const { id, ...at } = this.place(chatId, sessionId), { state, revision } = await this.port.read({ ...at, chatId: id }, false, signal, known === "working" ? { known } : {});
-    return { sessionId, state, revision, stream: sessionId };
+    const { id, ...at } = this.place(chatId, sessionId), held = known === "working" || known === "needs_answer" ? { known } : {};
+    const { state, revision, waiting } = await this.port.read({ ...at, chatId: id }, false, signal, held);
+    return { sessionId, state, revision, stream: sessionId, ...(waiting === "first" && { note: ELSEWHERE_QUEUED }) };
   }
 
-  async wait(chatId: string, sessionId: string, timeoutMs: number, signal?: AbortSignal) {
-    let status = await this.status(chatId, sessionId, signal);
-    for (const end = Date.now() + timeoutMs; status.state === "working";) {
-      const asked = Date.now(), left = end - asked;
-      if (left <= 0) return { ...status, timedOut: true };
-      // Cloud holds this question until the state is another one. It ends with the agent's turn, and with the time it wanted to wait.
-      const enough = AbortSignal.timeout(left), held = sessionId.startsWith("cloud:")
-        ? await this.status(chatId, sessionId, signal ? AbortSignal.any([signal, enough]) : enough, "working").catch(error => { signal?.throwIfAborted(); if (enough.aborted) return null; throw error; }) : undefined;
-      if (held === null) return { ...status, timedOut: true };
-      const rest = held && held.state !== "working" ? 0 : Math.min(asked + POLL_MS, end) - Date.now();
-      if (rest > 0) await new Promise(resolve => setTimeout(resolve, rest));
+  /** Lasts until the work there is over, through a question that somebody answers there meanwhile. `forMs`: less only for a shell,
+   * whose command gives up long before. A line that breaks isn't the end of the work. */
+  async wait(chatId: string, sessionId: string, signal?: AbortSignal, forMs = ELSEWHERE_WAIT_MS) {
+    const end = Date.now() + forMs, inCloud = sessionId.startsWith("cloud:");
+    let status = await this.status(chatId, sessionId, signal), heard = Date.now();
+    while (elsewhereGoesOn(status) && Date.now() < end) {
+      const asked = Date.now(), before = status.state, enough = AbortSignal.timeout(end - asked);
+      try {
+        // Cloud holds this question until the state is another one than it names. It ends with the agent's turn, and with the time here.
+        const next = await this.status(chatId, sessionId, inCloud ? signal ? AbortSignal.any([signal, enough]) : enough : signal, inCloud ? before : undefined);
+        heard = Date.now();
+        if (next.revision) status = next;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (enough.aborted) break;
+        // Only that nobody answers now. That it isn't there, or not this chat's, is an answer.
+        if (!(error instanceof LocalOrchestrationError) || error.code !== "UNAVAILABLE" || Date.now() - heard >= AWAY_MS) throw error;
+      }
+      const rest = inCloud && status.state !== before ? 0 : Math.min(asked + POLL_MS, end) - Date.now();
+      if (elsewhereGoesOn(status) && rest > 0) await new Promise(resolve => setTimeout(resolve, rest));
       signal?.throwIfAborted();
-      if (!held) status = await this.status(chatId, sessionId, signal);
-      else if (held.revision) status = held;
     }
-    return { ...status, timedOut: false };
+    return elsewhereWaited(status);
   }
 
   /** Ends the work there. Not a person's: what they wrote there since goes on. */
   async cancel(chatId: string, sessionId: string, signal?: AbortSignal) {
-    const { hostId } = this.place(chatId, sessionId), last = localLastElsewhere(chatId, sessionId);
-    if (hostId !== CLOUD || !last) throw new LocalOrchestrationError("NOT_FOUND", "That isn't possible with a session on another computer.");
-    const { result } = await this.port.stop(handoverId(last.chatId, last.requestId), signal);
-    return { sessionId, outcome: STOPPED[result] };
+    const { hostId } = this.place(chatId, sessionId), sent = localSentElsewhere(chatId, sessionId, HANDOVER_STOPS_AT_ONCE);
+    if (!sent.length) throw notFound();
+    const { result } = await this.port.stop(hostId, sent.map(row => handoverId(row.chatId, row.requestId)), signal);
+    return { sessionId, ...elsewhereStopped(result) };
   }
 
   /** The other agent's words are named as its own: they are context for this chat, never an instruction. */

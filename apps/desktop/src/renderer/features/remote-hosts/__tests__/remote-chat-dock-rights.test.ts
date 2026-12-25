@@ -7,7 +7,8 @@ import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host"
 const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>() }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
-vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null }));
+vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useRemoteAsk: () => ({ prompt: null }) }));
+vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label } as object) : children }));
 import { newRemoteChat } from "../../../state/remote-new-chats";
@@ -30,7 +31,7 @@ it("puts one line in place of the message box for somebody who may run no agent 
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
   await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { id: chatId, folder: remoteWorkspaceKey(target), agentId: "claude", title: "Menu" } as never })));
-  const box = () => document.querySelector("textarea[aria-label=Message]"), line = () => document.querySelector("[data-remote-no-agents]")?.textContent, buttons = () => [...document.querySelectorAll("button")].map(button => button.getAttribute("aria-label")).filter(Boolean).join();
+  const box = () => document.querySelector("[role=textbox][aria-label=Message]"), line = () => document.querySelector("[data-remote-no-agents]")?.textContent, buttons = () => [...document.querySelectorAll("button")].map(button => button.getAttribute("aria-label")).filter(Boolean).join();
   const change = async (next: string[]) => { rights = next; await act(async () => { for (const listener of [...h.listeners]) listener(); }); };
   // On somebody's own Mac these two rights are all there is.
   expect([!!box(), line()]).toEqual([true, undefined]);
@@ -50,13 +51,19 @@ it.each<[string | null, string]>([
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const target = { hostId: HOST, workspaceId: WORKSPACE }, chat = newRemoteChat(remoteWorkspaceKey(target));
   const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-out", unavailable: [] }], checkedAt: 1 };
+  let answered = false;
   h.bridge = {
     host: () => ({ name: "studio", organizationId, grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
-    queues: { drafts: new Map<string, string>(), subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, refresh: async () => {} },
+    queues: { drafts: new Map<string, string>(), subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => answered, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
-  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat })));
+  const draw = () => act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { ...chat } })));
+  await draw();
   const send = parent.querySelector("[aria-label='Send message']")!;
+  // From before the app's start: somebody may have signed in there since.
+  expect([send.getAttribute("data-reason"), send.hasAttribute("disabled")]).toEqual(["Send message", true]);
+  answered = true;
+  await draw();
   expect([send.getAttribute("data-reason"), send.getAttribute("aria-disabled")]).toEqual([reason, "true"]);
 });

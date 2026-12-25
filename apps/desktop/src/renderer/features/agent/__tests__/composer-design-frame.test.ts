@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerDesignFrame } from "../composer-design-frame";
+import { composerSendButton, composerSubmitState } from "../composer-submit-action";
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../../design-workspace/state/design-runtime-store";
 import {
   cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames, visibleDesignCanvas,
@@ -203,18 +204,22 @@ describe("composer selection at send", () => {
 
   it("keeps Queue-click intent distinct from Enter's saved behavior", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const clickStart = source.indexOf("onSubmit={(e) => {");
-    const clickEnd = source.indexOf("<PromptInputBody", clickStart);
-    expect(source.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
+    const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+    const clickStart = box.indexOf("onSubmit={(e) => {");
+    const clickEnd = box.indexOf("<PromptInputBody", clickStart);
+    expect(box.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
 
     const enterStart = source.indexOf("submitRef.current =");
     const enterEnd = source.indexOf("// InlineEdit", enterStart);
     expect(source.slice(enterStart, enterEnd)).toContain("submitComposer(undefined, recordActivity)");
 
-    const buttonStart = source.indexOf("<PromptInputSubmit", clickStart);
-    expect(source.slice(buttonStart, source.indexOf("// submitted:", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
-    const shortcut = source.slice(source.indexOf("const composerSendShortcut ="), source.indexOf("\n", source.indexOf("const composerSendShortcut =")));
-    expect(shortcut).toContain('composerSubmit.primary === "queue"');
+    const buttonStart = box.indexOf("<PromptInputSubmit", clickStart);
+    expect(box.slice(buttonStart, box.indexOf("/>", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
+    expect(source).toContain("send={composerSendButton(composerSubmit, {");
+    const typed = { preparing: false, failed: false, held: false, empty: false, canSend: true, canSave: false };
+    const running = (followUpPolicy?: "steer") => composerSubmitState({ streaming: true, hasDraft: true, editingQueuedMessage: false, followUpPolicy });
+    expect(composerSendButton(running(), typed).shortcut).toBeUndefined();
+    expect(composerSendButton(running("steer"), typed).shortcut).toBe("Enter");
   });
 
   it("uses the same submitted context for queue and steer, without a manual pin", () => {

@@ -15,7 +15,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.endSwipe
 import build.zeros.android.pressBack
+import build.zeros.android.swipeBack
 import build.zeros.android.useAppWindow
 import build.zeros.core.home.AgentStatus
 import build.zeros.core.home.Connection
@@ -218,6 +220,27 @@ class HomeFramesTest {
         field.performTextInput("palette exprot")
         compose.onNodeWithText("No results for “palette exprot”").assertIsDisplayed()
         save("49")
+    }
+
+    /** What shows while a finger swipes back, a little of the way and as far as it goes. */
+    @Test
+    fun swipingBack() {
+        fun swipe(name: String) {
+            for ((step, progress) in listOf("start" to .1f, "end" to 1f)) {
+                compose.swipeBack(progress)
+                save("back-$name-$step")
+                compose.endSwipe(turnsRound = step == "start")
+            }
+        }
+        press("Search")
+        swipe("search")
+        press("Account and organization")
+        tap("Settings")
+        swipe("settings")
+        press("Filter workspaces")
+        tap("Group")
+        swipe("group")
+        swipe("view")
     }
 
     @Test
