@@ -9,7 +9,7 @@ import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
@@ -388,13 +388,11 @@ describe("host agent sessions", () => {
     expect(codexHostProfile("read-only")).toBe(CODEX_HOST_PROFILES.readOnly);
   });
 
-  it("keeps the originating device limit with the sender and refuses a mismatched device", async () => {
+  it("refuses a device that isn't the sender's", async () => {
     const h = harness();
     const sender = { accountId: randomUUID(), controllerId: randomUUID(), operationId: randomUUID() };
     expect(h.start({ sender, controllerId: randomUUID() }).started).toBe(false);
     expect(h.start({ sender }).started).toBe(true);
-    expect(h.start({ chatId: "c2", controllerId: sender.controllerId }).started).toBe(true);
-    expect(h.start({ chatId: "c3", controllerId: sender.controllerId }).started).toBe(false);
     await h.sessions.stop();
   });
 
@@ -408,14 +406,11 @@ describe("host agent sessions", () => {
     expect(h.start().started).toBe(true);
     // One turn per chat.
     expect(h.start().started).toBe(false);
-    // Two per controller.
-    expect(h.start({ chatId: "c2", controllerId: "ctl" }).started).toBe(true);
-    expect(h.start({ chatId: "c3", controllerId: "ctl" }).started).toBe(true);
-    expect(h.start({ chatId: "c4", controllerId: "ctl" }).started).toBe(false);
-    expect(HOST_SESSION_LIMITS).toEqual({ host: 4, controller: 2 });
-    // Four on the host.
-    expect(h.start({ chatId: "c5" }).started).toBe(true);
-    expect(h.start({ chatId: "c6" }).started).toBe(false);
+    // As many as the host has room for (turn-limits.ts), asked before the message leaves its queue.
+    const dispatch = vi.fn(() => true);
+    expect(h.start({ chatId: "c2", room: () => false, dispatch }).started).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(h.start({ chatId: "c2", room: () => true, dispatch }).started).toBe(true);
   });
 
   it("checks the pinned file before a session opens and ends the turn with a fixed message when it changed", async () => {
@@ -1347,7 +1342,7 @@ describe("host session activity and the credential tripwire", () => {
     expect(logged).toHaveBeenCalledTimes(1);
     expect(logged.mock.calls[0]![0]).toMatch(/^Host agent turn stopped: \d+ bytes in \d+ updates were waiting to be delivered$/);
 
-    // Many small updates are bounded by their number, so the host's four turns can't fill a connection's queue.
+    // Many small updates are bounded by their number, so the host's turns can't soon fill a connection's queue.
     const small = harness();
     const next = small.start();
     const nextSession = await small.session();

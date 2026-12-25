@@ -68,6 +68,20 @@ it("never approves by the Enter key, and offers nothing wider than this once", a
   expect(button("don't ask again")).toBeUndefined();
 });
 
+it("hears a key only while its chat is shown", async () => {
+  const backspace = () => act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+  });
+  await event(ask());
+  await show(id(), false);
+  await backspace();
+  expect(answer).not.toHaveBeenCalled();
+  await show();
+  await backspace();
+  expect(answer.mock.calls[0]![2]).toEqual({ decision: "deny" });
+});
+
 it("asks one at a time, a question by its text, and only in the chat it is for", async () => {
   await event(ask({ chatId: OTHER_CHAT, title: "Edit: hidden.ts" }));
   expect(element.textContent).toBe("");
@@ -203,6 +217,19 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     expect([element.textContent, bridge.activity(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }))]).toEqual(["", null]);
   });
 
+  it("names the model that will be paid for: as Zeros calls it, as that computer does, or as its default", async () => {
+    const to = (model: string | null, provider = "claude") => ({ to: { ...card().draft.to, provider, model } as never });
+    for (const [model, said] of [["claude-haiku-5-5", "Claude · Haiku 5.5"], [null, "Claude · Default model"], ["brand-new-1", "Claude · brand-new-1"]] as const) {
+      await cards(card(to(model)));
+      expect(details()[0]).toBe(said);
+    }
+    await cards(card({ to: { ...card().draft.to, provider: "claude", model: "claude-opus-5-5", effort: "max" } as never }));
+    expect(details()[0]).toBe("Claude · Opus 5.5 · Max");
+    vi.spyOn(bridge.agentLists, "view").mockReturnValue({ agents: [{ provider: "claude", models: [{ id: "brand-new-1", name: "Brand New 1" }] }], checkedAt: 1 } as never);
+    await cards(card(to("brand-new-1")));
+    expect(details()[0]).toBe("Claude · Brand New 1");
+  });
+
   it("names a chat that is there as this app knows it, never as the asking computer says", async () => {
     const to = { kind: "chat" as const, chat: { at: "computer" as const, computerId: TOWER, workspaceId: THERE, chatId: EARLIER } };
     await cards(card({ to }));
@@ -214,6 +241,32 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     });
     await cards(card({ to }));
     expect(details()[0]).toBe("In the chat “Load test”");
+  });
+
+  it("names a chat that began after this app connected, as that computer lists it now, and asks for it once", async () => {
+    const listed = vi.spyOn(bridge, "chats").mockResolvedValue([{ key: "", chatId: EARLIER, title: "Count the files", agentId: "claude", updatedAt: 2 }]);
+    const again = card({ to: { kind: "chat", chat: { at: "computer", computerId: TOWER, workspaceId: THERE, chatId: EARLIER } } });
+    await cards(again);
+    expect(details()).toEqual(["In the chat “Count the files”", "Uses the sign-in on tower"]);
+    await cards({ ...again });
+    expect(listed.mock.calls).toEqual([[remoteWorkspaceKey({ hostId: TOWER, workspaceId: THERE })]]);
+    // One it can't ask about stays "earlier", and the card is there all the same.
+    listed.mockRejectedValue(new Error("away"));
+    await cards(card({ to: { kind: "chat", chat: { at: "computer", computerId: TOWER, workspaceId: THERE, chatId: randomUUID() } } }));
+    expect([details()[0], [...element.querySelectorAll("button")].some(button => button.textContent === "Approve once")]).toEqual(["In an earlier chat", true]);
+  });
+
+  it("asks for Cloud in the words of a chat on this Mac: whose it is, whose sign-in, and that nobody is asked there", async () => {
+    const at = { at: "cloud" as const }, { draft: { to } } = card(), start = (mode: string, change = {}) => ({ ...card({ from: { workspaceId: WORKSPACE, chatId: CHAT, title: "Benchmarks", depth: 0, mode: mode as never }, to: { ...to, at, ...change } as never }), computer: "Cloud", owner: "Acme" });
+    await cards(start("ask"));
+    expect(element.textContent).toContain("Let this agent hand work to Cloud?");
+    expect(details()).toEqual(["Codex · gpt-6", "New workspace in website, from main · Acme", "Uses your Codex sign-in in Cloud", "Works on its own machine in Cloud without asking"]);
+    // Once or not at all: "Always" for Cloud isn't there from here.
+    expect([...element.querySelectorAll("button")].map(button => button.textContent).filter(text => /approve|allow|always|^no/i.test(text ?? ""))).toEqual(["Approve once", "No↵"]);
+    // Where the asking chat works without questions itself, the last line says nothing new.
+    await cards(start("full")); expect(details()).toHaveLength(3);
+    await cards({ ...start("ask"), repository: null, draft: { ...start("ask").draft, to: { kind: "chat", chat: { at: "cloud", workspaceId: THERE, chatId: EARLIER } } } });
+    expect(details()).toEqual(["In an earlier chat · Acme", "Uses your sign-in in Cloud", "Works on its own machine in Cloud without asking"]);
   });
 
   it("waits behind the agent's own request, stays when no answer came, and says when it was too late", async () => {

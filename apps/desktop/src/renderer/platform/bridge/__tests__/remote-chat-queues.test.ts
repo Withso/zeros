@@ -211,3 +211,23 @@ it("keeps a message that starts until its row can be in the chat, whoever wrote 
     expect(w.shown()).toEqual([]);
   } finally { vi.useRealTimers(); }
 });
+
+it("shows the choice from before the app's start, keeps it when an answer is lost, and saves what the host says", async () => {
+  const at = { connected: false, waiting: vi.fn(async (): Promise<RemoteChatQueue | null> => { throw new Error("no answer"); }) }, plan = { modeId: "plan", modelId: null }, keepChoice = vi.fn();
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts: async () => ({ prompts: [], failed: [], deviceId: DEVICE }), waiting: at.waiting,
+    resume: async () => {}, turn: () => null, stop: async () => {}, choose: async () => {}, lastChoice: () => plan, keepChoice });
+  expect(queues.choice(CHAT)).toEqual(plan);
+  queues.subscribe(CHAT, () => {});
+  expect(queues.choice(CHAT)).toEqual(plan);
+  await vi.waitFor(() => expect(queues.view(CHAT)?.choice).toEqual(plan));
+  at.connected = true;
+  queues.changed(HOST);
+  await vi.waitFor(() => expect(at.waiting).toHaveBeenCalled());
+  await queues["chats"].get(CHAT)!.reading;
+  expect(queues.view(CHAT)!.choice).toEqual(plan);
+  expect(keepChoice).not.toHaveBeenCalled();
+  at.waiting.mockResolvedValueOnce({ chatId: id(300), waiting: [], paused: null, choice: DEFAULTS });
+  queues.changed(HOST);
+  await vi.waitFor(() => expect(queues.view(CHAT)!.choice).toEqual(DEFAULTS));
+  expect(keepChoice).toHaveBeenCalledExactlyOnceWith(CHAT, DEFAULTS);
+});

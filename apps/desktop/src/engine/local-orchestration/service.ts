@@ -343,7 +343,7 @@ export class LocalOrchestrationService {
         if (workspaceOperations[operation].effect !== "read") this.assertCanMutate(current);
         if (elsewhere && "sessionId" in input && elsewhereId(input.sessionId)) {
           if (operation === "session.status") return elsewhere.status(scope.chatId, input.sessionId, signal);
-          if (operation === "session.wait") return elsewhere.wait(scope.chatId, input.sessionId, input.timeoutMs ?? LOCAL_WAIT_DEFAULT_MS, signal);
+          if (operation === "session.wait") return elsewhere.wait(scope.chatId, input.sessionId, signal, scope.surface === "tool" ? undefined : input.timeoutMs ?? LOCAL_WAIT_DEFAULT_MS);
           if (operation === "message.list") return elsewhere.messages(scope.chatId, input.sessionId, input, signal);
           if (operation === "session.cancel") return elsewhere.cancel(scope.chatId, input.sessionId, signal);
           if (operation === "message.send") {

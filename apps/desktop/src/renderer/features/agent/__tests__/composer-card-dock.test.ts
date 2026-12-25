@@ -10,6 +10,14 @@ const AGENT_CHAT = readFileSync(
   resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/agent-chat.tsx"),
   "utf8",
 );
+const KEYBOARD = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/use-composer-keyboard.ts"),
+  "utf8",
+);
+const CHAT_BOX = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/chat-box.tsx"),
+  "utf8",
+);
 
 const dock = (overrides: Partial<Parameters<typeof composerCardDock>[0]> = {}) =>
   composerCardDock({
@@ -83,7 +91,7 @@ describe("AgentChat wiring", () => {
   });
 
   it("hands the keyboard to a blocking card in both focus paths", () => {
-    const owns = AGENT_CHAT.match(/composerOwnsFocus\(\{[\s\S]*?\}\)/g) ?? [];
+    const owns = [KEYBOARD, AGENT_CHAT].flatMap(source => source.match(/composerOwnsFocus\(\{[\s\S]*?\}\)/g) ?? []);
     // Acquisition, the deferred acquisition recheck, a requested handoff (the
     // side panel hiding), the click guardian, the model picker handing the
     // keyboard back after a pick or Escape, and the ⌘U attach shortcut.
@@ -105,9 +113,14 @@ describe("AgentChat wiring", () => {
       expect(index, needle).toBeGreaterThan(-1);
       return index;
     };
-    const composer = at("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
-    expect(at("<PermissionCard\n")).toBeLessThan(composer);
-    expect(at("<QuestionCard\n")).toBeLessThan(composer);
-    expect(at("<PlanReviewCard\n")).toBeLessThan(composer);
+    // The chat hands them to its box together, and the box puts them above the composer.
+    const asks = at("            asks: ("), end = AGENT_CHAT.indexOf("\n            ),", asks);
+    for (const card of ["<PermissionCard\n", "<QuestionCard\n", "<PlanReviewCard\n"]) {
+      expect(at(card), card).toBeGreaterThan(asks);
+      expect(at(card), card).toBeLessThan(end);
+    }
+    const composer = CHAT_BOX.indexOf("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
+    expect(CHAT_BOX.indexOf("{place.asks}")).toBeGreaterThan(-1);
+    expect(CHAT_BOX.indexOf("{place.asks}")).toBeLessThan(composer);
   });
 });

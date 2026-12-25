@@ -30,7 +30,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     const draft = await box.innerText();
     await drive("ask", [{ id: "first" }]);
     await expect(card).toContainText("Let this agent hand work to tower?");
-    await expect(card.locator("[data-permission-context-item]")).toHaveText(["Codex", "New workspace in website", "Uses the sign-in on tower"]);
+    await expect(card.locator("[data-permission-context-item]")).toHaveText(["Codex · Default model", "New workspace in website", "Uses the sign-in on tower"]);
     await expect(card).toContainText("Run the benchmarks and send me the numbers.");
     await expect(no).toBeFocused();
     await expect(state).toHaveText("approval");

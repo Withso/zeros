@@ -23,6 +23,10 @@ export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | 
   return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem);
 }
 
+/** Why the first message of a new chat can't go yet: its computer has to make the chat. */
+export const firstWaits = (host: string, machine?: { reconnects?: true; paused?: true; local?: true }) =>
+  machine?.paused ? PAUSED_BY_ZEROS : machine?.reconnects || machine?.local ? `You can send when ${host} is back` : `Connect ${host} first`;
+
 export const refusalText = (reason: string | undefined) =>
   reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
     ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]
@@ -37,6 +41,14 @@ const REFUSALS: Record<string, string> = {
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",
 };
+
+const RENAME_REFUSALS: Record<string, string> = {
+  "capability-not-granted": "You may not change names there now.",
+  "chat-not-in-workspace": "That chat isn’t there any more.",
+  "invalid-params": "That name is too long.",
+  uncertain: "No answer came back. The name may have changed.",
+};
+export const renameRefusal = (reason: string) => RENAME_REFUSALS[reason] ?? refusalText(reason);
 
 /** Instead of "Offline" while Zeros has paused everybody's connections. The app connects again by itself, so nobody is asked to. */
 export const PAUSED_BY_ZEROS = "Paused by Zeros";

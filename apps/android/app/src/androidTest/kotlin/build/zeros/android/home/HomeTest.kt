@@ -2,6 +2,8 @@ package build.zeros.android.home
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -17,6 +19,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -33,8 +36,12 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.endSwipe
 import build.zeros.android.pressBack
+import build.zeros.android.swipeBack
 import build.zeros.android.useAppWindow
 import build.zeros.core.home.AgentStatus
 import build.zeros.core.home.Connection
@@ -47,6 +54,7 @@ import build.zeros.home.HomePlace
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -123,6 +131,111 @@ class HomeTest {
         compose.pressBack()
         gone("Settings")
         assertFalse(compose.runOnUiThread { compose.activity.onBackPressedDispatcher.hasEnabledCallbacks() })
+    }
+
+    /** The logo of a section stands so far at the side that Search uncovers it. */
+    @Test
+    fun aSwipeBackShowsWhatLiesBehind() {
+        val section = compose.onNodeWithContentDescription("zeros, 4 workspaces").getUnclippedBoundsInRoot()
+
+        fun side(): List<Int> {
+            val screen = compose.onRoot().captureToImage().toPixelMap()
+            return with(compose.density) {
+                val rows = section.top.roundToPx()..<section.bottom.roundToPx()
+                rows.flatMap { y -> (0..<28.dp.roundToPx()).map { x -> screen[x, y].toArgb() } }
+            }
+        }
+        val before = side()
+        assertTrue(before.distinct().size > 1)
+        press("Search")
+        assertNotEquals(before, side())
+        compose.swipeBack(1f)
+        assertEquals(before, side())
+        seen("Agents and workspaces…")
+    }
+
+    @Test
+    fun theNextSwipeNeedNotWaitForTheLastOne() {
+        press("Search")
+        press(ACCOUNT)
+        tap("Settings")
+        seen("Sign out")
+        compose.mainClock.autoAdvance = false
+        repeat(2) {
+            compose.swipeBack(.6f)
+            compose.endSwipe()
+            // Less than the time in which what was left fades.
+            repeat(3) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+            }
+        }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        seen("Plan, ask, build…")
+        gone("Sign out")
+        gone("Agents and workspaces…")
+    }
+
+    /** Nothing has happened when the finger turns round. */
+    @Test
+    fun aSwipeBackCanStillTurnRound() {
+        fun follows(
+            text: String,
+            behind: String,
+        ) {
+            val before = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+            compose.swipeBack(.6f)
+            val moved = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+            assertTrue("$text shrinks", moved.width < before.width)
+            compose.endSwipe(turnsRound = true)
+            assertEquals(before, compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot)
+            compose.swipeBack(.6f)
+            compose.endSwipe()
+            gone(text)
+            seen(behind)
+        }
+        press("Search")
+        follows("Agents and workspaces…", behind = "Plan, ask, build…")
+        press(ACCOUNT)
+        tap("Settings")
+        follows("Sign out", behind = "Plan, ask, build…")
+        press(VIEW)
+        tap("Filter")
+        tap("Repository")
+        follows("withso/zeros", behind = "Unread only")
+        follows("Unread only", behind = "Compact view")
+        compose.swipeBack(.6f)
+        compose.endSwipe()
+        gone("Compact view")
+        seen("Plan, ask, build…")
+        assertFalse(compose.runOnUiThread { compose.activity.onBackPressedDispatcher.hasEnabledCallbacks() })
+    }
+
+    @Test
+    fun aMenuIsOnlyAsWideAsItsNames() {
+        fun width() =
+            compose
+                .onNode(
+                    SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle),
+                ).getUnclippedBoundsInRoot()
+                .width
+        press(VIEW)
+        width().assertIsEqualTo(200.dp, "the menu with short names")
+        val rows = listOf("Sort", "Filter").map { compose.onNodeWithText(it).getUnclippedBoundsInRoot().top }
+        (rows[1] - rows[0]).assertIsEqualTo(44.dp, "from one row to the next")
+        tap("Group")
+        assertTrue(width() > 200.dp)
+        compose.pressBack()
+        val long = "example/" + "a-repository-with-a-long-name-".repeat(3)
+        home.state =
+            HomeSamples.state(
+                listOf(HomeSamples.cities.run { copy(workspace = workspace.copy(repository = long)) }),
+            )
+        tap("Filter")
+        tap("Repository")
+        width().assertIsEqualTo(280.dp, "the menu with a long name")
+        (compose.onNodeWithText(long).getUnclippedBoundsInRoot().height).assertIsEqualTo(44.dp, "one line")
     }
 
     @Test
@@ -309,11 +422,13 @@ class HomeTest {
     /** By itself a list goes with its first row. */
     @Test
     fun theListStaysWhenTheRowAtItsTopMovesAway() {
+        // More than fits, or the list couldn't move.
+        home.state = HomeSamples.state(HomeSamples.active + more(10..19))
         home.view = HomeView(grouping = HomeGrouping.None, needsYouOnTop = false)
         scrollUnder(REMOTE)
         val before = compose.onNodeWithText("Palette export").getUnclippedBoundsInRoot().top
         val latest = HomeSamples.remote.copy(updatedAt = HomeSamples.NOW.toInstant())
-        home.state = home.state.copy(rows = listOf(latest) + HomeSamples.active.filter { it.name != REMOTE })
+        home.state = home.state.copy(rows = listOf(latest) + home.state.rows.filter { it.name != REMOTE })
         compose.waitForIdle()
         gone(REMOTE)
         compose
@@ -363,7 +478,7 @@ class HomeTest {
         openReorder()
         compose.onRoot().performTouchInput {
             // The grips stand at the start of the rows, which begin below the bar.
-            down(Offset(28.dp.toPx(), (64 + 28).dp.toPx()))
+            down(Offset(28.dp.toPx(), (56 + 28).dp.toPx()))
             repeat(12) { moveBy(Offset(0f, 6.dp.toPx())) }
             up()
         }
@@ -374,17 +489,11 @@ class HomeTest {
     /** With more sections than fit, the list comes along. */
     @Test
     fun aSectionCanBeDraggedFarBeyondTheScreen() {
-        val many =
-            (10..39).map { number ->
-                HomeSamples.cities.run {
-                    copy(workspace = workspace.copy(id = "workspace-$number", repository = "example/project-$number"))
-                }
-            }
-        home.state = HomeSamples.state(many)
+        home.state = HomeSamples.state(more(10..39))
         openReorder()
         compose.mainClock.autoAdvance = false
         compose.onRoot().performTouchInput {
-            down(Offset(28.dp.toPx(), (64 + 28).dp.toPx()))
+            down(Offset(28.dp.toPx(), (56 + 28).dp.toPx()))
             repeat(20) { moveBy(Offset(0f, 60.dp.toPx())) }
         }
         repeat(100) {
@@ -404,7 +513,7 @@ class HomeTest {
         compose.mainClock.autoAdvance = false
         for ((row, way) in listOf(0 to 6, 2 to -6)) {
             compose.onRoot().performTouchInput {
-                down(Offset(28.dp.toPx(), (64 + 56 * row + 28).dp.toPx()))
+                down(Offset(28.dp.toPx(), (56 + 56 * row + 28).dp.toPx()))
                 repeat(12) { moveBy(Offset(0f, way.dp.toPx())) }
                 up()
             }
@@ -547,6 +656,14 @@ class HomeTest {
             .arrangement(HomeSamples.NOW.toInstant(), HomeSamples.NOW.zone)
             .mapNotNull { (it.key as? GroupKey.Repository)?.name?.substringAfter('/') }
 
+    /** One workspace in a repository of its own for each number. */
+    private fun more(numbers: IntRange) =
+        numbers.map { number ->
+            HomeSamples.cities.run {
+                copy(workspace = workspace.copy(id = "workspace-$number", repository = "example/project-$number"))
+            }
+        }
+
     private fun top(label: String) =
         compose
             .onNodeWithContentDescription(label)
@@ -559,7 +676,7 @@ class HomeTest {
     private fun scrollUnder(name: String) {
         val row = compose.onNodeWithText(name).getUnclippedBoundsInRoot()
         compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
-            val _ = it(0f, with(compose.density) { (row.top - 64.dp + 10.dp).toPx() })
+            val _ = it(0f, with(compose.density) { (row.top - 56.dp + 10.dp).toPx() })
         }
         compose.waitForIdle()
     }

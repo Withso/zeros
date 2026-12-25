@@ -25,12 +25,11 @@ beforeAll(async () => {
 });
 afterAll(() => pool.end());
 
+const signed = (context: Parameters<typeof remoteGithubSigned>[0], payload: string, by = device) => sign(null, remoteGithubSigned(context, payload), by.privateKey).toString("base64url");
+const byHost = (context: "request" | "use", payload: string) => ({ payload, keyId: createHash("sha256").update(host.key).digest("base64url").slice(0, 16), signature: signed(context, payload, host) });
 function request() {
   const text = JSON.stringify({ format: 1, hostId, profileId, operationId: randomUUID(), use: "push", project, at: Date.now() });
-  const intent = { payload: text, deviceKey: device.key, signature: sign(null, remoteGithubSigned("intent", text), device.privateKey).toString("base64url") };
-  const payload = JSON.stringify({ format: 1, hostId, profileId, intent });
-  return { payload, keyId: createHash("sha256").update(host.key).digest("base64url").slice(0, 16),
-    signature: sign(null, remoteGithubSigned("request", payload), host.privateKey).toString("base64url") };
+  return byHost("request", JSON.stringify({ format: 1, hostId, profileId, intent: { payload: text, deviceKey: device.key, signature: signed("intent", text) } }));
 }
 
 test("sends a push's requests to Zeros Internal, naming the person and holding no secret", async () => {
@@ -55,4 +54,20 @@ test("sends a push's requests to Zeros Internal, naming the person and holding n
       { access_token: handle, target: "zeros-dev-tester-1", repositories: ["zd-fixture-shared"], permissions: { metadata: "read", contents: "write" } }],
     [`GET ${base}/repos/${project}`, "Bearer ghu_scoped_synthetic", undefined],
   ]);
+});
+
+test("asks Zeros Internal for a standing access with exactly the rights it gives", async () => {
+  const rights = { metadata: "read", checks: "read", statuses: "read", deployments: "read", contents: "write", pull_requests: "write", workflows: "write", actions: "write", issues: "write" };
+  await pool.query("INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES ($1,'workos','user_A',$2) ON CONFLICT DO NOTHING", [user, user + "@example.test"]);
+  const asked: unknown[] = [];
+  const access = previewGithub(pool, keys, { id: "ab12cd34", proof, appId: 1234, clientId: "Iv1.synthetic" }, async (url, init) => {
+    if (String(url).endsWith("/token/scoped")) { asked.push(JSON.parse(String(init!.body))); return Response.json({ token: "ghu_scoped_synthetic", expires_at: null }); }
+    if (String(url).includes("/user/installations")) return Response.json({ total_count: 1, installations: [{ app_id: 1234, account: { login: "zeros-dev-tester-1" }, permissions: rights }] });
+    return Response.json({ id: 42, full_name: project });
+  });
+  const text = JSON.stringify({ format: 1, hostId, profileId, project, at: Date.now() });
+  const reply = await access.use(byHost("use", JSON.stringify({ format: 1, hostId, profileId, operationId: randomUUID(), at: Date.now(),
+    standing: { payload: text, deviceKey: device.key, signature: signed("standing", text) } })));
+  expect(reply).toMatchObject({ state: "token", token: "ghu_scoped_synthetic" });
+  expect(asked).toEqual([{ access_token: `zrg.${proof}.user_A`, target: "zeros-dev-tester-1", repositories: ["zd-fixture-shared"], permissions: rights }]);
 });
