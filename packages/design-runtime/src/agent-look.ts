@@ -50,7 +50,7 @@ export interface DesignFrameLookOptions {
    * null for one that is drawn without a box of its own, and no entry for one
    * that is not drawn. Absent when nothing measured the frame. */
   boxes?: ReadonlyMap<string, DesignLookRow["box"] | null>;
-  /** The target's computed styles. */
+  /** Computed styles of the target, or of a whole frame's first layer. */
   styles?: DesignLookRow["styles"];
   /** The file of each component, by its name. */
   components?: ReadonlyMap<string, string>;
@@ -66,7 +66,7 @@ export function designFrameLookRows(layers: readonly DesignFrameLayer[], options
   const read = after === undefined ? -1 : layers.findIndex(layer => layer.key === after);
   if (start < 0 || (after !== undefined && read < 0)) return null;
   const end = target === undefined ? layers.length : layers[start]!.end;
-  const words = options.find?.trim().toLowerCase();
+  const words = options.find && oneLine(options.find).toLowerCase();
   const level = new Map<number, number>();
   /** The insides of a drawing, which stay folded until it is the target. */
   const strokes = new Set<number>();
@@ -92,7 +92,7 @@ export function designFrameLookRows(layers: readonly DesignFrameLayer[], options
     }
     row.depth = isTarget ? 0 : (holder?.depth ?? 0) + 1;
     if (options.selected?.has(layer.key)) row.selected = true;
-    if (isTarget && options.styles) row.styles = options.styles;
+    if (index === start && options.styles) row.styles = options.styles;
     holders.set(index, row);
     list.push({ index, row });
   }
@@ -108,7 +108,7 @@ function describe(layer: DesignFrameLayer, boxes: DesignFrameLookOptions["boxes"
   else if (boxes && !boxes.has(renderId) && !isShadowDesignNodeElement(element)) row.hidden = true;
   const name = attribute(element, "data-name")?.trim() || attribute(element, "aria-label")?.trim();
   if (name) row.name = name;
-  const text = element.childNodes.map(child => (child.nodeName === "#text" ? (child as DefaultTreeAdapterTypes.TextNode).value : "")).join(" ").trim();
+  const text = oneLine(element.childNodes.map(child => (child.nodeName === "#text" ? (child as DefaultTreeAdapterTypes.TextNode).value : "")).join(" "));
   if (text) row.text = text;
   const component = element.tagName.startsWith("zd-") && components?.get(element.tagName.slice(3));
   if (component) row.component = component;
@@ -116,6 +116,9 @@ function describe(layer: DesignFrameLayer, boxes: DesignFrameLookOptions["boxes"
   if (line) row.line = line;
   return row;
 }
+
+/** A file breaks its lines where it likes; a search goes by what people read. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** The parser adds elements nobody wrote, such as a table's body. */
 const writtenLayers = (document: DefaultTreeAdapterTypes.Document) =>
