@@ -104,6 +104,26 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       expect([await stands(id), await stop()]).toEqual([["idle", expect.any(Number)], { result: "over" }]);
     });
 
+    it("says when a person stopped the work, and still does once they have written there", async () => {
+      const id = await begun(), ends = async () => (await get(at(id)))[1];
+      const { rows: [{ epoch }] } = await pool.query("SELECT epoch FROM cloud_v2_prompt_chats WHERE chat_id=$1", [id]);
+      expect(await ends()).not.toHaveProperty("stopped");
+      await f.cp.store.prompts.stop(f.workspace.id, f.creator.id, id, epoch);
+      expect(await ends()).toMatchObject({ state: "idle", endedAt: expect.any(Number), stopped: true });
+      expect((await f.send(f.prompt(randomUUID(), { chatId: id }))).status).toBe(201);
+      expect(await ends()).toMatchObject({ state: "working", stopped: true });
+    });
+
+    it("doesn't take for a person's stop what an agent stopped, or what ended before by itself", async () => {
+      const id = await begun();
+      expect((await f.call(`${ROOT}/${id}/stop`, "POST")).status).toBe(200);
+      const [, stopped] = await get(at(id));
+      expect([stopped.state, stopped.stopped]).toEqual(["idle", undefined]);
+      const other = await begun();
+      await becomes(other, "completed");
+      expect((await get(at(other)))[1]).not.toHaveProperty("stopped");
+    });
+
     it("wakes no machine that sleeps", async () => {
       const id = await begun();
       await becomes(id, "completed"); await handedOn(id);
