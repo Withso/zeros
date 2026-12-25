@@ -13,7 +13,8 @@ the direct Design socket. Behavior is shared except for these boundaries:
 | Directory switch | Adapted | `design.directory.activate` writes the VM's private pointer in its data directory; Local writes its workspace-local settings. Same target validation and edit lane. |
 | Directory registration, adoption, rename, removal | Missing | The VM refuses these lifecycle operations. First-use creation works. |
 | Live pages | Adapted | The VM's browser renders them through `design.preview.live`; the Mac never loads the VM's localhost. Interaction and live app follow the VM's capture host. |
-| Preview jobs, page thumbnails, recordings | Missing | The VM advertises no capture-backed engine capability. |
+| Preview jobs, page thumbnails | Adapted | A VM with a browser draws them through the desktop's capture service, many frames to one screenshot, and keeps them in its private storage. Fonts that only the Mac has fall back. The canvas still asks for one near frame at a time. |
+| Recordings | Missing | The VM has no recorder. |
 | Agent edits on the canvas | Adapted | No pushed frame changes: the canvas re-reads on each Git refresh. |
 | Agent verification | Missing | A cloud Send names the selected frames' source paths and IDs. It carries no source snapshot, validate or capture command, or HTTP preview, and no frame pill to jump back from. |
 | Reply size | Limit | One reply is at most 16 MiB. A larger one fails alone with `DESIGN_TOO_LARGE`. |
