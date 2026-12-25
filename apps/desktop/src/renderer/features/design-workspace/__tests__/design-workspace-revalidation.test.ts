@@ -371,6 +371,16 @@ it("still lints waiting frames after a read that failed, and settles one the eng
   expect(shownRows("personal")).toEqual(["frame-1.html Held"]);
 });
 
+it("stops waiting for the lint of frames without a source version", async () => {
+  const { held } = confirmsAll("personal");
+  designWorkspaceSnapshotCache.setData("personal", { ...held, frames: held.frames.map(frame => frame.file === "frame-1.html" ? { ...frame, sourceVersion: "" } : frame),
+    preparation: { ...held.preparation!, lintPending: ["frame-1.html"] } });
+  producer.navigation.mockRejectedValue(new Error("Design directory changed."));
+  await expect(load("personal")).rejects.toThrow("Design directory changed.");
+  await vi.waitFor(() => expect(waitingForLint("personal")).toEqual([]));
+  expect(producer.lint).not.toHaveBeenCalled();
+});
+
 it("keeps first-open navigation lazy and never prepares an inactive destination", async () => {
   for (const workspaceId of ["cold", "inactive"]) {
     const before = confirmed(workspaceId);

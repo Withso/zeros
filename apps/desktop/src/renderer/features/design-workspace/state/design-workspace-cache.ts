@@ -1546,7 +1546,7 @@ function lintWrittenDesignFrames(workspaceId: string, retried = false): void {
       current.lint.workspacePath !== asked.lint.workspacePath || current.protocolCapability !== asked.protocolCapability) return;
     const waits = failed && !retried;
     if (waits) setTimeout(() => lintWrittenDesignFrames(workspaceId, true), WRITTEN_LINT_RETRY_MS);
-    if (!frames.length) return;
+    if (waits && !frames.length) return;
     const versions = new Map(current.frames.map((frame) => [frame.file, frame.sourceVersion]));
     const held = (frame: { file: string; sourceVersion: string }) => versions.get(frame.file) === frame.sourceVersion;
     // A frame asked about at the version it still has is settled even without
@@ -3266,6 +3266,8 @@ export function designFramesChangesSupported(workspaceId: string): boolean {
  * A catalog, whole-directory or other-directory change re-reads the snapshot
  * as a Git refresh did. */
 export function applyDesignFramesChange(workspaceId: string, change: DesignFramesChange): void {
+  // Preparation resumes below, once the snapshot names the frames to lint again.
+  designFramePreparation.forget(workspaceId, change.frames);
   const { data: snapshot, loading, refreshing } = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
   if (change.all || change.catalog || !snapshot?.preparation || snapshot.directoryId !== change.directoryId) {
     invalidateDesignWorkspaceSnapshot(workspaceId);
@@ -3275,16 +3277,19 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
   const preparation = snapshot.preparation;
   // A read under way may have seen a demanded frame before this change.
   const overtaken = (loading || refreshing) && designFramePreparation.demands(workspaceId, change.frames);
-  if (!overtaken && !preparation.current.some((file) => changed.has(file)) &&
-    !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
+  // Source changed outside Zeros: its lint rows come with the re-preparation.
+  const relint = [...new Set([...(preparation.relint ?? []), ...[...preparation.current, ...snapshot.lint.checkedFiles].filter((file) => changed.has(file))])];
+  if (!overtaken && relint.length === (preparation.relint?.length ?? 0) &&
+    !preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) {
+    designFramePreparation.resume();
+    return;
+  }
   // A local edit's receipt owns the next generation of its own frames.
   const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (mutation) {
     mutation.deferredRefresh = true;
     return;
   }
-  // Source changed outside Zeros: its lint rows come with the re-preparation.
-  const relint = [...new Set([...(preparation.relint ?? []), ...preparation.current.filter((file) => changed.has(file))])];
   designWorkspaceSnapshotCache.patchData(workspaceId, { ...snapshot, preparation: { ...preparation,
     ...(relint.length ? { relint } : {}),
     current: preparation.current.filter((file) => !changed.has(file)),
