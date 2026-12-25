@@ -432,6 +432,19 @@ describe("optional automatic update restarts", () => {
     }));
   });
 
+  it("restarts by itself no more once an administrator has to be there, and leaves the button", async () => {
+    fixture.enabled = true;
+    fixture.status = { kind: "ready", revision: 1, version: "1.2.3", onlyByHand: true };
+    render();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    const shown = fixture.showToast.mock.calls.at(-1)![0] as { title: string; onRestart(): void; onRestartWhenIdle?: unknown };
+    expect(shown).toMatchObject({ title: "New update available" });
+    expect(shown.onRestartWhenIdle).toBeUndefined();
+    shown.onRestart();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
   it("keeps the existing ready toast and never auto-restarts by default", async () => {
     ready();
     await vi.advanceTimersByTimeAsync(60_000);

@@ -14,6 +14,8 @@ import { installedVersion } from "./installed-version";
 import { startUpdateRelaunchGuard } from "./relaunch-guard";
 import { readReleaseCandidatesEnabled, RELEASE_CANDIDATE_FEED, writeReleaseCandidatesEnabled } from "./release-candidates";
 import type { ChildProcess } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { dirname } from "node:path";
 
 let wired = false;
 let relaunchGuard: ChildProcess | null = null;
@@ -76,7 +78,7 @@ type UpdaterStatusState =
       total?: number;
     }
   /** `installing`: the person chose Restart and the install is under way. */
-  | { kind: "ready"; version: string; installing?: true }
+  | { kind: "ready"; version: string; installing?: true; onlyByHand?: true }
   | { kind: "error"; message: string };
 
 export type UpdaterStatusSnapshot = UpdaterStatusState & { revision: number; required?: ClientUpgradeRequired };
@@ -130,6 +132,9 @@ let installing: Install | null = null;
  *  running; under the relaunch guard's 120 s wait for this process to exit. */
 export const INSTALL_WAIT_MS = 90_000;
 const INSTALL_FAILED_MESSAGE = "The update couldn't be installed. Try again in a moment.";
+const NEEDS_ADMINISTRATOR_MESSAGE = "An administrator of this Mac has to update Zeros.";
+/** Set by an installation that failed because of it, until Zeros starts again: from then on only a press installs. */
+let onlyByHand = false;
 
 /** Version of the update currently being downloaded (download-progress events
  *  don't carry it, so capture it from update-available). */
@@ -224,6 +229,7 @@ export function parseFeedVersion(metadata: string): string | null {
 }
 
 function publish(status: UpdaterStatusState): void {
+  if (status.kind === "ready" && onlyByHand) status = { ...status, onlyByHand };
   currentStatus = { ...status, revision: ++statusRevision, ...(requiredUpgrade ? { required: requiredUpgrade } : {}) };
   emitEvent("updater-status", currentStatus);
   for (const listener of statusListeners) listener(currentStatus);
@@ -514,6 +520,19 @@ export function isDiskFullError(err: unknown): boolean {
   );
 }
 
+/** Whether this account may not write where the app lies, as in /Applications without an administrator's rights. macOS asks for an
+ * administrator then, and without one the installation fails, however often it is tried. */
+export function needsAdministrator(executable = process.execPath): boolean {
+  const app = /^(\/.+?\.app)\//.exec(executable)?.[1];
+  if (process.platform !== "darwin" || !app) return false;
+  try {
+    accessSync(dirname(app), constants.W_OK);
+    return false;
+  } catch (error) {
+    return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
 /** Apply an already-staged update now (quit → replace → relaunch). Returns
  *  false when nothing is staged — callers with a UI affordance (the app menu's
  *  "Restart to Update" item) only appear in the ready state, so false means a
@@ -596,6 +615,10 @@ function reopenNewerOnDisk(install: Install): boolean {
  *  once, which re-verifies the cached zip, so Restart is offered again. */
 function failInstall(message: string): void {
   updateDownloaded = false;
+  if (message === INSTALL_FAILED_MESSAGE && needsAdministrator()) {
+    onlyByHand = true;
+    message = NEEDS_ADMINISTRATOR_MESSAGE;
+  }
   abortInstall(message);
   checkAutomatically("retry");
 }
