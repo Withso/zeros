@@ -61,7 +61,6 @@ import {
   answersRemoteHistory, remoteHistoryResults, type RemoteHistoryResult,
   REMOTE_RELAY_RECOVERY_PASS_READ,
   REMOTE_SESSION_CAPABILITIES_READ,
-  REMOTE_SESSION_CAPABILITIES_WAIT_MS,
   RemoteAgentSignInCancelResultSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
   RemoteAgentSignInLinkResultSchema,
   RemoteAgentSignInStateSchema,
@@ -2334,8 +2333,7 @@ export class RemoteHostSession {
   /**
    * The host accepted agent sessions on this connection: it may send
    * `AGENT_SIGN_IN` and is shown `lastSignIn`. A connection that announced
-   * them parses a provider's activity either way, so a host that accepted
-   * after this controller stopped waiting is still understood.
+   * them parses a provider's activity either way.
    */
   get agentSessions(): boolean {
     return this.agentSessionsAccepted;
@@ -2568,15 +2566,15 @@ export class RemoteHostSession {
 
   /** @internal Catches up after admission. Events are held, not delivered, until {@link goLive}. */
   async start(previous: RemoteEventCursor | undefined): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const invalid = (reason: string) => {
+    const end = (reason: string) => {
       this.hangUp("start", reason);
       return { ok: false as const, reason };
     };
     // Each catch-up request is a send like any other: the owner's hold applies to it too.
     const holding = () => !!this.options.mayDispatch && !this.options.mayDispatch();
     if (this.options.announce?.length) {
-      if (holding()) return invalid("revalidating");
-      await this.negotiate(this.options.announce);
+      if (holding()) return end("revalidating");
+      if (!await this.negotiate(this.options.announce)) return end("no-answer");
     }
     const { onWorkspaces } = this.options, known = this.controller.knownWorkspaces(this.host.hostId);
     let listed: boolean | undefined;
@@ -2589,27 +2587,26 @@ export class RemoteHostSession {
     let from = previous && this.owned(previous) ? previous : undefined;
     if (from && onWorkspaces) {
       const reason = await list();
-      if (reason === "revalidating") return invalid(reason);
-      if (reason === "no-answer") return { ok: false, reason };
+      if (reason === "revalidating" || reason === "no-answer") return end(reason);
       if (!listed) from = undefined;
     }
     if (from) {
-      if (holding()) return invalid("revalidating");
+      if (holding()) return end("revalidating");
       const resumed = await this.call("resume", { bootId: from.bootId, cursor: from });
-      if (!resumed) return { ok: false, reason: "no-answer" };
+      if (!resumed) return end("no-answer");
       if (resumed.ok) {
         const parsed = ResumeResultSchema.safeParse(resumed.result);
         if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor) || parsed.data.cursor.sequence < from.sequence)
-          return invalid("invalid-resume");
+          return end("invalid-resume");
         // A replay starts after the saved cursor, so prompts shown before it are read again: the session starts with none.
         // Every event received before the refresh is asked was sent before the host read its pending prompts.
         this.refreshedAt = Math.max(parsed.data.cursor.sequence, this.held.at(-1)?.cursor.sequence ?? -1);
-        if (holding()) return invalid("revalidating");
+        if (holding()) return end("revalidating");
         const pending = await this.call("pending", {});
-        if (!pending) return { ok: false, reason: "no-answer" };
-        if (!pending.ok) return { ok: false, reason: pending.reason ?? "refused" };
+        if (!pending) return end("no-answer");
+        if (!pending.ok) return end(pending.reason ?? "refused");
         const prompts = PendingResultSchema.safeParse(pending.result);
-        if (!prompts.success) return invalid("invalid-pending");
+        if (!prompts.success) return end("invalid-pending");
         this.recovered = prompts.data.requests;
         this.mode = "replayed";
         this.replayed = parsed.data.replayed;
@@ -2617,17 +2614,17 @@ export class RemoteHostSession {
         this.catchUp = parsed.data.cursor;
         return { ok: true };
       }
-      if (resumed.reason !== "snapshot-required") return { ok: false, reason: resumed.reason ?? "refused" };
+      if (resumed.reason !== "snapshot-required") return end(resumed.reason ?? "refused");
     }
-    if (holding()) return invalid("revalidating");
+    if (holding()) return end("revalidating");
     const snapshot = await this.call("snapshot", {});
-    if (!snapshot) return { ok: false, reason: "no-answer" };
-    if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
+    if (!snapshot) return end("no-answer");
+    if (!snapshot.ok) return end(snapshot.reason ?? "refused");
     const parsed = (this.announcedAgentSessions ? AgentSessionSnapshotSchema : SnapshotResultSchema).safeParse(snapshot.result);
-    if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return invalid("invalid-snapshot");
+    if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return end("invalid-snapshot");
     if (onWorkspaces && listed === undefined && known.size) {
       if (!parsed.data.workspacesTruncated) onWorkspaces(parsed.data.workspaces, known);
-      else if (await list() === "revalidating") return invalid("revalidating");
+      else if (await list() === "revalidating") return end("revalidating");
     }
     this.mode = "resynced";
     this.snapshot = deepFreeze(parsed.data);
@@ -2667,35 +2664,31 @@ export class RemoteHostSession {
   }
 
   /**
-   * Announces what this connection speaks, once and without retrying. Any
-   * answer but an accepted list of names it announced (a refusal such as an
-   * earlier host's `unknown-operation`, no answer within
-   * `REMOTE_SESSION_CAPABILITIES_WAIT_MS`, a dropped connection) leaves
-   * nothing accepted, and catching up goes on.
+   * Announces what this connection speaks, once and without retrying. False
+   * when no answer came: every host answers this, an earlier one with a refusal
+   * such as `unknown-operation`, so silence says that the line is slow or broken
+   * and never that the host is an earlier one. A refusal, or an answer that names
+   * what wasn't announced, leaves nothing accepted, and catching up goes on.
    */
-  private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<void> {
+  private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<boolean> {
     const rounds: RemoteSessionCapability[][] = [];
     for (let from = 0; from < announce.length; from += REMOTE_SESSION_CAPABILITIES_AT_ONCE) rounds.push(announce.slice(from, from + REMOTE_SESSION_CAPABILITIES_AT_ONCE));
     // Sent together. A host that takes only the first refuses the second, and the session goes on without what it names.
-    await Promise.all(rounds.map(names => this.announce(names)));
+    return (await Promise.all(rounds.map(names => this.announce(names)))).every(Boolean);
   }
 
-  private async announce(announce: readonly RemoteSessionCapability[]): Promise<void> {
-    const id = `c${++this.ids}`;
-    const request = { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } };
-    if (!this.link.send({ type: "read", id, request })) return;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id,
-      Math.min(REMOTE_SESSION_CAPABILITIES_WAIT_MS, this.options.timeoutMs));
-    const outer = frame ? ResultFrameSchema.safeParse(frame) : null;
-    const result = outer?.success ? ResultSchema.safeParse(outer.data.result) : null;
-    if (!result?.success || !result.data.ok) return;
-    const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
-    if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
-    this.agentSessionsAccepted ||= answer.data.accepted.includes("agent-sessions");
-    this.transcriptBindingAccepted ||= answer.data.accepted.includes("transcript-binding");
-    this.relayRecoveryAccepted ||= answer.data.accepted.includes("relay-recovery");
-    this.repositoryPreparationAccepted ||= answer.data.accepted.includes("repository-preparation");
-    this.operationCatalogAccepted ||= answer.data.accepted.includes("operation-catalog");
+  private async announce(announce: readonly RemoteSessionCapability[]): Promise<boolean> {
+    const result = await this.call("read", { request: { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } } });
+    // A host says `not-available` here only while it pauses for an update, never because it is an earlier one.
+    if (!result || result.reason === "not-available") return false;
+    const accepted = result.ok ? RemoteSessionCapabilitiesResultSchema.safeParse(result.result).data?.accepted ?? [] : [];
+    if (accepted.some(name => !announce.includes(name))) return true;
+    this.agentSessionsAccepted ||= accepted.includes("agent-sessions");
+    this.transcriptBindingAccepted ||= accepted.includes("transcript-binding");
+    this.relayRecoveryAccepted ||= accepted.includes("relay-recovery");
+    this.repositoryPreparationAccepted ||= accepted.includes("repository-preparation");
+    this.operationCatalogAccepted ||= accepted.includes("operation-catalog");
+    return true;
   }
 
   /**
