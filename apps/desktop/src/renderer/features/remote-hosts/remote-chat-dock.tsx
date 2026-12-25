@@ -6,7 +6,7 @@ import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
-import type { RemotePrompt } from "../../platform/bridge/remote-transcripts";
+import { workOverWords, type RemotePrompt } from "../../platform/bridge/remote-transcripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
@@ -55,7 +55,7 @@ const content = (text: string) => ({ json: textToDoc(text), attachments: [] });
 const ONLY_DELETE = (): readonly QueuedRowAction[] => ["delete"];
 
 const row = (operationId: string, text: string, state?: RemoteQueuedMessage["state"]): AgentTextMessage => ({
-  id: operationId, kind: "text", role: "user", text, createdAt: 0, queued: true,
+  id: operationId, kind: "text", role: "user", text, ...workOverWords(text), createdAt: 0, queued: true,
   ...(state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
 });
 

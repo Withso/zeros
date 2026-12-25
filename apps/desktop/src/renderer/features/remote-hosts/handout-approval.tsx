@@ -6,8 +6,8 @@ import { parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-k
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import { handoverQuestion } from "../../../../shared/agent-handover";
-import type { HandoutCard } from "../../../../shared/agent-handout";
+import { GO_ON, GO_ON_NOT, goOnQuestion, handoverQuestion } from "../../../../shared/agent-handover";
+import type { HandoutCard, HandoutGoOn } from "../../../../shared/agent-handout";
 import { catalogNameForModel } from "../agent/model-catalog";
 import { PermissionCard } from "../agent/permission-card";
 
@@ -30,6 +30,13 @@ function handoutRequest(chatId: string, card: HandoutCard, chat: string | null):
     options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, ...(always ? [{ optionId: ALWAYS, name: always, kind: "allow_always" as const }] : []),
       { optionId: DENY, name: "No", kind: "reject_once" }],
   };
+}
+
+/** Whether agents may go on here without the person, as a chat on this Mac asks it. */
+function goOnRequest(chatId: string, { askId, times }: HandoutGoOn): RequestPermissionRequest {
+  const title = goOnQuestion(`${times} times`);
+  return { sessionId: chatId, nativeRequestId: askId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true, ownAnswers: true,
+    title, toolCall: { toolCallId: askId, title, kind: "other" }, options: [{ optionId: ALLOW, name: GO_ON, kind: "allow_once" }, { optionId: DENY, name: GO_ON_NOT, kind: "reject_once" }] };
 }
 
 /** What this app itself knows the other chat as. One that began since it connected is only in that computer's list, which is asked once. */
@@ -60,29 +67,31 @@ const REFUSED: Record<NonNullable<HandoutCard["refused"]>, (computer: string) =>
 /** Said once for each question, however often its chat is opened. */
 const said = new Set<string>();
 
-/** Whether such a question waits in this chat for an answer that can be given here. */
+/** Whether one of these questions waits in this chat for an answer that can be given here. */
 export function useHandoutAsks(chatId: string | null | undefined): boolean {
   const now = () => {
-    const card = chatId ? activeRemoteHostBridge()?.handout(chatId) : null;
-    return !!card && card.refused !== "app";
+    const bridge = activeRemoteHostBridge(), card = chatId ? bridge?.handout(chatId) : null;
+    return card ? card.refused !== "app" : !!chatId && !!bridge?.goOn(chatId);
   };
   return useSyncExternalStore(watchRemotePrompts, now, now);
 }
 
-/** Asks the person whether an agent in this chat may hand work to another of their computers, one question at a time. */
+/** Asks the person whether an agent in this chat may hand work to another of their computers, and in Cloud whether agents may go on
+ * without them, one question at a time. */
 export function HandoutApproval({ chatId, active, disabledReason }: { chatId: string; active: boolean; disabledReason?: string }) {
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
-  const now = () => activeRemoteHostBridge()?.handout(chatId) ?? null, asked = useSyncExternalStore(watchRemotePrompts, now, now);
+  const now = () => activeRemoteHostBridge()?.handout(chatId) ?? activeRemoteHostBridge()?.goOn(chatId) ?? null, asked = useSyncExternalStore(watchRemotePrompts, now, now);
   // The next one waits until this one is settled.
-  const card = asked && !sending.has(asked.askId) ? asked : null;
-  const press = useCallback(async ({ askId, hostId }: HandoutCard, chosen: string | null) => {
+  const waits = asked && !sending.has(asked.askId) ? asked : null, card = waits && "draft" in waits ? waits : null;
+  const press = useCallback(async (asked: HandoutCard | HandoutGoOn, chosen: string | null) => {
+    const { askId } = asked;
     setSending(current => new Set(current).add(askId));
     const pressed = await activeRemoteHostBridge()?.pressHandout(askId, chosen === ALLOW || chosen === ALWAYS, chosen === ALWAYS) ?? "again";
     if (pressed === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` });
     if (pressed === "paused") toast.error("Couldn't send your answer", { description: "Zeros has paused connections between computers. Try again later.", id: `remote-answer-${askId}` });
     if (pressed !== "again") return;
     setSending(current => new Set([...current].filter(id => id !== askId)));
-    toast.error("Couldn't send your answer", { description: `${hostId === null ? "Zeros" : "The other computer"} couldn't confirm your answer. Try again.`, id: `remote-answer-${askId}` });
+    toast.error("Couldn't send your answer", { description: `${"hostId" in asked && asked.hostId !== null ? "The other computer" : "Zeros"} couldn't confirm your answer. Try again.`, id: `remote-answer-${askId}` });
   }, []);
   const refused = card?.refused && REFUSED[card.refused](card.computer), refusedId = refused && card.askId;
   useEffect(() => {
@@ -90,9 +99,9 @@ export function HandoutApproval({ chatId, active, disabledReason }: { chatId: st
     said.add(refusedId);
     toast.error("Your answer didn't count", { description: refused, id: `remote-answer-${refusedId}` });
   }, [active, refused, refusedId]);
-  const named = useChatName(active ? card : null), request = useMemo(() => card && handoutRequest(chatId, card, named), [chatId, card, named]);
+  const named = useChatName(active ? card : null), request = useMemo(() => waits && ("draft" in waits ? handoutRequest(chatId, waits, named) : goOnRequest(chatId, waits)), [chatId, waits, named]);
   // A hidden chat's card would still hear the keyboard.
-  if (!active || !card || !request) return null;
-  return <PermissionCard key={card.askId} request={request} disabledReason={disabledReason ?? (card.refused === "app" ? refused : undefined)}
-    onRespond={({ outcome }: RequestPermissionResponse) => void press(card, outcome.outcome === "selected" ? outcome.optionId : null)} />;
+  if (!active || !waits || !request) return null;
+  return <PermissionCard key={waits.askId} request={request} disabledReason={disabledReason ?? (card?.refused === "app" ? refused : undefined)}
+    onRespond={({ outcome }: RequestPermissionResponse) => void press(waits, outcome.outcome === "selected" ? outcome.optionId : null)} />;
 }

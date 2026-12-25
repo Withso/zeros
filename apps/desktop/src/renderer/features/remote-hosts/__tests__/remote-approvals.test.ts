@@ -287,6 +287,9 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     expect(element.textContent).toContain("Let this agent hand work to tower?");
     expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Run the benchmarks and send me the numbers.");
     expect(details()).toEqual(["Codex · gpt-6", "New workspace in website, from main", "Uses the sign-in on tower"]);
+    // A computer hears of the end only from an open app of its person.
+    await cards({ ...mine, goesOn: "computer" });
+    expect(details().at(-1)).toBe("This chat goes on by itself when the work is done, while Zeros is open here");
     await press("Approve once");
     expect(handout).toHaveBeenCalledExactlyOnceWith(mine.askId, true, false);
     await cards();

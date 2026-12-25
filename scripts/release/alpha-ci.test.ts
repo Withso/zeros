@@ -165,8 +165,8 @@ describe("automatic Alpha exact-source evidence", () => {
       .rejects.toBeInstanceOf(CandidateSupersededError);
   });
 
-  it.each(["failure", "cancelled", "timed_out"])("fails fast on a %s gate for the current head instead of polling for 110 minutes", async conclusion => {
-    const { client } = fixture({ jobs: [{ ...gate, conclusion }] });
+  it.each(["failure", "cancelled", "timed_out"])("fails fast on a repeated %s gate for the current head instead of polling for 110 minutes", async conclusion => {
+    const { client } = fixture({ preflight: [{ ...preflight, run_attempt: 2 }], jobs: [{ ...gate, run_attempt: 2, conclusion }] });
     const sleep = vi.fn(async () => {});
     await expect(waitForRequiredCI(() => client.requiredChecks(), { attempts: 660, sleep, failFast: true }, ALPHA_REQUIRED_CI))
       .rejects.toThrow(/Preflight .*concluded without success/);
@@ -175,6 +175,28 @@ describe("automatic Alpha exact-source evidence", () => {
 
   it("fails fast on a completed current-head run that never produced a green gate", async () => {
     const { client } = fixture({ preflight: [{ ...preflight, status: "completed", conclusion: "failure" }], jobs: [] });
+    const sleep = vi.fn(async () => {});
+    await expect(waitForRequiredCI(() => client.requiredChecks(), { sleep, failFast: true }, ALPHA_REQUIRED_CI)).rejects.toThrow(/concluded without success/);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("waits for the one repeat of a red first attempt, and ships its green gate", async () => {
+    const red = { ...preflight, status: "in_progress", conclusion: null as string | null, updated_at: new Date().toISOString() };
+    const preflights = [red];
+    const { client } = fixture({ preflight: preflights, jobsForAttempt: { 1: [{ ...gate, conclusion: "failure" }], 2: [{ ...gate, run_attempt: 2 }] } });
+    const steps = [() => Object.assign(red, { status: "completed", conclusion: "failure" }),
+      () => preflights.push({ ...red, run_attempt: 2, status: "in_progress", conclusion: null })];
+    const sleep = vi.fn(async () => { steps.shift()?.(); });
+    const [evidence] = await waitForRequiredCI(() => client.requiredChecks(), { attempts: 4, sleep, failFast: true }, ALPHA_REQUIRED_CI);
+    expect(evidence).toMatchObject({ attempt: 2, succeeded: true });
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["no repeat came within ten minutes", { conclusion: "failure", updated_at: new Date(Date.now() - 11 * 60_000).toISOString() }],
+    ["it was cancelled", { conclusion: "cancelled", updated_at: new Date().toISOString() }],
+  ])("stops for a completed red first attempt when %s", async (_, ended) => {
+    const { client } = fixture({ preflight: [{ ...preflight, status: "completed", ...ended }], jobs: [{ ...gate, conclusion: "failure" }] });
     const sleep = vi.fn(async () => {});
     await expect(waitForRequiredCI(() => client.requiredChecks(), { sleep, failFast: true }, ALPHA_REQUIRED_CI)).rejects.toThrow(/concluded without success/);
     expect(sleep).not.toHaveBeenCalled();

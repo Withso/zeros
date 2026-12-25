@@ -17,12 +17,13 @@ import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema, type SignedText } from "./directory-contract.js";
 import {
   REMOTE_GITHUB_INTENT_AGE_MS, REMOTE_GITHUB_STANDING_MS, REMOTE_GITHUB_TOKEN_MS, RemoteGithubIntentSchema, RemoteGithubRequestSchema,
-  remoteGithubSigned, RemoteGithubStandingSchema, RemoteGithubUseSchema, RemotePullRequestLookSchema, remotePullRequestText, type RemoteGithubReply,
+  remoteGithubSigned, RemoteGithubStandingSchema, RemoteGithubUseSchema, RemotePullRequestActionSchema, RemotePullRequestLookSchema, remotePullRequestText, type RemoteGithubReply,
   type RemoteGithubSwitch, type RemoteGithubUseReply, type RemotePullRequest, type RemotePullRequestLook, type RemotePullRequestState, type RemoteSignedIntent,
 } from "./github-contract.js";
 import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GITHUB_OFF, GithubRevocations, STANDING_DEVICE, type StandsOn } from "./github-revocations.js";
 import { remoteAccessPaused, requireNotPaused } from "./pause.js";
+import { actOnPullRequest, PUBLISHES, usedComputer } from "./pull-request-actions.js";
 import { MAY_CONNECT, staffOnly } from "./staff.js";
 
 type Config = Pick<GithubBackendConfig, "appId" | "apiBaseUrl" | "clientId" | "clientSecret">;
@@ -115,8 +116,8 @@ export function remoteGithub(pool: pg.Pool, keys: CloudAgentCredentialKeys, conf
 export class RemoteGithubAccess {
   readonly revocations: GithubRevocations;
 
-  constructor(readonly pool: pg.Pool, keys: CloudAgentCredentialKeys, private readonly config: Config,
-    private readonly connection: Connection, private readonly fetcher: typeof fetch = fetch) {
+  constructor(readonly pool: pg.Pool, keys: CloudAgentCredentialKeys, readonly config: Config,
+    readonly connection: Connection, readonly fetcher: typeof fetch = fetch) {
     this.revocations = new GithubRevocations(pool, keys, token => this.revoke(token));
   }
 
@@ -151,11 +152,7 @@ export class RemoteGithubAccess {
     return withSystemTx(this.pool, async tx => {
       await requireNotPaused(tx);
       return (await tx.query<{ user_id: string; org_id: string | null; allowed: boolean; off: boolean }>(`
-      SELECT d.user_id, m.org_id, (m.org_id IS NULL AND ${GITHUB_OFF("d.user_id")}) AS off, (m.owner_user_id=d.user_id OR EXISTS (
-        SELECT 1 FROM remote_machine_projects a
-          JOIN cloud_projects c ON c.id=a.project_id AND c.org_id=m.org_id AND c.level='organization'
-        WHERE a.machine_id=m.id AND a.user_id=d.user_id AND 'push-publish'=ANY(a.capabilities)
-      )) IS TRUE AS allowed FROM remote_machine_devices d
+      SELECT d.user_id, m.org_id, (m.org_id IS NULL AND ${GITHUB_OFF("d.user_id")}) AS off, ${PUBLISHES("m", "d.user_id")} AS allowed FROM remote_machine_devices d
         JOIN remote_machines m ON m.id=d.machine_id AND m.released_at IS NULL
         JOIN remote_machine_people p ON p.machine_id=m.id AND p.user_id=d.user_id
         JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL AND u.auth_status='active' AND ${MAY_CONNECT("u")}
@@ -221,13 +218,7 @@ export class RemoteGithubAccess {
 
   /** The pull request of one of their workspaces' branches, seen as this person, on a computer they may use now. Nothing of it is kept. */
   async pullRequest(userId: string, { hostId, project, head }: RemotePullRequestLook): Promise<RemotePullRequestState> {
-    const machine = await withSystemTx(this.pool, async tx => (await tx.query<{ org_id: string | null }>(`
-      SELECT m.org_id FROM remote_machines m JOIN remote_machine_people p ON p.machine_id=m.id AND p.user_id=$2
-        JOIN users u ON u.id=$2 AND u.deleted_at IS NULL AND u.auth_status='active'
-      WHERE m.host_id=$1 AND m.released_at IS NULL AND (m.owner_user_id=$2 OR EXISTS (
-        SELECT 1 FROM organizations o JOIN organization_members om ON om.org_id=o.id AND om.user_id=$2
-        WHERE o.id=m.org_id AND o.deleted_at IS NULL
-      )) LIMIT 1`, [hostId,userId])).rows[0]);
+    const machine = await withSystemTx(this.pool, tx => usedComputer(tx, userId, hostId));
     if (!machine) throw new HttpError(404, "not_found", "Not found");
     const refused = () => new HttpError(409, "github_refused", "GitHub doesn't show this repository to you.");
     try {
@@ -464,23 +455,24 @@ export class RemoteGithubAccess {
   }
 }
 
-/** For signed-in people, so mounted after authentication. */
-export function pullRequestRoute(access: Pick<RemoteGithubAccess, "pool" | "pullRequest">) {
-  const app = new Hono();
-  const path = "/v1/remote-hosts/pull-request";
-  app.use(path, rateLimit("remote-pull-request", 120, 60_000));
-  app.post(path, async c => {
+/** For signed-in people, so mounted after authentication. No computer takes part, so a pause of their connections changes nothing here. */
+export function pullRequestRoute(access: RemoteGithubAccess) {
+  const app = new Hono(), path = "/v1/remote-hosts/pull-request", act = path + "/act";
+  const answer = <T>(schema: z.ZodType<T>, work: (userId: string, asked: T) => Promise<object>) => async (c: Context) => {
     c.header("Cache-Control", "no-store");
     try {
-      const look = RemotePullRequestLookSchema.safeParse(await boundedJson(c.req.raw, 4096, AbortSignal.timeout(5_000)).catch(() => null));
-      if (!look.success) return c.json({ error: { code: "invalid_request", message: "Invalid request" } }, 400);
-      return c.json(await access.pullRequest(c.get("user").id, look.data));
+      const asked = schema.safeParse(await boundedJson(c.req.raw, 4096, AbortSignal.timeout(5_000)).catch(() => null));
+      if (!asked.success) return c.json({ error: { code: "invalid_request", message: "Invalid request" } }, 400);
+      return c.json(await work(c.get("user").id, asked.data));
     } catch (error) {
-      if (error instanceof HttpError) return c.json({ error: { code: error.code, message: error.message } }, error.status);
+      // Never GitHub's own 401: here it would read as this person's sign-in to Zeros.
+      if (error instanceof HttpError) return c.json({ error: { code: error.code, message: error.message } }, error.status === 401 ? 409 : error.status);
       return c.json({ error: { code: "unavailable", message: "Try again" } }, 503);
     }
-  });
-  return staffOnly(access.pool, app, []);
+  };
+  app.post(path, rateLimit("remote-pull-request", 120, 60_000), answer(RemotePullRequestLookSchema, (userId, look) => access.pullRequest(userId, look)));
+  app.post(act, rateLimit("remote-pull-request-act", 120, 60_000), answer(RemotePullRequestActionSchema, async (userId, asked) => ({ result: await actOnPullRequest(access, userId, asked) })));
+  return staffOnly(access.pool, app, [], [`POST ${path}`, `POST ${act}`]);
 }
 
 /** Whether a signed-in person lets their own computers use GitHub. Switching it off stays open to whoever lost the role, and during a pause. */

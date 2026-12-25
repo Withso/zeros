@@ -1779,6 +1779,21 @@ describe("host session modes and models", () => {
     expect(again.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
   });
 
+  it("replaces it also where each message brings the chat's own choice, and leaves the chat's alone where a message brought another", async () => {
+    const own = { modeId: "dontAsk", modelId: "claude-retired", effort: "high" }, choices = choiceStore({ "chat-1": { ...own } }), gateway = new FakeGateway();
+    gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
+    const h = harness({ choices, gateway });
+    const other = await turn(h, { choice: { modeId: "dontAsk", modelId: "claude-older" } });
+    expect(h.texts(other.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
+    expect(choices.rows.get("chat-1")).toMatchObject({ modeId: null, modelId: "claude-retired", effort: "high" });
+    const one = await turn(h, { choice: { ...own, modeId: null } });
+    expect(h.texts(one.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
+    expect(choices.rows.get("chat-1")).toMatchObject({ modeId: null, modelId: null });
+    expect(h.events.filter(event => event.kind === "choice")).toEqual([{ kind: "choice", turnId: other.turnId }, { kind: "choice", turnId: one.turnId }]);
+    // The window has read it again, and its next message brings that.
+    expect(h.texts((await turn(h, { choice: { modeId: null, modelId: null } })).turnId)).toEqual([]);
+  });
+
   it("replaces a saved mode or model the host can't use, says so once, and never passes it on", async () => {
     const choices = choiceStore({ "chat-1": { modeId: "dontAsk", modelId: "claude-retired" } });
     const gateway = new FakeGateway();
@@ -1788,6 +1803,7 @@ describe("host session modes and models", () => {
     expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
     expect(h.texts(one.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
     expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: null });
+    expect(h.events.filter(event => event.kind === "choice")).toEqual([{ kind: "choice", turnId: one.turnId }, { kind: "choice", turnId: one.turnId }]);
     const two = await turn(h);
     expect(h.texts(two.turnId)).toEqual([]);
 
@@ -2099,6 +2115,7 @@ describe("host session modes and models", () => {
     expect(h.sessions.answer(planExit, "permission", { decision: "allow" })).toBe(true);
     expect(h.gateway.permissionAnswers).toEqual([[planExit, { outcome: { outcome: "selected", optionId: "allow_once" } }]]);
     expect(choices.rows.get("chat-1")?.modeId).toBeNull();
+    expect(h.events.at(-1)).toEqual({ kind: "choice", turnId });
     // Should the provider move to accepting edits after the plan anyway, it is put back.
     h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
     await vi.waitFor(() => expect(h.gateway.calls).toContain(`mode:${sessionId}:default`));

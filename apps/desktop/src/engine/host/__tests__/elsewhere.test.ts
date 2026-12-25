@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED, executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_COMES_BACK, ELSEWHERE_QUEUED, executeWorkspaceTool } from "@zeros/protocol/workspace-tools";
 import { HANDOUT_LIMITS, type HandoutAsk, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../../shared/agent-handout";
 import type { HandoverChat } from "../../../../shared/agent-handover";
 import { tempDir } from "../../transport/__tests__/remote-host-fixtures";
@@ -37,14 +37,14 @@ function setup() {
     if (ask.kind === "send") { sends.push(ask); handouts.answer(app, ask.askId, { sent: says.sent }); }
     if (ask.kind === "card") { cards.push(ask.askId); if (says.press !== null && handouts.press(app, ask.askId, says.press)) handouts.answer(app, ask.askId, { sent: says.after ?? { state: "unknown" } }); }
   }); } };
-  const facts = { runs: true, mode: "ask" as ElsewhereTurn["mode"], hand: { depth: 0, handOns: 0, personAt: now, beganIn: null } as HandOns, title: "Benchmarks" as string | null };
-  let elsewhere = new HostElsewhere({ handouts, sent: new HostSentWork(db), now: () => now });
+  const facts = { runs: true, mode: "ask" as ElsewhereTurn["mode"], hand: { depth: 0, handOns: 0, personAt: now, beganIn: null } as HandOns, title: "Benchmarks" as string | null, comes: false };
+  let elsewhere = new HostElsewhere({ handouts, sent: new HostSentWork(db), over: { heard: () => {}, comes: () => facts.comes }, now: () => now });
   const call = (operation: string, input: object = {}, { requestId, signal, ...change }: Partial<ElsewhereTurn> & { requestId?: string; signal?: AbortSignal } = {}) => executeWorkspaceTool(elsewhere.backend({
-    chatId: CHAT, workspaceId: WORKSPACE, accountId: ME, mode: facts.mode, title: async () => facts.title, handOns: () => facts.hand, runs: () => facts.runs, ...change }), { operation, input, ...(requestId && { requestId }) }, signal);
+    chatId: CHAT, workspaceId: WORKSPACE, accountId: ME, operationId: "turn", mode: facts.mode, title: async () => facts.title, handOns: () => facts.hand, runs: () => facts.runs, ...change }), { operation, input, ...(requestId && { requestId }) }, signal);
   const work = { computer: TOWER, repository: "web", agent: "claude", text: "Run the benchmarks", name: "Numbers" };
   const start = (requestId: string, input: object = {}, change: Partial<ElsewhereTurn> & { signal?: AbortSignal } = {}) => call("session.create", { ...work, ...input }, { requestId, ...change });
   const failure = async (reply: ReturnType<typeof call>) => { const result = await reply; return result.ok ? "ok" : `${result.error.code}: ${result.error.message}`; };
-  return { there, asked, follow, handouts, app, says, sends, cards, facts, call, start, failure, online: () => handouts.open(app), restart: () => { db.close(); db = open(); elsewhere = new HostElsewhere({ handouts, sent: new HostSentWork(db), now: () => now }); }, rows: () => db.prepare("SELECT * FROM host_sent_work").all() as Record<string, unknown>[] };
+  return { there, asked, follow, handouts, app, says, sends, cards, facts, call, start, failure, online: () => handouts.open(app), restart: () => { db.close(); db = open(); elsewhere = new HostElsewhere({ handouts, sent: new HostSentWork(db), over: { heard: () => {}, comes: () => facts.comes }, now: () => now }); }, rows: () => db.prepare("SELECT * FROM host_sent_work").all() as Record<string, unknown>[] };
 }
 
 describe("an agent on a connected computer that hands work on", () => {
@@ -222,6 +222,18 @@ describe("following work on another computer", () => {
     expect((await s.start("two") as { data: object }).data).toHaveProperty("note", ELSEWHERE_BEGUN);
     s.says.sent = { state: "queued", ...place() };
     expect(await s.start("three")).toMatchObject({ ok: true, data: { note: ELSEWHERE_QUEUED } });
+  });
+
+  it("says that the chat goes on by itself only where it does, so that the agent may end its turn", async () => {
+    const s = await begun(), ends = { state: "working", timedOut: true, note: "It still works. Wait again, or end your turn: you'll be told when it's done." };
+    s.there.set(s.one, standing("running")); s.follow.held = waitMs => { now += waitMs; };
+    expect(await s.ask("message.send", { text: "And now?" }, { requestId: "two" } as never)).toHaveProperty("note", ELSEWHERE_BEGUN);
+    s.facts.comes = true;
+    expect(await s.ask("message.send", { text: "And then?" }, { requestId: "three" } as never)).toMatchObject({ note: ELSEWHERE_COMES_BACK });
+    s.there.set(s.sends.at(-1)!.draft.handoverId, standing("running")); expect(await s.ask("session.wait")).toMatchObject(ends);
+    expect(await s.start("four")).toMatchObject({ ok: true, data: { note: ELSEWHERE_COMES_BACK } });
+    s.says.sent = { state: "queued", ...place() };
+    expect(await s.start("five")).toMatchObject({ ok: true, data: { note: `${ELSEWHERE_QUEUED} ${ELSEWHERE_COMES_BACK}` } });
   });
 
   it("waits until the work is over, through a question that is answered meanwhile, whatever time the agent named", async () => {

@@ -12,7 +12,7 @@ import { ServerHandovers } from "../server-handovers";
 
 const HOUR = 60 * 60_000;
 const standing = (state: HandoverStanding["state"], chat: HandoverStanding["chat"], more: Partial<HandoverStanding> = {}): HandoverStanding =>
-  ({ state, reason: null, chat, result: null, personSince: false, senderStopped: false, ...more });
+  ({ state, reason: null, chat, result: null, personSince: false, senderStopped: false, endedAt: null, ...more });
 
 /**
  * One computer's record of handed over work, with an adapter that asks first and starts after a yes from its one app. `take`

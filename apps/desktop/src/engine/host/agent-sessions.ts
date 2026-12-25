@@ -1535,7 +1535,12 @@ export class HostAgentSessions {
   private resetChoice(turn: Turn, choice: Choice, kind: "mode" | "model" | "settings"): void {
     choice.notices.push({ mode: HOST_MODE_RESET_TEXT, model: HOST_MODEL_RESET_TEXT, settings: HOST_SETTINGS_RESET_TEXT }[kind]);
     try {
-      if (!turn.choice) this.choices?.set(turn.chatId, kind === "mode" ? { modeId: null } : kind === "model" ? { modelId: null } : { modelId: choice.modelId, ...choice.settings });
+      const saved = this.choices?.get(turn.chatId), own = turn.choice ?? saved;
+      // A message brings its own, which is the chat's unless somebody chose another one since. That one stays.
+      if (!this.choices || !saved || !own || (kind === "mode" ? own.modeId !== saved.modeId : own.modelId !== saved.modelId ||
+        (kind === "settings" && ((own.effort ?? null) !== (saved.effort ?? null) || (own.speed ?? null) !== (saved.speed ?? null))))) return;
+      this.choices.set(turn.chatId, kind === "mode" ? { modeId: null } : kind === "model" ? { modelId: null } : { modelId: choice.modelId, ...choice.settings });
+      this.publish(turn, { kind: "choice", turnId: turn.turnId });
     } catch {
       // Checked again, and replaced again, next turn.
     }
@@ -1644,6 +1649,7 @@ export class HostAgentSessions {
       if (chosen === "plan") {
         this.choices?.set(turn.chatId, { modeId: before && before.id !== ask.id ? before.id : null });
         this.keepBeforePlan(turn.chatId, null);
+        this.publish(turn, { kind: "choice", turnId: turn.turnId });
       }
     } catch {
       // Its next turn finds Plan saved, and plans again.

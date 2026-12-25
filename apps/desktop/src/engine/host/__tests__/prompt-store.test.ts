@@ -51,13 +51,13 @@ it("gives the last answer of a turn that ended by itself, and all that one cut o
     return transcript.ended(at);
   };
   const work = [text("Before"), { kind: "user" as const, text: "And the docs" }, text("I look."), tool("one"), tool("two"), text("Found "), tool("inner", "two"), text("it."), tool("three")];
-  expect(turn(60, "end_turn", ...work, text("Done."))).toEqual({ stopReason: "end_turn", answer: "Done.", whole: true });
+  expect(turn(60, "end_turn", ...work, text("Done."))).toEqual({ stopReason: "end_turn", answer: "Done.", whole: true, at: 10 });
   for (const [n, stopReason] of [[61, "cancelled"], [62, "interrupted"]] as const)
-    expect(turn(n, stopReason, ...work)).toEqual({ stopReason, answer: "I look.\n\nFound it.", whole: true });
-  expect(turn(63, "cancelled", tool("one"))).toEqual({ stopReason: "cancelled", answer: "", whole: true });
+    expect(turn(n, stopReason, ...work)).toEqual({ stopReason, answer: "I look.\n\nFound it.", whole: true, at: 10 });
+  expect(turn(63, "cancelled", tool("one"))).toEqual({ stopReason: "cancelled", answer: "", whole: true, at: 10 });
   // Of more than the sender may hear, what came last.
   const long = "a".repeat(AGENT_HANDOVER_SERVER_LIMITS.resultBytes / 2);
-  expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false });
+  expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false, at: 10 });
 });
 
 it("keeps the effort and speed a waiting message was sent with, and none for one sent without", () => {

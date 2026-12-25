@@ -17,6 +17,16 @@ export function workspaceBranch(workspaceId: string): PublishedBranch {
   return { name, tracking: REMOTES + name };
 }
 
+/** The remotes here that are this GitHub repository. */
+export async function githubRemotes(checkout: string, project: string): Promise<string[]> {
+  const urls = await runGitRead(checkout, ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"]).then(({ stdout }) => stdout, () => "");
+  return urls.split("\0").flatMap(row => {
+    const [key = "", url = ""] = row.split("\n"), source = originSource(url);
+    return source?.kind === "web" && source.host === "github.com" && source.segments.join("/").replace(/\.git$/, "") === project.toLowerCase()
+      ? [key.slice("remote.".length, -".url".length)] : [];
+  });
+}
+
 /** On a person's own computer a branch keeps its own name on GitHub, as in Local. One that is there under the other name stays there. */
 export async function publishedBranch(checkout: string, workspaceId: string, project: string | null): Promise<PublishedBranch> {
   const other = workspaceBranch(workspaceId);
@@ -29,11 +39,7 @@ export async function publishedBranch(checkout: string, workspaceId: string, pro
   // The base repository's branch of that name is another one.
   if (target?.fork) return other;
   const wanted = [target?.remote, await read("config", "--get", `branch.${branch}.remote`), "origin"];
-  const remotes = (await read("config", "-z", "--get-regexp", "^remote\\..*\\.url$")).split("\0").flatMap(row => {
-    const [key = "", url = ""] = row.split("\n"), source = originSource(url);
-    return source?.kind === "web" && source.host === "github.com" && source.segments.join("/").replace(/\.git$/, "") === project.toLowerCase()
-      ? [key.slice("remote.".length, -".url".length)] : [];
-  });
+  const remotes = await githubRemotes(checkout, project);
   const remote = wanted.find(each => each && remotes.includes(each)) ?? remotes[0];
   return remote && RemoteGithubBranchSchema.safeParse(name).success ? { name, tracking: `${REMOTES}${remote}/${name}`, follows: { branch, remote } } : other;
 }
