@@ -4,10 +4,10 @@ import { z } from "zod";
 import * as mirror from "./handover-contract.js";
 
 type Module = Record<string, unknown>;
-let document: Module, server: Module;
+let document: Module, server: Module, over: Module;
 beforeAll(async () => {
   const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
-  [document, server] = await Promise.all(["agent-handover.ts", "agent-handover-server.ts"].map(file => import(new URL(file, root).href) as Promise<Module>)) as [Module, Module];
+  [document, server, over] = await Promise.all(["agent-handover.ts", "agent-handover-server.ts", "agent-handover-result.ts"].map(file => import(new URL(file, root).href) as Promise<Module>)) as [Module, Module, Module];
 });
 
 const computerId = randomUUID(), workspaceId = randomUUID(), challenge = "A".repeat(43);
@@ -24,12 +24,19 @@ describe("the handover contract", () => {
     // Only a computer cuts a result and names its repositories.
     const theirs: Module = Object.fromEntries(Object.entries(server).filter(([name]) => !["agentHandoverResult", "agentHandoverRepositories"].includes(name)));
     for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS", "agentModelMissing"]) theirs[name] = document[name];
+    for (const name of ["AGENT_HANDOVER_OVER_ACTION", "AGENT_HANDOVER_OVER_LABEL", "agentHandoverOver"]) theirs[name] = over[name];
     expect(Object.keys(mirror).sort()).toEqual(Object.keys(theirs).sort());
     for (const [name, value] of Object.entries(mirror)) {
       if (typeof value === "function") expect(typeof theirs[name]).toBe("function");
       else if (value instanceof z.ZodType) expect([name, z.toJSONSchema(value)]).toEqual([name, z.toJSONSchema(theirs[name] as z.ZodType)]);
       else expect([name, value]).toEqual([name, theirs[name]]);
     }
+  });
+
+  it("says that work is over in words that the window reads", () => {
+    const work = [{ sessionId: `remote:${computerId}:ws:there`, ended: "completed" as const }, { sessionId: `remote:${computerId}:ws:a%3Ab`, ended: "failed" as const }];
+    expect((over.readAgentHandoverOver as (text: string) => unknown)(mirror.agentHandoverOver(work))).toEqual(work);
+    expect(mirror.agentHandoverOver(work)).toBe((over.agentHandoverOver as typeof mirror.agentHandoverOver)(work));
   });
 
   it("builds the bytes that an app signs, and reads its signature, as the computer does", () => {

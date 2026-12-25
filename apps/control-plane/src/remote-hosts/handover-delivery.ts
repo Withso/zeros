@@ -30,7 +30,8 @@ const answered = () => new HttpError(409, "handover_answered", "This question al
  * the person whose yes it needs. Taking an answer grants nothing: the computer checks it again by what it knows itself. */
 export class AgentHandoverDelivery {
   constructor(readonly pool: pg.Pool, private readonly keys: CloudAgentCredentialKeys, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly options: { holdMs?: number } = {}) {}
+    /** `comeBack`: as in AgentHandovers. */
+    private readonly options: { holdMs?: number; comeBack?: boolean } = {}) {}
 
   // ── The computer ──
 
@@ -146,14 +147,15 @@ export class AgentHandoverDelivery {
   // ── The person's apps ──
 
   /** What waits for this person. An app reads what a computer asks when it names a key by which that computer knows it, and of
-   * the others only which chat waits for which computer. Naming is enough: every one of the person's own apps may know this. */
-  async questions(userId: string, { deviceKeys }: AgentHandoverQuestionsRequest): Promise<AgentHandoverQuestionsReply> {
+   * the others only which chat waits for which computer. Naming is enough: every one of the person's own apps may know this.
+   * `results`: it knows that a chat can go on by itself. */
+  async questions(userId: string, { deviceKeys }: AgentHandoverQuestionsRequest, results = false): Promise<AgentHandoverQuestionsReply> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<HandoverRow & { here: boolean }>(`SELECT s.*, EXISTS (SELECT 1 FROM remote_machine_devices d
         WHERE d.machine_id=s.machine_id AND d.user_id=s.user_id AND d.device_key=ANY($2)) AS here FROM (${SNAPSHOT} WHERE ${ASKS}) s
       WHERE s.ends_as IS NULL AND s.left_ms>0 AND s.document IS NOT NULL ORDER BY s.created_at,s.id LIMIT ${L.items}`, [userId, deviceKeys]), { consistentRead: true });
     return {
       questions: rows.filter(({ here }) => here).map(row => ({ handover: this.document(row), challenge: row.challenge!, leftMs: row.left_ms,
-        refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null })),
+        refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null, ...(results && this.options.comeBack && row.comes_back && { comesBack: true as const }) })),
       elsewhere: rows.filter(({ here }) => !here).map(row => ({ workspaceId: row.workspace_id, chatId: row.chat_id, computer: label(row.computer) ?? "Computer" })),
     };
   }
