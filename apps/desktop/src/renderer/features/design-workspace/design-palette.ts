@@ -184,5 +184,7 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main }: DesignP
     id: `design-layer:${encodeURIComponent(frame.file)}:${encodeURIComponent(id)}`, group: "Layers", label: name, detail: designFrameDisplayName(frame), icon, first: false, wordsOnly: true, keywords: words ? [words] : undefined,
     run: () => void showLayer(frame.file, id).catch(() => {}),
   });
-  return { entries, partial: frames.some((frame) => frame.kind !== "text" && !runtime?.[frame.file]?.snapshot) };
+  const focus = document.activeElement;
+  return { entries, focused: !focus || focus === document.body || !!viewport.current?.closest("[data-design-workspace-surface]")?.contains(focus),
+    partial: frames.some((frame) => frame.kind !== "text" && !runtime?.[frame.file]?.snapshot) };
 }

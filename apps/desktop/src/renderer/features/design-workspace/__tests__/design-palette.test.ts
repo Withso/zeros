@@ -31,8 +31,8 @@ it("leaves out frames that aren't loaded and loose texts, and stops at its limit
 });
 
 it("asks the canvas in view, and nothing once it is gone", () => {
-  const entries = (id: string) => ({ entries: [{ id, group: "Frames", label: id, icon: "frame" as const, first: false, run: () => {} }], partial: true });
-  expect(readDesignPalette()).toEqual({ entries: [], partial: false });
+  const entries = (id: string) => ({ entries: [{ id, group: "Frames", label: id, icon: "frame" as const, first: false, run: () => {} }], partial: true, focused: true });
+  expect(readDesignPalette()).toEqual({ entries: [], partial: false, focused: false });
   const leaveOne = provideDesignPalette(() => entries("one"));
   const leaveTwo = provideDesignPalette(() => entries("two"));
   leaveOne();

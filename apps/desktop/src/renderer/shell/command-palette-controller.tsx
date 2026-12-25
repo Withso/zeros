@@ -232,7 +232,7 @@ function CommandPaletteSession({
   const [design] = useState(readDesignPalette);
   const [designEntries] = useState(() => designActionEntries(design.entries));
   const [chosenCategory, setCategory] = useState<PaletteCategory | null>(
-    () => initialCategory === "files" ? null : designEntries.length ? "design" : "all",
+    () => initialCategory === "files" ? null : design.focused && designEntries.length ? "design" : "all",
   );
   const [workspaceFilter, setWorkspaceFilter] =
     useState<PaletteWorkspaceFilter>("active");

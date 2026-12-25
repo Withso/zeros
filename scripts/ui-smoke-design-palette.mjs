@@ -86,6 +86,21 @@ export async function runDesignPaletteSmoke({ page, check }) {
   check("Rename types on the frame's name, gives the keys back, and the new name is found", true);
   await close();
 
+  await page.evaluate(() => {
+    const field = Object.assign(document.createElement("textarea"), { id: "beside" });
+    document.body.append(field);
+    field.focus();
+  });
+  await ask();
+  await expect(dialog.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.type("plans");
+  await expect(rows().filter({ hasText: /^Plans$/ })).toHaveCount(1);
+  check("beside the tab, as in the chat, ⌘K opens on All and still finds what the tab has",
+    await dialog.getByRole("button", { name: "Design", exact: true }).count() === 1);
+  await close();
+  await page.evaluate(() => document.getElementById("beside").remove());
+  await canvas.focus();
+
   await ask("zzzzqqq");
   await expect(rows()).toHaveCount(0);
   check("nothing found says so", await dialog.getByText("No results found.").count() === 1);

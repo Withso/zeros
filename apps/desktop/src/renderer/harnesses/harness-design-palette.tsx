@@ -11,9 +11,10 @@ const SETTINGS = settingsPaletteEntries({
 } as Parameters<typeof settingsPaletteEntries>[0]);
 
 function OpenPalette({ close }: { close: () => void }) {
-  const [entries] = useState<PaletteEntry[]>(() => [...designActionEntries(readDesignPalette().entries), ...SETTINGS]);
+  const [design] = useState(readDesignPalette);
+  const [entries] = useState<PaletteEntry[]>(() => [...designActionEntries(design.entries), ...SETTINGS]);
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<PaletteCategory>(entries.some((entry) => entry.category === "design") ? "design" : "all");
+  const [category, setCategory] = useState<PaletteCategory>(design.focused ? "design" : "all");
   return (
     <CommandPalette entries={entries} query={query} onQueryChange={setQuery} category={category} onCategoryChange={setCategory}
       workspaceFilter="active" onWorkspaceFilterChange={() => {}} onDismiss={close}

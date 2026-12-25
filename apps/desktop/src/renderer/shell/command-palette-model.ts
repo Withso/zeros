@@ -32,7 +32,7 @@ import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 import type { DesignPaletteEntry, DesignPaletteIcon } from "../features/design-workspace/state/design-palette-source";
 
 export const PALETTE_CATEGORIES = [
-  /** Offered while a Design tab is in view, and chosen there first. */
+  /** Offered while a Design tab is in view, and chosen first from its canvas. */
   {
     id: "design",
     label: "Design",

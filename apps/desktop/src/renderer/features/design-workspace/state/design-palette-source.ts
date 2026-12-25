@@ -22,9 +22,11 @@ export interface DesignPalette {
   entries: DesignPaletteEntry[];
   /** Some frames aren't loaded, so nothing is known of their layers. */
   partial: boolean;
+  /** Nobody is writing beside the tab, in the chat for example. */
+  focused: boolean;
 }
 
-const NOTHING: DesignPalette = { entries: [], partial: false };
+const NOTHING: DesignPalette = { entries: [], partial: false, focused: false };
 let source: (() => DesignPalette) | null = null;
 
 /** Until the returned function is called, or another tab provides its own. */
