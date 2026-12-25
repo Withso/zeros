@@ -227,6 +227,39 @@ describe("work elsewhere that is over", () => {
     expect(s.told()).toHaveLength(2);
   });
 
+  it("tries again at the minute's look what couldn't start, less and less often, until it does", async () => {
+    const s = setup(), tried = () => s.deps.tell.mock.calls.length;
+    s.results.started("me", "one", TOWER); s.over(TOWER); s.answers.tell = "not_delivered";
+    await s.results.ended(TOWER);
+    const after = async (count: number) => { await minutes(count); return tried(); };
+    expect([tried(), await after(1), await after(1), await after(1), await after(3), await after(1)]).toEqual([1, 2, 2, 3, 3, 4]);
+    // The chat's own next rest, or the app coming back, doesn't wait for that.
+    await s.results.idle("me"); await s.results.back(() => true);
+    expect(tried()).toBe(6);
+    s.answers.tell = "delivered"; await minutes(65);
+    expect([tried(), localElsewhere("over")]).toEqual([7, []]);
+    await minutes(120);
+    expect(tried()).toBe(7);
+    // The next one that can't start, and one after the person has written, begin again with a minute.
+    s.answers.tell = "not_delivered"; s.results.started("me", "two", TOWER); await s.results.ended(TOWER);
+    expect([tried(), await after(1), await after(2), await after(1)]).toEqual([8, 9, 10, 10]);
+    s.results.person("me");
+    expect(await after(1)).toBe(11);
+  });
+
+  it("begins at the next minute's look where only that chat's readiness was missing", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.over(TOWER); s.ready.is = "later"; await s.results.ended(TOWER); await minutes(5);
+    expect(s.told()).toEqual([]);
+    s.ready.is = "now"; await minutes(1);
+    expect(s.told()).toEqual([["me", "tower completed"]]);
+    // A day later nobody tries any more.
+    s.results.started("me", "two", TOWER); s.answers.tell = "not_delivered"; await s.results.ended(TOWER); await minutes(26 * 60);
+    const tried = s.deps.tell.mock.calls.length; await minutes(26 * 60);
+    expect(tried).toBeGreaterThan(20);
+    expect([s.deps.tell.mock.calls.length, localElsewhere("over")]).toEqual([tried, []]);
+  });
+
   it("lets a Stop win that comes while the turn is being started", async () => {
     const s = setup();
     s.results.started("me", "one", TOWER); s.over(TOWER);

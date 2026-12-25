@@ -2049,6 +2049,8 @@ export class LocalOrchestrationService {
     if (!chat || chat.archived || this.ports.wasChatDeleted(chatId) || isHumanStopped(chatId)) return "never";
     const owner = new LocalOwnerIndex(this.ports).ownerOfFolder(chat.folder), { activeTurn } = this.ports.liveChat(chatId);
     if (!owner || owner === "foreign" || owner.archived) return "never";
+    // Without a sign-in nothing starts, and that is the person's to do.
+    if (chat.agentId && !this.ports.agentConnection(chat.agentId).connected) return "later";
     return activeTurn && !activeTurn.cancelled ? "later" : "now";
   }
 
