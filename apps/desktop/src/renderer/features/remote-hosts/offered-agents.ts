@@ -8,7 +8,9 @@ import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge
 import type { ChatEffort } from "../../state/store";
 import type { OfferedAgent } from "../agent/agent-model-menu";
 import { catalogModelId, effectiveEffort, effectiveModelSpeed, EFFORT_LABELS, type ModelOption, resolveModelOption } from "../agent/model-catalog";
-import { type ModelConfiguration, resolveModelConfiguration } from "../agent/model-preferences";
+import { type ModelConfiguration, resolveModelConfiguration, useModelPreferencesVersion } from "../agent/model-preferences";
+import { modelForNewChat } from "../agent/new-chat-defaults";
+import { useFavoritesVersion } from "../agent/model-favorites";
 import { DEFAULT_MODEL } from "./remote-chat-words";
 
 /** What the shared model menu and permission button are given for a chat on another computer. */
@@ -90,6 +92,15 @@ export function pickedModel(agent: RemoteAgentRow, modelId: string | null): Mode
   const { effort, fast, speed } = resolveModelConfiguration(provider, catalogModelId(provider, model.id), offeredCatalog([option]));
   return { modelId, effort: option.effortLevels!.length ? effort : null, speed: chatSpeed(speed, fast) };
 }
+
+/** The model that this person's new chats with that agent begin with, as in a chat here, where the computer has it. */
+export function ownModel(agent: RemoteAgentRow): ModelChange {
+  const { provider, models } = agent, own = modelForNewChat(provider);
+  return pickedModel(agent, (own && models?.find(({ id }) => catalogModelId(provider, id) === catalogModelId(provider, own))?.id) || null);
+}
+
+/** Changes with what `ownModel` gives. */
+export const useOwnModels = () => `${useFavoritesVersion()} ${useModelPreferencesVersion()}`;
 
 /** Another effort or speed for the model a chat has there. */
 export const configuredModel = ({ modelId, effort, speed }: RemoteChatChoice, changed: Partial<ModelConfiguration>): ModelChange => ({
