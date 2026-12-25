@@ -28,7 +28,7 @@ import {
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
 import { fixedGitLogin } from "../../git-login";
-import { codexFixedArgs, codexHides, codexHostHidden, codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
+import { codexFixedArgs, codexHides, codexHostHidden, codexHostProfile, codexHostSandboxArgs, codexStillHides } from "./host-sandbox";
 import { codexCommandLeaves, type CodexLeaves } from "./own-record";
 
 const fixedFor = (env: Record<string, string> | undefined) => {
@@ -1476,7 +1476,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
     const connection = !staged || staged.turnActive ? undefined
-      : staged.pendingConnection ?? (this.hidesTooLittle(staged) ? { keys: [], env: {} } : undefined);
+      : staged.pendingConnection ?? (this.hidesByOldList(staged) ? { keys: [], env: {} } : undefined);
     if (staged && connection) {
       // A connection change that landed during the previous turn, or a new list of what to hide.
       staged.pendingConnection = undefined;
@@ -2194,12 +2194,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await this.rebootWithConnection(session, opts);
   }
 
-  /** Whether something to hide has appeared since a host session's process started, such as another checkout beside its
-   *  own. A process whose commands still run stays, so a server the agent started isn't ended by a new workspace. So does
-   *  one that no message has reached yet: Codex couldn't take its conversation up again. */
-  private hidesTooLittle(session: CodexSession): boolean {
+  /** Whether what a host session's process hides is out of date: another checkout has come beside its own, or on Linux
+   *  something it names is gone. A process whose commands still run stays, so a server the agent started isn't ended by a
+   *  new workspace. So does one that no message has reached yet: Codex couldn't take its conversation up again. */
+  private hidesByOldList(session: CodexSession): boolean {
     if (!session.hostHidden || !this.ctx.hostSandboxDenied || !session.recorded || session.backgroundTasks.size) return false;
-    return !codexHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd));
+    return !codexStillHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd));
   }
 
   private async rebootWithConnection(

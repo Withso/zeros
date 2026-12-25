@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createSocket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -24,6 +24,7 @@ import { hostSandboxDenied } from "../sandbox-paths";
  */
 const enabled = process.env.ZEROS_TEST_CODEX_CLI === "1";
 const windows = process.platform === "win32";
+const linux = process.platform === "linux";
 const run = enabled && !windows;
 
 /** One `exec_command` call; `before` runs on the host just before the model sends it. */
@@ -35,6 +36,8 @@ let model: Server, model_url: string, site: Server, site_url: string;
 let script: Step[] = [];
 let bodies: string[] = [];
 let outputs = new Map<string, string>();
+/** Folders Codex keeps commands out of in `/tmp` on Linux, also in its own sandbox. It leaves them there, empty, when a command is stopped. */
+const codexsOwn = [".git", ".codex", ".agents", ".aws"].map(name => path.join("/tmp", name)).filter(folder => enabled && linux && !existsSync(folder));
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, stdio: "pipe" }).toString();
@@ -110,6 +113,7 @@ afterAll(() => {
   for (const server of [model, site]) { server.close(); server.closeAllConnections(); }
   // Windows refuses to remove a folder while an exiting Codex still holds it.
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  for (const folder of codexsOwn) try { rmdirSync(folder); } catch { /* None was left. */ }
 });
 
 /** A host's Codex adapter, kept for several turns, sessions and resumes; `answer` decides each prompt. */
@@ -304,7 +308,75 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     } finally { server.close(); }
   }, 60_000);
 
-  it("hides a login made after the session started from the next command", async () => {
+  it.each([
+    ["a login's folder", ".aws", ["credentials"]], ["a folder with a login in it", ".config", ["gh", "hosts.yml"]], ["a login that leads nowhere", ".aws", null],
+  ] as const)("still runs commands when a link stands for %s, and hides what it leads to", async (_name, name, file) => {
+    const link = path.join(home, name), target = path.join(root, "elsewhere");
+    if (file) {
+      mkdirSync(path.dirname(path.join(target, ...file)), { recursive: true });
+      writeFileSync(path.join(target, ...file), "LINKED-LOGIN-SECRET");
+    }
+    symlinkSync(target, link);
+    try {
+      const step = { cmd: `cat ${path.join(link, ...file ?? [])} ${path.join(target, ...file ?? [])}; cat README.md; echo END` };
+      const { outputs } = await turn([step, outside(step)], "accept");
+      expect(outputs).toHaveLength(2);
+      for (const output of outputs) {
+        expect(output).toMatch(/fixture\s+END/);
+        expect(output).not.toContain("LINKED-LOGIN-SECRET");
+      }
+    } finally {
+      rmSync(link);
+      rmSync(target, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // On Linux Codex puts an empty file where something hidden is missing, for as long as a command outside the sandbox runs.
+  it("leaves nothing behind for a login that doesn't exist or a checkout that is gone, when a command outside the sandbox is stopped", async () => {
+    const gone = path.join(profile, "workspaces", "gone"), host = codexHost("accept", { mode: "auto-edit" });
+    const names = () => [home, path.dirname(gone)].map(folder => readdirSync(folder).sort());
+    mkdirSync(gone);
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      await host.run(session.sessionId, [{ cmd: "echo FIRST-TURN" }]);
+      rmSync(gone, { recursive: true });
+      const before = names();
+      const stopped = host.run(session.sessionId, [outside({ cmd: "echo ok > started.txt; sleep 30", yield_time_ms: 20_000 })]);
+      await expect.poll(() => existsSync(path.join(checkout, "started.txt")), { timeout: 15_000 }).toBe(true);
+      const during = names();
+      await host.adapter.cancel({ sessionId: session.sessionId });
+      await stopped;
+      expect([during, names()]).toEqual([before, before]);
+      expect((await host.run(session.sessionId, [{ cmd: "echo STILL" }])).at(-1)).toContain("STILL");
+      expect(bodies.join("\n")).toContain("FIRST-TURN");
+    } finally {
+      await host.adapter.dispose();
+      rmSync(gone, { recursive: true, force: true });
+      rmSync(path.join(checkout, "started.txt"), { force: true });
+    }
+  }, 60_000);
+
+  it("hides a login made during a message from the next one on", async () => {
+    const credentials = path.join(home, ".claude", ".credentials.json"), read = { cmd: `cat ${credentials}; echo END` };
+    const host = codexHost("accept", { mode: "auto-edit" });
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      await host.run(session.sessionId, [{ cmd: "true" }, { cmd: "true", before: () => {
+        mkdirSync(path.dirname(credentials));
+        writeFileSync(credentials, "LATE-LOGIN-SECRET");
+      } }]);
+      const outputs = await host.run(session.sessionId, [read, outside(read)]);
+      expect(outputs).toHaveLength(2);
+      for (const output of outputs) expect(output).toContain("END");
+      expect(outputs.join("\n")).not.toContain("LATE-LOGIN-SECRET");
+    } finally {
+      await host.adapter.dispose();
+      rmSync(path.dirname(credentials), { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // On Linux from the next message on: only what exists is hidden there.
+  it.skipIf(linux)("hides a login made after the session started from the next command", async () => {
     const credentials = path.join(home, ".claude", ".credentials.json");
     try {
       const { outputs } = await turn([{ cmd: "true" }, {

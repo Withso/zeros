@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { CodexPermissionModeId, RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { forms, splitAroundCheckout } from "../shared/around-checkout";
@@ -77,12 +77,22 @@ export const codexFixedArgs = (fixed: { values: Record<string, string>; home: st
  * with its checkout hidden Linux starts that command in the home folder. What is made beside the checkout later is
  * missing here until the list is made again. Windows writes these rules into the folders' own access lists, which all
  * sessions share, so there every session names the same folders.
+ *
+ * On Linux only what exists is named, by where it really lies. One name that leads through a link stops every command.
+ * For a name that doesn't exist, Codex puts an empty file or folder there while a command runs outside the sandbox. It
+ * stays when that command is stopped, and is then in the way of a login made later.
  */
 export function codexHostHidden(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
   if (platform === "win32") return outermost(denied, forms(cwd), platform);
   const { whole, around } = splitAroundCheckout(denied, cwd);
   // Codex refuses every command outside the sandbox when a hidden path is a link. What it leads to is hidden by its own name.
-  return outermost([...new Set([...whole, ...around.filter(entry => !isLink(entry))])], [], platform);
+  const named = platform === "linux" ? [...whole, ...around].filter(liesThere) : [...whole, ...around.filter(entry => !isLink(entry))];
+  return outermost([...new Set(named)], [], platform);
+}
+
+/** Whether a list made `before` still does for what is to hide `now`. On Linux it also names nothing that is gone. */
+export function codexStillHides(before: readonly string[], now: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
+  return codexHides(before, now, platform) && (platform !== "linux" || codexHides(now, before, platform));
 }
 
 /** Whether `hidden` covers all of `entries`. */
@@ -90,6 +100,12 @@ export function codexHides(hidden: readonly string[], entries: readonly string[]
   const inside = insideOn(platform);
   return entries.every(entry => hidden.some(folder => folder === entry || inside(entry, folder)));
 }
+
+/** Whether something is at this very path, with no link on the way. What this account can't look at counts as there. */
+const liesThere = (entry: string) => {
+  try { return realpathSync.native(entry) === entry; }
+  catch (error) { return !/^(ENOENT|ENOTDIR|ELOOP)$/.test((error as NodeJS.ErrnoException).code ?? ""); }
+};
 
 const isLink = (entry: string) => { try { return lstatSync(entry).isSymbolicLink(); } catch { return false; } };
 
