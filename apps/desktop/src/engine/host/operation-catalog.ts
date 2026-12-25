@@ -19,7 +19,10 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "git.target": 2,
   "workspace.list": 2,
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
-  "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "chats.queue": 4, "agents.list": 2, "workspace.access": 2, "agent.handover": 2, "agent.handoverApart": 2, "handout.open": 3, AGENT_PROMPT: 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
+  "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "agents.list": 2, "workspace.access": 2, "agent.handover": 2, "agent.handoverApart": 2, "handout.open": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
+  "chats.queue": 5,
+  AGENT_PROMPT: 4,
+  AGENT_STEER: 2,
 });
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;

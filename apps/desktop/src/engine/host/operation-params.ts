@@ -72,6 +72,7 @@ const modelSettings = { effort: RemoteAgentEffortSchema.nullable().optional(), s
 const promptParams = z.strictObject({
   chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
   modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(), ...modelSettings,
+  replaces: uuid.optional(),
 });
 const EmptyParams = z.object({}).strict();
 
@@ -187,7 +188,7 @@ export const HOST_READ_PARAMS = {
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
   ...REMOTE_HISTORY_READS,
   "chats.list": EmptyParams,
-  "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional(), includeEffort: z.literal(true).optional(), includeReason: z.literal(true).optional() }),
+  "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional(), includeEffort: z.literal(true).optional(), includeReason: z.literal(true).optional(), whole: uuid.optional() }),
   /** What a chat's message box shows of its agent: its commands, its context, and whether it can compact now. */
   "chats.agent": RemoteChatAgentParamsSchema,
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),

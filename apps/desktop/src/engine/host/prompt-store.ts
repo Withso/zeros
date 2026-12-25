@@ -147,7 +147,7 @@ export class SqlitePromptStore implements HostPromptStore {
       let tail = Math.max(0, ...positions.values());
       for (const [index, message] of waiting.entries()) {
         if (!positions.has(message.sender.operationId))
-          insert(message, index === 0 ? Math.min(0, ...positions.values()) - 1 : ++tail, null);
+          insert(message, positions.get(message.replaces ?? "") ?? (index === 0 ? Math.min(0, ...positions.values()) - 1 : ++tail), null);
       }
       const pause = state?.pause;
       if (!pause) this.db.prepare("DELETE FROM host_prompt_pauses WHERE " + chatWhere).run(...chat);

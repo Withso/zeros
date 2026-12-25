@@ -2407,7 +2407,7 @@ export class HostAdapter {
     }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
-      const { chatId, includeChoice, includeEffort, includeReason } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
+      const { chatId, includeChoice, includeEffort, includeReason, whole } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
       const current = this.finalCheck(session, "read", target, binding.workspaceId);
       if (!current.ok) return refuse(current.reason);
@@ -2415,7 +2415,8 @@ export class HostAdapter {
       const queue = { ...this.prompts.view(chat), ...(includeReason && this.prompts.waitsForOthers(chat) && { waitsForOthers: true }) };
       const after = this.finalCheck(session, "read", target, binding.workspaceId);
       const choice = includeChoice && this.deps.port.setChatMode && isHostSessionProvider(this.deps.port.chatProvider?.(chatId)) && this.deps.port.chatChoice?.(chatId);
-      return after.ok ? { ok: true, result: { ...queue, ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);
+      const own = whole && this.prompts.waiting(chat, whole, this.sender(session, target.repositoryId, whole));
+      return after.ok ? { ok: true, result: { ...queue, ...(whole && { whole: own ? { operationId: whole, text: own.prompt } : null }), ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);
     }
     if (operation === "messages.window") {
       const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
@@ -3471,7 +3472,7 @@ export class HostAdapter {
       return { removed };
     }
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
-      const { chatId, prompt, modeId, modelId, effort, speed } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      const { chatId, prompt, modeId, modelId, effort, speed, replaces } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
       this.assertAccess(session, "read", target, workspaceId);
       const sender = admitted?.sender ?? this.sender(session, target.repositoryId, operationId);
@@ -3484,7 +3485,10 @@ export class HostAdapter {
       if (!authority && this.prompts && this.deps.port.agentAvailable && !await this.deps.port.agentAvailable(chatId))
         throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
-        const saved = this.deps.port.chatChoice?.(chatId);
+        // Another agent wrote what it handed over, and nobody puts other words into its place.
+        if (replaces && this.deps.handovers?.byOperation(replaces)) throw new HostFailure("turn-not-owned");
+        const old = replaces ? this.prompts.waiting({ chatId, workspaceId, target }, replaces, sender) : null;
+        const saved = old?.choice ?? this.deps.port.chatChoice?.(chatId);
         const model = modelId === undefined ? saved?.modelId ?? null : modelId;
         // The chat's own effort and speed are for its own model.
         const choice = { modeId: this.deps.port.macOwner || modeId === undefined ? saved?.modeId ?? null : modeId, modelId: model,
@@ -3501,22 +3505,38 @@ export class HostAdapter {
           if (sameSender(turn.sender, sender) && joins()) {
             const current = () => this.turns.get(turnId) === turn && !this.prompts?.stopped(turnId) && this.turnAuthorized(turn) && this.promptAllowed(message) && joins();
             if (!current()) return { state: "turn-ended" };
-            const outcome = await this.deps.port.steerTurn?.(chatId, turnId, prompt, current).catch(() => "interrupted" as const) ?? "queued";
+            // A waiting one is sent in its own words, whole, whatever this device could show of it.
+            const text = old?.prompt ?? prompt;
+            const steer = async () => {
+              const result = await this.deps.port.steerTurn?.(chatId, turnId, text, current).catch(() => "interrupted" as const) ?? "queued";
+              return { result, leaves: result === "steered" || result === "interrupted" };
+            };
+            const outcome = replaces ? await this.prompts.offer(message, replaces, sender, steer) : (await steer()).result;
+            if (outcome === "denied") throw new HostFailure("turn-not-owned");
+            if (outcome === "gone") return { state: "gone" };
             if (outcome === "steered" || outcome === "interrupted") {
-              this.recordTranscript(turn, { kind: "user", text: prompt, sender });
-              this.publishMessage(message, "running", turnId);
+              this.recordTranscript(turn, { kind: "user", text, sender });
+              this.publishMessage({ ...message, prompt: text }, "running", turnId);
               this.personWrote(chatId, sender.accountId);
               return { state: outcome };
             }
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
           }
+          // It keeps its place.
+          if (replaces) return { state: "turn-ended" };
         }
         if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         if (this.deps.port.agentAvailable) {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         }
-        const accepted = this.prompts.send(message, () => this.personWrote(chatId, sender.accountId));
+        const wrote = () => this.personWrote(chatId, sender.accountId);
+        if (replaces) {
+          const placed = this.prompts.replace({ ...message, replaces }, wrote);
+          if (placed === "denied") throw new HostFailure("turn-not-owned");
+          return placed === "gone" ? { state: "gone" } : placed;
+        }
+        const accepted = this.prompts.send(message, wrote);
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }
