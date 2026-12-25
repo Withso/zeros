@@ -164,6 +164,11 @@ describe("canvas node commands", () => {
     await first;
   });
 
+  it("counts as no new selection once it is saved, so an undo asked meanwhile selects the layers again", async () => {
+    await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+    expect(mocks.selectFrame).toHaveBeenCalledExactlyOnceWith("local", frame, expect.objectContaining({ removed: true, explicit: false }));
+  });
+
   it.each([false, true])("deletes the pending copy unless the user explicitly reselected the original (%s)", async reselected => {
     let release!: (value: unknown) => void;
     mocks.edit.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));

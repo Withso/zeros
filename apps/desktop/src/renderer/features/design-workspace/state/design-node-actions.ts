@@ -190,7 +190,8 @@ export async function applyDesignNodeAction(input: {
     if (!follows()) return done;
     const current = result.snapshot?.frames.find(candidate => candidate.file === frame.file) ?? frame;
     if (action === "duplicate") void selectDesignNodes({ workspaceId, folder, frame: current, nodeIds: duplicateNodeIds, owner }).catch(() => {});
-    else void selectDesignFrame(workspaceId, current, { owner, removed: true }).catch(() => {});
+    // Nothing new is selected here: an undo that was pressed during the save still brings the layers back selected.
+    else void selectDesignFrame(workspaceId, current, { owner, removed: true, explicit: false }).catch(() => {});
     return done;
   } catch (error) {
     if (action === "delete" && follows()) void selectDesignNodes({ workspaceId, folder, frame, nodeIds, owner }).catch(() => {});
