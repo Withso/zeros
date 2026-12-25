@@ -11,6 +11,8 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   const frame = page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
   const layer = (id) => frame.locator(`[data-oid="${id}"]`);
+  // An Undo or a save may load the frame anew. Asked in that moment, there is no answer yet.
+  const wrapped = () => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid).catch(() => "");
   const outline = (id) => page.locator(`[data-design-element-overlay="${id}"]`);
   const toasts = () => page.locator("[data-sonner-toast]").count();
   const values = (root) => ["home-heading", "home-action"].map((id) => {
@@ -144,7 +146,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await height().press("Enter");
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("Shift+A");
-  await expect.poll(() => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid)).toMatch(/^flow-/);
+  await expect.poll(wrapped).toMatch(/^flow-/);
   check("Shift+A right after typing wraps the layers", await both("90px", "auto", "auto") && await toasts() === 0 && /^flow-/.test((await selected()).join()));
 
   const layers = () => page.evaluate(() => window.__zerosHarnessHomeSource().split("data-oid=").length);
@@ -190,7 +192,6 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await open("&newDesignTab&panelClosed", 300);
   await page.keyboard.press("Shift+A");
   await clickOther();
-  const wrapped = () => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid);
   await expect.poll(wrapped).toMatch(/^flow-/);
   await expect.poll(async () => (await selected()).join()).toBe("home-copy");
   check("Shift+A goes on when another layer is clicked before it is saved", await toasts() === 0);
