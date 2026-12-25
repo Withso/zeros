@@ -21,7 +21,7 @@ const store: HostUnlockStoreDeps = onWindows
 const storage = onWindows ? "dpapi" : "user-file";
 
 it.skipIf(process.platform === "win32")("stores, reports and removes the unlock key, and drops one the profile refuses", async () => {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zu-"));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "zu-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "host"), phrase: string = randomUUID();
   const lines: string[] = [];
@@ -82,7 +82,7 @@ it("maps permanent and transient refusals to the service exit codes", () => {
 
 // Each init makes a private Windows profile through PowerShell, which takes several seconds there.
 it("offers to store the key once init has made the profile", async () => {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zu-"));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "zu-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const phrase: string = randomUUID();
   const out: string[] = [];

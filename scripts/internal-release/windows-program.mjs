@@ -14,3 +14,7 @@ export function windowsProgram(source, name, target = "exe") {
     return readFileSync(out);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+/** An installed start file, as a person calls it in PowerShell: Node itself starts no command file. */
+export const inPowerShell = (file, args) => [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+  ["-NoProfile", "-Command", `& ${[file, ...args].map(word => `'${word.replaceAll("'", "''")}'`).join(" ")}; exit $LASTEXITCODE`]];

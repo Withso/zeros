@@ -9,5 +9,5 @@ export const offeredComputerName = (name = hostname()): string | undefined =>
 export function nameForSetup(platform: NodeJS.Platform = process.platform, name = hostname()): string {
   const first = name.split(".")[0]!, word = (first.match(/[a-z]{3,}/gi) ?? []).some(letters => /[^a-f]/i.test(letters));
   const id = first === "localhost" || (first.length >= 8 && /\d/.test(first) && !word);
-  return (id ? undefined : offeredComputerName(name)) ?? (platform === "darwin" ? "my-mac" : "linux-server");
+  return (id ? undefined : offeredComputerName(name)) ?? ({ darwin: "my-mac", win32: "my-pc" } as Partial<Record<NodeJS.Platform, string>>)[platform] ?? "linux-server";
 }

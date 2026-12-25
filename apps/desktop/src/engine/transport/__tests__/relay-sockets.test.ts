@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect } from "vitest";
+import { posixOnly as it } from "../../host/__tests__/profile-fixtures";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { PassBook } from "@zeros/protocol/relay/passes";
 import { generateDeviceKey } from "../../host/device-keys";

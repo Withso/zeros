@@ -12,6 +12,7 @@
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/remote-host-bridge";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
@@ -328,7 +329,8 @@ export class RemoteCreateFlow {
       } else if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
       if (name === "workspace" && !empty) {
         // The host's allowed flag includes session support. A login alone cannot make a provider selectable.
-        const list = await this.ops.agents!(hostId, { refresh: true }).catch(() => null);
+        const list = await this.ops.agents!(hostId, { refresh: true }).catch(error => error instanceof RemoteRefusedError && error.reason === "no-space" ? error.reason : null);
+        if (list === "no-space") return { ok: false, reason: list };
         const row = list?.agents.find(agent => agent.provider === agentId);
         if (!row?.allowed || !row.runtime?.supported || row.unavailable.length ||
             (row.signIn !== "signed-in" && row.signIn !== "configured") || !this.live() || !this.admitted()) return unavailable;

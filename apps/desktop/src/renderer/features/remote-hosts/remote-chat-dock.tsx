@@ -35,7 +35,7 @@ import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyb
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
-import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
+import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { NO_FILES } from "./letters-only";
@@ -135,6 +135,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   // Until this device has read the chat's messages, as its computer had it last.
   const had = isNew ? undefined : queued === EMPTY ? queues?.choice(chatId) : view.choice;
   const agents = useRemoteAgents(surfaceActive && (isNew || had) ? hostId : null);
+  useAgentsAskedAgain(hostId, surfaceActive && isNew);
   const ready = useMemo(() => readyAgents(agents), [agents]), manages = useManagesAgents(isNew ? hostId : null, surfaceActive);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
   // A new chat follows this person's own defaults until its first message.
@@ -143,7 +144,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     return !isNew ? had : agent ? startChoice(agent, picks) : undefined;
   }, [agent, had, isNew, own, picks]);
   const choose = useCallback((change: RemoteChoiceChange) => void queues?.choose(chatId, change)
-    .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
+    .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined, host))), [chatId, host, queues]);
 
   /** `notOwned`: what it means there that this isn't one's own. `silent`: said by somebody else. */
   const attempt = async (work: () => Promise<unknown> | undefined, { notOwned, silent }: { notOwned?: string; silent?: string } = {}): Promise<boolean> => {
@@ -152,7 +153,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       return true;
     } catch (error) {
       const reason = error instanceof RemoteRefusedError ? error.reason : undefined;
-      if (!silent || reason !== silent) toast.error(reason === "turn-not-owned" && notOwned || refusalText(reason));
+      if (!silent || reason !== silent) toast.error(reason === "turn-not-owned" && notOwned || refusalText(reason, host));
       return false;
     }
   };
@@ -189,7 +190,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       if (selectedRef.current) setSelectedId(null);
       draftRef.current();
     },
-    initialContent: useRef(content(queues?.drafts.get(chatId) ?? "")).current,
+    initialContent: useRef(content(queues?.drafts.get(chatId)?.text ?? "")).current,
   });
   // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft.
   draftRef.current = () => {
@@ -199,7 +200,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   };
   useEffect(() => draftRef.current(), [queues, composer.editor]);
   const showEarlier = useLatestCallback(() => {
-    const draft = queues?.drafts.get(chatId);
+    const draft = queues?.drafts.get(chatId)?.text;
     if (draft && !editingRef.current && draft !== composer.serialize()?.displayText) composer.setContent(content(draft));
   });
   useEffect(() => {
@@ -372,7 +373,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     paused, pausedLabel: label, onResume: paused && connected ? onResume : undefined, senderOf, actionsOf, statusMessage, onSettings: openAgent,
   }), [actionsOf, connected, copiedId, editingId, label, onCopy, onDelete, onEdit, onResume, onSaveEdit, onSendNow, openAgent, paused, rows, rowsCollapsed, saveDisabled, selectedId, senderOf, setCollapsed,
     setSelectedId, statusMessage, surfaceActive]);
-  const problem = view.problem === undefined ? undefined : refusalText(view.problem);
+  const problem = view.problem === undefined ? undefined : refusalText(view.problem, host);
   const beside = useMemo(() => (
     <QueuedMessagesCard
       messages={returned} notSent selectedId={null} editingId={null} collapsed={returnedCollapsed} onToggleCollapsed={() => setReturnedCollapsed(value => !value)} statusMessage={problem}

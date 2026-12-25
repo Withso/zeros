@@ -106,7 +106,8 @@ export function installedServices(prefix: string, deps: ServiceInventoryDeps = {
   const env = deps.env ?? process.env;
   const shell = path.win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   // One task per line: name, tab, executable, tab, arguments, as UTF-8 so no path is mangled.
-  const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+  // Both modules are named, so that PowerShell doesn't search all of them (windows-profile.ts).
+  const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Import-Module Microsoft.PowerShell.Utility, ScheduledTasks; " +
     "Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName.StartsWith($args[0]) } | " +
     "ForEach-Object { $a = $_.Actions | Select-Object -First 1; $_.TaskName + \"`t\" + $a.Execute + \"`t\" + $a.Arguments }";
   const listed = (deps.run ?? systemRun)(shell, ["-NoProfile", "-NonInteractive", "-Command", `& { ${script} } '${prefix.replaceAll("'", "''")}'`]);

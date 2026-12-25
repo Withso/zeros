@@ -221,7 +221,10 @@ export interface WorkspaceClientTransport {
 }
 
 type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
-type QueuedPrompt = Readonly<z.infer<typeof prompt>>;
+/** A file that lies with the workspace already. The message only names it. */
+export interface PromptFile { attachmentId: string; name: string; mimeType: string; size: number }
+/** With a file it can be without words. */
+type QueuedPrompt = Readonly<z.infer<typeof prompt>> & { readonly files?: readonly PromptFile[] };
 
 /** Only the originating device keeps drafts. Mark a prompt uncertain durably
  * before handing its immutable id and text to a transport. */

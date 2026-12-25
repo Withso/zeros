@@ -16,7 +16,7 @@ export function githubRelease(repository, gh = (...args) => execFileSync("gh", a
     create(commit) {
       try { gh("release", "view", TAG, "--repo", repository, "--json", "id"); } catch {
         gh("release", "create", TAG, "--repo", repository, "--target", commit, "--prerelease", "--title", "Zeros Alpha for other computers",
-          "--notes", "The packages behind `install.sh`. Each file is named by its checksum. Install with:\n\n```sh\ncurl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh\n```");
+          "--notes", "The packages behind `install.sh` and `install.ps1`. Each file is named by its checksum. Install with:\n\n```sh\ncurl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh\n```\n\nOn Windows, in PowerShell:\n\n```powershell\nirm https://raw.githubusercontent.com/Withso/zeros/main/install.ps1 | iex\n```");
       }
     },
     list() {
@@ -39,7 +39,7 @@ export function publishPackages(folder, release, key) {
     return { system, text, files };
   });
   release.create(commit);
-  const versionsOf = assets => assets.flatMap(({ name }) => { const found = /^zeros-[a-z]+-[a-z0-9]+-(\d+)$/.exec(name); return found ? [Number(found[1])] : []; });
+  const versionsOf = assets => assets.flatMap(({ name }) => { const found = /^zeros-[a-z0-9]+-[a-z0-9]+-(\d+)$/.exec(name); return found ? [Number(found[1])] : []; });
   let there = release.list();
   if (versionsOf(there).some(other => other > version)) throw Error("A newer version is out already.");
   // Left over from a run that was cut off.

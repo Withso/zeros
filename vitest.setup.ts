@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll } from "vitest";
+import { afterAll, vi } from "vitest";
 
 delete process.env.ZEROS_LOCAL_DEVELOPMENT;
 
@@ -46,6 +46,14 @@ if (process.platform === "darwin" && os.tmpdir().length > 20) {
 // every folder a test creates group-writable. Tests that need group write set
 // it explicitly, so the suites behave the same whatever shell started them.
 if (process.platform !== "win32") process.umask(0o022);
+// A program starts so slowly there that what a second is enough for elsewhere takes many.
+else {
+  const { waitFor } = vi;
+  vi.waitFor = (check, options) => {
+    const { timeout = 0, interval } = typeof options === "number" ? { timeout: options } : (options ?? {});
+    return waitFor(check, { timeout: Math.max(timeout, 20_000), interval });
+  };
+}
 
 // Give each test file its own Zeros app-data directory.
 //

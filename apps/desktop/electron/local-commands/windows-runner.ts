@@ -61,7 +61,7 @@ export function resolveWindowsShell(env: NodeJS.ProcessEnv = process.env, exists
 }
 
 /** Prepended to the command: output as UTF-8 without a byte order mark, to the console and to native commands. */
-export const WINDOWS_UTF8_PREAMBLE = "$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n";
+export const WINDOWS_UTF8_PREAMBLE = "$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n";
 
 const nativeRealpath = promisify(realpath.native);
 

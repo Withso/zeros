@@ -6,12 +6,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { inPowerShell } from "./internal-release/windows-program.mjs";
 
 const standalone = process.argv[2] === "--standalone";
 assert.equal(process.argv.length, standalone ? 3 : 2, "Expected only [--standalone]");
 const windows = process.platform === "win32";
 const node = windows ? "node.exe" : "node";
-const command = windows ? "zeros.ps1" : "zeros";
+const command = windows ? "zeros.cmd" : "zeros";
 const start = windows ? ["zeros-start.exe"] : [];
 
 const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "host kit "));
@@ -46,12 +47,10 @@ const build = (n, name, signer = approved) => {
   assert.equal(child.status, 0, "release build");
   return folder;
 };
-const commandLine = script => !standalone ? [process.execPath, "--no-global-search-paths", script]
-    : windows ? [join(clean.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-File", script]
-    : [script];
+const commandLine = (script, args) => !standalone ? [process.execPath, ["--no-global-search-paths", script, ...args]]
+  : windows ? inPowerShell(script, args) : [script, args];
 const invoke = (script, args, expectSuccess) => {
-  const [binary, ...argv] = commandLine(script);
-  const child = spawnSync(binary, [...argv, ...args], {
+  const child = spawnSync(...commandLine(script, args), {
     cwd: dir, env: consumer, encoding: "utf8", timeout: 120_000,
   });
   const action = args[0] === root ? "install" : args[0];
@@ -70,7 +69,7 @@ try {
       consumer.PATH = [tools, consumer.PATH].filter(Boolean).join(delimiter);
     }
     assert.equal(spawnSync("node", ["--version"], { cwd: dir, env: consumer }).error?.code, "ENOENT");
-    const install = join(a, windows ? "install.ps1" : "install");
+    const install = join(a, windows ? "install.cmd" : "install");
     for (const name of [node, "manager.cjs", "NODE-LICENSE", command, ...start]) {
       withDamagedFile(join(a, name), () => {
         const output = invoke(install, [root], false);
@@ -79,7 +78,7 @@ try {
       });
       assert.equal(existsSync(root), false, "Rejected invalid " + name + " before installation");
     }
-    const nextInstaller = join(b, windows ? "install.ps1" : "install");
+    const nextInstaller = join(b, windows ? "install.cmd" : "install");
     writeFileSync(nextInstaller, readFileSync(install));
     invoke(nextInstaller, [root], false);
     assert.equal(existsSync(root), false, "The trusted installer must pin this exact release");
@@ -162,9 +161,8 @@ try {
   const policy = join(root, "update-policy.json");
   try {
     writeFileSync(policy, JSON.stringify({ enabled: true, port: feed.address().port }), { flag: "wx", mode: 0o600 });
-    const [binary, ...argv] = commandLine(installed);
     const status = await new Promise((resolve, reject) => {
-      const child = spawn(binary, [...argv, "update", "--automatic"], { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
+      const child = spawn(...commandLine(installed, ["update", "--automatic"]), { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
       child.once("error", reject);
       child.once("close", resolve);
     });

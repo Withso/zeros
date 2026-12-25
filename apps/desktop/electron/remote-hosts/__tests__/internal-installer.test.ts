@@ -119,7 +119,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
 }
 
 it("keeps the previous install runnable after a short write fills the disk", () => {
-  expect(update("full")).toMatchObject({ exit: 1, published: false, oldBuild: true, entries: ["build-1"] });
+  expect(update("full")).toMatchObject({ exit: 1, published: false, oldBuild: true, entries: ["build-1"], output: "There is no space left on this computer. Make some room, then try again." });
 });
 
 it("can retry an interrupted update without executing or deleting its unfinished files", () => {

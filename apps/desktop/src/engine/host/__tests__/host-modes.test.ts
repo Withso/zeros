@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import { sentChoice } from "../../../renderer/features/remote-hosts/offered-agents";
 import { RemoteChatQueues } from "../../../renderer/platform/bridge/remote-chat-queues";
@@ -8,9 +8,8 @@ import { generateDeviceKey } from "../device-keys";
 import { HostPromptQueue } from "../prompt-queue";
 import { agentWorld as world } from "./agent-people";
 import { EVERYTHING } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
-itDirectHost("offers each person the modes that they may use, and names the one they used last for their next chat", async () => {
+it("offers each person the modes that they may use, and names the one they used last for their next chat", async () => {
   const w = await world();
   expect([await w.offered("ada"), await w.offered("ben")]).toEqual([["Manual", "Plan", "Accept Edits", "Auto", "Bypass"], ["Manual", "Plan"]]);
   expect([await w.starts("ada"), await w.starts("ben")]).toEqual(["auto", null]);
@@ -23,7 +22,7 @@ itDirectHost("offers each person the modes that they may use, and names the one 
   expect(await w.starts("ben")).toBeNull();
 }, 30_000);
 
-itDirectHost("refuses a mode that acts without asking to somebody who may not, as it refuses Run", async () => {
+it("refuses a mode that acts without asking to somebody who may not, as it refuses Run", async () => {
   const w = await world(), theirs = await w.workspace("ben"), chat = await w.chat("ben", theirs);
   expect(await w.setMode("ben", theirs, chat, "accept-edits")).toMatchObject({ ok: false, reason: "full-terminal-required" });
   expect(await w.choice("ben", theirs, chat)).toBeNull();
@@ -33,7 +32,7 @@ itDirectHost("refuses a mode that acts without asking to somebody who may not, a
   expect(await w.setMode("ada", mine, own, "bypass")).toMatchObject({ ok: false, reason: "full-terminal-required" });
 }, 30_000);
 
-itDirectHost("runs a turn with the rights of the person who wrote, in a chat that somebody else let act freely", async () => {
+it("runs a turn with the rights of the person who wrote, in a chat that somebody else let act freely", async () => {
   const w = await world(), shared = await w.workspace("ada"), chat = await w.chat("ada", shared);
   await w.must(w.setMode("ada", shared, chat, "bypass"));
   await w.share("ada", shared, "project");
@@ -55,7 +54,7 @@ itDirectHost("runs a turn with the rights of the person who wrote, in a chat tha
   expect(await w.choice("ada", shared, chat)).toBe("bypass");
 }, 30_000);
 
-itDirectHost("lets no device without the full terminal join a turn that acts freely, though it is the same person's", async () => {
+it("lets no device without the full terminal join a turn that acts freely, though it is the same person's", async () => {
   const w = await world(["ada"]), mine = await w.workspace("ada"), chat = await w.chat("ada", mine), other = generateDeviceKey().signer;
   const limited = w.services.controllers.register({ deviceKey: other.publicKey, displayName: "Phone", repositories: { web: EVERYTHING } });
   w.plane.publish({ members: [w.member("ada", { fullTerminal: true, devices: [w.people.ada.key.publicKey, other.publicKey] })] });
@@ -79,7 +78,7 @@ itDirectHost("lets no device without the full terminal join a turn that acts fre
 
 const PLAN = { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "switch_mode", rawInput: { plan: "1. Add a line" } } } as const;
 
-itDirectHost("allows what waits once its person has stopped being asked, but for a plan and what needs their own look", async () => {
+it("allows what waits once its person has stopped being asked, but for a plan and what needs their own look", async () => {
   const w = await world(), mine = await w.workspace("ada"), chat = await w.chat("ada", mine);
   await w.must(w.setMode("ada", mine, chat, "default"));
   const session = await w.start("ada", mine, chat);
@@ -98,7 +97,7 @@ itDirectHost("allows what waits once its person has stopped being asked, but for
   expect([(await w.waiting("ada")).length, w.answers.length]).toEqual([3, 2]);
 }, 30_000);
 
-itDirectHost("allows nothing for somebody who only passes the mode that asks nothing, neither what waits nor what comes meanwhile", async () => {
+it("allows nothing for somebody who only passes the mode that asks nothing, neither what waits nor what comes meanwhile", async () => {
   const w = await world(), mine = await w.workspace("ada"), chat = await w.chat("ada", mine);
   await w.must(w.setMode("ada", mine, chat, "default"));
   const session = await w.start("ada", mine, chat);
@@ -111,7 +110,7 @@ itDirectHost("allows nothing for somebody who only passes the mode that asks not
   expect([(await w.waiting("ada")).length, w.answers]).toEqual([3, []]);
 }, 30_000);
 
-itDirectHost("asks everybody in a workspace where somebody untrusted can plant something", async () => {
+it("asks everybody in a workspace where somebody untrusted can plant something", async () => {
   const w = await world(), mine = await w.workspace("ada"), chat = await w.chat("ada", mine);
   await w.must(w.setMode("ada", mine, chat, "accept-edits"));
   await w.share("ada", mine, "project");
@@ -122,7 +121,7 @@ itDirectHost("asks everybody in a workspace where somebody untrusted can plant s
   expect(w.opened.at(-1)!.env.ZEROS_PERMISSION_MODE).toBe("default");
 }, 30_000);
 
-itDirectHost("tells whoever may run the chat's agent what it can do, and nobody else", async () => {
+it("tells whoever may run the chat's agent what it can do, and nobody else", async () => {
   const w = await world(), shared = await w.workspace("ada"), chat = await w.chat("ada", shared), read = (name: "ada" | "ben") => w.read(name, "chats.agent", shared, { chatId: chat });
   const session = await w.start("ada", shared, chat);
   w.update(session, { sessionUpdate: "usage_update", used: 50, size: 200 });
@@ -151,7 +150,7 @@ async function planning() {
   return { ...w, mine, chat, decide, announced, mode: () => w.choice("ada", mine, chat) };
 }
 
-itDirectHost("has everybody who shows the chat read its mode again once its plan was approved, and not for a plan that was refused", async () => {
+it("has everybody who shows the chat read its mode again once its plan was approved, and not for a plan that was refused", async () => {
   const { decide, announced, mode, mine, chat } = await planning();
   await decide("deny");
   expect([announced.mock.calls.length, await mode()]).toEqual([0, "plan"]);
@@ -160,7 +159,7 @@ itDirectHost("has everybody who shows the chat read its mode again once its plan
   expect(announced.mock.calls[0]![0]).toMatchObject({ workspaceId: mine, chatId: chat });
 }, 30_000);
 
-itDirectHost("runs what was written beside Approve in the mode that the chat goes back to, and what refused a plan in Plan", async () => {
+it("runs what was written beside Approve in the mode that the chat goes back to, and what refused a plan in Plan", async () => {
   const { decide, mine, chat, must, operate } = await planning(), sent = vi.spyOn(HostPromptQueue.prototype, "send");
   onTestFinished(() => sent.mockRestore());
   const write = async (more: object) => { await must(operate("ada", "AGENT_PROMPT", mine, { chatId: chat, prompt: "Then run the tests", ...more })); return sent.mock.calls.at(-1)![0].choice?.modeId; };
@@ -171,7 +170,7 @@ itDirectHost("runs what was written beside Approve in the mode that the chat goe
   expect(await write({})).toBe("accept-edits");
 }, 30_000);
 
-itDirectHost("lets the next message of an open window build what was approved, instead of planning it again", async () => {
+it("lets the next message of an open window build what was approved, instead of planning it again", async () => {
   const { decide, announced, mine, chat, read, must } = await planning(), none = async () => ({ prompts: [], failed: [], deviceId: "ada" });
   // The window's own state, which hears only what this computer announces.
   const window = new RemoteChatQueues({ hostOf: () => "host", connected: () => true, prompts: none, resume: none, turn: () => null, stop: none, choose: none,

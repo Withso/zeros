@@ -1,18 +1,19 @@
 import { z } from "zod";
 import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
 import { RemoteResumeQueueResultSchema, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
+import { MessageFilesSchema, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { askForNotifications } from "../notify-ask";
 import { RemoteChatDrafts, type RemoteDraftAction } from "./remote-chat-drafts";
 import type { RemoteChatEvent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
 
-const id = z.string().min(1), choice = z.string().nullable().optional();
+const id = z.string().min(1), choice = z.string().nullable().optional(), files = MessageFilesSchema.optional();
 const DevicePromptsSchema = z.object({
   prompts: z.array(z.object({
-    operationId: id, text: z.string(), modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
+    operationId: id, text: z.string(), files, modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
     state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(), replaces: id.optional(),
   }).strict()),
-  failed: z.array(z.object({ operationId: id, text: z.string() }).strict()),
+  failed: z.array(z.object({ operationId: id, text: z.string(), files }).strict()),
   problem: z.string().optional(), deviceId: id,
 }).strict();
 type DevicePrompts = z.infer<typeof DevicePromptsSchema>;
@@ -20,10 +21,10 @@ type DevicePrompts = z.infer<typeof DevicePromptsSchema>;
 /** As main's `DevicePromptAction`. */
 export type RemotePromptAction =
   | { do: "list" }
-  | ({ do: "save"; operationId: string; text: string } & Partial<SentChoice>)
+  | ({ do: "save"; operationId: string; text: string; files?: readonly MessageFile[] } & Partial<SentChoice>)
   | { do: "cancel" | "retry" | "dismiss"; operationId: string }
-  /** Other words for one that waits there. They take its place, under a name of their own. */
-  | { do: "change"; operationId: string; text: string }
+  /** Other words for one that waits there. They take its place, under a name of their own. `files`: those that are left; without it, all stay. */
+  | { do: "change"; operationId: string; text: string; files?: readonly MessageFile[] }
   /** Gives one that waits there to the turn that runs. */
   | { do: "steer"; operationId: string; turnId: string };
 
@@ -57,6 +58,8 @@ export interface RemoteQueuedMessage {
   text: string;
   /** The text is longer than what is shown. */
   cut: boolean;
+  /** Those of this device's own message. */
+  files?: readonly MessageFile[];
   /** Only its computer knows all of it, and whether this person wrote it. */
   ask?: true;
   /** Null: this device's own. */
@@ -342,8 +345,8 @@ export class RemoteChatQueues {
 
 function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: HostQueue | undefined, turnId: string | null,
   starting: ReadonlyMap<string, RemoteQueuedMessage>): RemoteQueueView {
-  const mine = new Map(prompts.map(({ operationId, text, state, held, replaces }) =>
-    [operationId, { operationId, text, cut: false, sender: null, state, ...(held && { held }), ...(replaces && { replaces }) } satisfies RemoteQueuedMessage]));
+  const mine = new Map(prompts.map(({ operationId, text, files, state, held, replaces }) =>
+    [operationId, { operationId, text, cut: false, ...(files && { files }), sender: null, state, ...(held && { held }), ...(replaces && { replaces }) } satisfies RemoteQueuedMessage]));
   const changed = new Map(prompts.flatMap(({ operationId, replaces }) => replaces ? [[replaces, operationId] as const] : []));
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
     // Until its list is read again, it still names the one that was changed here.

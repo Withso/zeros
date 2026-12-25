@@ -435,4 +435,7 @@ export const SCRUBBED_COMMAND_ENV_NAMES = [
   // supported version manager lands here and in the remote-shell allowlist at
   // once instead of only wherever it was first noticed.
   ...TOOLCHAIN_ENV_NAMES,
+  // Where programs on Windows find the system, each other and their own files.
+  ...(process.platform === "win32" ? ["SystemRoot", "WINDIR", "SystemDrive", "ComSpec", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN",
+    "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS"] as const : []),
 ] as const;

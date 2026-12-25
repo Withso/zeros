@@ -63,5 +63,5 @@ it("shows what was left in the box when the app was quit, in front of what was t
   const box = () => parent.querySelector("[role=textbox]") as unknown as { editor: Editor }, shown = () => box().editor.getText({ blockSeparator: "\n" });
   await act(async () => { box().editor.commands.insertContent({ type: "text", text: "And the tests" }); });
   await act(async () => answer("Fix the menu"));
-  expect([shown(), drafts.get(id)]).toEqual(["Fix the menu\n\nAnd the tests", "Fix the menu\n\nAnd the tests"]);
+  expect([shown(), drafts.get(id)?.text]).toEqual(["Fix the menu\n\nAnd the tests", "Fix the menu\n\nAnd the tests"]);
 });

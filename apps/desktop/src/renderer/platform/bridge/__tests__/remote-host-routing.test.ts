@@ -355,7 +355,7 @@ describe("a chat kept on this device", () => {
     report({ connected: true });
     expect(instance.connected(chatKey)).toBe(true);
     await expect(instance.request(read)).resolves.toMatchObject({ op: "messages.window" });
-    expect(instance.queues.drafts.get(chatKey)).toBe("half a sentence");
+    expect(instance.queues.drafts.get(chatKey)).toEqual({ text: "half a sentence" });
   });
 
   it("opens without a connection, and not once access moved while it was being read", async () => {
