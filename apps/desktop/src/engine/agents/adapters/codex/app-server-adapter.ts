@@ -29,6 +29,7 @@ import {
 import { codexMcpServers } from "./mcp-overrides";
 import { fixedGitLogin } from "../../git-login";
 import { codexFixedArgs, codexHides, codexHostHidden, codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
+import { codexCommandLeaves, type CodexLeaves } from "./own-record";
 
 const fixedFor = (env: Record<string, string> | undefined) => {
   const values = fixedGitLogin(env);
@@ -3920,12 +3921,23 @@ export class CodexAppServerAdapter implements AgentAdapter {
       params: request.params,
     });
     const mapped = mapApprovalToCanonical(session, request);
-    const canonical = this.ctx.onHost ? { ...mapped, host: codexHostFacts(request) } : mapped;
-    this.ctx.emit.onPermissionRequest(
-      this.agentId,
-      request.permissionId,
-      canonical,
-    );
+    const ask = (canonical: RequestPermissionRequest) => this.ctx.emit.onPermissionRequest(this.agentId, request.permissionId, canonical);
+    if (!this.ctx.onHost) return ask(mapped);
+    if (request.method !== "item/commandExecution/requestApproval" || request.params.kind === "writeStdin") return ask({ ...mapped, host: codexHostFacts(request) });
+    const { itemId, threadId } = request.params as { itemId?: unknown; threadId?: unknown };
+    void codexCommandLeaves(() => this.recordOf(session, String(threadId)), String(itemId)).then(leaves => {
+      // Answered or taken back meanwhile.
+      if (session.pendingApprovals.has(request.permissionId)) ask({ ...mapped, ...codexCommandFacts(request, leaves, mapped.contextItems) });
+    }).catch(() => {
+      // Nobody can answer a card that couldn't be shown, such as on a full disk, so the command doesn't run.
+      if (session.pendingApprovals.delete(request.permissionId)) session.runtime.respondToPermission(request.permissionId, { decision: "decline" });
+    });
+  }
+
+  /** Codex's own file of one conversation, a subagent's included. */
+  private async recordOf(session: CodexSession, threadId: string): Promise<string | null> {
+    const read = await session.runtime.request<{ thread?: { path?: string | null } }>("thread/read", { threadId, includeTurns: false }, { timeoutMs: 1_000 });
+    return read.thread?.path ?? null;
   }
 
   /** An approval settled inside the runtime WITHOUT a respondToPermission (its
@@ -4824,6 +4836,17 @@ export function codexHostFacts(request: Pick<CodexApprovalRequest, "method" | "p
     ...(Array.isArray(commandActions) && commandActions.length > 0 && commandActions.every((action: { type?: unknown } | null) => ["read", "listFiles", "search"].includes(String(action?.type))) && { reads: true as const }),
     ...(Array.isArray(availableDecisions) && !availableDecisions.includes("acceptForSession") && { outlastsChat: true as const }),
   };
+}
+
+const LEAVES: Record<CodexLeaves, string | null> = {
+  no: null, yes: "Runs outside the agent's sandbox.", perhaps: "May run outside the agent's sandbox.", unknown: "Codex didn't say whether this stays in its sandbox.",
+};
+/** What the person reads about a command, and what the host may take from it. Only one that surely stays inside counts as contained.
+ * A reason alone still means that it leaves, as when Codex tries a refused command again without its sandbox. */
+export function codexCommandFacts(request: Pick<CodexApprovalRequest, "method" | "params">, leaves: CodexLeaves, items: readonly string[] = []): Pick<RequestPermissionRequest, "host" | "contextItems"> {
+  const facts = codexHostFacts(request), says = request.params.reason && leaves !== "yes" ? "perhaps" : leaves;
+  const contextItems = [...items, ...(LEAVES[says] ? [LEAVES[says]] : [])];
+  return { host: { ...facts, contained: facts.contained === true && leaves === "no" }, ...(contextItems.length > 0 && { contextItems }) };
 }
 
 export function mapApprovalToCanonical(session: CodexSession, request: CodexApprovalRequest): RequestPermissionRequest {

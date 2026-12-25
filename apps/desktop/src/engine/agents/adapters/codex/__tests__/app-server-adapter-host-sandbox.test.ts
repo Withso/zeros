@@ -1,5 +1,5 @@
 import { withoutOwnGitLogin } from "../../../git-login";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
   listeners: new Map<string, Set<(params: unknown) => void>>(),
@@ -129,6 +129,51 @@ describe("a remote host's Codex sandbox", () => {
     expect(await asked("item/commandExecution/requestApproval", command)).toEqual([1, "allow_once"]);
   });
 
+  describe("a command that Codex asks about", () => {
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-record-"))), record = path.join(dir, "rollout.jsonl");
+    writeFileSync(record, `${JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "i", arguments: JSON.stringify({ cmd: "make", sandbox_permissions: "require_escalated" }) } })}\n`);
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    const reads = (read: () => Promise<object>) => {
+      const others = native.request.getMockImplementation()!;
+      native.request.mockImplementation((method: string) => method === "thread/read" ? read() : others(method));
+    };
+    async function ask(onHost: boolean, method = "item/commandExecution/requestApproval", more: object = {}) {
+      const onPermissionRequest = vi.fn(), respondToPermission = vi.fn();
+      const adapter = new CodexAppServerAdapter({ projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
+        emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() }, ...(onHost && { personAnswersPermissions: true, onHost: true, hostSandboxDenied: () => DENIED }) });
+      adapters.push(adapter);
+      const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: "ask" } });
+      Object.assign((adapter as unknown as { sessions: Map<string, { runtime: object }> }).sessions.values().next().value!.runtime, { respondToPermission });
+      native.request.mockClear();
+      const boot = native.boots.at(-1) as { onApprovalRequest(request: object): void; onApprovalSettled(id: string): void };
+      boot.onApprovalRequest({ permissionId: "p", rpcRequestId: 1, method, params: { kind: "command", threadId: "thread-sub", itemId: "i", command: "make", availableDecisions: ["accept", "cancel"], ...more } });
+      return { onPermissionRequest, respondToPermission, boot, adapter, session, read: () => native.request.mock.calls.filter(([name]) => name === "thread/read") };
+    }
+
+    it("is read up in the record of the conversation that asks, before the person's card, and in Local not at all", async () => {
+      reads(async () => ({ thread: { path: record } }));
+      const host = await ask(true);
+      await vi.waitFor(() => expect(host.onPermissionRequest).toHaveBeenCalledOnce());
+      expect(host.onPermissionRequest.mock.calls[0]![2]).toMatchObject({ contextItems: ["Runs outside the agent's sandbox."], host: { contained: false } });
+      expect(host.read()).toEqual([["thread/read", { threadId: "thread-sub", includeTurns: false }, { timeoutMs: 1_000 }]]);
+      const local = await ask(false);
+      expect(local.onPermissionRequest.mock.calls[0]![2]).not.toHaveProperty("contextItems"); expect(local.read()).toEqual([]);
+      const wider = await ask(true, undefined, { cwd: "/tmp/proj", additionalPermissions: { network: null, fileSystem: { read: null, write: ["/tmp/other"] } } });
+      await vi.waitFor(() => expect(wider.onPermissionRequest.mock.calls[0]?.[2].contextItems).toEqual(["Write · ../other", "Runs outside the agent's sandbox."]));
+      // A patch says itself what it writes.
+      const patch = await ask(true, "item/fileChange/requestApproval"); expect([patch.onPermissionRequest.mock.calls.length, patch.read()]).toEqual([1, []]);
+    });
+
+    it("still gets its card when Codex can't be asked, and none once the question was taken back", async () => {
+      reads(async () => { throw new Error("gone"); });
+      const host = await ask(true);
+      await vi.waitFor(() => expect(host.onPermissionRequest.mock.calls[0]?.[2].contextItems).toEqual(["Codex didn't say whether this stays in its sandbox."]));
+      let answer!: (value: object) => void; reads(() => new Promise(resolve => { answer = resolve; }));
+      const late = await ask(true); late.boot.onApprovalSettled("p"); answer({ thread: { path: record } });
+      await new Promise(resolve => setTimeout(resolve, 50)); expect(late.onPermissionRequest).not.toHaveBeenCalled();
+    });
+  });
+
   it("leaves Local's sandbox modes and launch exactly as they were", async () => {
     for (const mode of ["ask", "auto-edit", "full-access", "read-only"] as const) {
       const { boot, thread, turn: params } = await turn(false, mode);
@@ -151,10 +196,10 @@ describe("what lies beside a remote host's checkout", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  async function host() {
+  async function host(more: object = {}) {
     const onPermissionRequest = vi.fn();
     const adapter = new CodexAppServerAdapter({
-      projectRoot: root, mcpServers: [], sessionDirRoot: "/tmp/sessions", personAnswersPermissions: true, hostSandboxDenied: () => [root],
+      projectRoot: root, mcpServers: [], sessionDirRoot: "/tmp/sessions", personAnswersPermissions: true, hostSandboxDenied: () => [root], ...more,
       emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
     });
     adapters.push(adapter);
@@ -185,6 +230,16 @@ describe("what lies beside a remote host's checkout", () => {
     expect([native.boots.length, native.resumed]).toEqual([1, []]);
     await send();
     expect([native.boots.length, native.resumed]).toEqual([2, ["thread-host"]]);
+  });
+
+  it("says no to a command whose card can't be shown", async () => {
+    const { onPermissionRequest, send } = await host({ onHost: true });
+    await send();
+    onPermissionRequest.mockImplementation(() => { throw new Error("database or disk is full"); });
+    const ask = native.boots[0]!.onApprovalRequest as (request: unknown) => void;
+    ask({ permissionId: "p9", method: "item/commandExecution/requestApproval", params: { threadId: "thread-host", turnId: "turn-1", itemId: "p9", command: "rm -rf dist", cwd: checkout } });
+    await vi.waitFor(() => expect(onPermissionRequest).toHaveBeenCalled(), 3_000);
+    expect(native.respond.mock.calls).toEqual([["p9", { decision: "decline" }]]);
   });
 
   it.skipIf(process.platform === "win32")("answers no for a command whose folder is hidden, and asks about one in the checkout", async () => {
