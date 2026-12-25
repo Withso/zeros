@@ -38,14 +38,6 @@ struct WorkspaceSearch: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .background(ZerosColor.canvas)
-        .overlay {
-            switch store.home {
-            case .loading: EmptyView()
-            case .unavailable where rows.isEmpty:
-                WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
-            case .rows, .empty, .onlyArchived, .unavailable: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
-            }
-        }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaBar(edge: .top, spacing: 0) {
             if !repositories.isEmpty {
@@ -68,6 +60,15 @@ struct WorkspaceSearch: View {
         // The bar would ride up on the keyboard while it fades. So the keyboard comes over the last rows, and scrolling
         // closes it.
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        // After it, so that these words stand in the middle of what the keyboard leaves free.
+        .overlay {
+            switch store.home {
+            case .loading: EmptyView()
+            case .unavailable where rows.isEmpty:
+                WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
+            case .rows, .empty, .onlyArchived, .unavailable: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
+            }
+        }
         // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
         .searchFocused($typing)
