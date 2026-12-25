@@ -334,11 +334,13 @@ esac
     expect(job(workflow("hosted-promotion"), "guard")).toContain("fetch-tags: true");
   });
   it.each([["release-alpha", "alpha-mac.yml"], ["release", "rc-mac.yml"]])("%s: uploads the feed only when the files that it names are there", (name, feed) => {
-    const text = publicationWorkflow(name), uploads = text.match(/gh release upload "\$TAG" .*/g)!;
-    expect(uploads.map(line => line.match(/"\$\{(\w+)\[@\]\}"$/)?.[1])).toEqual(["FILES", "FEED"]);
-    const list = (values: string) => text.match(new RegExp(`${values}=\\(([^)]*)\\)`))![1]!;
-    expect(list("FEED")).toContain(`release/${feed}`);
-    expect(list("FILES")).not.toMatch(/\.(yml|json)"/);
+    const text = publicationWorkflow(name).replace(/\\\n\s+/g, "");
+    const list = (value: string) => value.replace(/"\$\{(\w+)\[@\]\}"/g, (_, values) => text.match(new RegExp(`${values}=\\(([^)]*)\\)`))![1]!);
+    const [files, feeds, ...more] = [...text.matchAll(/gh release upload "\$TAG" --repo "\$GITHUB_REPOSITORY" --clobber (.*)/g)].map(match => list(match[1]!));
+    expect(more).toEqual([]);
+    expect(files).toMatch(/dmg/i);
+    expect(files).not.toMatch(/\.(yml|json)"/);
+    expect(feeds).toContain(`release/${feed}`);
   });
   it("V6: advances rolling Git tag refs after their assets are published", () => {
     for (const name of ["release-alpha", "release"]) {

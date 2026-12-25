@@ -251,16 +251,17 @@ jobs:
           # (permanent link) and alpha-mac.yml feed; a later step prunes to newest 3.
           # The feed and the ledger go last, so an app never reads an alpha-mac.yml
           # whose zip is not there yet.
-          FILES=("$DMG" "$ZIP" "$ZIP_BLOCKMAP" "$LATEST_DMG")
-          FEED=("release/alpha-mac.yml" "release/alpha-release-ledger.json")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             ALPHA_RELEASE_TITLE="$TITLE" ALPHA_RELEASE_NOTES="$NOTES" \
               pnpm exec tsx scripts/release/alpha-release-edit-cli.ts
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FILES[@]}"
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FEED[@]}"
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              "$DMG" "$ZIP" "$ZIP_BLOCKMAP" "$LATEST_DMG"
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              "release/alpha-mac.yml" "release/alpha-release-ledger.json"
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" "${FILES[@]}" "${FEED[@]}"
+              --prerelease --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" \
+              "$DMG" "$ZIP" "$ZIP_BLOCKMAP" "$LATEST_DMG" "release/alpha-mac.yml" "release/alpha-release-ledger.json"
           fi
           # Updating a release's target_commitish does not move an existing tag.
           # Advance the schema/worker baseline only after publishing the assets.
