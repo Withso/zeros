@@ -633,7 +633,8 @@ export class RemoteHostsService {
         const organizationId = this.organizations.get(hostId);
         return {
           pairingId: host.pairingAlias, enrolled: session.enrolled, ...(organizationId !== undefined && { organizationId }),
-          shows: ({ workspaceId, repository: { repositoryId } }) => controller.repositoryOf(hostId, workspaceId) === repositoryId && mayList(host, repositoryId),
+          shows: ({ workspaceId, repository: { repositoryId }, archivedAt }) => mayList(host, repositoryId) &&
+            (archivedAt === undefined ? controller.repositoryOf(hostId, workspaceId) : controller.archivedRepositoryOf(hostId, workspaceId)) === repositoryId,
         };
       });
       return { ok: true };

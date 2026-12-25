@@ -172,6 +172,16 @@ describe("confirmed workspace cache transitions", () => {
     expect(peekWorkspacesFor(slugB)).toBe(untouchedB);
   });
 
+  it("leaves another computer's workspaces to that computer's own list", () => {
+    const [here, there] = ["ws_there_a", "ws_there_b"].map(id => ({ ...workspace(id, "cache-there"), placement: "remote" as const }));
+    setWorkspaceRowsForTesting("cache-there", [here!]);
+    recordLastRunAction(here!.id, "test");
+    commitWorkspaceArchived({ ...here!, archivedAt: 1 });
+    commitWorkspaceRestored(there!);
+    expect(peekWorkspacesFor("cache-there")).toEqual([here]);
+    expect(peekLastRunAction(here!.id)).toBeNull();
+  });
+
   it("restores and deletes by id without duplicating the exact-key row", () => {
     const slug = "cache-transition-roundtrip";
     const original = workspace("ws_roundtrip", slug);

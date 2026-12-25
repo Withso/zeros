@@ -1,3 +1,4 @@
+import { REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
 
@@ -58,6 +59,28 @@ const STATUS_REFUSALS: Record<string, string> = {
   uncertain: "No answer came back. The status may have changed.",
 };
 export const statusRefusal = (reason: string) => STATUS_REFUSALS[reason] ?? refusalText(reason);
+
+const ARCHIVE_REFUSALS: Record<string, string> = {
+  ...REMOTE_ARCHIVE_FAILURES,
+  "capability-not-granted": "You may not archive or restore workspaces there now.",
+  "unknown-workspace": "That workspace isn’t there any more.",
+};
+/** `host-changed`: it answered, but this device was let go of meanwhile. */
+const unanswered = (reason: string) => reason === "uncertain" || reason === "host-changed";
+export const archiveRefusal = (reason: string) => unanswered(reason) ? "No answer came back. The workspace may have been archived." : ARCHIVE_REFUSALS[reason] ?? refusalText(reason);
+export const restoreRefusal = (reason: string) => unanswered(reason) ? "No answer came back. The workspace may be back already." : ARCHIVE_REFUSALS[reason] ?? refusalText(reason);
+
+/** Whose work an archive would stop. */
+export function workingThere(people: Extract<RemoteArchiveQuestion, { kind: "people" }>["people"]): string {
+  const [first, second] = people, name = (of: typeof first) => of?.person.name ?? "Somebody";
+  if (!second) return `${name(first)}${first?.agent ? "’s agent" : ""} is working here.`;
+  return `${name(first)} and ${people.length === 2 ? second.person.name ?? "somebody else" : `${people.length - 1} others`} are working here.`;
+}
+
+/** Which branch a workspace came back on, where it isn't the one it had. */
+export const restoredOn = (why: "in-use" | "missing", before: string, now: string) => why === "missing"
+  ? `Branch "${now}" was missing, so it was made again from its last commit.`
+  : `${before && before !== now ? `Branch "${before}"` : "Its branch"} is in use in another workspace there, so this one is on a new branch "${now}".`;
 
 /** Instead of "Offline" while Zeros has paused everybody's connections. The app connects again by itself, so nobody is asked to. */
 export const PAUSED_BY_ZEROS = "Paused by Zeros";

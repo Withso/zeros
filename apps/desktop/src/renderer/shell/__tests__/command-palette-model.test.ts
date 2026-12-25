@@ -244,6 +244,9 @@ describe("supported command availability", () => {
     const ids = actionPaletteEntries(paletteCapabilities(input)).map((row) => row.id);
     for (const id of ["new-chat", "files", "changes", "new-terminal", "copy-chat", "git-show-uncommitted"]) expect(ids).toContain(`action:${id}`);
     for (const id of ["browser", "reveal-folder", "archive-workspace", "review-changes", "git-create-pr", "copy-workspace-path", "open-default-app"]) expect(ids).not.toContain(`action:${id}`);
+    // Once that computer can archive it now, and this person may.
+    const archives = (change: object) => actionPaletteEntries(paletteCapabilities({ ...input, archiveThere: true, ...change })).some((row) => row.id === "action:archive-workspace");
+    expect([archives({}), archives({ loading: true }), archives({ workspace: null })]).toEqual([true, false, false]);
   });
 
   it("finds what the sidebar lists on another computer before it was ever opened, once", () => {

@@ -17,6 +17,7 @@ import {
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema } from "@zeros/protocol/remote-archive";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -332,6 +333,8 @@ const PROOF_MS = 5_000;
 const SILENCE_MS = 45_000;
 // Access checks, scoped-token propagation and Git can consume separate waits on the host.
 const GIT_TRANSFER_TIMEOUT_MS = 100_000;
+/** Agents stop, a script may run, Git saves and brings back whole folders. A host that takes longer is asked how it went. */
+const LONG_OPERATIONS: ReadonlySet<string> = new Set(["git.push", "git.fetch", "workspace.archive", "workspace.restore"]);
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -502,6 +505,8 @@ const OPERATION_RESULTS = {
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
   "workspace.setStatus": z.strictObject({ workspaceId: uuid, status: z.string() }),
+  "workspace.archive": RemoteWorkspaceArchiveResultSchema,
+  "workspace.restore": RemoteWorkspaceRestoreResultSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
@@ -552,7 +557,10 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   AGENT_BACKGROUND_TASK_OUTPUT: sessionResponses.AGENT_BACKGROUND_TASK_OUTPUT,
-  "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
+  "workspace.list": z.strictObject({
+    workspaces: z.array(WorkspaceRowSchema.extend({ mayArchive: z.boolean().optional() })),
+    ...remoteArchivedList,
+  }),
   "workspace.get": WorkspaceRowSchema,
   "workspace.access": RemoteWorkspaceAccessSchema,
   "chats.queue": RemoteChatQueueSchema,
@@ -827,6 +835,8 @@ export class RemoteHostController {
    * what was learned before it was asked.
    */
   private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
+  /** Archived ones are no workspaces of the host's list. Only archiving and restoring reach them. */
+  private readonly archivedRepositories = new Map<string, Map<string, string>>();
   /** Per host, the names its repositories were last read under: labels only, never a path. */
   private readonly repositoryNames = new Map<string, Map<string, string>>();
   private readonly lastWorkspaceList = new Map<string, number>();
@@ -1482,6 +1492,7 @@ export class RemoteHostController {
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
+    this.archivedRepositories.delete(hostId);
     this.lastWorkspaceList.delete(hostId);
     this.repositoryNames.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
@@ -1785,6 +1796,29 @@ export class RemoteHostController {
   /** @internal */
   repositoryOf(hostId: string, workspaceId: string): string | undefined {
     return this.workspaceRepositories.get(hostId)?.get(workspaceId)?.repositoryId;
+  }
+
+  archivedRepositoryOf(hostId: string, workspaceId: string): string | undefined {
+    return this.archivedRepositories.get(hostId)?.get(workspaceId);
+  }
+
+  learnArchived(hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>): void {
+    this.archivedRepositories.set(hostId, new Map(rows.map(row => [row.workspaceId, row.repository.repositoryId])));
+  }
+
+  /** Before the host is asked: it says that the workspace is gone before it answers, and an answer may never come. */
+  noteArchived(destination: RemoteDestination): void {
+    if (destination.kind !== "workspace") return;
+    const { hostId, workspaceId } = destination, repositoryId = this.repositoryOf(hostId, workspaceId);
+    if (repositoryId === undefined) return;
+    const known = this.archivedRepositories.get(hostId) ?? new Map<string, string>();
+    this.archivedRepositories.set(hostId, known.set(workspaceId, repositoryId));
+  }
+
+  noteRestored(destination: RemoteDestination): void {
+    if (destination.kind !== "workspace") return;
+    const { hostId, workspaceId } = destination, repositoryId = this.archivedRepositoryOf(hostId, workspaceId);
+    if (repositoryId !== undefined) this.learnWorkspaces(hostId, [{ workspaceId, repository: { repositoryId } }], false);
   }
 
   /** A read that answers for one of these afterwards is dropped with it. */
@@ -2229,6 +2263,11 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const child = result as { chatId: string; parentChatId: string };
       return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
     }
+    case "workspace.list":
+      return ("archived" in (result as object)) === ("archived" in (params as object));
+    case "workspace.archive":
+    case "workspace.restore":
+      return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
     case "workspace.rename":
     case "workspace.setStatus":
       return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as object) });
@@ -2774,7 +2813,8 @@ export class RemoteHostSession {
   private authorizeLocally(operation: string, destination: unknown, required?: RemoteCapability): RemoteCallResult | null {
     const reason = remoteLocalRefusal({
       grant: this.grant, principal: this.principal, operation, destination, now: this.controller.clock(),
-      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId),
+      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId) ??
+        (operation === "workspace.archive" || operation === "workspace.restore" ? this.controller.archivedRepositoryOf(this.principal.hostId, workspaceId) : undefined),
       ...(required ? { required } : {}),
     });
     if (reason) return refuse(reason);
@@ -3063,7 +3103,8 @@ export class RemoteHostSession {
       }
       delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
-    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    if (operation === "workspace.archive") this.controller.noteArchived(request.destination);
+    const timeout = LONG_OPERATIONS.has(operation) ? GIT_TRANSFER_TIMEOUT_MS : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
@@ -3072,6 +3113,7 @@ export class RemoteHostSession {
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed(operation) ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
+      if (operation === "workspace.restore" && this.options.alive()) this.controller.noteRestored(request.destination);
       if (MAKES_WORKSPACE.has(operation) && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
@@ -3253,8 +3295,9 @@ export class RemoteHostSession {
     }
     if (this.options.alive()) {
       if (operation === "workspace.list") {
-        const { workspaces } = parsed.data as RemoteWorkspaceList;
+        const { workspaces, archived } = parsed.data as RemoteWorkspaceList;
         if (!this.controller.learnWorkspaces(this.host.hostId, workspaces, true, askedAt)) return refuse("binding-changed");
+        if (archived) this.controller.learnArchived(this.host.hostId, archived);
       } else if (operation === "workspace.get") {
         if (!this.controller.confirmWorkspace(this.host.hostId, parsed.data as z.infer<typeof WorkspaceRowSchema>))
           return refuse("binding-changed");
