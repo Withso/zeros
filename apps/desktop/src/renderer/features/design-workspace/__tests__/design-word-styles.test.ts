@@ -7,7 +7,7 @@ import {
 
 const keeps = designTextKeeps("normal");
 const base: DesignWordBase = {
-  look: { "font-family": "Inter, sans-serif", "font-size": "20px", "font-weight": "400", "font-style": "normal", "text-decoration": "none", color: "rgb(0, 0, 0)" },
+  look: { "font-family": "Inter, sans-serif", "font-size": "20px", "font-weight": "400", "font-style": "normal", "text-decoration": "none", color: "black" },
   written: {}, fixed: false,
 };
 const open = (inside: string, styles: DesignMarkStyles = {}): DesignStyledText => {
@@ -53,43 +53,43 @@ describe("styling single words", () => {
 
   it("changes a value in its place instead of adding another element", () => {
     const text = open("One two three");
-    const red = style(text, "two", "color", "#ff0000");
-    expect(html(red)).toBe(`One <span style="color: #ff0000">two</span> three`);
+    const red = style(text, "two", "color", "tomato");
+    expect(html(red)).toBe(`One <span style="color: tomato">two</span> three`);
     const large = style(red, "two", "font-size", "32px");
-    expect(html(large)).toBe(`One <span style="color: #ff0000; font-size: 32px">two</span> three`);
-    expect(html(style(large, "two", "color", "#00ff00"))).toBe(`One <span style="font-size: 32px; color: #00ff00">two</span> three`);
-    expect(html(style(large, "two", "font-size", "20px"))).toBe(`One <span style="color: #ff0000">two</span> three`);
-    expect(html(style(large, "wo", "font-size", null))).toBe(`One <span style="color: #ff0000; font-size: 32px">t</span><span style="color: #ff0000">wo</span> three`);
+    expect(html(large)).toBe(`One <span style="color: tomato; font-size: 32px">two</span> three`);
+    expect(html(style(large, "two", "color", "seagreen"))).toBe(`One <span style="font-size: 32px; color: seagreen">two</span> three`);
+    expect(html(style(large, "two", "font-size", "20px"))).toBe(`One <span style="color: tomato">two</span> three`);
+    expect(html(style(large, "wo", "font-size", null))).toBe(`One <span style="color: tomato; font-size: 32px">t</span><span style="color: tomato">wo</span> three`);
   });
 
   it("keeps an element's own names and other styles", () => {
-    const text = open(`One <span data-oid="s" id="s" style="color: red; opacity: 0.5">two</span> three`, { s: { color: "rgb(255, 0, 0)", opacity: "0.5" } });
-    expect(html(style(text, "two", "color", "#0000ff"))).toBe(`One <span data-oid="s" id="s" style="opacity: 0.5; color: #0000ff">two</span> three`);
-    const linked = open(`One <a data-oid="a" href="pricing.html" class="x">two</a> three`, { a: { color: "rgb(0, 0, 255)" } });
-    expect(html(style(linked, "two", "color", "#ff0000"))).toBe(`One <a data-oid="a" href="pricing.html" class="x"><span style="color: #ff0000">two</span></a> three`);
-    const bold = open(`One <strong data-oid="b" style="color: red">two</strong> three`, { b: { color: "rgb(255, 0, 0)", fontWeight: "700" } });
+    const text = open(`One <span data-oid="s" id="s" style="color: red; opacity: 0.5">two</span> three`, { s: { color: "red", opacity: "0.5" } });
+    expect(html(style(text, "two", "color", "navy"))).toBe(`One <span data-oid="s" id="s" style="opacity: 0.5; color: navy">two</span> three`);
+    const linked = open(`One <a data-oid="a" href="pricing.html" class="x">two</a> three`, { a: { color: "blue" } });
+    expect(html(style(linked, "two", "color", "tomato"))).toBe(`One <a data-oid="a" href="pricing.html" class="x"><span style="color: tomato">two</span></a> three`);
+    const bold = open(`One <strong data-oid="b" style="color: red">two</strong> three`, { b: { color: "red", fontWeight: "700" } });
     expect(html(press(bold, "two", "font-weight"))).toBe(`One <span data-oid="b" style="color: red">two</span> three`);
   });
 
   it("names an element once when only some words in it change", () => {
     const text = open(`<span data-oid="s" style="color: red">one <em data-oid="e" style="color: blue">two</em></span> three`,
-      { s: { color: "rgb(255, 0, 0)" }, e: { color: "rgb(0, 0, 255)", fontStyle: "italic" } });
-    expect(html(style(text, "one two", "color", "#0000ff"))).toBe(
-      `<span style="color: #0000ff">one </span><span data-oid="s" style="color: red"><em data-oid="e" style="color: blue">two</em></span> three`);
+      { s: { color: "red" }, e: { color: "blue", fontStyle: "italic" } });
+    expect(html(style(text, "one two", "color", "blue"))).toBe(
+      `<span style="color: blue">one </span><span data-oid="s" style="color: red"><em data-oid="e" style="color: blue">two</em></span> three`);
   });
 
   it("leaves a style that single values can't be taken out of", () => {
-    const text = open(`One <span data-oid="s" style="color: red !important">two</span> three`, { s: { color: "rgb(255, 0, 0)" } });
+    const text = open(`One <span data-oid="s" style="color: red !important">two</span> three`, { s: { color: "red" } });
     expect(html(style(text, "two", "font-size", "32px"))).toBe(`One <span data-oid="s" style="color: red !important"><span style="font-size: 32px">two</span></span> three`);
   });
 
   it("writes a token and says which one the words read", () => {
-    const text = style(open("One two three"), "two", "color", "var(--brand)", "#4169e1");
+    const text = style(open("One two three"), "two", "color", "var(--brand)", "royalblue");
     expect(html(text)).toBe(`One <span style="color: var(--brand)">two</span> three`);
-    expect(look(text, "two").color).toEqual({ value: "#4169e1", mixed: false, token: "--brand" });
+    expect(look(text, "two").color).toEqual({ value: "royalblue", mixed: false, token: "--brand" });
     expect(look(text, "One two").color).toMatchObject({ mixed: true });
     // The same color without the token is another value.
-    expect(html(style(text, "two", "color", "#4169e1"))).toBe(`One <span style="color: #4169e1">two</span> three`);
+    expect(html(style(text, "two", "color", "royalblue"))).toBe(`One <span style="color: royalblue">two</span> three`);
   });
 
   it("changes the layer when the whole text is marked", () => {
