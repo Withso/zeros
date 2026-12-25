@@ -6,7 +6,7 @@ import { offerCloudChatEdits } from "./chat-edits.js";
 import { nextAgentHandOn, type AgentHandOn } from "./agent-hand-ons.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
-import { AGENT_HANDOVER_OVER_ACTION } from "../remote-hosts/handover-contract.js";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL } from "../remote-hosts/handover-contract.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { hashCloudV2Token } from "./tokens.js";
@@ -154,7 +154,7 @@ export class CloudV2PromptOutbox {
     const payload: CloudV2Prompt = { chatId, userMessageId, agentId, startedAt: input.startedAt ?? Date.now(),
       prompt: [{ type: "text", text: message }], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
       ...(mode === undefined ? {} : { mode }), ...(input.handedOver?.planOnly || over?.planOnly ? { permissionMode: "plan" as const } : {}),
-      ...(over ? { bubble: { autoAction: AGENT_HANDOVER_OVER_ACTION } } : {}) };
+      ...(over ? { bubble: { retryText: message, displayText: AGENT_HANDOVER_OVER_LABEL, autoAction: AGENT_HANDOVER_OVER_ACTION } } : {}) };
     // API retries carry text and an ID, not the producer's original timestamp.
     // This digest survives terminal payload compaction just like native receipts.
     // Preserve v0 receipts. New session creation also binds the selected provider and settings.
