@@ -172,6 +172,39 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     await expect.poll(async () => `${await layers()} ${(await selected()).sort()}`).toBe(`${start} ${[...PAIR].sort()}`);
     check(`${what} and Undo at once select the layers again`, await toasts() === 0);
   }
+  await page.keyboard.press("Meta+d");
+  for (const key of ["Meta+z", "Backspace", "Meta+z"]) await page.keyboard.press(key);
+  await page.waitForTimeout(700);
+  await expect.poll(async () => `${await layers()} ${(await selected()).sort()}`).toBe(`${start} ${[...PAIR].sort()}`);
+  check("Duplicate, Undo, Delete and Undo without a pause end where they began", await toasts() === 0);
+
+  // The key decides what it is about, not a click that comes before its save.
+  const other = await layer("home-copy").boundingBox();
+  const clickOther = () => page.mouse.click(other.x + other.width / 2, other.y + other.height / 2);
+  await page.keyboard.press("Meta+d");
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Backspace");
+  await clickOther();
+  await expect.poll(layers).toBe(start - 2);
+  check("Undo, Delete and a quick click delete the layers of the Undo, not the clicked one", (await selected()).join() === "home-copy" && await toasts() === 0);
+  await open("&newDesignTab&panelClosed", 300);
+  await page.keyboard.press("Shift+A");
+  await clickOther();
+  await expect.poll(() => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid)).toMatch(/^flow-/);
+  const wrapped = () => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid);
+  check("Shift+A goes on when another layer is clicked before it is saved", (await selected()).join() === "home-copy" && await toasts() === 0);
+
+  await open("&newDesignTab&panelClosed", 300);
+  await page.keyboard.press("Shift+A");
+  await page.keyboard.press("Backspace");
+  await expect.poll(layers).toBe(start - 2);
+  check("Delete right after Shift+A deletes the new row and its layers", !(await page.evaluate(() => window.__zerosHarnessHomeSource())).includes("flow-") && await toasts() === 0);
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Shift+A");
+  await expect.poll(wrapped).toMatch(/^flow-/);
+  await expect.poll(async () => (await selected()).join()).toMatch(/^flow-[^,]*$/);
+  check("Shift+A while Undo still brings the layers back waits for them", await layers() === start + 1 && await toasts() === 0);
 
   // A drag that was let go while a save runs is decided, whatever comes next.
   const waiting = async (next) => {

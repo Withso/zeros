@@ -62,7 +62,7 @@ import {
 } from "@zeros/protocol/design-runtime";
 
 import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../platform/bridge/design-frame-runtime";
-import { applyDesignNodeAction, captureDesignPendingDeletion, type DesignPendingDeletion } from "./state/design-node-actions";
+import { applyDesignNodeAction, captureDesignPendingDeletion, runDesignLayersCommand, type DesignPendingDeletion } from "./state/design-node-actions";
 import {
   designFrame,
   type DesignCanvasFrameWire,
@@ -256,7 +256,7 @@ import { designSelectionStandsFree, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import { designCanvasStyleToolsBlocked, DesignComponentPartWriteError, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
-import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
+import { designLayersShortcut, resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
 import { captureDesignFrameComponentCopy } from "./state/design-component-variants";
 import {
   createDesignTextMarkup,
@@ -331,6 +331,7 @@ import {
   selectDesignNode,
   selectDesignNodeAtLocation,
   selectDesignNodes,
+  designHistorySelectionShown,
   selectDesignTargets,
   selectDesignTargetsInRect,
   toggleDesignNodeSelection,
@@ -340,7 +341,6 @@ import { createDesignSerialQueue } from "./state/design-serial-queue";
 import {
   appendDesignNodeHtmlCached,
   applyDesignEditCached,
-  runDesignMeasuredCommand,
   designHistoryRunning,
   designSelectsWhatItMade,
   prepareDesignMovementFrame,
@@ -1218,11 +1218,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     /** The arrows behind the distance, for layers that change places. */
     keys: (DesignOrderKey | DesignStackKey)[];
     released: boolean;
-    /** ⌘D pressed while the arrow still waits for a save: it comes after. */
-    then?: KeyboardEvent;
+    /** Pressed while the arrow still waits for a save: they come after it. */
+    then?: KeyboardEvent[];
     /** The copies it is about are selected once they are saved. */
     follows?: object;
   } | null>(null);
+  /** Those keys, while the arrow before them is being saved. */
+  const keysAfterArrowRef = useRef<KeyboardEvent[]>([]);
   const followedCopyRef = useRef<{ selectionEvent: number | undefined } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
@@ -3175,7 +3177,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const selection = designWorkspaceView(workspaceId);
       if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) return true;
       const followed = followedCopyRef.current?.selectionEvent === selection.selectionEvent ? followedCopyRef.current : null;
-      if (followed || nudgeCommitRef.current || queuedNudgeRef.current || pendingEdits) {
+      const wait = () => {
         const previous = queuedNudgeRef.current;
         const queued = previous && previous.selectionEvent === selection.selectionEvent && previous.lifetime === nudgeLifetimeRef.current && previous.frame === selectedFrame.file && previous.theme === selection.activeTheme && isCurrentDesignPageOwner(previous.owner) ? previous : {
           owner: captureDesignPageOwner(workspaceId), frame: selectedFrame.file,
@@ -3189,8 +3191,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         queued.released = false;
         if (followed) queued.follows = followed;
         queuedNudgeRef.current = queued;
-        return true;
-      }
+        return queued;
+      };
+      if (followed || nudgeCommitRef.current || queuedNudgeRef.current || pendingEdits) return !!wait();
       const roots = designSelectionMutationTargets(selection.selectedTargets, new Map([[selectedFrame.file, selectedRuntimeTree]]));
       if (!roots.length) return false;
       if (roots.every((target) => !target.nodeId))
@@ -3201,7 +3204,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const runtime = designFrameRuntime(workspaceId, selectedFrame.file);
       if (!runtime || runtime.sourceVersion !== selectedFrame.sourceVersion) {
-        toast.error("Wait for the selected scene to finish loading");
+        // A change that was just saved is still being shown.
+        const queued = wait();
+        void waitForDesignFrameRuntime(workspaceId, selectedFrame.file, 2_000, { sourceVersion: selectedFrame.sourceVersion }).catch(() => null).then((ready) => {
+          if (ready) setNudgeCommitVersion((version) => version + 1);
+          else if (queuedNudgeRef.current === queued) {
+            queuedNudgeRef.current = null;
+            toast.error("Wait for the selected scene to finish loading");
+          }
+        });
         return true;
       }
       const previous = nudgeGestureRef.current;
@@ -3514,7 +3525,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     // An arrow still held goes on, so the other key has to be pressed again.
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
-    if (queued.then) void Promise.resolve(nudgeCommitRef.current).then(() => viewportRef.current?.dispatchEvent(queued.then!));
+    if (queued.then?.length) {
+      const keys = keysAfterArrowRef.current = queued.then;
+      void Promise.resolve(nudgeCommitRef.current).then(() => keys.splice(0).forEach((key) => viewportRef.current?.dispatchEvent(key)));
+    }
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
   // A drag of several layers, let go while a save before it still ran.
@@ -3536,11 +3550,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         return true;
       }
+      if (keysAfterArrowRef.current.length) {
+        if (direction === "undo") keysAfterArrowRef.current.pop();
+        return true;
+      }
       const queued = queuedNudgeRef.current;
       if (!queued || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
         queued.selectionEvent !== designWorkspaceView(workspaceId).selectionEvent) return false;
       if (direction === "undo") {
-        if (queued.then) delete queued.then;
+        if (queued.then?.length) queued.then.pop();
         else queuedNudgeRef.current = null;
       }
       return true;
@@ -7199,18 +7217,40 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         return;
       }
+      const bringing = !editableTarget && designSurfaceFocused && shortcutFrame && workspaceId && !shortcutView.selectedTargets.length && designLayersShortcut(event)
+        ? designHistoryRunning(workspaceId) : undefined;
+      if (bringing && workspaceId) {
+        // The undo that still runs brings back the layers this key is about.
+        event.preventDefault();
+        const again = new KeyboardEvent("keydown", event);
+        holdDesignHistory(workspaceId, bringing.then(() => designHistorySelectionShown(workspaceId)).then(() => {
+          if (designWorkspaceView(workspaceId).selectionEvent === shortcutView.selectionEvent) viewportRef.current?.dispatchEvent(again);
+        }));
+        return;
+      }
+      const arrow = queuedNudgeRef.current?.selectionEvent === shortcutView.selectionEvent ? queuedNudgeRef.current : null;
+      if ((arrow || keysAfterArrowRef.current.length) && !editableTarget && designSurfaceFocused && designLayersShortcut(event) && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
+        event.preventDefault();
+        const again = new KeyboardEvent("keydown", event);
+        if (!arrow) keysAfterArrowRef.current.push(again);
+        else {
+          arrow.released = true;
+          (arrow.then ??= []).push(again);
+        }
+        return;
+      }
       if (!editableTarget && designSurfaceFocused && shortcutFrame && shortcutView.selectedNodeId && workspaceId && folder &&
         (event.metaKey || event.ctrlKey) && (event.altKey ? !event.shiftKey : matchesShortcutLetter(event, "g"))) {
         const kind = event.shiftKey ? "ungroup" : event.altKey ? "frame" : "group";
         const owner = captureDesignPageOwner(workspaceId);
         const lifetime = canvasLifetimeRef.current;
-        const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner) &&
-          designSelectionUnchangedSince(workspaceId, shortcutView);
+        const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner);
         const wrapperId = kind === "ungroup" ? null : `selection-${kind}-${crypto.randomUUID()}`;
         let grouped: GroupSelection | null = null;
-        const measureAndSave = () => runDesignMeasuredCommand(workspaceId, shortcutFrame, current, async measuredFrame => {
-          if (shortcutView.selectedTargets.some(t => t.frame !== shortcutFrame.file)) throw new Error("Select layers in one frame.");
-          const ids = shortcutView.selectedNodeIds;
+        let command: ReturnType<typeof runDesignLayersCommand>;
+        const measureAndSave = () => runDesignLayersCommand(workspaceId, current, async (measuredFrame, layers) => {
+          if (layers.selectedTargets.some(t => t.frame !== measuredFrame.file)) throw new Error("Select layers in one frame.");
+          const ids = layers.selectedNodeIds;
           if (designCanvasStyleToolsBlocked(measuredFrame, ids)) throw new Error("Group layers in their main component instead.");
           const runtime = await waitForDesignFrameRuntime(workspaceId, measuredFrame.file, 2_000, { sourceVersion: measuredFrame.sourceVersion });
           if (!current()) return;
@@ -7252,19 +7292,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             actor: { kind: "human", id: "desktop" }, intent: kind === "ungroup" ? "Ungroup selection" : kind === "frame" ? "Frame selection" : "Group selection", createdAt: Date.now(), operations },
             { isCurrent: current, movementGuard: { sourceVersion: measuredFrame.sourceVersion, geometry: frameGeometry(measuredFrame) } });
           const frame = result.snapshot?.frames.find(f => f.file === measuredFrame.file);
-          if (frame && selectId && current()) {
+          if (frame && selectId && command.follows()) {
             void selectDesignNode({ workspaceId, folder, frame, nodeId: selectId, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
             const view = designWorkspaceView(workspaceId);
             if (view.selectedNodeId === wrapperId && view.selectedFrame === frame.file) grouped = { frame, view };
           }
+          return selectId;
         });
         handleShortcutLetter(event, "g", () => {
           if (event.repeat || !current()) return;
-          const save = measureAndSave();
+          command = measureAndSave();
+          followCopies(command.selects);
+          const save = command.done;
           if (wrapperId) {
             // Clipboard events must publish their token synchronously. Bind Copy
             // to this command's result even while its old selection is on screen.
-            const pending: PendingGroup = { frame: shortcutFrame, nodeId: wrapperId, ownsSelection: current,
+            const pending: PendingGroup = { frame: shortcutFrame, nodeId: wrapperId, ownsSelection: command.follows,
               ready: save.then(() => grouped, () => null) };
             pendingGroupRef.current = pending;
             void pending.ready.then(() => { if (pendingGroupRef.current === pending) pendingGroupRef.current = null; });
@@ -7280,11 +7323,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (event.repeat) return;
         const owner = captureDesignPageOwner(workspaceId);
         const lifetime = canvasLifetimeRef.current;
-        const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner) &&
-          designSelectionUnchangedSince(workspaceId, shortcutView);
-        const save = runDesignMeasuredCommand(workspaceId, shortcutFrame, current, async (measuredFrame) => {
-          if (shortcutView.selectedTargets.some(t => t.frame !== shortcutFrame.file)) throw new Error("Select layers in one frame.");
-          const ids = shortcutView.selectedNodeIds;
+        const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner);
+        const wrapping = runDesignLayersCommand(workspaceId, current, async (measuredFrame, layers) => {
+          if (layers.selectedTargets.some(t => t.frame !== measuredFrame.file)) throw new Error("Select layers in one frame.");
+          const ids = layers.selectedNodeIds;
           if (designCanvasStyleToolsBlocked(measuredFrame, ids)) throw new Error("Wrap layers in their main component instead.");
           const runtime = designFrameRuntime(workspaceId, measuredFrame.file);
           if (!runtime || runtime.sourceVersion !== measuredFrame.sourceVersion) throw new Error("The frame is still preparing.");
@@ -7301,10 +7343,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const frame = result.snapshot?.frames.find(f => f.file === measuredFrame.file);
           // The saved wrapper reaches the runtime with the next source; its
           // identity is selected now and its details follow.
-          if (frame && current()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
+          if (frame && wrapping.follows()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
+          return id;
         });
-        savedEditingSession?.retain(save);
-        void save.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
+        followCopies(wrapping.selects);
+        savedEditingSession?.retain(wrapping.done);
+        void wrapping.done.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
         return;
       }
       const selectionShortcut = resolveDesignSelectionShortcut(
@@ -7336,8 +7380,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (deleteAcrossFrames()) return;
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
-        } else if (queuedNudgeRef.current) {
-          Object.assign(queuedNudgeRef.current, { released: true, then: new KeyboardEvent("keydown", event) });
         } else {
           if (duplicateAcrossFrames()) return;
           followCopies(shortcutFrame?.kind === "text" || !selectedNodeIsTarget

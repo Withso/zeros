@@ -3049,9 +3049,23 @@ export function holdDesignHistory(workspaceId: string, ready: Promise<unknown>):
 /** Each undo and redo pressed until now, with every step it takes. */
 export const designHistoryRunning = (workspaceId: string): Promise<void> | undefined => historyRunning.get(workspaceId);
 
-/** How an edit selects what it made, once that is saved. For an undo pressed
- * during the save this is no newer choice: it still brings back its own. */
-export const designSelectsWhatItMade = (workspaceId: string): { explicit?: false } => designHistoryRunning(workspaceId) ? { explicit: false } : {};
+const commandsWaiting = new Map<string, number>();
+/** A command that comes after what `earlier` stands for. */
+export async function waitAsDesignCommand(workspaceId: string, earlier: Promise<void>): Promise<void> {
+  commandsWaiting.set(workspaceId, (commandsWaiting.get(workspaceId) ?? 0) + 1);
+  try {
+    await earlier;
+  } finally {
+    const left = commandsWaiting.get(workspaceId)! - 1;
+    if (left) commandsWaiting.set(workspaceId, left);
+    else commandsWaiting.delete(workspaceId);
+  }
+}
+
+/** How an edit selects what it made, once that is saved. For an undo or a
+ * command pressed during the save this is no newer choice. */
+export const designSelectsWhatItMade = (workspaceId: string): { explicit?: false } =>
+  designHistoryRunning(workspaceId) || commandsWaiting.has(workspaceId) ? { explicit: false } : {};
 
 export function applyDesignHistoryCached(
   workspaceId: string,
