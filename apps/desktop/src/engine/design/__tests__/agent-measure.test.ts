@@ -75,7 +75,9 @@ it("tells the computed styles that say something, for one layer", async () => {
   expect((await measure(html)).styles).toBeUndefined();
   const { styles } = await measure(html, { styles: "root" });
   expect(styles).toMatchObject({ display: "flex", gap: "8px", padding: "4px 8px", color: expect.stringContaining("0, 128, 128"), "font-size": "16px", "border-top": expect.stringMatching(/^1px solid .*0, 0, 128/) });
-  for (const plain of ["position", "margin", "opacity", "flex-direction", "background-color", "box-shadow"]) expect(styles).not.toHaveProperty(plain);
+  for (const plain of ["position", "margin", "min-height", "opacity", "flex-direction", "background-color", "box-shadow"]) expect(styles).not.toHaveProperty(plain);
+  // An item of a flex box has other plain values.
+  expect((await measure(html, { styles: "text" })).styles).not.toHaveProperty("min-height");
   expect((await measure(html, { styles: "gone" })).styles).toBeUndefined();
 });
 
