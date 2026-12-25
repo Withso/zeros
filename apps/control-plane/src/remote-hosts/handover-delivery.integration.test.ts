@@ -282,6 +282,29 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
 
   // ── The way ──
 
+  it("asks the person's own apps whether a chat may go on that has done so too often without them, and takes their word once", async () => {
+    const paths = protocol.AGENT_HANDOVER_SERVER_PATHS, done = await running(), chat = { workspaceId: f.workspace.id, chatId: "chat" };
+    const write = (what: string) => withSystemTx(pool, async tx => { await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [f.workspace.id]); await tx.query(what, [f.workspace.id]); });
+    await write("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1");
+    await pool.query("UPDATE cloud_v2_prompt_chats SET agent_hand_ons=500 WHERE workspace_id=$1", [f.workspace.id]);
+    await pool.query("UPDATE agent_handovers SET state='done',ended_at=clock_timestamp() WHERE id=$1", [done]);
+    const asks = async (query: string, app = phone) => (await app.sees(undefined, query)).goOn;
+    // Apps from before read only what they know.
+    expect([await asks(""), await asks("?results=1")]).toEqual([undefined, undefined]);
+    const [question] = (await asks("?results=2"))!;
+    expect(question).toEqual({ ...chat, times: 500, since: expect.any(String) });
+    const { times: _, ...at } = question!, { key, privateKey } = pair(), other = new App(key, privateKey, f.creator.id);
+    expect(await asks("?results=2", other)).toBeUndefined();
+    const says = async (app: App, change = {}) => { const { status, body } = await app.sends(paths.goOn, { ...at, yes: true, ...change }); return [status, body?.error?.code]; };
+    expect(await says(other)).toEqual([404, "not_found"]);
+    expect(await says(phone, { since: "2026-01-01 00:00:00+00" })).toEqual([404, "not_found"]);
+    comeBack = false;
+    expect([await asks("?results=2"), await says(phone)]).toEqual([undefined, [404, "not_found"]]);
+    comeBack = true;
+    expect(await says(phone)).toEqual([204, undefined]);
+    expect([await asks("?results=2"), await says(phone, { yes: false })]).toEqual([undefined, [404, "not_found"]]);
+  });
+
   it("goes from the agent to the computer, asks the person, and brings back the result", async () => {
     const handoverId = await make();
     expect(await read(handoverId)).toMatchObject({ state: "waiting", mayHaveStarted: false });
