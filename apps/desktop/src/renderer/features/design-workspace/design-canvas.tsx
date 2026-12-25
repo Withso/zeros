@@ -2716,6 +2716,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       settled = true;
       if (kept) showDesignMarkedText(edit);
+      // An undo can come before the document with the words is shown. Then the
+      // one from before them stays, and they were only painted on it.
+      if (sourceVersion !== edit.sourceVersion) {
+        void waitForDesignFrameRuntime(workspaceId, editedFrame.file, 2_000, { sourceVersion }).then((runtime) => {
+          const next = inlineTextEditRef.current;
+          if (next && next.id !== edit.id && next.nodeId === edit.nodeId) return;
+          // The next edit can have changed that document in place meanwhile.
+          return (runtime ?? designFrameRuntime(workspaceId, editedFrame.file))?.clearPreviewText(edit.nodeId);
+        }).catch(() => {});
+      }
       const editor = frameElement.querySelector<HTMLElement>(
         "[data-design-inline-text-editor]",
       );

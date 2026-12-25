@@ -363,26 +363,37 @@ export async function runDesignDragAfterTypingSmoke({ page, check }) {
 /** A second text is typed in, or the same one again, while the words of the
  * first are being saved and the frame loads anew. */
 export async function runDesignTypingOnSmoke({ page, check }) {
-  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&measureManipulation&engineDelayMs=200`, { waitUntil: "networkidle" });
-  await openLayersDrawer(page);
+  const { origin } = new URL(page.url());
+  const open = async (query) => {
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&layoutGestures&measureManipulation${query}`, { waitUntil: "networkidle" });
+    await layer("copy").waitFor();
+  };
   const loaded = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
   const layer = (name) => loaded.contentFrame().locator(`[data-oid="home-${name}"]`);
   const editor = page.locator('[data-design-inline-text-editor][aria-busy="false"]');
   const version = () => loaded.getAttribute("data-design-document-source-version");
-  const type = async (name, words) => {
-    await page.locator(`[data-design-sidebar-panel] [data-design-layer-id="home-${name}"]`).click();
-    await page.locator("[data-design-canvas-viewport]").focus();
+  const select = (name) => page.evaluate(async (nodeId) => {
+    const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+    const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+    const workspaceId = "ws_design_harness", { folder } = useDesignRuntimeStore.getState().byWorkspace[workspaceId];
+    await selectDesignTargets({ workspaceId, folder, targets: [{ frame: "home.html", nodeId }] });
+    document.querySelector("[data-design-canvas-viewport]").focus();
+  }, `home-${name}`);
+  const type = async (words) => {
+    await expect(page.locator("[data-design-canvas-viewport]")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(editor).toBeFocused();
     await page.keyboard.type(words);
   };
-  await layer("copy").waitFor();
+  await open("&engineDelayMs=200");
   const before = await version();
-  await type("copy", " one");
+  await select("copy");
+  await type(" one");
   await page.keyboard.press("Escape");
-  await type("copy", " two");
+  await type(" two");
   await page.keyboard.press("Escape");
-  await type("action", " three");
+  await select("action");
+  await type(" three");
   await expect.poll(version).not.toBe(before);
   await expect(layer("copy")).toHaveText("Copy one two");
   await expect(editor).toBeFocused();
@@ -393,6 +404,19 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await expect(layer("action")).toHaveText("Action three");
   await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   check("words typed in the same text again, or in the next one, before the first are saved are kept", true);
+  // Not every undo comes before the document with the words is shown.
+  await open("&newDesignTab&panelClosed&engineDelayMs=80");
+  for (let round = 0; round < 4; round++) {
+    await select("action");
+    await type(" four");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(editor).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("four"))).toBe(false);
+    await expect(layer("action")).toHaveText("Action");
+    await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  }
+  check("an undo right after typing takes the words off the canvas too", true);
 }
 
 export async function runDesignInteractionIntegritySmoke(context) {
