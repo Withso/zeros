@@ -461,6 +461,7 @@ export class RemoteHostsService {
    */
   private readonly shown = new Map<string, string>();
   private readonly handouts = new Map<string, ComputerHandoutCard>();
+  private readonly goOns = new Map<string, HandoutGoOn & { hostId: string }>();
   /** The pairing of each computer whose connection dropped, while the window keeps what it shows of it. */
   private readonly kept = new Map<string, string>();
   private readonly history = new SavedHistory({
@@ -1406,7 +1407,7 @@ export class RemoteHostsService {
       carries: async hostId => (await offers(hostId))?.(work, 2) ?? null,
       asks: async hostId => {
         const has = await offers(hostId);
-        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4) } : null : undefined;
+        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4), goOn: has(["handout.open"], 5) } : null : undefined;
       },
       dates: async hostId => (await offers(hostId))?.(["agent.handoverState"], 2) ?? false,
       owners: async () => {
@@ -1454,10 +1455,16 @@ export class RemoteHostsService {
       this.tellHandouts();
       this.deps.notices?.handout(card);
     },
+    goOn: (question: HandoutGoOn & { hostId: string }) => {
+      this.goOns.set(question.askId, question);
+      this.tellHandouts();
+      this.deps.notices?.goOn(question);
+    },
     over: (askId: string) => {
-      const card = this.handouts.get(askId);
+      const card = this.handouts.get(askId) ?? this.goOns.get(askId);
       if (!card) return;
       this.handouts.delete(askId);
+      this.goOns.delete(askId);
       this.tellHandouts();
       this.deps.notices?.answered(card.hostId, askId);
     },
@@ -1466,7 +1473,7 @@ export class RemoteHostsService {
   tellHandouts(): void {
     const { handouts, cloudQuestions } = this.deps;
     if (handouts || cloudQuestions)
-      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [], goOn: cloudQuestions?.goesOn() ?? [] });
+      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [], goOn: [...this.goOns.values(), ...cloudQuestions?.goesOn() ?? []] });
   }
 
   /** Whom an answer to a question from Zeros is signed as. */

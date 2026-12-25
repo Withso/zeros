@@ -1,7 +1,7 @@
 import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { HANDOUT_LIMITS } from "../../../shared/agent-handout";
 import { roundsPast, tooManyAnHour } from "../agents/handed-over";
-import type { HostHandouts } from "./handouts";
+import type { HostHandouts, WaitingChat } from "./handouts";
 import type { HostHandovers } from "./handovers";
 import type { FollowedWork, HostSentWork } from "./sent-work";
 
@@ -14,7 +14,7 @@ export interface AskingChat { chatId: string; workspaceId: string; accountId: st
 export interface WorkOverDeps {
   sent: HostSentWork;
   handouts: HostHandouts;
-  handovers: Pick<HostHandovers, "back">;
+  handovers: Pick<HostHandovers, "back" | "counts">;
   now(): number;
   newId(): string;
   /** `later`: something runs or waits in that chat, or this host can't tell now who may do what. `never`: this person can't go on there any more.
@@ -34,6 +34,7 @@ export interface WorkOverDeps {
 export class HostWorkOver {
   private timer: NodeJS.Timeout | undefined;
   private closed = false;
+  private asking: NodeJS.Immediate | undefined;
   private readonly telling = new Set<string>();
   /** What each person's apps last said of the switch that lets results start anything. */
   private readonly switched = new Map<string, { on: boolean; at: number }>();
@@ -41,7 +42,7 @@ export class HostWorkOver {
   constructor(private readonly deps: WorkOverDeps) {}
 
   /** This host serves again. What its chats wait for is asked as soon as an app opens. */
-  start(): void { this.arm(); }
+  start(): void { this.arm(); this.askPeople(); }
   close(): void { this.closed = true; clearTimeout(this.timer); this.timer = undefined; }
 
   /** One of this person's apps is open: what ended meanwhile, and what couldn't be told. */
@@ -67,7 +68,43 @@ export class HostWorkOver {
   }
 
   /** A person wrote in this chat, so its agents may go on by themselves again. */
-  wrote(chatId: string): void { this.deps.sent.release(chatId); }
+  wrote(chatId: string): void { this.deps.sent.release(chatId); this.askPeople(); }
+
+  /** Asks people in their apps whether their agents may go on, wherever these went on too often and something waits. Made anew from
+   * what waits each time, and only once the change at hand is saved. */
+  private askPeople(): void {
+    this.asking ??= setImmediate(() => {
+      this.asking = undefined;
+      try { if (!this.closed) this.deps.handouts.goOn(this.tooOften(), (chat, yes) => this.said(chat, yes)); }
+      catch { /* The next minute asks again. */ }
+    });
+  }
+  private tooOften(): WaitingChat[] {
+    const { sent, handovers } = this.deps, chats = new Map<string, FollowedWork[]>();
+    for (const row of sent.followed(["held"])) if (!this.off(row.accountId)) chats.set(keyOf(row), [...chats.get(keyOf(row)) ?? [], row]);
+    return [...chats.values()].flatMap(rows => {
+      const { chatId, workspaceId, accountId } = rows[0]!, { handOns } = handovers.back(chatId, accountId, rows.map(row => row.round));
+      // Held for another reason, it waits until the person writes there.
+      return handOns > 2 * RESULT_ROUNDS ? [{ chatId, workspaceId, accountId, times: Math.floor((handOns - 1) / 2) }] : [];
+    });
+  }
+  /** The person's word on it, which counts once: from the next app nothing waits for it any more. Yes is as if they had written there, and
+   * after no nothing that waits comes back to this chat. */
+  private said({ chatId, accountId }: AskingChat, yes: boolean): boolean {
+    const { sent, handovers, now, changed } = this.deps, theirs = (states: Parameters<typeof sent.followed>[0]) => sent.followed(states, chatId).filter(row => row.accountId === accountId);
+    const held = theirs(["held"]);
+    if (!held.length) return false;
+    if (!yes) this.end(theirs(["open", "over", "held"]));
+    else {
+      // In this order: should this host stop in between, it asks again.
+      sent.release(chatId, accountId);
+      handovers.counts(chatId, accountId, now());
+      changed(held.map(row => row.sentIn));
+      void this.tell(theirs(["over"]));
+    }
+    this.askPeople();
+    return true;
+  }
 
   /** Whether Zeros has switched off that results start anything for this person. */
   off(accountId: string): boolean { return this.switched.get(accountId)?.on === false; }
@@ -91,11 +128,14 @@ export class HostWorkOver {
     await Promise.all([...new Set(open.map(row => row.accountId))].map(accountId => this.look(accountId)));
     // Also what couldn't be told before: no turn may ever end in that chat again to try it once more.
     await this.tell(sent.followed(["over"]));
+    this.askPeople();
   }
 
   /** What has ended since the last look. */
   private async look(accountId: string): Promise<void> {
     const { sent, handouts, now } = this.deps, open = sent.followed(["open"]).filter(row => row.accountId === accountId);
+    // What waits for the person's word is asked only once that is on again.
+    if (!open.length && this.off(accountId)) await this.ask(accountId, []);
     for (let from = 0; from < open.length && handouts.hears(accountId); from += HANDOUT_LIMITS.looks) {
       const said = await this.ask(accountId, open.slice(from, from + HANDOUT_LIMITS.looks));
       // Switched off, it stays open: once it's on again within the day, its chat is told.
@@ -118,11 +158,12 @@ export class HostWorkOver {
     this.switched.set(accountId, { on: said.on, at: this.deps.now() });
     // While it's off, nothing waits for a result.
     if (was === said.on) this.deps.changed(this.deps.sent.followed(["open", "over"]).filter(row => row.accountId === accountId).map(row => row.sentIn));
+    this.askPeople();
     return said;
   }
 
   private async tell(rows: readonly FollowedWork[]): Promise<void> {
-    const chats = new Map(rows.map(({ chatId, workspaceId, accountId }) => [`${chatId} ${accountId}`, { chatId, workspaceId, accountId }]));
+    const chats = new Map(rows.map(row => [keyOf(row), { chatId: row.chatId, workspaceId: row.workspaceId, accountId: row.accountId }]));
     for (const [key, chat] of chats) {
       // One at a time: what ends meanwhile comes with the next turn.
       if (this.telling.has(key)) continue;
@@ -147,7 +188,7 @@ export class HostWorkOver {
     const rows = over();
     if (this.closed || !rows.length || ready(chat) !== "now") return;
     const round = handovers.back(chatId, accountId, rows.map(row => row.round)), count = round.handOns - 1;
-    const hold = () => { for (const { handoverId } of rows) sent.hold(handoverId, now()); this.deps.changed(rows.map(row => row.sentIn)); };
+    const hold = () => { for (const { handoverId } of rows) sent.hold(handoverId, now()); this.deps.changed(rows.map(row => row.sentIn)); this.askPeople(); };
     if (round.handOns > 2 * RESULT_ROUNDS) return hold();
     // Only too soon: it goes on once enough time has passed, as in Cloud.
     if (roundsPast(count, round.personAt, now()) || tooManyAnHour(sent.lastHour(now()), now())) return;
@@ -163,6 +204,7 @@ export class HostWorkOver {
   /** Nobody will be told of these. */
   private end(rows: readonly FollowedWork[]): void {
     const { sent, now, changed } = this.deps, ended = rows.filter(row => sent.close(row.handoverId, now()));
-    if (ended.length) changed(ended.map(row => row.sentIn));
+    if (ended.length) { changed(ended.map(row => row.sentIn)); this.askPeople(); }
   }
 }
+const keyOf = ({ chatId, accountId }: AskingChat) => `${chatId} ${accountId}`;

@@ -1,7 +1,7 @@
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { AgentNotificationKind } from "../../shared/notify-user";
 import { UNTITLED_WORKSPACE_TITLE } from "../../shared/workspace-title";
-import type { ComputerHandoutCard } from "../../shared/agent-handout";
+import type { ComputerHandoutCard, HandoutGoOn } from "../../shared/agent-handout";
 import type { RemoteHostEventView, RemoteHostPrompt, RemoteHostSnapshot } from "./controller";
 
 /** All an alert may say. Nothing an agent or a person wrote in the chat has a place here. */
@@ -40,6 +40,8 @@ interface Host {
  */
 export class RemoteNotices {
   private readonly hosts = new Map<string, Host>();
+  /** Such a question can wait for a day, so a new connection finds it again. */
+  private readonly wentOn = new Set<string>();
 
   constructor(private readonly sink: RemoteNoticeSink, private readonly now: () => number = Date.now) {}
 
@@ -80,6 +82,14 @@ export class RemoteNotices {
   handout({ askId, hostId, draft: { from: { workspaceId, chatId } }, until }: ComputerHandoutCard): void {
     const host = this.hosts.get(hostId);
     if (host) this.wait(hostId, host, { requestId: askId, turnId: askId, workspaceId, chatId, expiresAt: until }, "approval");
+  }
+
+  /** Agents there wait for this person's word whether they may go on. */
+  goOn({ askId, hostId, workspaceId, chatId }: HandoutGoOn & { hostId: string }): void {
+    const host = this.hosts.get(hostId);
+    if (!host || this.wentOn.has(askId)) return;
+    this.wentOn.add(askId);
+    this.wait(hostId, host, { requestId: askId, turnId: askId, workspaceId, chatId, expiresAt: Infinity }, "approval");
   }
 
   /** Workspaces they can no longer see. Without a list, the whole host. */

@@ -23,7 +23,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "chats.queue": 5,
   AGENT_PROMPT: 4,
   AGENT_STEER: 2,
-  "handout.open": 4,
+  "handout.open": 5,
   "agent.handoverState": 2,
 });
 

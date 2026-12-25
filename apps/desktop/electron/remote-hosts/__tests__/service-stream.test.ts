@@ -217,7 +217,7 @@ describe("work that an agent there wants to hand to another computer", () => {
         control: { deliver: deliver as never, computers: async () => [there], carriedCloud: () => null, mayGoOn: async () => true },
         person: () => ({ accountId: ME }), offers: host => service().handoverHosts().asks(host), dates: host => service().handoverHosts().dates(host), owners: () => service().handoverHosts().owners(),
         hosts: { list: () => { const own = service().handoverHosts().list(); return own.length ? [...own, tower] : []; }, read: (...input) => service().handoverHosts().read(...input) },
-        cards: { show: card => service().handoutCards.show(card), over: askId => service().handoutCards.over(askId) }, now,
+        cards: { show: card => service().handoutCards.show(card), goOn: question => service().handoutCards.goOn(question), over: askId => service().handoutCards.over(askId) }, now,
       }) });
     const { workspaceId, chatId } = await startTurn(w.service), out = w.h.handouts!;
     const draft = (): HandoutDraft => ({ handoverId: randomUUID(), beganIn: null, from: { workspaceId, chatId, title: "Benchmarks", depth: 0, mode: "ask" }, handOns: 1, personAt: 1,
@@ -242,9 +242,23 @@ describe("work that an agent there wants to hand to another computer", () => {
     expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
   });
 
+  it("asks in the chat there whether its agents may go on, alerts once also after a new connection, and takes back what that computer takes back", async () => {
+    const w = await world(), said = vi.fn(() => true), chat = { chatId: w.chatId, workspaceId: w.workspaceId, accountId: ME, times: 50 };
+    const asked = () => w.emitted.flatMap(event => event.kind === "handouts" ? [event.goOn] : []).at(-1) ?? [];
+    w.out.goOn([chat], said); await until(() => asked().length === 1, "the question");
+    const { askId } = asked()[0]!;
+    expect(asked()).toEqual([{ askId, hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId, times: 50 }]);
+    sessionOf(w.service).close(); await until(() => asked().length === 0, "the end of the line"); await until(() => asked().length === 1, "the new line");
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "Untitled", kind: "approval", about: askId }]);
+    expect(await w.service.pressHandout(OWNER, askId, true)).toEqual({ ok: true, result: "taken" });
+    expect([said.mock.calls, w.deliver.mock.calls, asked(), w.open.size]).toEqual([[[chat, true]], [], [], 0]);
+    w.out.goOn([], said); w.out.goOn([chat], said); await until(() => asked().length === 1, "the next question");
+    w.out.goOn([], said); await until(() => asked().length === 0, "its end"); expect([w.alerts.length, w.open.size]).toEqual([2, 0]);
+  });
+
   it("tells a computer that can't be read now from one that doesn't know this", async () => {
     const w = await world(), { asks, takes, carries } = w.service.handoverHosts(), read = vi.spyOn(w.service, "read");
-    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true, ends: true }, true, true]);
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true, ends: true, goOn: true }, true, true]);
     for (const reason of ["no-answer", "revalidating", "not-connected"]) {
       read.mockResolvedValue({ ok: false, reason } as never);
       expect([await asks(HOST), await takes(HOST), await carries(HOST)], reason).toEqual([undefined, null, null]);
