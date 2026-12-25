@@ -28,7 +28,7 @@ import { HostDirectory } from "../../../../engine/host/host-directory";
 import { HostRepositories } from "../../../../engine/host/repositories";
 import { HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination } from "../../../../engine/transport/__tests__/remote-host-fixtures";
 import { RemoteShareDialog } from "../remote-share-dialog";
-import { useRemoteChange } from "../use-remote-change";
+import { useRemoteChange } from "../../../state/use-remote-change";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { RemoteNotices } from "../../../../../electron/remote-hosts/notices";

@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import { NOT_CONNECTED, renameRefusal } from "../features/remote-hosts/remote-chat-words";
-import { useRemoteChange } from "../features/remote-hosts/use-remote-change";
+import { useRemoteChange } from "../state/use-remote-change";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { subscribeOrganizationSnapshots } from "../features/team/team-store";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";

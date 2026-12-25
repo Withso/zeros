@@ -12,8 +12,8 @@ import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines
 const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
 const openInNewTab = vi.hoisted(() => vi.fn());
 const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), status: vi.fn(async (_key: string, _status: string) => {}), toast: vi.fn() }));
-vi.mock("../../features/remote-hosts/use-remote-change", async original => ({
-  ...await original<typeof import("../../features/remote-hosts/use-remote-change")>(), useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null,
+vi.mock("../../state/use-remote-change", async original => ({
+  ...await original<typeof import("../../state/use-remote-change")>(), useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null,
 }));
 vi.mock("../../platform/bridge/remote-host-bridge", async original => ({
   ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ renameWorkspace: names.rename, setWorkspaceStatus: names.status, activity: () => null }),

@@ -1,10 +1,12 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
-import { activeRemoteHostBridge, type RemoteChange } from "../../platform/bridge/remote-host-bridge";
-import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
-import { NOT_CONNECTED, statusRefusal } from "./remote-chat-words";
-import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { activeRemoteHostBridge, type RemoteChange } from "../platform/bridge/remote-host-bridge";
+import { RemoteRefusedError } from "../platform/bridge/remote-unavailable";
+import { NOT_CONNECTED, statusRefusal } from "../features/remote-hosts/remote-chat-words";
+import { onRemoteRouterChange } from "../platform/bridge/remote-router";
+import { isRemoteDestinationValue } from "./remote-destination";
+
+export { NOT_CONNECTED };
 
 const nothing = () => () => {};
 const none = () => null;

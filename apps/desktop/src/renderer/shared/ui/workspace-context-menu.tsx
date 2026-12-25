@@ -7,8 +7,7 @@ import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creato
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
 import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
-import { NOT_CONNECTED } from "../../features/remote-hosts/remote-chat-words";
-import { setRemoteWorkspaceStatus, useRemoteChange } from "../../features/remote-hosts/use-remote-change";
+import { NOT_CONNECTED, setRemoteWorkspaceStatus, useRemoteChange } from "../../state/use-remote-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import {
   copyCloudWorkspaceLink,

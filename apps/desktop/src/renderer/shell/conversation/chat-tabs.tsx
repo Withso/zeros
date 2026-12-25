@@ -101,7 +101,7 @@ import { NewChatMenu } from "./new-chat-menu";
 import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import { NOT_CONNECTED } from "../../features/remote-hosts/remote-chat-words";
-import { useRemoteChange } from "../../features/remote-hosts/use-remote-change";
+import { useRemoteChange } from "../../state/use-remote-change";
 import { isNewRemoteChat } from "../../state/remote-new-chats";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { remoteChatIsUnnamed } from "../../state/remote-workspace-catalog";
