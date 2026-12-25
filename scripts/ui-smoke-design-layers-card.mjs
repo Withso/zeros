@@ -41,6 +41,7 @@ export async function runDesignLayersCardSmoke({ page, check }) {
     const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
     return useDesignRuntimeStore.getState().byWorkspace[id].hoveredFrame;
   }, WORKSPACE);
+  const { zoom, panX, panY } = await surface(page, "read");
   await surface(page, "view", { zoom: 0.3, panX: 500, panY: 96 });
   await surface(page, "select", { frame: "pricing.html" });
   await canvas.focus();
@@ -54,6 +55,7 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   check("nothing is pointed at below a card", covered && await pointed() === null, `${covered} ${await pointed()}`);
 
   await open("newDesignTab&panelClosed");
+  await surface(page, "view", { zoom, panX, panY });
   await surface(page, "select", { frame: "home.html" });
   await canvas.focus();
   const before = await surface(page, "read");
