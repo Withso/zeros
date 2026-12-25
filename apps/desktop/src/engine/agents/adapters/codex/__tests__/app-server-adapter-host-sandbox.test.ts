@@ -147,6 +147,15 @@ describe("what lies beside a remote host's checkout", () => {
     expect(native.boots).toHaveLength(2);
   });
 
+  it.skipIf(process.platform === "win32")("doesn't start Codex again before it has written the conversation down", async () => {
+    const { send } = await host();
+    mkdirSync(path.join(root, "workspaces", "b"));
+    await send();
+    expect([native.boots.length, native.resumed]).toEqual([1, []]);
+    await send();
+    expect([native.boots.length, native.resumed]).toEqual([2, ["thread-host"]]);
+  });
+
   it.skipIf(process.platform === "win32")("answers no for a command whose folder is hidden, and asks about one in the checkout", async () => {
     const { onPermissionRequest, send } = await host();
     await send();

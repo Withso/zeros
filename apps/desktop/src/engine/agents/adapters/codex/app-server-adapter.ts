@@ -393,6 +393,8 @@ export interface CodexSession {
   };
   /** On a remote host, what this process hides from its commands. It can't take a new list. */
   hostHidden?: readonly string[];
+  /** Whether Codex has written this conversation down, which it does with the first turn. Before that nothing can be resumed. */
+  recorded: boolean;
   /** A connection change that arrived during a turn; applied at the next one. */
   pendingConnection?: ProviderCredentialUpdate;
   /** A replacement thread is empty. Reject its first send before native I/O
@@ -2192,9 +2194,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   /** Whether something to hide has appeared since a host session's process started, such as another checkout beside its
-   *  own. A process whose commands still run stays, so a server the agent started isn't ended by a new workspace. */
+   *  own. A process whose commands still run stays, so a server the agent started isn't ended by a new workspace. So does
+   *  one that no message has reached yet: Codex couldn't take its conversation up again. */
   private hidesTooLittle(session: CodexSession): boolean {
-    if (!session.hostHidden || !this.ctx.hostSandboxDenied || session.backgroundTasks.size) return false;
+    if (!session.hostHidden || !this.ctx.hostSandboxDenied || !session.recorded || session.backgroundTasks.size) return false;
     return !codexHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd));
   }
 
@@ -3008,6 +3011,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
       ...(hostHidden ? { hostHidden } : {}),
+      recorded: opts.kind === "resume" && !resumedFresh,
       runtime,
       translator,
       notifications,
@@ -3748,6 +3752,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         session.backgroundThreadIds.add(threadId);
       }
       if (threadId !== session.threadId) session.sawCollabTurns = true;
+      else session.recorded = true;
       const known = session.activeTurns.get(threadId) === turnId;
       if (!known) session.activeTurns.set(threadId, turnId);
       if (!known && session.backgroundWaiting) {

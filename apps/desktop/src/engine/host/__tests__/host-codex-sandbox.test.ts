@@ -224,6 +224,23 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     }
   }, 60_000);
 
+  it("takes a chat's first message when another checkout has come since the session began, and hides that from the next", async () => {
+    const late = path.join(profile, "workspaces", "late"), read = { cmd: "cat ../late/f; echo END" }, host = codexHost("accept", { mode: "auto-edit" });
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      mkdirSync(late);
+      writeFileSync(path.join(late, "f"), "LATE-CHECKOUT-SECRET");
+      expect((await host.run(session.sessionId, [{ cmd: "echo FIRST-TURN" }])).at(-1)).toContain("FIRST-TURN");
+      const outputs = await host.run(session.sessionId, [read, outside(read)]);
+      expect(outputs.at(-1)).toContain("END");
+      expect(outputs.join("\n")).not.toContain("LATE-CHECKOUT-SECRET");
+      expect(bodies.join("\n")).toContain("FIRST-TURN");
+    } finally {
+      await host.adapter.dispose();
+      rmSync(late, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("keeps every host secret hidden from a command the person lets run outside the sandbox, and shows the agent's reason", async () => {
     const { asked, outputs } = await turn([{ cmd: reads(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
     expect(asked).toHaveLength(1);
