@@ -144,7 +144,8 @@ describe("copying and reordering queued rows", () => {
     const card = queueOf(chat);
     expect(card).toContain("onCopy: copyQueued,");
     expect(card).toContain("session.reorderQueued?.(id, beforeId)");
-    expect(chat).toMatch(/const copyQueued = [\s\S]*?\.find\(\(m\) => m\.id === id\)\?\.text;[\s\S]*?navigator\.clipboard\.writeText\(text\.trimEnd\(\)\)/);
+    const edit = readFileSync(new URL("../use-queued-edit.ts", import.meta.url), "utf8");
+    expect(edit).toMatch(/const copyQueued = [\s\S]*?\.find\(\(m\) => m\.id === id\)\?\.text;[\s\S]*?navigator\.clipboard\.writeText\(text\.trimEnd\(\)\)/);
   });
 });
 

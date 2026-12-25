@@ -8,6 +8,7 @@ import { composerSubmitState } from "../composer-submit-action";
 import { STOP_TURN_SHORTCUT } from "../stop-turn-shortcut";
 
 const agentChat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+const keyboard = readFileSync(new URL("../use-composer-keyboard.ts", import.meta.url), "utf8");
 const chatBoxAst = ts.createSourceFile(
   "chat-box.tsx",
   readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8"),
@@ -181,9 +182,11 @@ describe("running composer submit controls", () => {
     expect(agentChat).toContain(
       "const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;",
     );
-    expect(agentChat).toContain("cancelTurnRef.current = session.cancel;");
-    expect(agentChat).toMatch(/if \(!stopShortcutLive\) return;\s*return listenForStopTurnShortcut\(/);
-    expect(agentChat).toContain("stop: () => void cancelTurnRef.current(),");
+    expect(agentChat).toMatch(/useStopTurnKeys\(\{[^}]*\n {4}stop: session\.cancel,/);
+    expect(keyboard).toContain("cancelTurnRef.current = stop;");
+    expect(agentChat).toMatch(/useStopTurnKeys\(\{[^}]*\n {4}live: stopShortcutLive,/);
+    expect(keyboard).toMatch(/if \(!live\) return;\s*return listenForStopTurnShortcut\(/);
+    expect(keyboard).toContain("stop: () => void cancelTurnRef.current(),");
   });
 
   it("saves an edited queued message from Send while running, with Stop beside it", () => {

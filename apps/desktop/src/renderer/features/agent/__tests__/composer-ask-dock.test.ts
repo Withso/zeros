@@ -64,7 +64,8 @@ describe("the composer dock in an unfocused split pane", () => {
     const src = agentChat();
     expect(src).toMatch(/const activateAskPane = useCallback\(\(\) => \{[\s\S]{0,200}dispatch\(\{ type: "SET_ACTIVE_CHAT", id: chatId \}\)/);
     expect(chatBox()).toContain("onDrop: (event: DragEvent) => { dragHandlers.onDrop(event); activateAskPane(); }");
-    expect(src).toMatch(/useComposerAskMorph\(\{[\s\S]{0,400}onPillFocusHandoff: \(\) => composerFocusRef\.current\(\)/);
+    expect(src).toMatch(/useComposerKeyboard\(\{[^}]*\n {4}askCollapsed,/);
+    expect(read("features/agent/use-composer-keyboard.ts")).toMatch(/useComposerAskMorph\(\{[\s\S]{0,400}onPillFocusHandoff: \(\) => composerFocusRef\.current\(\)/);
   });
 
   it("follows its pane: only a displayed, writable chat in an unfocused split pane collapses", () => {
