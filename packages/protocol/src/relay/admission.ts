@@ -22,6 +22,7 @@ import {
 } from "../remote-pairing";
 import {
   acceptsEmptyGrant,
+  committedCode,
   deviceKey,
   domain,
   encoded,
@@ -50,6 +51,7 @@ const introduction = z.discriminatedUnion("mode", [
     ]),
     invitationId: encoded(16),
     proof: encoded(32),
+    commitment: encoded(32).optional(),
   }),
 ]);
 type Introduction = z.infer<typeof introduction>;
@@ -91,6 +93,8 @@ type Identity =
       invitationId: string;
       secret: string;
       controllerName: string;
+      /** This side's half of the code: 32 random bytes, new for each connection. */
+      number?: string;
     };
 export type VerifiedRequest = { controllerKey: string; transcript: string } & (
   | { mode: "admit"; controllerId: string }
@@ -100,6 +104,8 @@ export type VerifiedRequest = { controllerKey: string; transcript: string } & (
       controllerName: string;
       /** The device takes a grant that names no repository. */
       emptyGrant: boolean;
+      /** The device committed to its half of the code before it saw the host's. */
+      commitment?: string;
     }
 );
 function mac(
@@ -114,6 +120,16 @@ function mac(
     concatBytes(domain(context), binding, fromBase64(controllerKey)),
   );
 }
+/** What the controller sends of its number until it has the host's. */
+export const codeCommitment = (number: string) =>
+  toBase64(
+    sha256Hash(
+      concatBytes(
+        domain("code-commitment"),
+        fromBase64(encoded(32).parse(number)),
+      ),
+    ),
+  );
 function deviceAccess(channel: RelaySession) {
   return concatBytes(domain("device-access"), channel.binding);
 }
@@ -130,6 +146,10 @@ export function introduce(
     nonce: randomToken(32),
     controllerKey: signer.publicKey,
   };
+  const number =
+    identity.mode === "pair" && committedCode(identity.invitationId)
+      ? encoded(32).parse(identity.number)
+      : undefined;
   return introduction.parse(
     identity.mode === "pair"
       ? {
@@ -147,6 +167,7 @@ export function introduce(
               signer.publicKey,
             ),
           ),
+          ...(number && { commitment: codeCommitment(number) }),
         }
       : {
           ...common,
@@ -166,8 +187,9 @@ function transcriptOf(
   c: Challenge,
   controllerId: string | null,
 ) {
+  const commitment = i.mode === "pair" ? i.commitment : undefined;
   return JSON.stringify([
-    "zeros.remote.transcript.v4",
+    commitment ? COMMITTED_TRANSCRIPT : TRANSCRIPT,
     i.mode,
     c.version,
     i.versions,
@@ -186,8 +208,12 @@ function transcriptOf(
     room.roomId,
     room.environment,
     generation,
+    ...(commitment ? [commitment] : []),
   ]);
 }
+const TRANSCRIPT = "zeros.remote.transcript.v4";
+/** The same nineteen fields, then the controller's commitment. */
+const COMMITTED_TRANSCRIPT = "zeros.remote.transcript.v5";
 
 /** Recheck the local transcript against the current pin at delivery. A
  * device key alone does not distinguish profiles or stale pairings. */
@@ -195,8 +221,9 @@ export function transcriptIdentity(transcript: string, pin: RemotePinnedHost) {
   const fields = JSON.parse(transcript);
   if (
     !Array.isArray(fields) ||
-    fields.length !== 19 ||
-    fields[0] !== "zeros.remote.transcript.v4" ||
+    !(fields[0] === COMMITTED_TRANSCRIPT
+      ? fields.length === 20
+      : fields[0] === TRANSCRIPT && fields.length === 19) ||
     fields[5] !== pin.hostId ||
     fields[6] !== pin.profileId ||
     fields[8] !== pin.hostKey
@@ -208,6 +235,9 @@ export function transcriptIdentity(transcript: string, pin: RemotePinnedHost) {
     controllerId: fields[12] as string | null,
     roomId: fields[16] as string,
   };
+}
+export function commitmentOf(transcript: string): string | undefined {
+  return JSON.parse(transcript)[19];
 }
 
 export function answerChallenge(
@@ -305,6 +335,8 @@ export class RelayChallenge {
       return null;
     const i = parsed.data;
     if (i.mode === "pair") {
+      if (committedCode(i.invitationId) === "required" && !i.commitment)
+        return null;
       const secret = access.invitation(i.invitationId, i.controllerKey, now);
       if (
         !secret ||
@@ -420,6 +452,7 @@ export class RelayChallenge {
       controllerName,
       invitationId,
       emptyGrant: i.versions.length === 2,
+      ...(i.commitment && { commitment: i.commitment }),
       transcript,
     };
   }

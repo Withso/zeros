@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { readdirSync, rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
+import * as replies from "@zeros/protocol/relay/replies";
 import type { RemotePairingProgress } from "../service";
 import { FULL, HOST, repoDestination, tempDir, workspaceDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemotePairingClient } from "../../../src/renderer/platform/bridge/remote-host-pairing";
@@ -420,4 +422,65 @@ it("delivers Cancel after confirmation so the host can stop asking its owner", a
   expect(await pairing).toMatchObject({ ok: false, reason: "cancelled" });
   await expect.poll(() => c.authority.review(), { timeout: 10_000 }).toBeUndefined();
   expect(c.controller.pendingRelayPairings()).toEqual([]);
+});
+
+it("shows the code that the computer makes of both numbers, and takes no offer that leaves its own out", async () => {
+  const c = await setup();
+  const pending = c.controller.pairRelay(c.input);
+  const { pairingId } = await c.confirm();
+  // The computer compares with what it made itself, so the approval proves that both have the same.
+  c.authority.approve(pairingId, c.views[0]!.code, { repositories: { web: FULL } });
+  expect((await pending).ok).toBe(true);
+
+  const other = await setup();
+  vi.spyOn(replies, "signReply").mockImplementationOnce((signer, transcript, body) => {
+    const { number, ...silent } = body as typeof body & { number?: string };
+    expect(number).toBeDefined();
+    return replies.signReply(signer, transcript, silent as typeof body);
+  });
+  expect((await other.controller.pairRelay(other.input)).ok).toBe(false);
+  expect(other.views).toEqual([]);
+});
+
+it("makes three codes in ten minutes for an invitation that asks for this code alone, each on a press, also over a restart", async () => {
+  const c = await setup();
+  c.authority.cancel(c.invitation.invitationId);
+  const press = async (invitation: unknown, controller = c.controller) => {
+    const shown = c.views.length;
+    const result = controller.pairRelay({ ...c.input, invitation });
+    await expect.poll(() => c.views.length).toBe(shown + 1);
+    await c.confirm();
+    return { result, alias: controller.pendingRelayPairings()[0]!.alias };
+  };
+  const first = await press(await c.authority.invite(c.cert, "pair", "required"));
+  // The connection ends after this Mac's number has left.
+  c.controller.shutdown();
+  expect(await first.result).toMatchObject({ reason: "approval-unknown" });
+  let next = c.boot();
+  await delay(200);
+  expect(c.views).toHaveLength(1);
+  expect(c.authority.review()).toMatchObject({ state: "suspended" });
+
+  for (let n = 2; n <= 3; n++) {
+    const again = next.resumeRelay(first.alias, c.input);
+    await expect.poll(() => c.views.length).toBe(n);
+    await c.confirm();
+    next.shutdown();
+    await again;
+    next = c.boot();
+  }
+  expect(new Set(c.views.map(view => view.code)).size).toBe(3);
+  next.abandonPairing(first.alias);
+  await c.authority.flush();
+  const refused = await next.pairRelay({ ...c.input, invitation: await c.authority.invite(c.cert, "pair", "required") });
+  expect(refused).toEqual({ ok: false, reason: "too-many-codes" });
+  expect(c.views).toHaveLength(3);
+  expect(next.pendingRelayPairings()).toEqual([]);
+  expect(c.authority.review()).toBeUndefined();
+
+  // An invitation that the person brought isn't counted.
+  const line = next.pairRelay({ ...c.input, invitation: await c.authority.invite(c.cert) });
+  await expect.poll(() => c.views.length).toBe(4);
+  await c.approve();
+  expect((await line).ok).toBe(true);
 });
