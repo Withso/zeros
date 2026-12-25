@@ -122,7 +122,7 @@ describe("design workspace interaction wiring", () => {
     // engine's reply can restore the selection remembered for its generation.
     expect(inspector).toContain(`beginDesignHistorySelection(workspaceId);
       void applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)`);
-    expect(inspector).toContain("settleDesignHistorySelection(workspaceId, result.historySelection === undefined ? result.historyFrame ?? null : null);");
+    expect(inspector).toContain("settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null);");
   });
 
   it("creates drawn frames and canvas text on whole canvas pixels", () => {
