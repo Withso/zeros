@@ -73,20 +73,38 @@ itDirectHost("lets no device without the full terminal join a turn that acts fre
   await vi.waitFor(() => expect(w.opened.at(-1)!.env.ZEROS_PERMISSION_MODE).toBe("default"), { timeout: 5_000 });
 }, 30_000);
 
-itDirectHost("allows what waits when its person stops being asked, but for what needs their own look", async () => {
+const PLAN = { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "switch_mode", rawInput: { plan: "1. Add a line" } } } as const;
+
+itDirectHost("allows what waits once its person has stopped being asked, but for a plan and what needs their own look", async () => {
   const w = await world(), mine = await w.workspace("ada"), chat = await w.chat("ada", mine);
   await w.must(w.setMode("ada", mine, chat, "default"));
   const session = await w.start("ada", mine, chat);
   w.ask(session);
   w.ask(session, { requiresExplicitApproval: true });
+  w.ask(session, PLAN);
   const { turnId } = (await w.waiting("ada"))[0]!;
   // A pull request is signed by the person's own device, whatever mode the chat is in.
   w.services.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: randomUUID(), title: "Open pull request", publish: { request: {}, facts: {} } as never });
-  expect(await w.waiting("ada")).toHaveLength(3);
+  expect(await w.waiting("ada")).toHaveLength(4);
   await w.must(w.setMode("ada", mine, chat, "bypass"));
-  expect([(await w.waiting("ada")).length, w.answers]).toEqual([2, [{ outcome: { outcome: "selected", optionId: "yes" } }]]);
+  expect([(await w.waiting("ada")).length, w.answers]).toEqual([4, []]);
+  await vi.waitFor(() => expect(w.answers).toEqual([{ outcome: { outcome: "selected", optionId: "yes" } }]), { timeout: 5_000 });
+  expect(await w.waiting("ada")).toHaveLength(3);
   w.ask(session);
-  expect([(await w.waiting("ada")).length, w.answers.length]).toEqual([2, 2]);
+  expect([(await w.waiting("ada")).length, w.answers.length]).toEqual([3, 2]);
+}, 30_000);
+
+itDirectHost("allows nothing for somebody who only passes the mode that asks nothing, neither what waits nor what comes meanwhile", async () => {
+  const w = await world(), mine = await w.workspace("ada"), chat = await w.chat("ada", mine);
+  await w.must(w.setMode("ada", mine, chat, "default"));
+  const session = await w.start("ada", mine, chat);
+  w.ask(session);
+  w.ask(session, PLAN);
+  await w.must(w.setMode("ada", mine, chat, "bypass"));
+  w.ask(session);
+  await w.must(w.setMode("ada", mine, chat, "default"));
+  await new Promise(resolve => setTimeout(resolve, 2_500));
+  expect([(await w.waiting("ada")).length, w.answers]).toEqual([3, []]);
 }, 30_000);
 
 itDirectHost("asks everybody in a workspace where somebody untrusted can plant something", async () => {

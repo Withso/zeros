@@ -142,7 +142,7 @@ import { FirstTokenLatency } from "../shared/first-token-latency";
 import { hasClaudeModelContent } from "./first-content";
 import { isClaudeBackgroundAcknowledgement, isUnownedClaudeResult } from "../claude/result-ownership";
 import { configurationProvenanceFor } from "../../provider-diagnostics";
-import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
+import { FULL_ACCESS_STAYS_MS, PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
 import {
   preserveAmbientConfigRoots,
   stripEngineAuthorityEnv,
@@ -3207,16 +3207,21 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // never releases it, so the agent "stops" mid-turn (the reported
       // bug). "Full Access" means "stop asking, allow it", so auto-approve
       // every pending request for this session; the blocked turn then
-      // proceeds instead of hanging until the response timeout.
+      // proceeds instead of hanging until the response timeout. Only once the
+      // person has stayed in it: passing it on the way to another mode is no yes.
       if (mode === "bypass" && state.pendingPermissions.size > 0) {
-        for (const [permissionId, resolve] of state.pendingPermissions) {
-          // Native once-only gates still need their own deliberate decision.
-          if (resolve.requiresExplicitApproval) continue;
-          state.pendingPermissions.delete(permissionId);
-          resolve({
-            outcome: { outcome: "selected", optionId: "allow_once" },
-          } as RequestPermissionResponse);
-        }
+        const release = setTimeout(() => {
+          if (!stillCurrent()) return;
+          for (const [permissionId, resolve] of state.pendingPermissions) {
+            // Native once-only gates and plans still need their own deliberate decision.
+            if (resolve.requiresExplicitApproval) continue;
+            state.pendingPermissions.delete(permissionId);
+            resolve({
+              outcome: { outcome: "selected", optionId: "allow_once" },
+            } as RequestPermissionResponse);
+          }
+        }, FULL_ACCESS_STAYS_MS);
+        release.unref?.();
       }
       if (claudeApplied) this.emitClaudeAppliedMode(opts.sessionId, mode, claudeApplied);
     }
@@ -3702,7 +3707,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         };
         options.signal.addEventListener("abort", onAbort, { once: true });
 
-        state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval }));
+        state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval: requiresExplicitApproval || toolName === "ExitPlanMode" }));
         if (options.signal.aborted) {
           onAbort();
           return;
