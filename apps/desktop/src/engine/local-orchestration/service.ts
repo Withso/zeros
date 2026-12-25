@@ -103,6 +103,7 @@ import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
 import { elsewhereId, LocalElsewhere, elsewherePlace, UNNAMED } from "./elsewhere";
+import { agentHandoverOver, type AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { CLOUD } from "../../../shared/agent-handover";
 import { handoverId } from "../agents/handed-over";
 import { LocalHandOns } from "./hand-ons";
@@ -2052,14 +2053,12 @@ export class LocalOrchestrationService {
     return activeTurn && !activeTurn.cancelled ? "later" : "now";
   }
 
-  private tellResults(chatId: string, over: readonly { sessionId: string; status: string }[]) {
+  private tellResults(chatId: string, over: readonly AgentHandoverOver[]) {
     const named = (sessionId: string) => { const name = localNameElsewhere(sessionId); return name === UNNAMED ? null : name; };
     const elsewhere = over.map(row => ({ ...row, title: named(row.sessionId) }));
     const note: LocalMessageNote = { ...this.chatRef(chatId), event: "done", elsewhere };
     this.handOns.back(chatId);
-    // Only IDs and how it ended: a title there may be another agent's words.
-    return this.deliverText(null, chatId, `${LOCAL_NOTE_PREFIX} Work that you handed on is over:\n${over.map(row => `- ${row.sessionId}: ${row.status}`).join("\n")}\nRead each one with message.list for that sessionId, then go on.`,
-      "zeros", { displayText: noteSummary(note), localNote: note });
+    return this.deliverText(null, chatId, agentHandoverOver(over), "zeros", { displayText: noteSummary(note), localNote: note });
   }
 
   /** A card opened in a chat: notify its followers with the full content. */
@@ -2233,7 +2232,7 @@ export function noteSummary(note: LocalMessageNote): string {
   if (note.event === "continue") return "You said continue.";
   if (note.elsewhere) {
     const [one, ...more] = note.elsewhere;
-    return more.length ? `Work in ${note.elsewhere.length} chats elsewhere is over.` : `Work elsewhere${one!.title ? ` in "${one!.title}"` : ""} is over: ${one!.status}.`;
+    return more.length ? `Work in ${note.elsewhere.length} chats elsewhere is over.` : `Work elsewhere${one!.title ? ` in "${one!.title}"` : ""} is over: ${one!.ended}.`;
   }
   if (note.event === "done") return `Chat "${note.title}" finished its turn: ${note.status ?? "ended"}.`;
   const kind = (note.cardKind ?? note.event).replace("_", " ");

@@ -11,6 +11,7 @@ import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
 import { handoverRow, workOver } from "../renderers/handover-presentation";
 import { WorkOverRows } from "../renderers/handover-row";
+import { LocalNoteRow } from "../local-links/note-row";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 
 const HOST = "11111111-1111-4111-8111-111111111111", CHAT = "33333333-3333-4333-8333-333333333333";
@@ -30,6 +31,14 @@ const call = (args: object, status: AgentToolMessage["status"] = "completed", te
 const says = (tool: AgentToolMessage) => metaForEvent(tool as unknown as AgentMessage).label;
 const html = (tool: AgentToolMessage) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(EventRowRenderer as never, { message: tool,
   ctx: { editBaselines: new Map(), writeBaselines: new Map(), pendingPermission: null, pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId: "here", isStreaming: false } as never }) }));
+
+it("shows work elsewhere that is over in Local's own row, and a chat of this Mac as before", () => {
+  const render = (note: object) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(LocalNoteRow, { note: { chatId: "here", title: "Parent", agentId: "claude", link: "zeros-dev://chat/here", event: "done", ...note } as never }) } as never));
+  const over = render({ elsewhere: [{ sessionId: there, title: "Benchmarks", ended: "completed" }] });
+  expect(over).toMatch(/Chat finished.*data-local-link-label[^>]*>Benchmarks<.*on Server · completed/s);
+  expect(over).not.toContain("Parent");
+  expect(render({ status: "completed" })).not.toContain("on Server");
+});
 
 describe("an agent's work for another computer in the chat that sent it", () => {
   it("says what it did, by each provider's own shape, with the chat there", () => {

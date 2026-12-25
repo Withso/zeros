@@ -1,3 +1,4 @@
+import type { AgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { heardLocalElsewhere, keepLocalElsewhere, localElsewhere, moveLocalElsewhere } from "../db/local-orchestration";
 import type { HandoverChat } from "../../../shared/agent-handover";
@@ -17,7 +18,7 @@ export interface ResultsDeps {
   /** Whether Zeros still lets chats go on by themselves, asked right before one does. */
   on(): Promise<boolean>;
   /** One row and one turn for all of it. */
-  tell(chatId: string, over: readonly { sessionId: string; status: string }[]): Promise<"delivered" | "not_delivered" | "unknown">;
+  tell(chatId: string, over: readonly AgentHandoverOver[]): Promise<"delivered" | "not_delivered" | "unknown">;
   /** It went on that often without a person. */
   held(chatId: string, rounds: number): void;
   now?(): number;
@@ -120,7 +121,7 @@ export class ElsewhereResults {
     if (!await this.deps.on() || this.closed || this.deps.ready(chatId) !== "now") return;
     const claimed = over.filter(({ requestId }) => moveLocalElsewhere({ chatId, requestId }, ["over"], "telling") === 1);
     if (!claimed.length) return;
-    const outcome = await this.deps.tell(chatId, [...new Map(claimed.map(row => [row.sessionId, { sessionId: row.sessionId, status: row.status! }])).values()]).catch(() => "unknown" as const);
+    const outcome = await this.deps.tell(chatId, [...new Map(claimed.map(row => [row.sessionId, { sessionId: row.sessionId, ended: row.status as AgentHandoverOver["ended"] }])).values()]).catch(() => "unknown" as const);
     // Without a clear answer it may have started, so it stays claimed and never comes twice.
     if (outcome === "unknown") return;
     if (outcome === "delivered") this.rounds.set(chatId, rounds + 1);

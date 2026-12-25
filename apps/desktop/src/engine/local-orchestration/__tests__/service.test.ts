@@ -6,6 +6,7 @@ import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as fs from "node:fs";
+import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { cloudSessionId } from "../../../../shared/cloud-session-id";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1835,8 +1836,8 @@ describe("work for another computer", () => {
       await end();
       expect(turns()).toHaveLength(1);
       const { text, presentation } = turns()[0]!;
-      expect(text).toBe(`[Zeros] Work that you handed on is over:\n- ${remote}: completed\nRead each one with message.list for that sessionId, then go on.`);
-      expect(presentation).toMatchObject({ displayText: 'Work elsewhere in "Tests" is over: completed.', localNote: { event: "done", elsewhere: [{ sessionId: remote, title: "Tests", status: "completed" }] } });
+      expect(text).toBe(agentHandoverOver([{ sessionId: remote, ended: "completed" }]));
+      expect(presentation).toMatchObject({ displayText: 'Work elsewhere in "Tests" is over: completed.', localNote: { event: "done", elsewhere: [{ sessionId: remote, title: "Tests", ended: "completed" }] } });
       service.elsewhereEnded(remote); await settled();
       expect(turns()).toHaveLength(1);
     });
