@@ -2973,6 +2973,19 @@ describe("shared host turns", () => {
       expect([await host.port.chatWorkspace(short.handoverId), await host.port.chatWorkspace(going.handoverId)]).toEqual([null, null]);
     });
 
+    it("begins with the effort that was named for its model, keeps it for the chat, and refuses one that the model doesn't have", async () => {
+      const host = await handing(), efforts = ["low", "high"], { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      Object.assign(host.port, { modelOffered: async (_provider: string, modelId: string, effort?: string) => modelId === "claude-opus" && (!effort || efforts.includes(effort)) });
+      const work = (model: string | null, effort: string) => host.handover({ to: { ...to, model, effort } }), no = { state: "refused", reason: "not-possible" };
+      for (const other of [work("claude-opus", "max"), work(null, "high")]) for (const agreed of [false, true]) expect(await host.hand(other, agreed)).toEqual(no);
+      const made = vi.spyOn(host.port, "upsertChatIfOwnedOrAbsent"), choice = { modeId: expect.any(String), modelId: "claude-opus", effort: "high" };
+      await host.begin(work("claude-opus", "high")); await flush();
+      expect([made.mock.calls.map(([, chat]) => (chat as { choice?: object }).choice), host.start.mock.calls.map(([input]) => (input as { choice?: object }).choice)]).toEqual([[choice], [choice]]);
+      // Gone between the question and the yes.
+      const going = work("claude-opus", "low"); expect(await host.hand(going)).toEqual({ state: "ask" });
+      efforts.shift(); expect(await host.hand(going, true)).toEqual(no);
+    });
+
     it("lets work begin only on the model of the chat that was made for it, and leaves a person's messages and chats as they are", async () => {
       const host = await handing(), { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
       const end = async () => { const { chatId, turnId } = host.start.mock.calls.at(-1)![0]; host.port.provider.cancel(chatId, turnId); await flush(); };

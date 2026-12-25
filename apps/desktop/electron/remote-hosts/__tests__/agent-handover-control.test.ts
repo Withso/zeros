@@ -83,6 +83,21 @@ describe("the model that an agent names", () => {
     expect((await ask(named("claude-haiku-5-5")))?.data).toMatchObject({ state: "ask", computer: "Server", model: "Claude Haiku 5.5" });
   });
 
+  it("takes only an effort of that model there, and says which there are before the person is asked", async () => {
+    const { ask, hosts } = setup(), [first, second] = has.models; models(hosts, { models: [{ ...first, efforts: ["low", "high"] }, second] });
+    const said = async (model: string | null, effort: string) => (await ask({ action: "send", agreed: false, draft: draft({ to: { ...draft().to, model, effort } as never }) }))?.data;
+    expect(await said("claude-haiku-5-5", "max")).toEqual({ state: "failed", message: '"claude-haiku-5-5" on Server has no effort "max". It has: low, high. Without an effort it takes its default.' });
+    expect(await said("claude-haiku-4-5", "low")).toMatchObject({ state: "failed", message: expect.stringContaining("no effort to choose") });
+    expect(await said(null, "low")).toMatchObject({ state: "failed", message: expect.stringContaining("Name the model too") });
+    expect(await said("haiku", "low")).toMatchObject({ state: "failed", message: expect.stringContaining('has no model "haiku"') });
+    expect(hosts.operate).not.toHaveBeenCalled();
+    expect(await said("claude-haiku-5-5", "high")).toMatchObject({ state: "ask", model: "Claude Haiku 5.5" });
+    expect(vi.mocked(hosts.operate).mock.calls[0]![3]).toMatchObject({ handover: { to: { model: "claude-haiku-5-5", effort: "high" } } });
+    // Nobody here knows its efforts, so that computer decides.
+    models(hosts, null);
+    expect(await said("claude-haiku-5-5", "max")).toMatchObject({ state: "ask" });
+  });
+
   it("holds for work that this app carries for another computer too", async () => {
     const { control, hosts } = setup(); models(hosts, has);
     const handover = (model: string) => handoverFrom(named(model).draft, { accountId: ACCOUNT, name: null }, AWAY)!;

@@ -851,9 +851,9 @@ export class RealHostEnginePort implements HostEnginePort {
     return !!this.agents.runtime(provider);
   }
 
-  async modelOffered(provider: string, modelId: string): Promise<boolean> {
-    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null;
-    return !models || models.some(model => model.id === modelId);
+  async modelOffered(provider: string, modelId: string, effort?: string): Promise<boolean> {
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null, model = models?.find(({ id }) => id === modelId);
+    return effort ? !!model?.efforts?.includes(effort) : !models || !!model;
   }
 
   chatProvider(chatId: string) {
