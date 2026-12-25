@@ -387,6 +387,8 @@ export type HostAgentEvent =
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
   /** A provider session's activity, as a version 4 controller sees it. */
   | { kind: "update"; turnId: string; update: RemoteAgentUpdate }
+  /** Its person lets it act without asking from here on, so what it asked before is allowed. */
+  | { kind: "freed"; turnId: string }
   | { kind: "done"; turnId: string; stopReason: RemoteStopReason };
 
 /** What a controller may see of agent activity: remote ids only. */
@@ -590,7 +592,7 @@ type Turn = {
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
 type Pending = RemotePendingAnswer & {
   publish?: PendingPublish;
-  /** It needs this person's own look, whatever mode the chat is in. */
+  /** It needs this person's own look, whatever mode the chat is in, as a finished plan does. */
   explicit?: true;
   providerRequestId: string; chatId: string; expiresAt: number;
   /** Exactly what the owner was shown, for the pending snapshot. */
@@ -1615,6 +1617,9 @@ export class HostAdapter {
         else decide();
         return;
       }
+      case "freed":
+        void this.allowWaiting(turn.turnId);
+        return;
       case "done":
         publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
     }
@@ -3642,9 +3647,8 @@ export class HostAdapter {
         const own = [...this.turns.values()].find(turn => turn.chatId === chatId && !turn.local && !!accountId && turn.sender.accountId === accountId);
         saved = await this.deps.port.setChatMode?.(native, chatId, modeId, { authorize, mayActFreely: () => this.actsFreely(session, workspaceId!), turnId: own?.turnId });
         if (saved === "full-terminal") throw new AccessChanged("full-terminal-required");
-        if (saved === "freed") await this.allowWaiting(own!.turnId);
         // A plan ends by itself, so nobody's next chat starts with one.
-        if ((saved === "saved" || saved === "freed") && accountId && modeId !== "plan" && isHostSessionProvider(provider)) this.deps.personModes?.save(accountId, provider, modeId);
+        if (saved === "saved" && accountId && modeId !== "plan" && isHostSessionProvider(provider)) this.deps.personModes?.save(accountId, provider, modeId);
         result = { modeId, appliesTo: "next-turn" };
       } else {
         const { modelId, effort, speed } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
@@ -3652,7 +3656,7 @@ export class HostAdapter {
         result = { modelId, appliesTo: "next-turn" };
       }
       if (saved === "invalid") throw new HostFailure("agent-choice-invalid");
-      if (saved !== "saved" && saved !== "freed") throw new HostFailure("agent-choice-unavailable");
+      if (saved !== "saved") throw new HostFailure("agent-choice-unavailable");
       this.prompts?.announce({ workspaceId, chatId, target });
       return result;
     }

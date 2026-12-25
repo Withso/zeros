@@ -17,7 +17,7 @@ import {
 } from "../agent-sessions";
 import { AgentFailureError, type AgentFailure } from "../../agents/types";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/shared/jsonrpc";
-import { STDERR_TAIL } from "../../agents/adapters/shared/constants";
+import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
 import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
 import { AgentInstallError } from "../agent-install";
@@ -2109,13 +2109,25 @@ describe("host session modes and models", () => {
       expect(new Set([one.sessionId, open.sessionId, back.sessionId]).size).toBe(3);
     });
 
-    it("count at once for this person's running turn: what the agent asks is allowed, but for what needs their own look", async () => {
+    it("count for this person's running turn once they have stayed: what the agent asks is allowed, but for what needs their own look", async () => {
       const h = harness({ choices: choiceStore() }), { turnId } = h.start(free), sessionId = await h.session();
-      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", free)).toBe("saved");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      const choose = (modeId: string, turn?: string) => h.sessions.chooseMode("chat-1", "claude", modeId, { ...free, turnId: turn }), freed = () => h.events.filter(event => event.kind === "freed").length;
+      expect(await choose("bypass")).toBe("saved");
       expect(h.sessions.runningMode("chat-1")).toBe("default");
-      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("freed");
+      expect(await choose("bypass", turnId)).toBe("saved");
       // Closed off as it was opened, so the agent still asks, and the host answers.
       expect([h.sessions.runningMode("chat-1"), native(h, sessionId), h.gateway.sessions[0]!.opts.open]).toEqual(["bypass", ["default"], undefined]);
+      // Passed on the way to another mode, also twice, it answers nothing.
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+      await choose("default", turnId);
+      await choose("bypass", turnId);
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+      const meanwhile = h.gateway.permission(sessionId);
+      expect([h.events.at(-1), freed(), h.gateway.permissionAnswers]).toMatchObject([{ kind: "permission", providerRequestId: meanwhile }, 0, []]);
+      vi.advanceTimersByTime(1);
+      expect(freed()).toBe(1);
       const before = h.events.filter(event => event.kind === "permission").length, asked = h.gateway.permission(sessionId);
       expect(h.gateway.permissionAnswers.at(-1)).toEqual([asked, { outcome: { outcome: "selected", optionId: "yes" } }]);
       expect(h.events.filter(event => event.kind === "permission")).toHaveLength(before);
@@ -2180,8 +2192,8 @@ describe("host session modes and models", () => {
       await h.sessions.chooseMode("chat-1", "claude", "plan");
       const { turnId } = h.start(free), sessionId = await h.session();
       const exit = h.gateway.permission(sessionId, { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: {} } });
-      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("freed");
-      // What waited is allowed then, the plan too (HostAdapter.allowWaiting).
+      expect(h.events.at(-1)).toMatchObject({ kind: "permission", providerRequestId: exit, explicit: true });
+      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("saved");
       h.sessions.answer(exit, "permission", { decision: "allow" });
       h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
       expect([h.sessions.runningMode("chat-1"), choices.rows.get("chat-1")?.modeId]).toEqual(["bypass", "bypass"]);

@@ -2,7 +2,7 @@ import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../agents/adapters/shared/jsonrpc";
-import { STDERR_TAIL } from "../agents/adapters/shared/constants";
+import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../agents/adapters/shared/constants";
 import { automaticModel } from "../agents/adapters/shared/exact-model-selection";
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
@@ -335,6 +335,8 @@ interface Turn {
   wasFree: boolean;
   /** The host answers what the agent asks, but for what needs a person's own look. */
   answersItself: boolean;
+  /** Until it does, after its person chose so in the middle of it. */
+  answersSoon?: ReturnType<typeof setTimeout>;
   abort: AbortController;
   ended: Promise<void>;
   sessionId?: string;
@@ -422,8 +424,8 @@ type Pending =
   | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean; keepable: Keepable[] }
   | { turnId: string; kind: "question"; request: QuestionRequest };
 
-/** `freed`: also the running turn acts freely now, so what it asked and nobody answered yet is allowed. `full-terminal`: this person may not. */
-export type HostModeChoice = "saved" | "freed" | "invalid" | "not-available" | "full-terminal";
+/** `full-terminal`: this person may not. */
+export type HostModeChoice = "saved" | "invalid" | "not-available" | "full-terminal";
 export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
 export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
 
@@ -633,8 +635,8 @@ export class HostAgentSessions {
     this.told.delete(chatId);
     const turn = this.turns.get(chatId);
     if (!session || !turn || turn.turnId !== turnId || turn.sessionId !== session.sessionId || (mode.free && !turn.mayActFreely()) || !this.allowed(turn)) return "saved";
-    await this.goInto(turn, session, mode);
-    return turn.answersItself ? "freed" : "saved";
+    await this.goInto(turn, session, mode, undefined, true);
+    return "saved";
   }
 
   private keepBeforePlan(chatId: string, modeId: string | null): void {
@@ -645,12 +647,23 @@ export class HostAgentSessions {
   /**
    * Puts a running turn into another mode. A session keeps what it was opened
    * with: one that is closed off stays so until its chat's next turn, and the
-   * host answers for a person who chose to be asked nothing.
+   * host answers for a person who chose to be asked nothing. `passing`: they
+   * may be on the way to another mode, so it does once they have stayed in it.
    */
-  private async goInto(turn: Turn, session: OpenSession, mode: HostMode, reported?: string): Promise<void> {
+  private async goInto(turn: Turn, session: OpenSession, mode: HostMode, reported?: string, passing = false): Promise<void> {
     turn.free = !!mode.free;
     turn.wasFree ||= turn.free;
-    turn.answersItself = this.answersFor(session, mode);
+    clearTimeout(turn.answersSoon);
+    const answers = this.answersFor(session, mode);
+    turn.answersItself = answers && (turn.answersItself || !passing);
+    if (answers && !turn.answersItself) {
+      turn.answersSoon = setTimeout(() => {
+        if (turn.finished || !this.allowed(turn)) return;
+        turn.answersItself = true;
+        this.publish(turn, { kind: "freed", turnId: turn.turnId });
+      }, FULL_ACCESS_STAYS_MS);
+      turn.answersSoon.unref?.();
+    }
     session.modeId = mode.id;
     session.back = undefined;
     const native = this.runsIn(turn.provider, session, mode);
@@ -1848,7 +1861,7 @@ export class HostAgentSessions {
     const offers = !planExit && this.keeps(turn) ? keepable(request, roots) : [];
     this.pending.set(permissionId, { turnId: turn.turnId, chatId: turn.chatId, kind: "permission", options: request.options, planExit, keepable: offers });
     this.publish(turn, {
-      kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title, ...(request.requiresExplicitApproval && { explicit: true as const }),
+      kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title, ...((request.requiresExplicitApproval || planExit) && { explicit: true as const }),
       ...(offers.length > 0 && { options: choicesFor(offers) }),
     });
   }
