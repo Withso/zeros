@@ -7,7 +7,7 @@ import { openHostReader } from "./workspace-reader";
 import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
-import { selectedSsh } from "./paired-hosts";
+import { LOCAL_LABEL, selectedSsh } from "./paired-hosts";
 import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
@@ -295,7 +295,7 @@ export interface RemoteHostsServiceDeps {
   now?: () => number;
   /** What this device calls itself to a computer it asks to be added to. */
   deviceName?: () => Promise<string>;
-  /** The name `zeros setup` offered for this computer. A separate host on it is shown under that name, not its saved "This Mac". */
+  /** The name `zeros setup` offers for this computer. A separate host on it is shown under that name until Zeros says which one its person chose. */
   setupName?: () => string | undefined;
   /**
    * Fetches a host's SSH keys for the owner to confirm. Never defaulted:
@@ -1408,8 +1408,8 @@ export class RemoteHostsService {
   /** Whom an answer to a question from Zeros is signed as. */
   cloudSeat(): CloudSeat | null {
     const { owner } = this, controller = this.current();
-    return owner && !this.localOnly ? { account: owner.account, session: owner.session, computers: (controller?.paired() ?? []).map(({ hostId, label: name, controllerKey: deviceKey }) =>
-      ({ hostId, name, deviceKey, labels: controller!.repositoryLabels(hostId) })) } : null;
+    return owner && !this.localOnly ? { account: owner.account, session: owner.session, computers: (controller?.paired() ?? []).map(host =>
+      ({ hostId: host.hostId, name: this.nameOf(host), deviceKey: host.controllerKey, labels: controller!.repositoryLabels(host.hostId) })) } : null;
   }
   signHandover: ConstructorParameters<typeof CloudQuestions>[0]["sign"] = async (...input) => await this.current()?.handoverAnswer(...input) ?? null;
 
@@ -1430,18 +1430,21 @@ export class RemoteHostsService {
     }
   }
 
+  /** Beside the app's own Local workspaces, which are "This Mac" too. */
+  private nameOf({ carrier, label }: PairedHost): string {
+    return carrier === "local" && label === LOCAL_LABEL ? (this.deps.setupName ?? offeredComputerName)() ?? label : label;
+  }
+
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
     const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases(), takenOff = controller.takenOff.aliases();
-    const here = (this.deps.setupName ?? offeredComputerName)();
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
       return {
         hostId: host.hostId,
-        // Beside the app's own Local workspaces, which are "This Mac" too.
-        name: host.carrier === "local" ? here ?? host.label : host.label,
+        name: this.nameOf(host),
         hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
         ...(host.carrier !== "ssh"
           ? { carrier: host.carrier, sshKeyFingerprint: null }
@@ -1563,7 +1566,9 @@ export class RemoteHostsService {
     const { registrations } = this.deps, { owner } = this, controller = this.current();
     const host = controller?.paired().find(entry => entry.hostId === hostId);
     if (!registrations || !owner || !controller || !host) return;
-    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input));
+    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input), name => {
+      try { if (controller.nameLocal(host.pairingAlias, name) && this.current() === controller) this.publish(); } catch { /* Said again at the next start. */ }
+    });
     if (outcome === "listed" || outcome === "held") this.setListed(controller, host.pairingAlias);
     if (outcome === "listed") {
       try { controller.listed.register(owner.session, host.pairingAlias, controller.paired().map(entry => entry.pairingAlias)); } catch { /* Registered again at the next start. */ }
@@ -1572,10 +1577,14 @@ export class RemoteHostsService {
     return outcome;
   }
 
-  /** Once for each sign-in: Zeros removes this device from its computers when that sign-in is signed out from elsewhere. */
+  /**
+   * Once for each sign-in: Zeros removes this device from its computers when that sign-in is signed out from elsewhere.
+   * And until this Mac's own computer has its name.
+   */
   private registerSignIn(hostId: string): void {
-    const { owner } = this, controller = this.current(), alias = controller?.paired().find(entry => entry.hostId === hostId)?.pairingAlias;
-    if (this.deps.registrations && owner && controller && alias !== undefined && !controller.listed.registered(owner.session, alias)) void this.registerDevice(hostId);
+    const { owner } = this, controller = this.current(), host = controller?.paired().find(entry => entry.hostId === hostId);
+    if (this.deps.registrations && owner && controller && host && (!controller.listed.registered(owner.session, host.pairingAlias) || (host.carrier === "local" && host.label === LOCAL_LABEL)))
+      void this.registerDevice(hostId);
   }
 
   private setListed(controller: RemoteHostController, alias: string): void {

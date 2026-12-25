@@ -87,7 +87,7 @@ import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transpor
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
-import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { LOCAL_LABEL, selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
@@ -1231,7 +1231,7 @@ export class RemoteHostController {
       pairingAlias: alias, startedAt: this.now(), expiresAt: offer.expiresAt,
       ...("ssh" in input
         ? { label: input.ssh.host, carrier: "ssh" as const, carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } } }
-        : { label: "This Mac", carrier: "local" as const, carriers: { local: true as const } }),
+        : { label: LOCAL_LABEL, carrier: "local" as const, carriers: { local: true as const } }),
     };
     const pairingGeneration = this.pairingGenerationOf(alias);
     const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
@@ -1433,6 +1433,14 @@ export class RemoteHostController {
     const host = this.deps.store.get(hostId);
     if (host?.carrier === "local") this.setDeclinedLocal(host.profileId, true);
     this.forgetRecord(hostId);
+  }
+
+  /** The name that a computer on this Mac has in its person's account. Nobody names one in the app itself. True: it changed. */
+  nameLocal(alias: string, name: string): boolean {
+    const host = this.deps.store.list().find(entry => entry.pairingAlias === alias);
+    if (host?.carrier !== "local" || host.label === name) return false;
+    this.deps.store.rename(host.hostId, name);
+    return true;
   }
 
   private forgetRecord(hostId: string): void {
