@@ -1,0 +1,178 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { cloudSessionId } from "../../../../shared/cloud-session-id";
+import type { HandoverChat } from "../../../../shared/agent-handover";
+import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
+import { localElsewhere } from "../../db/local-orchestration";
+import { ElsewhereResults, RESULT_ROUNDS, type ResultsDeps } from "../results";
+
+const MIN = 60_000, DAY = 24 * 60 * MIN, START = Date.UTC(2026, 11, 25);
+const CLOUD = cloudSessionId({ organizationId: randomUUID(), workspaceId: randomUUID(), chatId: "chat" }), TOWER = `remote:${randomUUID()}:${randomUUID()}:${randomUUID()}`, LAPTOP = `remote:${randomUUID()}:${randomUUID()}:${randomUUID()}`;
+let dir: string;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-results-"));
+  setZerosDbPathForTesting(path.join(dir, "zeros.db"));
+  vi.useFakeTimers({ now: START });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  closeZerosDb();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+type There = { state: HandoverChat["state"]; endedAt: number | null } | "silent";
+function setup() {
+  const there = new Map<string, There>(), ready = { is: "now" as ReturnType<ResultsDeps["ready"]> }, answers = { tell: "delivered" as "delivered" | "not_delivered" | "unknown" };
+  const deps = {
+    look: vi.fn(async (sessionId: string) => {
+      const now = there.get(sessionId) ?? "silent";
+      if (now === "silent") throw new Error("Nobody answers");
+      return now;
+    }),
+    ready: vi.fn(() => ready.is), tell: vi.fn(async (_chatId: string, _over: readonly { sessionId: string; status: string }[]) => answers.tell), held: vi.fn(),
+  };
+  const make = () => { const made = new ElsewhereResults(deps); onTestFinished(() => made.close()); return made; };
+  let results = make();
+  const works = (sessionId: string) => there.set(sessionId, { state: "working", endedAt: null });
+  const over = (sessionId: string, endedAt: number | null = Date.now(), state: HandoverChat["state"] = "idle") => there.set(sessionId, { state, endedAt });
+  return { there, ready, answers, deps, works, over, get results() { return results; }, restart: () => { results.close(); results = make(); return results; },
+    told: () => deps.tell.mock.calls.map(([chatId, rows]) => [chatId, ...rows.map(row => `${row.sessionId === CLOUD ? "cloud" : row.sessionId === TOWER ? "tower" : "laptop"} ${row.status}`)]) };
+}
+const minutes = (count: number) => vi.advanceTimersByTimeAsync(count * MIN);
+
+describe("work elsewhere that is over", () => {
+  it("is looked at once a minute in Cloud while it runs, and tells its chat once", async () => {
+    const s = setup();
+    await minutes(5);
+    expect(s.deps.look).not.toHaveBeenCalled();
+    s.works(CLOUD); s.results.started("me", "one", CLOUD);
+    await minutes(3);
+    expect([s.deps.look.mock.calls.length, s.told()]).toEqual([3, []]);
+    s.over(CLOUD);
+    await minutes(10);
+    expect([s.deps.look.mock.calls.length, s.told()]).toEqual([4, [["me", "cloud completed"]]]);
+  });
+
+  it("is asked of a computer only when a turn ended there, and that turn may have been a person's own", async () => {
+    const s = setup();
+    s.works(TOWER); s.results.started("me", "one", TOWER);
+    expect(vi.getTimerCount()).toBe(0);
+    await minutes(60);
+    expect(s.deps.look).not.toHaveBeenCalled();
+    await s.results.ended(TOWER);
+    s.over(TOWER, null, "needs_answer"); await s.results.ended(TOWER);
+    expect(s.told()).toEqual([]);
+    s.over(TOWER, null, "error");
+    await s.results.ended(LAPTOP);
+    expect(s.told()).toEqual([]);
+    await s.results.ended(TOWER); await s.results.ended(TOWER);
+    expect(s.told()).toEqual([["me", "tower failed"]]);
+  });
+
+  it("isn't told to an agent that has heard so, by reading or by its own stop, but to another chat that asked", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.results.started("other", "one", TOWER);
+    s.results.heard("me", TOWER);
+    s.over(TOWER);
+    await s.results.ended(TOWER);
+    expect(s.told()).toEqual([["other", "tower completed"]]);
+  });
+
+  it("waits until its chat's own turn is over, and comes as one for all that ended by then", async () => {
+    const s = setup();
+    s.ready.is = "later";
+    for (const [request, session] of [["one", TOWER], ["two", TOWER], ["three", LAPTOP]] as const) s.results.started("me", request, session);
+    s.over(TOWER); await s.results.ended(TOWER);
+    s.over(LAPTOP); await s.results.ended(LAPTOP);
+    expect(s.told()).toEqual([]);
+    s.ready.is = "now";
+    await s.results.idle("me"); await s.results.idle("me");
+    expect(s.told()).toEqual([["me", "tower completed", "laptop completed"]]);
+  });
+
+  it("starts nothing after the person's Stop, in an archived chat, or a day later", async () => {
+    const s = setup();
+    s.results.started("stopped", "one", TOWER); s.results.stopped("stopped");
+    s.results.started("archived", "one", LAPTOP); s.ready.is = "never";
+    s.over(TOWER); s.over(LAPTOP);
+    await s.results.ended(TOWER); await s.results.ended(LAPTOP);
+    s.ready.is = "now";
+    await s.results.idle("archived");
+    // It ended while no app was open.
+    s.results.started("late", "one", TOWER); s.over(TOWER, START - DAY - 1);
+    await s.results.back(() => true);
+    // It ended in time, but its chat worked for more than a day.
+    s.results.started("busy", "one", TOWER); s.over(TOWER); s.ready.is = "later";
+    await s.results.ended(TOWER);
+    vi.setSystemTime(START + DAY + 1); s.ready.is = "now";
+    await s.results.idle("busy");
+    expect([s.told(), localElsewhere("open"), localElsewhere("over")]).toEqual([[], [], []]);
+  });
+
+  it("is caught up after a restart when that place says when it ended, and never without that", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.results.started("unknown", "one", LAPTOP);
+    s.over(TOWER, START + MIN); s.over(LAPTOP, null);
+    vi.setSystemTime(START + 60 * MIN);
+    await s.restart().back(() => true);
+    expect(s.told()).toEqual([["me", "tower completed"]]);
+    expect(localElsewhere("dropped").map(row => row.chatId)).toEqual(["unknown"]);
+  });
+
+  it("needs no time from a place whose end this app hears itself, or has just seen at work", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.works(CLOUD); s.results.started("me", "two", CLOUD);
+    await minutes(300);
+    s.over(TOWER, null); await s.results.ended(TOWER);
+    expect(s.told()).toEqual([["me", "tower completed"]]);
+    s.over(CLOUD, null); await minutes(1);
+    expect(s.told().slice(1)).toEqual([["me", "cloud completed"]]);
+  });
+
+  it("comes never rather than twice when nobody can say whether the turn began, and again when it surely didn't", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.over(TOWER);
+    s.answers.tell = "not_delivered"; await s.results.ended(TOWER);
+    s.answers.tell = "unknown"; await s.results.idle("me");
+    s.answers.tell = "delivered"; await s.results.idle("me"); await s.restart().idle("me");
+    expect(s.told()).toHaveLength(2);
+  });
+
+  it("lets a Stop win that comes while the turn is being started", async () => {
+    const s = setup();
+    s.results.started("me", "one", TOWER); s.over(TOWER);
+    s.deps.tell.mockImplementationOnce(async () => { s.results.stopped("me"); return "not_delivered"; });
+    await s.results.ended(TOWER); await s.results.idle("me");
+    expect(s.told()).toHaveLength(1);
+  });
+
+  it("stays open while nobody answers, and is let go after a day of silence", async () => {
+    const s = setup();
+    s.results.started("me", "one", CLOUD);
+    await minutes(30);
+    s.works(CLOUD);
+    await minutes(1);
+    s.there.set(CLOUD, "silent");
+    await minutes(24 * 60 - 1);
+    expect(localElsewhere("open")).toHaveLength(1);
+    await minutes(2);
+    const asked = s.deps.look.mock.calls.length;
+    await minutes(60);
+    expect([localElsewhere("open"), s.deps.look.mock.calls.length, s.told()]).toEqual([[], asked, []]);
+  });
+
+  it(`asks the person after ${RESULT_ROUNDS} times without them, and goes on once they write`, async () => {
+    const s = setup();
+    const round = async (at: number) => { s.results.started("me", `r${at}`, TOWER); s.over(TOWER); await s.results.ended(TOWER); };
+    for (let at = 0; at < RESULT_ROUNDS; at++) await round(at);
+    expect([s.told().length, s.deps.held.mock.calls]).toEqual([RESULT_ROUNDS, []]);
+    await round(RESULT_ROUNDS);
+    expect([s.told().length, s.deps.held.mock.calls]).toEqual([RESULT_ROUNDS, [["me", RESULT_ROUNDS]]]);
+    s.results.person("me");
+    await s.results.idle("me");
+    expect(s.told()).toHaveLength(RESULT_ROUNDS + 1);
+  });
+});
