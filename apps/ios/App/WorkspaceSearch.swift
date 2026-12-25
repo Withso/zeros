@@ -5,8 +5,12 @@ import ZerosCore
 /// looks through the lists this iPhone has loaded, so it works offline.
 struct WorkspaceSearch: View {
     let scope: OrganizationStores
+    @Binding var place: HomePlace
     @State private var query = ""
     @State private var repository: String?
+    @State private var safeBottom: CGFloat = 0
+    @FocusState private var typing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let store = scope.workspaces
@@ -46,8 +50,19 @@ struct WorkspaceSearch: View {
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            // The keyboard would push it up.
+            if !typing {
+                PlaceBar(place: place) { if $0 == .search { typing = true } else { place = $0 } }
+                    .padding(.bottom, BottomGap.of(safeBottom))
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: typing)
+        .readsBottomInset(into: $safeBottom)
         // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
+        .searchFocused($typing)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
     }

@@ -33,8 +33,10 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(heading(app).waitForExistence(timeout: 10))
     }
 
-    /// One of the bottom bar's tabs.
-    @MainActor private func tab(_ app: XCUIApplication, _ name: String) -> XCUIElement { app.tabBars.buttons[name].firstMatch }
+    /// One of the bottom bar's two places.
+    @MainActor private func tab(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        app.buttons["menu-" + name.lowercased()].firstMatch
+    }
 
     /// Opens the View menu, chooses down the path and closes it with a tap beside it: a choice leaves the menu open.
     @MainActor private func choose(_ app: XCUIApplication, _ path: String...) {
@@ -217,7 +219,7 @@ final class LaunchTests: XCTestCase {
     }
 
     /// The bottom bar: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
-    /// scrolled it. The bar leaves inside a workspace.
+    /// scrolled it. The bar leaves while you type and inside a workspace.
     @MainActor
     func testBottomMenuSwitchesBetweenHomeAndSearch() throws {
         let app = fixtureApp()
@@ -247,7 +249,7 @@ final class LaunchTests: XCTestCase {
             XCTAssertTrue(eventually { app.buttons[chip].readsWellOnGlass }, chip)
         }
         type("parity", into: field)
-        XCTAssertTrue(eventually { !row(2).isShown })
+        XCTAssertTrue(eventually { !row(2).isShown && !home.isShown })
         row(1).tap()
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { !home.isShown })
@@ -255,7 +257,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "parity")
         XCTAssertTrue(eventually { row(1).isShown && !row(2).isShown })
-        XCTAssertTrue(field.isShown)
+        XCTAssertTrue(field.isShown && home.isShown)
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
         // Apple's X clears the field and closes the keyboard, and only the workspace just opened is recent.
@@ -278,6 +280,11 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
         backButton(app).tap()
         XCTAssertTrue(eventually { field.isShown && row(1).isShown })
+        // Search once more opens the keyboard, and the bar makes room for it.
+        search.tap()
+        XCTAssertTrue(eventually { field.value(forKey: "hasKeyboardFocus") as? Bool == true && !home.isShown })
+        app.buttons["Close"].tap()
+        XCTAssertTrue(eventually { home.isShown && search.isSelected })
         // Last, since it changes the text size, at which Home would lose its place.
         try auditNamingIssues(app)
     }
