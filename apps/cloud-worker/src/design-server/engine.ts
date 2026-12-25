@@ -97,7 +97,9 @@ export class DesignEngine {
             return {
               ...read,
               owner: this.owner(workspace, read.directoryId),
+              // Named by its key, as every other snapshot: the canvas never shows an answer that names another checkout.
               snapshot: { ...read.snapshot, directoryId: read.directoryId, directory: designDirectory,
+                lint: { ...read.snapshot.lint, workspacePath: workspace.id },
                 protocolCapability: hostLocalResources ? this.capability(workspace) : null },
             };
           } catch (error) {

@@ -69,8 +69,10 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await readFile(join(root, (initialized.snapshot as { directory?: string }).directory ?? "", file!), "utf8")).toContain("<");
 
     const navigation = await engine.handle("design.navigation.read", { workspaceId: KEY }, admission) as
-      { owner: { workspaceId: string; placement: string; organizationId: string }; catalogRevision: string; directoryId: string; frames?: { file: string }[]; snapshot: { frames: { file: string }[] } };
+      { owner: { workspaceId: string; placement: string; organizationId: string }; catalogRevision: string; directoryId: string; frames?: { file: string }[]; snapshot: { frames: { file: string }[]; lint: { workspacePath: string } } };
     expect(navigation.owner).toMatchObject({ workspaceId: KEY, placement: "cloud" });
+    // The canvas opens with this answer, and waits without an error while it names the machine's folder.
+    expect(navigation.snapshot.lint.workspacePath).toBe(KEY);
 
     const prepared = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId,
       catalogRevision: navigation.catalogRevision, files: [file!] }, admission) as { frames: { file: string }[] };
