@@ -68,6 +68,20 @@ it("never approves by the Enter key, and offers nothing wider than this once", a
   expect(button("don't ask again")).toBeUndefined();
 });
 
+it("hears a key only while its chat is shown", async () => {
+  const backspace = () => act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+  });
+  await event(ask());
+  await show(id(), false);
+  await backspace();
+  expect(answer).not.toHaveBeenCalled();
+  await show();
+  await backspace();
+  expect(answer.mock.calls[0]![2]).toEqual({ decision: "deny" });
+});
+
 it("asks one at a time, a question by its text, and only in the chat it is for", async () => {
   await event(ask({ chatId: OTHER_CHAT, title: "Edit: hidden.ts" }));
   expect(element.textContent).toBe("");

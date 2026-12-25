@@ -16,6 +16,7 @@ import {
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
+import { RemoteMenus } from "../../platform/bridge/remote-menus";
 import { myUserId } from "../../platform/team-sharing-state";
 import { openRemoteWorkspaceKeys } from "../../state/remote-workspace-catalog";
 import { forgetTyped, retainCreates } from "./remote-create-here";
@@ -115,6 +116,8 @@ export async function disconnectMachine(machine: RemoteMachine): Promise<{ ok: b
   return activeRemoteHostBridge()?.disconnect(machine.hostId);
 }
 
+const savedHere = () => { try { return globalThis.localStorage; } catch { return undefined; } };
+
 const endedToast = (hostId: string) => `remote-access:${hostId}`;
 
 /**
@@ -126,6 +129,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   let live = true;
   const bridge = new RemoteHostBridge({
     commands: runtime.commands,
+    menus: new RemoteMenus(savedHere()),
     active: () => live && runtime.active(),
     chatFinished: chatKey => noteChatsFinished([chatKey]),
     hostsChanged(listed) {

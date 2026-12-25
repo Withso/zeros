@@ -17,7 +17,7 @@ const OWN_PARTS: Record<string, string> = {
   "features/remote-hosts/handout-approval.tsx": "Another computer's question about work that a chat hands it, in the shared approval card. Only that computer can say it was answered.",
   "features/remote-hosts/remote-approvals.tsx": `${REPLACED}the approval card.`,
   "features/remote-hosts/remote-chat-controls.tsx": `${REPLACED}the model menu and the permission button.`,
-  "features/remote-hosts/remote-chat-dock.tsx": `${REPLACED}the message box. What came back and "You can’t run agents" stay.`,
+  "features/remote-hosts/remote-chat-dock.tsx": "Answers the shared message box for a chat there. It draws only what came back unsent and \"You can’t run agents\".",
   "features/remote-hosts/remote-computer-expired.tsx": "Says that the computer isn't connected, and what brings it back. This Mac and Cloud are never paired.",
   "features/remote-hosts/remote-model-picker.tsx": `${REPLACED}the model menu.`,
   "features/remote-hosts/remote-share-dialog.tsx": "Asks before a repository is shared with a computer, which this Mac and Cloud don't need.",
