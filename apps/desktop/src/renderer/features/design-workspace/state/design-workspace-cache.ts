@@ -619,6 +619,14 @@ function resolveLocalFrameSourceVersion(
   );
 }
 
+/** The version of a frame that holds a save: its own, or a later one made since. */
+export function designFrameVersionSince(workspaceId: string, frame: string, saved: string): string {
+  const confirmed = currentFrameSourceVersion(workspaceId, frame);
+  const lineage = localFrameGenerationByOwner.get(frameMutationKey(workspaceId, frame));
+  const older = lineage?.current !== confirmed && lineage?.ancestors.includes(confirmed ?? "");
+  return confirmed && !older ? confirmed : saved;
+}
+
 /** Match only optimistic-concurrency rejections — the engine's compat guards
  * ("… changed before the mutation …") and Foundation revision conflicts. The
  * write was rejected outright for these, so retrying cannot double-apply.
