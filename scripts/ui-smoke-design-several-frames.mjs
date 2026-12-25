@@ -89,8 +89,9 @@ export async function runDesignSeveralFramesSmoke({ page, check }) {
   await expect.poll(places).toEqual(start);
   await pick("home.html", { shift: true });
   await expect.poll(title).toBe("3 frames");
-  check("different values read Mixed", await field("Width").inputValue() === "" && await field("Width").getAttribute("placeholder") === "Mixed" &&
-    await field("Height").inputValue() === "900");
+  await expect(field("Width")).toHaveValue("");
+  await expect(field("Width")).toHaveAttribute("placeholder", "Mixed");
+  check("different values read Mixed", await field("Height").inputValue() === "900");
   await shot("2-mixed");
 
   const before = await saves();
