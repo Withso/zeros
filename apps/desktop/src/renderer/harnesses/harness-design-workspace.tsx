@@ -1473,7 +1473,7 @@ async function main() {
     distant?: Map<string, string>;
     intent?: string;
     snapshot: typeof currentWorkspaceSnapshot;
-    kind?: "geometry" | "transfer";
+    kind?: "geometry" | "transfer" | "frame";
     frame?: string;
   }> = [];
   const layoutRedo: typeof layoutUndo = [];
@@ -1720,9 +1720,9 @@ async function main() {
         if (params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
         if ((window as Window & { __zerosHarnessRejectFrameDuplicate?: boolean }).__zerosHarnessRejectFrameDuplicate)
           throw new Error("The copy was refused.");
-        layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot });
-        layoutRedo.length = 0;
         const file = `copy-${++nestedFrameCounter}.html`;
+        layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot, kind: "frame", frame: file });
+        layoutRedo.length = 0;
         const sourceVersion = nextStyleSourceVersion();
         const source = original.file === "home.html" ? currentHomeSource : currentPricingSource;
         const geometry = params.geometry as { x: number; y: number; w: number; h: number; z: number } | undefined;
@@ -2953,6 +2953,10 @@ async function main() {
           (frame) => frame.file === frameFile,
         );
         if (!deleted) throw new Error(`Frame not found: ${frameFile}`);
+        if (layoutGestureHarness) {
+          layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot, kind: "frame", frame: frameFile });
+          layoutRedo.length = 0;
+        }
         currentWorkspaceSnapshot = {
           ...currentWorkspaceSnapshot,
           frames: currentWorkspaceSnapshot.frames.filter(

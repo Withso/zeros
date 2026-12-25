@@ -80,7 +80,7 @@ import {
   setDesignHistoryPresentationOwnerReader,
 } from "./design-history-presentation";
 import { clearCommittedDesignLivePreviewStyles, noteDesignHistoryInput } from "./design-live-preview";
-import { designEditGroupGoesOn, designEditGroupsKnown, designGroupedPlace } from "./design-edit-groups";
+import { designEditGroupsKnown, designEditGroupStep, designGroupedPlace } from "./design-edit-groups";
 import { designSourceVectorCache } from "../design-source-vector";
 import {
   designRuntimeFrameState,
@@ -2955,6 +2955,14 @@ export async function applyDesignHistoryCached(
   return trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
 }
 
+/** The change to several frames that a step of undo or redo belongs to. */
+export function designHistoryGroupStep(workspaceId: string, direction: "undo" | "redo", { historyFrame, result }: Pick<DesignApiMutationReplyWire, "historyFrame" | "result">) {
+  return historyFrame ? designEditGroupStep(workspaceId, direction, { frame: historyFrame, intent: result?.receipt.intent }, (file) => {
+    const saved = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((candidate) => candidate.file === file);
+    return saved && { version: saved.sourceVersion, place: designGroupedPlace({ x: saved.x, y: saved.y, w: saved.width, h: saved.height, z: saved.z }) };
+  }) : null;
+}
+
 /** One press of undo or redo, for every step it takes. */
 interface DesignHistoryPress {
   /** What was saved before it. A later change waits behind it. */
@@ -3198,10 +3206,7 @@ async function applyDesignHistoryInLane(
       invalidateWorkspaceDesignFoundations(workspaceId);
     }
     if (historyFrame) await groupsKnown;
-    const goesOn = historyFrame && currentOwner() && designEditGroupGoesOn(workspaceId, direction, { frame: historyFrame, intent: result.result?.receipt.intent }, (file) => {
-      const saved = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((candidate) => candidate.file === file);
-      return saved && { version: saved.sourceVersion, place: designGroupedPlace({ x: saved.x, y: saved.y, w: saved.width, h: saved.height, z: saved.z }) };
-    });
+    const goesOn = historyFrame && currentOwner() && designHistoryGroupStep(workspaceId, direction, { ...result, historyFrame })?.goesOn;
     return goesOn ? applyDesignHistoryInLane(workspaceId, frame, direction, { groupsKnown, livePreviewSequence, selectionOwner, visualIntent }) : result;
   };
   if (!press) return runLocalDesignMutation(workspaceId, step, "history", recover);

@@ -48,6 +48,7 @@ import {
   type DesignOperation,
 } from "@zeros/design-core";
 import { DESIGN_MAX_FRAMES_PER_PAGE, normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
+import { DESIGN_COPY_PLACEMENT_CAPABILITY } from "@zeros/protocol/design-relocation";
 import {
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
   type DesignRuntimeNodeDetails,
@@ -202,6 +203,9 @@ import {
 import { layerRowKey } from "./design-layer-panel-rows";
 import { startDesignLayoutDrag } from "./design-layout-drag-gesture";
 import { designLayersAreOrdered, startDesignOrderKeys, type DesignOrderKey, type DesignOrderKeys } from "./design-order-keys";
+import { DESIGN_NO_PLACE, designGroupedPlace, rememberDesignEditGroup, type DesignGroupedEdit } from "./state/design-edit-groups";
+import { designAcrossSelection, designFramesCopyGeometry } from "./design-frames-copy";
+import { designBoundsOf } from "./design-selection-placement";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
@@ -1097,6 +1101,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     setHitStackMenu(null);
   }, [workspaceId, active, view.activePageId]);
   const frameActionIntentRef = useRef(0);
+  const acrossCopyIntentRef = useRef(0);
+  /** Copies of several frames that are still being saved. */
+  const acrossCopyRef = useRef<{ owner: ReturnType<typeof captureDesignPageOwner>; selectionEvent: number | undefined; selecting: Promise<boolean> } | null>(null);
+  const deleteAcrossFramesRef = useRef<() => boolean>(() => false);
   const frameActionPendingRef = useRef(0);
   const pendingFrameCopyRef = useRef<{
     owner: ReturnType<typeof captureDesignPageOwner>;
@@ -2656,8 +2664,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       owner: ReturnType<typeof captureDesignPageOwner>;
       /** A paste: the copy goes to the owner's page, wherever its frame is. */
       anyPage?: boolean;
-    }) => {
-      if (!workspaceId) return;
+      /** One of several copies. Who asked for all of them selects them, brings
+       * them into view and says what went wrong. */
+      among?: { geometry?: DesignFrameGeometryWire };
+    }): Promise<DesignCanvasFrameWire | null> => {
+      if (!workspaceId) return null;
       const selected = designWorkspaceView(workspaceId);
       const frameView = target?.frame ?? designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data)
         .find(candidate => candidate.file === selected.selectedFrame);
@@ -2665,25 +2676,25 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const frame = capture?.frame ?? (duplicateMode === "independent" ? frameView : designPresentedFrame(frameView));
       if (!frame) {
         toast.error(DESIGN_COPY_PREPARING, { id: DESIGN_COPY_PREPARING });
-        return;
+        return null;
       }
       if (capture?.identityUnknown && duplicateMode !== "independent") {
         toast.error("Couldn’t safely duplicate this frame", {
           description: "Component identity is unavailable. Update the Local engine or choose Duplicate as independent frame.",
         });
-        return;
+        return null;
       }
       const componentCopy = capture?.componentCopy;
       const sourceVersion = capture?.sourceVersion ?? (isPreparedDesignFrame(frame) ? frame.sourceVersion : undefined);
       if (capture?.statePreview) toast.info("State-preview copies use Default.");
       if (frameActionPendingRef.current >= 256) {
         toast.error("Let the pending copies finish before adding more");
-        return;
+        return null;
       }
       const owner = target?.owner ?? captureDesignPageOwner(workspaceId);
       if (!isCurrentDesignPageOwner(owner) || (target && !target.anyPage && frame.pageId !== owner.pageId)) {
         toast.error("The frame's page changed before it could be copied.");
-        return;
+        return null;
       }
       const intent = ++frameActionIntentRef.current;
       frameActionPendingRef.current++;
@@ -2693,7 +2704,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const catalog = normalizeDesignPagesSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!);
       const pageId = owner.pageId ?? catalog.pages[0]?.id;
       const page = designFrameViews(catalog).filter((candidate) => candidate.pageId === pageId);
-      const geometry = designFrameCopyGeometry([...page, ...[...pendingFrameCopySlotsRef.current.values()]
+      const geometry = target?.among?.geometry ?? designFrameCopyGeometry([...page, ...[...pendingFrameCopySlotsRef.current.values()]
         .filter((slot) => slot.pageId === pageId)], frame);
       pendingFrameCopySlotsRef.current.set(intent, { pageId, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h });
       const article = frameElementsRef.current.get(frame.file);
@@ -2704,28 +2715,32 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }) : null;
       if (provisional) {
         provisionalCopiesRef.current.add(provisional.retire);
-        revealAgentRects([{ x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h }]);
+        if (!target?.among) revealAgentRects([{ x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h }]);
       }
+      const place = target?.among?.geometry;
       const save = duplicateDesignFrameCached(workspaceId, frame.file, owner.pageId,
-        componentCopy ? { sourceVersion, componentCopy } : undefined);
+        componentCopy || place ? { sourceVersion, ...(componentCopy ? { componentCopy } : {}), ...(place ? { geometry: place } : {}) } : undefined);
       const pending = { owner, selectionEvent: selected.selectionEvent, frame: frame.file,
         result: save.then(result => result.snapshot.frames.find(candidate => candidate.file === result.frame.file) ?? null) };
-      pendingFrameCopyRef.current = pending;
+      if (!target?.among) pendingFrameCopyRef.current = pending;
       try {
         savedEditingSession?.retain(save);
         const duplicate = await pending.result;
         if (duplicate) provisional?.handoff(duplicate, (file) => frameElementsRef.current.get(file));
         else provisional?.retire();
-        if (frameActionIntentRef.current !== intent || !isCurrentDesignPageOwner(owner) || designWorkspaceView(workspaceId).selectionEvent !== selected.selectionEvent) return;
-        if (duplicate) {
+        if (duplicate && !target?.among && frameActionIntentRef.current === intent && isCurrentDesignPageOwner(owner) &&
+          designWorkspaceView(workspaceId).selectionEvent === selected.selectionEvent) {
           // A main's copy is an instance with its own panel; anything else
           // shows what the original showed until the copy reads back.
           if (!componentCopy) handDesignSelectionPresentation(workspaceId, { frame: frame.file, nodeId: null }, { frame: duplicate.file, nodeId: null });
           void selectDesignFrame(workspaceId, duplicate, { selected: true, reveal: true, owner }).catch(() => {});
         }
+        return duplicate;
       } catch (error) {
         provisional?.retire();
+        if (target?.among) throw error;
         toast.error(duplicateMode === "copy" ? "Couldn’t copy the frame" : "Couldn’t duplicate the frame", { description: errorMessage(error) });
+        return null;
       } finally {
         if (provisional) provisionalCopiesRef.current.delete(provisional.retire);
         pendingFrameCopySlotsRef.current.delete(intent);
@@ -2735,6 +2750,57 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [workspaceId, savedEditingSession, revealAgentRects],
   );
+
+  /** ⌘D for several frames, or layers of several: one change, one Undo. */
+  const duplicateAcrossFrames = useCallback((): boolean => {
+    const selection = newDesignTab && workspaceId && folder ? designAcrossSelection(workspaceId) : null;
+    if (!selection) return false;
+    const id = workspaceId!, { partly } = selection, owner = captureDesignPageOwner(id);
+    // From left to right, so that without a place of their own they keep their order too.
+    const whole = [...selection.whole].sort((a, b) => a.x - b.x || a.y - b.y);
+    if (partly.some(({ nodeIds }) => nodeIds.some(isDesignComponentPartNodeId))) {
+      toast.error("Couldn’t duplicate everything", { description: errorMessage(new DesignComponentPartWriteError()) });
+      return true;
+    }
+    const sources = whole.map((frame) => designPresentedFrame(frame));
+    if (sources.some((frame) => !frame) || partly.some(({ frame }) => !isPreparedDesignFrame(frame))) {
+      toast.error(DESIGN_COPY_PREPARING, { id: DESIGN_COPY_PREPARING });
+      return true;
+    }
+    const page = [...designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(id).data).filter(({ pageId }) => pageId === owner.pageId),
+      ...[...pendingFrameCopySlotsRef.current.values()].filter(({ pageId }) => pageId === owner.pageId)];
+    const places = whole.length && getActiveBridge()?.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, id)
+      ? designFramesCopyGeometry(page, whole) : [];
+    const { selectionEvent, selectedTargets: originals } = designWorkspaceView(id), intent = ++acrossCopyIntentRef.current;
+    const saves = [
+      ...whole.map(async (frame, index) => {
+        const copy = await duplicateSelectedFrame("duplicate", { frame, owner, among: { geometry: places[index] } });
+        return copy && { targets: [{ frame: copy.file }], edit: { frame: copy.file, before: DESIGN_NO_PLACE, after: designGroupedPlace(frameGeometry(copy)) } };
+      }),
+      ...partly.map(async ({ frame, nodeIds }) => {
+        const done = await applyDesignNodeAction({ workspaceId: id, folder: folder!, action: "duplicate", layers: { frame: frame.file, nodeIds } });
+        return done && { targets: done.copies.map((nodeId) => ({ frame: frame.file, nodeId })), edit: done.edit };
+      }),
+    ];
+    if (places.length) revealAgentRects([designBoundsOf(places.map(({ x, y, w, h }) => ({ x, y, width: w, height: h })))!]);
+    const saving = Promise.allSettled(saves).then((all) => {
+      const failed = all.find((save) => save.status === "rejected");
+      if (failed) toast.error("Couldn’t duplicate everything", { description: errorMessage(failed.reason) });
+      return all.flatMap((save) => save.status === "fulfilled" && save.value ? [save.value] : []);
+    });
+    rememberDesignEditGroup(id, saving.then((done) => done.map(({ edit }) => edit)),
+      saving.then((done) => ({ undo: originals, redo: done.flatMap(({ targets }) => targets) })));
+    savedEditingSession?.retain(saving);
+    const selecting = saving.then(async (done) => {
+      if (!done.length || acrossCopyIntentRef.current !== intent || !isCurrentDesignPageOwner(owner) || designWorkspaceView(id).selectionEvent !== selectionEvent) return false;
+      await selectDesignTargets({ workspaceId: id, folder: folder!, owner, targets: done.flatMap(({ targets }) => targets) }).catch(() => {});
+      return true;
+    });
+    const copying = { owner, selectionEvent, selecting };
+    acrossCopyRef.current = copying;
+    void selecting.finally(() => { if (acrossCopyRef.current === copying) acrossCopyRef.current = null; });
+    return true;
+  }, [workspaceId, folder, newDesignTab, duplicateSelectedFrame, revealAgentRects, savedEditingSession]);
 
   const deleteSelectedFrame = useCallback(async (frame: DesignCanvasFrameWire) => {
     const pending = pendingFrameCopyRef.current;
@@ -2789,39 +2855,49 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   /** What is selected in several frames goes together, or all of it stays.
    * False when one frame has it all. */
   const deleteAcrossFrames = useCallback((confirmed?: DesignPendingDeletion): boolean => {
-    if (!newDesignTab || !workspaceId || !folder) return false;
-    const { selectedTargets, selectedFrame } = designWorkspaceView(workspaceId);
-    const frames = (designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames ?? [])
-      .filter((frame) => selectedTargets.some((target) => target.frame === frame.file));
-    if (frames.length < 2) return false;
-    const layersOf = (file: string) => selectedTargets.flatMap(({ frame, nodeId }) => frame === file && nodeId ? [nodeId] : []);
-    const isWhole = (frame: DesignCanvasFrameWire) => frame.kind === "text" || selectedTargets.some((target) => target.frame === frame.file && !target.nodeId);
-    const whole = frames.filter(isWhole), partly = frames.filter((frame) => !isWhole(frame));
+    const selection = newDesignTab && workspaceId && folder ? designAcrossSelection(workspaceId) : null;
+    if (!selection || !workspaceId || !folder) return false;
+    const { selectedFrame, selectionEvent, selectedTargets: deleted } = designWorkspaceView(workspaceId), copying = acrossCopyRef.current;
+    if (copying && copying.selectionEvent === selectionEvent && isCurrentDesignPageOwner(copying.owner)) {
+      // Delete right after ⌘D is about the copies, which don't exist yet.
+      void copying.selecting.then((selected) => { if (selected) deleteAcrossFramesRef.current(); });
+      return true;
+    }
+    const { whole, partly } = selection;
     const runtime = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
     const treeOf = (file: string) => runtime?.[file]?.snapshot?.tree;
     // One of them is still being read.
-    if (partly.some((frame) => !treeOf(frame.file))) return true;
-    if (partly.some((frame) => layersOf(frame.file).some(isDesignComponentPartNodeId))) {
+    if (partly.some(({ frame }) => !treeOf(frame.file))) return true;
+    if (partly.some(({ nodeIds }) => nodeIds.some(isDesignComponentPartNodeId))) {
       toast.error("Couldn’t delete everything", { description: errorMessage(new DesignComponentPartWriteError()) });
       return true;
     }
-    const controls = [...new Set(partly.flatMap((frame) => designDeleteBoundControls(workspaceId, frame as never, treeOf(frame.file)!, layersOf(frame.file))))];
+    const controls = [...new Set(partly.flatMap(({ frame, nodeIds }) => designDeleteBoundControls(workspaceId, frame as never, treeOf(frame.file)!, nodeIds)))];
     const pending = controls.length && !confirmed ? captureDesignPendingDeletion(workspaceId) : null;
     if (pending) {
       askBoundDelete(controls, pending);
       return true;
     }
     if (whole.length) void selectDesignTargets({ workspaceId, folder, explicit: false, targets: whole.map(({ file }) => ({ frame: file })) }).catch(() => {});
-    else void selectDesignFrame(workspaceId, partly.find(({ file }) => file === selectedFrame) ?? partly[0]!, { removed: true }).catch(() => {});
+    else void selectDesignFrame(workspaceId, (partly.find(({ frame }) => frame.file === selectedFrame) ?? partly[0]!).frame, { removed: true }).catch(() => {});
+    const edits: DesignGroupedEdit[] = [];
     const save = (async () => {
-      for (const { file } of partly) await applyDesignNodeAction({ workspaceId, folder, action: "delete", layers: { frame: file, nodeIds: layersOf(file) } });
+      for (const { frame, nodeIds } of partly) {
+        const done = await applyDesignNodeAction({ workspaceId, folder, action: "delete", layers: { frame: frame.file, nodeIds } });
+        if (done) edits.push(done.edit);
+      }
       // A main last: by then its instances may be gone, and nobody has to be asked.
-      await onDeleteFrame(...whole.filter(({ component }) => !component), ...whole.filter(({ component }) => component));
+      const isMain = (frame: DesignFrameView) => "component" in frame && Boolean(frame.component);
+      await onDeleteFrame(...whole.filter((frame) => !isMain(frame)), ...whole.filter(isMain));
+      const left = new Set(designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).map(({ file }) => file));
+      for (const frame of whole) if (!left.has(frame.file)) edits.push({ frame: frame.file, before: designGroupedPlace(frameGeometry(frame)), after: DESIGN_NO_PLACE });
     })();
+    rememberDesignEditGroup(workspaceId, save.then(() => edits, () => edits), Promise.resolve({ undo: deleted, redo: [] }));
     savedEditingSession?.retain(save);
     void save.catch((error: unknown) => toast.error("Couldn’t delete everything", { description: errorMessage(error) }));
     return true;
   }, [workspaceId, folder, newDesignTab, askBoundDelete, onDeleteFrame, savedEditingSession]);
+  deleteAcrossFramesRef.current = deleteAcrossFrames;
 
   const navigateToNode = useCallback(
     (nodeId: string) => {
@@ -6934,6 +7010,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
         } else {
+          if (duplicateAcrossFrames()) return;
           if (shortcutFrame?.kind === "text" || !selectedNodeIsTarget) {
             void duplicateSelectedFrame();
           } else {
@@ -7296,6 +7373,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     deleteSelectedFrame,
     deleteAcrossFrames,
     deleteSelectedNode,
+    duplicateAcrossFrames,
     duplicateSelectedFrame,
     duplicateSelectedNode,
     commitInlineSpacing,

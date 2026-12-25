@@ -252,6 +252,7 @@ import {
   hasPendingDesignRootSizing,
   trackDesignRootSizing,
   applyDesignHistoryCached,
+  designHistoryGroupStep,
   designWorkspaceSnapshotCache,
   saveDesigns,
   updateDesignFrameGeometryCached,
@@ -2109,10 +2110,11 @@ export const DesignInspector = React.memo(function DesignInspector({
           // A frame-level step restores its own frame selection below; an
           // in-document step brings back the node selection of the state it
           // returns to.
-          settleDesignHistorySelection(workspaceId, result.historySelection === undefined ? result.historyFrame ?? null : null);
+          const together = designHistoryGroupStep(workspaceId, direction, result)?.selection;
+          settleDesignHistorySelection(workspaceId, result.historySelection === undefined && !together ? result.historyFrame ?? null : null);
           void restoreDesignPageHistorySelection(workspaceId, owner, result, direction, (itemId, page) => {
             setDesignCanvasItemSelection(designCanvasItemOwner(workspaceId, owner.directoryId, page.id), itemId);
-          }).catch((selectionError: unknown) => {
+          }, together).catch((selectionError: unknown) => {
             toast.error("Couldn’t save the restored frame selection", {
               description: errorMessage(selectionError),
             });

@@ -118,7 +118,7 @@ export function DesignWorkspaceColumn({
   const surfaceActive = useDocumentActive(tabActive);
   const deletingFrameFilesRef = useRef(new Set<string>());
   const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
-    frames: readonly DesignCanvasFrameWire[];
+    frames: readonly Pick<DesignCanvasFrameWire, "file">[];
     usage: readonly DesignFrameComponentUsage[];
     owner: ReturnType<typeof captureDesignPageOwner>;
   } | null>(null);
@@ -362,7 +362,7 @@ export function DesignWorkspaceColumn({
   );
   /** Deletes a frame, or says who still uses it. */
   const deleteOneFrame = useCallback(
-    async (candidate: DesignCanvasFrameWire, confirmed: boolean): Promise<DesignFrameComponentUsage | null> => {
+    async (candidate: Pick<DesignCanvasFrameWire, "file">, confirmed: boolean): Promise<DesignFrameComponentUsage | null> => {
       if (!workspaceId || deletingFrameFilesRef.current.has(candidate.file)) {
         return null;
       }
@@ -393,9 +393,9 @@ export function DesignWorkspaceColumn({
     },
     [workspaceId, folder],
   );
-  const deleteFrames = useCallback(async (...candidates: DesignCanvasFrameWire[]) => {
+  const deleteFrames = useCallback(async (...candidates: Pick<DesignCanvasFrameWire, "file">[]) => {
     if (!workspaceId) return;
-    const owner = captureDesignPageOwner(workspaceId), frames: DesignCanvasFrameWire[] = [], usage: DesignFrameComponentUsage[] = [];
+    const owner = captureDesignPageOwner(workspaceId), frames: Pick<DesignCanvasFrameWire, "file">[] = [], usage: DesignFrameComponentUsage[] = [];
     for (const candidate of candidates) {
       const inUse = await deleteOneFrame(candidate, false);
       if (!inUse) continue;
