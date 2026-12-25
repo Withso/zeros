@@ -72,6 +72,8 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await expect(inFrame("pricing.html", "working")).toBeVisible();
   check("a question waits at the frame of its agent, not at the page's name too", await atPage.count() === 0);
   await shot("3-waits");
+  const whole = await page.locator('[data-design-frame="home.html"] [data-design-frame-name]').evaluate((label) => [label.scrollWidth, label.clientWidth]);
+  check("a name with room beside the words stays whole", whole[0] <= whole[1], JSON.stringify(whole));
 
   await view({ zoom: 0.35, panX: 3000, panY: 120 });
   await expect(atPage).toHaveText("Waiting for you");

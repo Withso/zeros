@@ -57,23 +57,28 @@ export function designRepeatedDuplicatePlacement(
   return styles;
 }
 
-/** A deletion a person is asked to confirm: the layers it would delete and
- * everything that must still stand for Delete to mean them. */
+/** A deletion a person is asked to confirm: what it would delete and
+ * everything that must still stand for Delete to mean that. */
 export interface DesignPendingDeletion {
   owner: ReturnType<typeof captureDesignPageOwner>;
   frame: string;
-  sourceVersion: string;
   selectionEvent: number | undefined;
-  nodeIds: readonly string[];
+  /** All that is selected, each with the source of its frame. */
+  selected: string;
+}
+
+function selectedSources(workspaceId: string): string {
+  const frames = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames ?? [];
+  return JSON.stringify(designWorkspaceView(workspaceId).selectedTargets
+    .map(({ frame, nodeId }) => [frame, nodeId ?? null, frames.find(({ file }) => file === frame)?.sourceVersion ?? null]));
 }
 
 /** The current selection's deletion, captured when a person is asked. */
 export function captureDesignPendingDeletion(workspaceId: string): DesignPendingDeletion | null {
   const selection = designWorkspaceView(workspaceId);
   const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(candidate => candidate.file === selection.selectedFrame);
-  if (!frame || typeof frame.sourceVersion !== "string" || !selection.selectedNodeIds.length) return null;
-  return { owner: captureDesignPageOwner(workspaceId), frame: frame.file, sourceVersion: frame.sourceVersion,
-    selectionEvent: selection.selectionEvent, nodeIds: [...selection.selectedNodeIds] };
+  if (!frame || typeof frame.sourceVersion !== "string" || !selection.selectedTargets.some(({ nodeId }) => nodeId)) return null;
+  return { owner: captureDesignPageOwner(workspaceId), frame: frame.file, selectionEvent: selection.selectionEvent, selected: selectedSources(workspaceId) };
 }
 
 /** A pending deletion a canvas showing `workspaceId` may confirm: asked in
@@ -82,15 +87,13 @@ export function designPendingDeletionFor(pending: DesignPendingDeletion, workspa
   return !!workspaceId && pending.owner.workspaceId === workspaceId && designPendingDeletionCurrent(pending);
 }
 
-/** Whether the owner, frame, generation and selection a pending deletion
+/** Whether the owner, frame, generations and selection a pending deletion
  * was asked about all still stand. */
 export function designPendingDeletionCurrent(pending: DesignPendingDeletion): boolean {
   const { workspaceId } = pending.owner;
   const selection = designWorkspaceView(workspaceId);
-  const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(candidate => candidate.file === pending.frame);
-  return isCurrentDesignPageOwner(pending.owner) && selection.selectedFrame === pending.frame && frame?.sourceVersion === pending.sourceVersion &&
-    selection.selectionEvent === pending.selectionEvent && selection.selectedNodeIds.length === pending.nodeIds.length &&
-    selection.selectedNodeIds.every((nodeId, index) => nodeId === pending.nodeIds[index]);
+  return isCurrentDesignPageOwner(pending.owner) && selection.selectedFrame === pending.frame &&
+    selection.selectionEvent === pending.selectionEvent && selectedSources(workspaceId) === pending.selected;
 }
 
 /** Keyboard actions resolve semantic identity at the input boundary. React's
