@@ -43,7 +43,7 @@ struct WorkspaceSearch: View {
         .safeAreaBar(edge: .top, spacing: 0) {
             if !repositories.isEmpty {
                 RepositoryChips(repositories: repositories, chosen: chosen) { repository = $0 }
-                    .padding(.horizontal, 12).padding(.bottom, 2)
+                    .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
         // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.

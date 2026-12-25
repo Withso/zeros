@@ -242,6 +242,10 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["New Workspace"].isShown || app.buttons["View options"].isShown)
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
+        // The audit leaves out what stands this close to the bar.
+        for chip in ["chip-all", "chip-example/project", "chip-example/notes"] {
+            XCTAssertTrue(eventually { app.buttons[chip].readsWellOnGlass }, chip)
+        }
         type("parity", into: field)
         XCTAssertTrue(eventually { !row(2).isShown })
         row(1).tap()
