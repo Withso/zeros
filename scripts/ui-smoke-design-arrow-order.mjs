@@ -111,4 +111,27 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await page.keyboard.press("Control+d");
   await expect.poll(async () => (await order()).split(",").length).toBe(4);
   check("a copy made right after a key waits for the move", (await order()).startsWith("heading,copy,") && await page.locator("[data-sonner-toast]").count() === 0, await order());
+
+  // A grid whose first layer stands in a cell of its own, the next in a column.
+  await open();
+  await select("home-heading");
+  await page.evaluate(async (workspaceId) => {
+    const { applyDesignEditCached, designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data.frames.find(({ file }) => file === "home.html");
+    const styles = { "home-hero": { display: "grid", "grid-template-columns": "repeat(3, 1fr)" }, "home-heading": { "grid-column": "3", "grid-row": "1" }, "home-copy": { "grid-column": "2" } };
+    await applyDesignEditCached(workspaceId, frame, { schemaVersion: 1, transactionId: crypto.randomUUID(), actor: { kind: "human", id: "desktop" }, intent: "Grid", createdAt: Date.now(),
+      operations: Object.entries(styles).map(([nodeId, values]) => ({ operationId: crypto.randomUUID(), type: "node.set-styles", nodeId, styles: values, scope: "auto", responsiveContext: "base", stateContext: "default" })) });
+  }, ID);
+  await expect(layer("home-hero")).toHaveCSS("display", "grid");
+  await fits("home-heading");
+  await canvas.focus();
+  const x = (await layer("home-heading").boundingBox()).x;
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await layer("home-heading").boundingBox()).x).toBeGreaterThan(x);
+  check("a layer with a cell of its own is pushed by pixels", await order() === "heading,copy,action", await written("home-heading"));
+  await select("home-copy");
+  const inColumn = await version("home-copy");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  check("one held in a column doesn't leave it", await order() === "heading,copy,action" && await version("home-copy") === inColumn);
 }
