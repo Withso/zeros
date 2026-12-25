@@ -517,8 +517,8 @@ struct AvatarDisc: View {
     }
 }
 
-/// The avatar's letter alone, for Apple's button in the bar, which is round at 24 points. Drawn, not set as text, since a bar item caps text size and a
-/// capped letter fails the Dynamic Type audit.
+/// The avatar's letter alone, for Apple's button in the bar, which is round at 24 points. Drawn, not set as text, since a
+/// bar item caps text size and a capped letter fails the Dynamic Type audit.
 struct AvatarLetter: View {
     let name: String
     var side: CGFloat = 24

@@ -133,7 +133,6 @@ final class ScreenTourTests: XCTestCase {
                 type("co", into: field)
                 shoot(app, name + "-words")
             }
-            print(app.debugDescription)
             app.terminate()
         }
     }

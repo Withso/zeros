@@ -45,8 +45,9 @@ struct WorkspaceSearch: View {
                     .padding(.horizontal, 12).padding(.bottom, 2)
             }
         }
-        // Apple's field in the bottom bar: it moves above the keyboard while you type, with its own way out.
-        .searchable(text: $query, prompt: "Agents and workspaces…")
+        // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
+        .searchable(text: $query, placement: WorkspaceShell.split ? .automatic : .navigationBarDrawer(displayMode: .always),
+                    prompt: "Agents and workspaces…")
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
     }

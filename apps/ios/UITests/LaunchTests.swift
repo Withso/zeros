@@ -235,7 +235,6 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(search.isSelected && !home.isSelected)
         XCTAssertFalse(app.buttons["New Workspace"].isShown || app.buttons["View options"].isShown)
-        try auditNamingIssues(app)
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         type("parity", into: field)
@@ -247,6 +246,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "parity")
         XCTAssertTrue(eventually { row(1).isShown && !row(2).isShown })
+        XCTAssertTrue(field.isShown)
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
         // Cleared, only the workspace just opened is recent.
@@ -263,6 +263,14 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         waitUntilStill(project)
         XCTAssertEqual(project.frame.minY, top, accuracy: 2)
+        // Opened with no words typed, a workspace leads back to the field too.
+        search.tap()
+        row(1).tap()
+        XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
+        backButton(app).tap()
+        XCTAssertTrue(eventually { field.isShown && row(1).isShown })
+        // Last, since it changes the text size, at which Home would lose its place.
+        try auditNamingIssues(app)
     }
 
     /// Offline, Home keeps what it read and says so; the fixture's reads still answer, as a saved copy would.
@@ -1113,7 +1121,8 @@ final class LaunchTests: XCTestCase {
             case .contrast:
                 return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
                     || issue.readsWellOnGlass || behindMenu(element) || switchedOff(element)
-            case .textClipped: return insetSheet.intersects(element.frame)
+            // Apple's search field cuts its own hint at the largest sizes.
+            case .textClipped: return insetSheet.intersects(element.frame) || element.elementType == .searchField
             default: return false
             }
         }
