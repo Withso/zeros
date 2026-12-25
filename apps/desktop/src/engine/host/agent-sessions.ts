@@ -3,6 +3,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../agents/adapters/shared/jsonrpc";
 import { STDERR_TAIL } from "../agents/adapters/shared/constants";
+import { automaticModel } from "../agents/adapters/shared/exact-model-selection";
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
@@ -80,19 +81,20 @@ const OPENCODE_HOST_ENV = {
  * picker: `until-listed`, where the provider's own list says what the account
  * may use, or `always`, where it names only the newest of each kind.
  * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
- * error ends the turn, and nothing else says why. `shells`: it starts the
- * person's shell for each command outside of any sandbox, and lets go of what
- * that leaves running.
+ * error ends the turn, and nothing else says why. `swaps`: it takes another
+ * model by itself for one it doesn't have. `shells`: it starts the person's
+ * shell for each command outside of any sandbox, and lets go of what that
+ * leaves running.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; shells?: true;
+  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; swaps?: true; shells?: true;
   env?: Readonly<Record<string, string>>;
 }> = {
   claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed" },
   opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },
-  cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
+  cursor: { model: { env: "CURSOR_MODEL" }, swaps: true, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
@@ -211,6 +213,16 @@ export const HOST_MODE_RESET_TEXT = "This chat's permission mode isn't available
 /** Said once to somebody without the full terminal here, in a chat whose mode needs it. The chat keeps its mode. */
 export const HOST_MODE_ASKS_TEXT = "This chat's mode acts without asking, which needs full access to this computer. For you the agent asks.";
 export const HOST_MODEL_RESET_TEXT = "This chat's model isn't available on the host now, so the agent uses its default model.";
+
+/** Work that named its model runs on that one or not at all. */
+class ModelMissingError extends Error {
+  readonly inChat: string;
+  constructor(modelId: string) {
+    super("The model isn't available.");
+    this.name = "ModelMissingError";
+    this.inChat = `The model "${modelId}" isn't available on the host now, so this work didn't start.`;
+  }
+}
 /** How long a cancelled provider has to stop before its session is ended; the chat then opens a new one. */
 export const HOST_CANCEL_GRACE_MS = 10_000;
 /** How long a session has to take the mode that asks once a turn that acted freely is over. */
@@ -298,6 +310,7 @@ interface Turn {
   cwd: string;
   sender?: HostSender;
   choice?: HostPromptChoice;
+  exactModel?: boolean;
   controllerId?: string;
   authorize: () => boolean;
   /** Whether the person it runs for has the full terminal in this workspace now. */
@@ -364,6 +377,8 @@ type OpenSession = {
   modelId: string | null;
   /** For a provider whose sessions list their own models: the ids this session offers; null, it offers no model option. */
   models?: string[] | null;
+  /** Opened so that its provider takes no other model by itself. */
+  exact?: boolean;
   /** Its binding's resume id, which its kept default is for. */
   resumeId?: string;
 };
@@ -405,6 +420,8 @@ export type HostSessionStart = {
   chatId: string; turnId: string; provider: HostSessionProvider; cwd: string; nativeWorkspaceId: string; prompt: string;
   sender?: HostSender;
   choice?: HostPromptChoice;
+  /** It fails rather than run on another model than `choice` names. */
+  exactModel?: boolean;
   controllerId?: string; authorize: () => boolean; dispatch?: () => boolean;
   /** Whether one more turn may start on this host, asked right before it does. */
   room?: () => boolean;
@@ -500,7 +517,7 @@ export class HostAgentSessions {
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, controllerId,
-      approvals: input.approvals, sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice },
+      approvals: input.approvals, sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice }, exactModel: input.exactModel,
       // Runtime changes cancel preparation only. Access checks continue through the running turn.
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       mayActFreely: () => !!input.mayActFreely && authorized(input.mayActFreely), free: false, wasFree: false, answersItself: false,
@@ -900,7 +917,7 @@ export class HostAgentSessions {
    * ended is let go first, so the chat's next turn resumes it in a new one.
    */
   private async failureText(turn: Turn, error: unknown): Promise<string> {
-    if (error instanceof ClaudeLibraryError) return error.inChat;
+    if (error instanceof ClaudeLibraryError || error instanceof ModelMissingError) return error.inChat;
     const failure = error instanceof AgentFailureError ? error.failure : undefined;
     if (failure?.exit) turn.exit = { code: failure.exit.code };
     if (turn.exit || error instanceof JsonRpcClosedError) {
@@ -1230,17 +1247,18 @@ export class HostAgentSessions {
     Promise<{ sessionId: string; resumeFailed: boolean; notices: string[] }> {
     const choice = await this.chosen(turn);
     this.requireAccess(turn);
+    const exact = !!turn.exactModel && !!PROVIDER_SESSIONS[turn.provider].swaps && choice.modelId !== null && !automaticModel(choice.modelId);
     const existing = this.sessions.get(turn.chatId);
     if (existing) {
       this.sessions.delete(turn.chatId);
       // A provider process inherits Git identity on launch and can outlive the sender's turn.
       if (sameGitActor(existing.gitActor, input.gitActor) && existing.gitAuthor?.name === input.gitAuthor?.name &&
-          existing.gitAuthor?.email === input.gitAuthor?.email && existing.provider === turn.provider &&
+          existing.gitAuthor?.email === input.gitAuthor?.email && existing.provider === turn.provider && !!existing.exact === exact &&
           existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime) && existing.open === runsOpen(turn.provider, choice.mode)) {
         if (existing.idle) clearTimeout(existing.idle);
         existing.idle = undefined;
         this.sessions.set(turn.chatId, existing);
-        this.checkModel(turn, choice, existing);
+        await this.checkModel(gateway, turn, choice, existing);
         if (await this.applyChoice(gateway, turn, existing, choice) && this.allowed(turn))
           return { sessionId: existing.sessionId, resumeFailed: false, notices: choice.notices };
         if (this.sessions.get(turn.chatId) === existing) this.sessions.delete(turn.chatId);
@@ -1283,6 +1301,7 @@ export class HostAgentSessions {
       ...(input.gitActor !== undefined && withoutOwnGitLogin()),
       ZEROS_PERMISSION_MODE: native,
       ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
+      ...(exact ? { ZEROS_REQUIRE_EXACT_MODEL: "1" } : {}),
     };
     // Nobody else's agent gets the login of the computer's own person.
     const env = input.gitActor === undefined && this.github ? this.github.environment(own, process.env) : own;
@@ -1351,7 +1370,7 @@ export class HostAgentSessions {
       commands: new SessionCommands(), open: unbound,
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor, gitAuthor: input.gitAuthor,
       // What the provider reports it runs on and in; else what it was opened with.
-      modelId: reported?.current ?? choice.modelId,
+      modelId: reported?.current ?? choice.modelId, exact,
       ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),
       ...(offered ? { modes: offered } : {}), modeId: current === native ? choice.mode.id : current,
     };
@@ -1369,7 +1388,7 @@ export class HostAgentSessions {
       this.resetChoice(turn, choice, "mode");
       choice.mode = askMode(turn.provider);
     }
-    this.checkModel(turn, choice, session);
+    await this.checkModel(gateway, turn, choice, session);
     if (!await this.applyChoice(gateway, turn, session, choice)) {
       if (this.sessions.get(turn.chatId) === session) this.sessions.delete(turn.chatId);
       await this.endSession(gateway, session);
@@ -1384,7 +1403,8 @@ export class HostAgentSessions {
    * chat may choose, once the provider has listed its own. A choice it can't
    * use is replaced by the ask mode or the provider's default model, and the
    * turn says so once. A mode that acts without asking counts for a turn
-   * whose person may, and stays the chat's own for everybody else's.
+   * whose person may, and stays the chat's own for everybody else's. Only work that
+   * named its model fails instead.
    */
   private async chosen(turn: Turn): Promise<Choice> {
     const choice: Choice = { mode: askMode(turn.provider), modelId: null, notices: [] };
@@ -1406,6 +1426,7 @@ export class HostAgentSessions {
       this.requireAccess(turn);
       // Offered when it was chosen. Until the provider lists its models again after a start of this host, that still counts.
       if (!offered || offered.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
+      else if (turn.exactModel) throw new ModelMissingError(saved.modelId);
       else this.resetChoice(turn, choice, "model");
     }
     return choice;
@@ -1420,8 +1441,12 @@ export class HostAgentSessions {
   }
 
   /** Drops a chosen model the chat's own session doesn't offer, for a provider whose sessions list their own models. */
-  private checkModel(turn: Turn, choice: Choice, session: OpenSession): void {
+  private async checkModel(gateway: HostSessionGateway, turn: Turn, choice: Choice, session: OpenSession): Promise<void> {
     if (session.models === undefined || choice.modelId === null || session.models?.includes(choice.modelId)) return;
+    if (turn.exactModel) {
+      await this.letGo(gateway, turn.chatId, session);
+      throw new ModelMissingError(choice.modelId);
+    }
     this.resetChoice(turn, choice, "model");
     choice.modelId = null;
   }

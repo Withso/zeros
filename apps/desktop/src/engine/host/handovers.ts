@@ -85,6 +85,11 @@ export class HostHandovers {
     return this.db.prepare("SELECT handover_id FROM host_handovers WHERE operation_id = ?").pluck().get(operationId) as string | undefined;
   }
 
+  /** Whether a message carried work into a chat that was made for handed over work, whose model its sender named or left open. */
+  sentTo(chatId: string, operationId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM host_handovers WHERE handover_id = ? AND chat_id = ?").get(chatId, chatId) && this.byOperation(operationId) !== undefined;
+  }
+
   /** Its sender stopped it. */
   halt(handoverId: string, now: number): void {
     this.db.prepare("UPDATE host_handovers SET stopped_at = coalesce(stopped_at, ?) WHERE handover_id = ?").run(now, handoverId);

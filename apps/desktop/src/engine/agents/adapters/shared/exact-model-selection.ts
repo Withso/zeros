@@ -7,6 +7,9 @@ export function requiresExactModel(
   return env?.ZEROS_REQUIRE_EXACT_MODEL === "1";
 }
 
+/** The provider picks the model itself for these, so they name none. */
+export const automaticModel = (model: string): boolean => /^(?:auto|default)$/i.test(model);
+
 export function requireExplicitModel(
   env: Readonly<Record<string, string>> | undefined,
   modelVariable: "ANTHROPIC_MODEL" | "OPENAI_MODEL" | "CURSOR_MODEL",
@@ -18,7 +21,7 @@ export function requireExplicitModel(
     model !== model.trim() ||
     model.length > 256 ||
     /[\s\0]/.test(model) ||
-    /^(?:auto|default)$/i.test(model)
+    automaticModel(model)
   ) {
     throw new Error(
       "Exact model selection requires an explicit model identifier",
