@@ -1175,6 +1175,7 @@ export async function selectDesignNodes(input: {
   forceRuntimeRead?: boolean;
   /** Open and scroll to the primary Layers row (default); see selectDesignNode. */
   reveal?: boolean;
+  explicit?: boolean;
   owner?: DesignPageOwner;
   targets?: readonly DesignSelectionTarget[];
 }): Promise<DesignRuntimeNodeDetails[] | null> {
@@ -1202,9 +1203,9 @@ export async function selectDesignNodes(input: {
     input.workspaceId,
   );
   const version = nextSelectionVersion();
-  const store = useDesignWorkspaceUiStore.getState();
-  if (input.targets) store.setSelectedTargets(input.workspaceId, input.targets, { owner, explicit: input.reveal !== false });
-  else store.setSelection(input.workspaceId, frame.file, primary, nodeIds, { owner, explicit: input.reveal !== false });
+  const store = useDesignWorkspaceUiStore.getState(), explicit = input.explicit ?? input.reveal !== false;
+  if (input.targets) store.setSelectedTargets(input.workspaceId, input.targets, { owner, explicit });
+  else store.setSelection(input.workspaceId, frame.file, primary, nodeIds, { owner, explicit });
   if (input.reveal !== false) {
     revealDesignSelectionPath(input.workspaceId, frame, nodeIds);
   }

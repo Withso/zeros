@@ -342,6 +342,7 @@ import {
   applyDesignEditCached,
   runDesignMeasuredCommand,
   designHistoryRunning,
+  designSelectsWhatItMade,
   prepareDesignMovementFrame,
   applyDesignTransactionCached,
   createDesignFrameAndRefresh,
@@ -2977,7 +2978,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     savedEditingSession?.retain(saving);
     const selecting = saving.then(async (done) => {
       if (!done.length || acrossCopyIntentRef.current !== intent || !isCurrentDesignPageOwner(owner) || designWorkspaceView(id).selectionEvent !== selectionEvent) return false;
-      await selectDesignTargets({ workspaceId: id, folder: folder!, owner, targets: done.flatMap(({ targets }) => targets) }).catch(() => {});
+      await selectDesignTargets({ workspaceId: id, folder: folder!, owner, targets: done.flatMap(({ targets }) => targets), ...designSelectsWhatItMade(id) }).catch(() => {});
       return true;
     });
     const copying = { owner, selectionEvent, selecting };
@@ -3518,6 +3519,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   // A drag of several layers, let go while a save before it still ran.
   const dropWaitingMoveRef = useRef<(() => void) | null>(null);
+  /** A drag let go while a save before it still ran, until its layers have
+   * their place: a copy or a deletion made meanwhile comes after it. */
+  const waitedMoveRef = useRef<Promise<void> | null>(null);
 
   // An arrow key that still waits for a save has written nothing: Undo drops
   // it, or the copy that waits behind it, and there is nothing to redo. The
@@ -5345,10 +5349,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const holdNudgesFor = useCallback((work: Promise<unknown>) => {
     const placed: Promise<void> = work.then(() => {}, () => {}).finally(() => {
       if (nudgeCommitRef.current === placed) nudgeCommitRef.current = null;
+      if (waitedMoveRef.current === placed) waitedMoveRef.current = null;
       setNudgeCommitVersion((version) => version + 1);
     });
     nudgeCommitRef.current = placed;
-  }, []);
+    waitedMoveRef.current = workspaceId && hasPendingDesignEdits(workspaceId) ? placed : null;
+  }, [workspaceId]);
 
   const startNodeGroupMove = useCallback(
     (
@@ -5403,8 +5409,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const shownRevision = () => useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.revision;
       let revision = shownRevision();
       let cancelled = false;
-      const isOwned = () => !cancelled && isCurrentDesignPageOwner(owner) && nudgeLifetimeRef.current === lifetime &&
-        designWorkspaceView(workspaceId).selectionEvent === selection.selectionEvent && designWorkspaceView(workspaceId).activeTheme === selection.activeTheme;
+      // Let go while it waited: the move is decided, whatever is pressed next.
+      let accepted = false;
+      const isOwned = () => !cancelled && isCurrentDesignPageOwner(owner) && designWorkspaceView(workspaceId).activeTheme === selection.activeTheme &&
+        (accepted || (nudgeLifetimeRef.current === lifetime && designWorkspaceView(workspaceId).selectionEvent === selection.selectionEvent));
       const isCurrent = () => isOwned() && designFrameRuntime(workspaceId, frame.file) === runtime &&
         runtime.sourceVersion === frame.sourceVersion && shownRevision() === revision;
       const overlays = new Map(
@@ -5522,7 +5530,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const waitForSave = (pointer: PointerEvent) => {
         const held = (waiting = { pointer, released: false });
         const nodeIds = [...starts.map(({ details }) => details.oid), ...painted.map(({ nodeId }) => nodeId)];
-        measured = measureDesignMoveAgain(workspaceId, frame, nodeIds)
+        // A drag before this one may still wait as well: it goes first.
+        measured = Promise.resolve(nudgeCommitRef.current)
+          .then(() => measureDesignMoveAgain(workspaceId, frame, nodeIds))
           .then((fresh) => {
             if (cancelled) return;
             if (!isOwned()) throw new Error("The selection changed before the move.");
@@ -5599,6 +5609,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       };
       const finish = () => {
         if (waiting) {
+          accepted ||= isOwned();
           waiting.released = true;
           dropWaitingMoveRef.current = drop;
           gestureCancelRef.current = null;
@@ -5743,7 +5754,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             const confirmed = result.snapshot?.frames.find(candidate => candidate.file === frame.file);
             if (confirmed && folder && isCurrentDesignPageOwner(owner) && nudgeLifetimeRef.current === lifetime &&
               designWorkspaceView(workspaceId).selectionEvent === selection.selectionEvent)
-              void selectDesignNodes({ workspaceId, folder, frame: confirmed, nodeIds: [...copyIds.values()], owner }).catch(() => {});
+              void selectDesignNodes({ workspaceId, folder, frame: confirmed, nodeIds: [...copyIds.values()], owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
           }
         })();
         savedEditingSession?.retain(save);
@@ -6257,12 +6268,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const cancel = startDesignLayoutDrag({
             held: designHeldStateHold(workspaceId)?.nodeId === details.oid,
             activated: () => releaseDesignNodeStateOn(workspaceId, frame.file, details.oid),
+            previous: waitedMoveRef.current,
             saving: (save, settled) => {
               savedEditingSession?.retain(save);
               holdNudgesFor(settled);
             },
             copied: (copyFrame, nodeId) => {
-              if (folder) void selectDesignNode({ workspaceId, folder, frame: copyFrame, nodeId }).catch(() => {});
+              if (folder) void selectDesignNode({ workspaceId, folder, frame: copyFrame, nodeId, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
             },
             event,
             workspaceId,
@@ -7241,7 +7253,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             { isCurrent: current, movementGuard: { sourceVersion: measuredFrame.sourceVersion, geometry: frameGeometry(measuredFrame) } });
           const frame = result.snapshot?.frames.find(f => f.file === measuredFrame.file);
           if (frame && selectId && current()) {
-            void selectDesignNode({ workspaceId, folder, frame, nodeId: selectId, owner }).catch(() => {});
+            void selectDesignNode({ workspaceId, folder, frame, nodeId: selectId, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
             const view = designWorkspaceView(workspaceId);
             if (view.selectedNodeId === wrapperId && view.selectedFrame === frame.file) grouped = { frame, view };
           }
@@ -7289,7 +7301,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const frame = result.snapshot?.frames.find(f => f.file === measuredFrame.file);
           // The saved wrapper reaches the runtime with the next source; its
           // identity is selected now and its details follow.
-          if (frame && current()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner }).catch(() => {});
+          if (frame && current()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
         });
         savedEditingSession?.retain(save);
         void save.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
@@ -7309,6 +7321,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return;
         }
         event.preventDefault();
+        if (waitedMoveRef.current) {
+          const again = new KeyboardEvent("keydown", event);
+          void waitedMoveRef.current.then(() => viewportRef.current?.dispatchEvent(again));
+          return;
+        }
         if (selectionShortcut === "cut") {
           void keyboardCutRef.current().then(cut => {
             if (!cut) return;
@@ -8300,6 +8317,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             nodeId,
             owner: canvasPageOwner,
             reveal: !preview,
+            ...designSelectsWhatItMade(workspaceId),
           }).catch(() => {});
         }
       } catch (error) {
