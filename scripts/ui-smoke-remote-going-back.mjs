@@ -80,6 +80,24 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await shot("owner-light");
   check("The workspace's owner may take back everybody's", true);
 
+  // What the agent there can do, in the same places as in a chat here.
+  await open("");
+  const box = page.getByRole("textbox", { name: "Message" }), names = page.getByRole("option");
+  await box.click();
+  await page.keyboard.type("/");
+  await expect(names.filter({ hasText: "/deploy" })).toBeVisible();
+  await expect(names.filter({ hasText: "/house-style" })).toHaveCount(1);
+  await expect(names.filter({ hasText: "/mcp" })).toHaveCount(0);
+  await shot("commands");
+  await page.keyboard.type("dep");
+  await page.keyboard.press("Enter");
+  await expect(box).toHaveText("/deploy ");
+  await box.fill("");
+  await button("Context · 66% used").click();
+  await expect(page.getByText("131.0k / 200.0k").or(page.getByText("131k / 200k"))).toBeVisible();
+  await shot("context");
+  check("The box offers the commands of the agent there, and says how full its context is", true);
+
   // The plan that waits stands above its bar, though the steps before it are folded.
   await open("?plan");
   await expect(page.getByText(/^Working for/)).toBeVisible();

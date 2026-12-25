@@ -88,6 +88,10 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
     return ok({ workspaceId: WORKSPACE, accessRevision: "r1", github: null, may: { capabilities: ["read", "run-agent"], share: owner === ME, agents: true, terminal: "none", untrackedFiles: false },
       sharing: { projectId: id(11), creator: whose, owner: whose, ownerRevision: 1, visibility: "project", sharedWith: [], revision: 1 } });
   }
+  if (operation === "chats.agent") return ok({
+    commands: [{ name: "init", description: "Write a CLAUDE.md for this repository" }, { name: "deploy", description: "Ship a branch to a place", hint: "[place]" }, { name: "house-style", description: "How we write", kind: "skill" }, { name: "mcp", description: "Manage servers" }],
+    context: { used: 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
+    compact: null, compacting: false });
   if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
   if (operation !== "messages.window") return { ok: false, reason: "not-available" };
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
@@ -104,7 +108,7 @@ const commands = {
   },
   open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } }),
-  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "workspace.access"].map(operation =>
+  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "chats.agent", "workspace.access"].map(operation =>
     ({ operation, revision: operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : 1, state: "available" })) }),
 } as unknown as RemoteHostCommands;
 

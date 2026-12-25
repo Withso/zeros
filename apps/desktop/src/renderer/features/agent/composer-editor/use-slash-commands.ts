@@ -13,12 +13,14 @@ const EMPTY_SKILLS: Skill[] = [];
 /** The "/" list a chat offers: its session's commands over the project's
  *  skills. Shared by the composer and the sent bubble, which shows the same
  *  commands the same way. */
-export function useSlashCommands({ cwd, agentId, availableCommands, active, discoverSkills = true }: {
+export function useSlashCommands({ cwd, agentId, availableCommands, active, discoverSkills = true, offers }: {
   cwd: string | null | undefined;
   agentId: string | null | undefined;
   availableCommands: readonly AvailableCommand[];
   active: boolean;
   discoverSkills?: boolean;
+  /** Which of them the chat's place can do. The same function while that doesn't change. */
+  offers?: (command: AvailableCommand) => boolean;
 }): { slashCommands: AvailableCommand[]; skillSources: Skill[] } {
   // Project skills (<cwd>/skills/*.md) populate the picker the moment "/" opens,
   // with no live session, and are Cursor's only skill source.
@@ -36,12 +38,14 @@ export function useSlashCommands({ cwd, agentId, availableCommands, active, disc
   })), [skillSources]);
   const slashCommands = useMemo(
     // Runtime entries take precedence over project skills of the same kind in Codex.
-    () =>
-      filterCloudNativeCommands(composerCommandsFor(
+    () => {
+      const commands = filterCloudNativeCommands(composerCommandsFor(
         agentId ?? null,
         (agentId === "codex" ? mergeCodexCommands : mergeCommands)(projectSkills, availableCommands),
-      ), cwd, agentId),
-    [agentId, availableCommands, projectSkills, cwd],
+      ), cwd, agentId);
+      return offers ? commands.filter(offers) : commands;
+    },
+    [agentId, availableCommands, projectSkills, cwd, offers],
   );
   return { slashCommands, skillSources };
 }

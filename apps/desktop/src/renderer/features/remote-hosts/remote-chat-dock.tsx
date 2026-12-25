@@ -37,15 +37,15 @@ import { useHandoutAsks } from "./handout-approval";
 import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
-import { LETTERS_ONLY } from "./letters-only";
+import { NO_FILES } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
+import { useRemoteChatAgent } from "./use-remote-chat-agent";
 import { shownModes } from "./offered-agents";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
-const NO_COMMANDS: never[] = [];
 const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
 const NOTHING = () => {};
 /** The Design canvas is for this Mac's chats and Cloud's. */
@@ -150,10 +150,13 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     }
   };
 
+  const provider = agent?.provider ?? agentId ?? "";
+  const there = useRemoteChatAgent({ bridge, chatId, provider, isNew, active: surfaceActive });
+
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING);
   const composer = useComposerEditor({
-    agentId: agent?.provider ?? agentId, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS,
-    stageIntoContextGraph: false, discoverSkills: false, sourceFilesOpen: false, attachmentImagesActive: surfaceActive, lettersOnly: LETTERS_ONLY,
+    agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
+    stageIntoContextGraph: false, discoverSkills: false, sourceFilesOpen: false, attachmentImagesActive: surfaceActive, without: NO_FILES,
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
     onSubmit: () => submitRef.current(),
     onEscape: () => keysRef.current.escape(),
@@ -338,11 +341,11 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     </>;
   }, [agent, catalog, choice, held, offered, onAgent, onAgents, onChoose, onCloseFocus, onModel, onSettings, surfaceActive]);
   const place = useMemo((): ChatBoxPlace => ({
-    queue: queueCard, beside, asks, pills, onStop: stop, stopBlocked: connected ? undefined : NOT_CONNECTED,
+    queue: queueCard, beside, asks, pills, context: there.context, onStop: stop, stopBlocked: connected ? undefined : NOT_CONNECTED,
     instead: mayRun ? undefined : (
       <ComposerReplacementBar icon={<BotOff className="text-fg2 size-4 shrink-0" aria-hidden />} message={`You can’t run agents on ${host}.`} cardProps={{ "data-remote-no-agents": "" }} />
     ),
-  }), [asks, beside, connected, host, mayRun, pills, queueCard, stop]);
+  }), [asks, beside, connected, host, mayRun, pills, queueCard, stop, there.context]);
   return (
     <TooltipProvider>
       <div data-remote-chat-dock="" className="w-full min-w-0 shrink-0">
