@@ -21,7 +21,8 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../../../platform/bridge/direct-design", () => ({
   cloudDesignTarget: () => ({ key: "boot", repositories: ["org/app", "org/web"] }),
-  cloudDesignRepositoryFolder: (_cwd: string, repository: string) => mocks.repositoryFolders[repository],
+  cloudDesignAgentDirectory: (_cwd: string, repository: string, directory: string) =>
+    [mocks.repositoryFolders[repository], directory].filter(Boolean).join("/"),
 }));
 vi.mock("../file-attachment-transfer", () => ({ ensureFileAttachment: mocks.upload }));
 vi.mock("../../../state/use-projects", () => ({
