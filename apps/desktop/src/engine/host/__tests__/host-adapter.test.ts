@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
-import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
   canonicalRemoteOperationInput,
