@@ -279,6 +279,10 @@ function mapFields(
     else if (value[key].startsWith(`${scope.root}/`))
       mapped[key] =
         cloudWorkspaceKey(scope) + value[key].slice(scope.root.length);
+    // Any other folder is that machine's too, such as the project folder while nobody has said yet that there are
+    // several repositories. Left bare, it would name a folder of this Mac.
+    else if (/^(?:\/|~(?:\/|$))/.test(value[key]))
+      mapped[key] = cloudWorkspaceKey(scope);
   }
   return mapped;
 }
