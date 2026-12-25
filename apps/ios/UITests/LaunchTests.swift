@@ -1288,7 +1288,8 @@ final class LaunchTests: XCTestCase {
     /// moment after the tap returns.
     @MainActor private func eventually(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline {
+        while Date() < deadline {
+            if condition() { return true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         return condition()

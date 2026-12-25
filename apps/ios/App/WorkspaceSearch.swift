@@ -71,6 +71,8 @@ struct WorkspaceSearch: View {
         // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
         .searchFocused($typing)
+        // The account button's row would fold away, and the chips and rows jumped up before the field got there.
+        .searchPresentationToolbarBehavior(.avoidHidingContent)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
     }
