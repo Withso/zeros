@@ -48,6 +48,8 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   const home = await frame(), rest = [home.right - 60, home.y + 40];
   await page.mouse.move(...rest, { steps: 3 });
   await expect.poll(pointed).toBe("home.html");
+  // As when the frame's document is replaced at that moment: no leave is told.
+  await page.evaluate(() => window.addEventListener("pointerout", (event) => event.stopImmediatePropagation(), true));
   await page.keyboard.press("l");
   await shown();
   await page.waitForTimeout(400);
