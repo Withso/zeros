@@ -285,6 +285,7 @@ import { DesignPassiveSelectionPublisher } from "./state/design-passive-selectio
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
 import { isMacPlatform } from "../../platform/external-links";
+import { answerWaitingDesignHistory } from "./state/design-history-commands";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
 import { designBackgroundWork } from "./state/design-background-work";
@@ -3233,6 +3234,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (queued.released) finishNodeNudge();
     if (queued.then) void Promise.resolve(nudgeCommitRef.current).then(() => viewportRef.current?.dispatchEvent(queued.then!));
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
+
+  // An arrow key that still waits for a save has written nothing: Undo drops
+  // it, or the copy that waits behind it, and there is nothing to redo.
+  useEffect(() => {
+    if (!active || !workspaceId) return;
+    return answerWaitingDesignHistory(workspaceId, (direction) => {
+      const queued = queuedNudgeRef.current;
+      if (!queued || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
+        queued.selectionEvent !== designWorkspaceView(workspaceId).selectionEvent) return false;
+      if (direction === "undo") {
+        if (queued.then) delete queued.then;
+        else queuedNudgeRef.current = null;
+      }
+      return true;
+    });
+  }, [active, workspaceId]);
 
   /** Move/resize previews paint one node; release publishes one engine write. */
   /** Several selected frames follow the pointer together, snap as one box
