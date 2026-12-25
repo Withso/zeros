@@ -181,7 +181,7 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     await expect.poll(seen, { timeout: 5000 }).toMatch(new RegExp(`\\nolder\\.txt\\n+${src.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}>$`));
     write("cd ..");
     write('echo kept>"%TEMP%\\note" & type "%TEMP%\\note"');
-    await expect.poll(seen, { timeout: 5000 }).toMatch(/\nkept\n/);
+    await expect.poll(seen, { timeout: 5000 }).toMatch(/\nkept *\n/);
     write("del .git");
     write("dir ..\\..");
     write("erase list.txt");
