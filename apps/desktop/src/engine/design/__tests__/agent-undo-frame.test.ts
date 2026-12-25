@@ -60,6 +60,11 @@ it.each<[string, Edits, Edits, Edits?]>([
   expect(plain(takenBack(agent, person))).toBe(plain(edited(HOME, alone)));
 });
 
+it("reads a tag to its end when a value holds the sign that ends one", () => {
+  const source = HOME.replace('data-oid="title"', 'class="[&>svg]:w-4" data-oid="title"');
+  expect(takenBack([["title", { styles: { color: "blue", gap: "4px" } }]], [["title", { text: "Mine" }]], source)).toBe(edited(source, [["title", { text: "Mine" }]]));
+});
+
 it("keeps what a person did to the other layers of a frame that has no ids", () => {
   const source = HOME.replaceAll(/ data-oid="[^"]*"/g, "");
   const [one] = designFrameLayers(source).filter(({ element }) => element.tagName === "li");

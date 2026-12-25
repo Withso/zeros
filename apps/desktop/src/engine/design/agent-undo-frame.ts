@@ -214,8 +214,10 @@ function together(pieces: readonly string[], hunks: Hunk[]): string | undefined 
   return text.join("") + pieces.slice(at).join("");
 }
 
-/** Tags, the starts of lines, and words. */
-const piecesOf = (source: string): string[] => source.match(/<[^<>]*>|\n[ \t]*|[^<\n]+|</g) ?? [];
+/** Tags, the starts of lines, and words. A quoted value may hold ">". Every
+ * part ends at the next "<", so an unclosed one is not read again and again. */
+const piecesOf = (source: string): string[] =>
+  source.match(/<!--[^<]*?-->|<(?:"[^"<]*"|'[^'<]*'|[^<>"'])*>|\n[ \t]*|[^<\n]+|</g) ?? [];
 
 function hunksOf(base: readonly string[], next: readonly string[]): Hunk[] {
   let start = 0, end = 0;
