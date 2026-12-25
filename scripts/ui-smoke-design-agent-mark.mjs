@@ -23,17 +23,19 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
     await page.goto(`${origin}/${HARNESS}${query}`, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="pricing.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
     await page.evaluate(async (from) => {
-      const [drafts, { useSessionsStore }, { useWorkspaceStore }] = await Promise.all([
+      const [drafts, { useSessionsStore }, { useWorkspaceStore }, { openCanvasComposer }] = await Promise.all([
         import(`${from}/features/design-workspace/state/design-agent-drafts.ts`),
         import(`${from}/features/agent/sessions-store.ts`),
         import(`${from}/state/workspace-store.ts`),
+        import(`${from}/features/agent/canvas-composer-slot.ts`),
       ]);
       const harness = window.__zerosHarnessAgentDrafts;
       harness.useDirectory();
       const [chat] = useWorkspaceStore.getState().chats;
-      useWorkspaceStore.setState({ chats: [{ ...chat, id: "chat-a", title: "New hero" }, { ...chat, id: "chat-b", title: "Prices" }] });
+      useWorkspaceStore.setState({ chats: [{ ...chat, id: "chat-a", title: "New hero" }, { ...chat, id: "chat-b", title: "Prices" }, { ...chat, id: "chat-c", title: "Login" }], activeChatId: "chat-c" });
       window.__agentMark = {
         ask: (...chats) => useSessionsStore.setState({ askingChats: new Set(chats) }),
+        askOnCanvas: (chatId) => openCanvasComposer({ owner: harness.workspaceId, chatId, element: document.createElement("div") }),
         send: (draft) => drafts.receiveDesignAgentDraft(harness.workspaceId, {
           id: draft.file.replace(".", "-"), chatId: "chat-a", directory: harness.directory, operation: "edit", phase: "writing", revision: 1, ...draft }),
       };
@@ -59,6 +61,12 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   check("with several agents every frame names its chat", true);
   await shot("2-several");
 
+  await ask("chat-c");
+  await page.waitForTimeout(200);
+  const others = await atPage.count();
+  await page.evaluate(() => window.__agentMark.askOnCanvas("chat-c"));
+  await expect(atPage).toHaveText("Waiting for you");
+  check("a question shows here for a chat asked on the canvas, not for one that never came here", others === 0);
   await ask("chat-a");
   await expect(inFrame("home.html", "waiting")).toHaveText("Waiting for you");
   await expect(inFrame("pricing.html", "working")).toBeVisible();
@@ -69,6 +77,15 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await expect(atPage).toHaveText("Waiting for you");
   await ask();
   await expect(atPage).toHaveAccessibleName("The agent writes 2 files");
+  const said = [];
+  // Cut off at the left, under the corner with the page's name, at the right edge.
+  for (const at of [{ zoom: 0.6, panX: -40, panY: 200 }, { zoom: 0.35, panX: 60, panY: 30 }, { zoom: 0.35, panX: (await page.locator("[data-design-canvas-viewport]").boundingBox()).width - 40, panY: 200 }]) {
+    await view(at);
+    await expect(atPage).toHaveAccessibleName(/^The agent writes /);
+    said.push(await page.locator('[data-design-frame="home.html"]').evaluate((frame) => frame.getBoundingClientRect().right > 0));
+  }
+  check("also when a frame is in view and only its name can't be read", said.every(Boolean), JSON.stringify(said));
+  await view({ zoom: 0.35, panX: 3000, panY: 120 });
   const away = await camera();
   await page.waitForTimeout(300);
   check("with the frames out of view it stands at the page's name, and the view stays", await camera() === away && before !== away);
@@ -77,6 +94,18 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await page.getByRole("menuitem", { name: "Pricing" }).click();
   await expect.poll(async () => (await page.locator('[data-design-frame="pricing.html"]').boundingBox()).x).toBeGreaterThan(0);
   check("a click there goes to the frame", await camera() !== away);
+
+  await ask("chat-b");
+  await view({ zoom: 0.1, panX: 60, panY: 120 });
+  await expect(atPage).toHaveText("Waiting for you");
+  const small = await page.evaluate(() => [...document.querySelectorAll("[data-design-frame]")].flatMap((frame) => {
+    const mark = frame.querySelector("[data-design-agent-mark]"), own = frame.getBoundingClientRect(), at = mark?.getBoundingClientRect();
+    return at ? [{ over: Math.round(at.right - own.right), sign: at.width, name: frame.querySelector("[data-design-frame-name]").getBoundingClientRect().width }] : [];
+  }));
+  check("on a small frame only the sign stays, inside the frame, and the words stand at the page's name",
+    small.length === 2 && small.every(({ over, sign, name }) => over <= 1 && sign >= 12 && name > 8), JSON.stringify(small));
+  await shot("7-small");
+  await ask();
 
   await view({ zoom: 0.35, panX: 60, panY: 120 });
   await send({ file: "home.html", revision: 2, phase: "saved" });
@@ -99,6 +128,15 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await ghost.locator("[data-design-agent-mark]").click({ trial: true });
   check("a new frame has it as well, before it is saved, and keeps its own name when it is narrow", card && await atPage.count() === 0);
   await shot("6-new");
+  await view({ zoom: 0.1, panX: 20, panY: 120 });
+  await ask("chat-a");
+  const narrow = await ghost.locator('[data-design-agent-mark="waiting"]').evaluate((mark) => {
+    const [sign, words] = [...mark.children].map((child) => child.getBoundingClientRect()), own = mark.getBoundingClientRect();
+    return { frame: Math.round(mark.closest("article").getBoundingClientRect().width), sign: sign.right <= own.right + 0.5 && sign.top < own.bottom, words: words.top >= own.bottom - 0.5, clipped: getComputedStyle(mark).overflow };
+  });
+  check("on a frame as narrow as its name the words give way whole, never cut", narrow.frame === 39 && narrow.sign && narrow.words && narrow.clipped === "hidden", JSON.stringify(narrow));
+  await shot("8-narrow");
+  await ask();
 
   const command = async (words) => {
     await page.locator("[data-design-canvas-viewport]").focus();
@@ -111,6 +149,18 @@ export async function runDesignAgentMarkSmoke({ page, check }) {
   await expect.poll(async () => (await ghost.boundingBox()).x).toBeGreaterThan(0);
   await command("Stop following the agent");
   check("the view follows the agent only when asked to in ⌘K", true);
+
+  for (const file of ["home.html", "pricing.html"]) await send({ file, revision: 9, phase: "saved" });
+  await view({ zoom: 0.35, panX: 60, panY: 120 });
+  await expect(page.locator('[data-design-agent-mark="changed"]')).not.toHaveCount(0);
+  await command("Mark the agent's changes as seen");
+  await expect(page.locator('[data-design-agent-mark="changed"]')).toHaveCount(0);
+  check("one line in ⌘K takes every Changed away", true);
+
+  await open("?newDesignTab&panelClosed");
+  await send({ file: "home.html", chatId: undefined });
+  await expect(inFrame("home.html")).toBeVisible();
+  check("without a chat to open, the sign is no button", await inFrame("home.html").evaluate((sign) => sign.tagName === "SPAN"));
 
   await open("");
   await send({ file: "home.html" });

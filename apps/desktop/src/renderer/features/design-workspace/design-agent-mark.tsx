@@ -2,7 +2,7 @@
 // the end of the frame's name, or at the page's name when that is out of view.
 
 import type { DesignPageSummary } from "@zeros/protocol/design-pages";
-import React, { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { cn } from "../../shared/ui/cn";
 import { RunStream } from "../../shared/ui/loading/run-stream";
@@ -11,13 +11,14 @@ import { openFilePill } from "../../shell/workbench/file-pill-navigation";
 import { openSession } from "../../state/open-session";
 import { useActiveChatId, useWorkspaceStore } from "../../state/workspace-store";
 import { focusLiveChatComposer } from "../agent/composer-file-attachment-delivery";
+import { useCanvasComposerOpen } from "../agent/canvas-composer-slot";
 import { awaitingKindOfChat, useSessionsStore } from "../agent/sessions-store";
 import { designAgentDraftLabel, designAgentRevealTarget, useDesignAgentActivity, type DesignAgentRevealTarget } from "./design-agent-drafts";
-import { observeDesignCanvasPaint } from "./design-canvas-camera";
+import { designFrameNameShows, observeDesignCanvasPaint } from "./design-canvas-camera";
 import type { DesignCanvasRect } from "./design-canvas-math";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import {
-  designAgentDraftsByFile, forgetDesignAgentChange, useDesignAgentChanged, useDesignAgentDraftStore, type DesignAgentDraftEntry,
+  designAgentDraftsByFile, forgetDesignAgentChange, noteDesignAgentChat, useDesignAgentChanged, useDesignAgentChatStore, useDesignAgentDraftStore, type DesignAgentDraftEntry,
 } from "./state/design-agent-drafts";
 import type { DesignFrameView } from "./state/design-frame-view";
 
@@ -32,13 +33,33 @@ function openAgentChat(chatId: string | null): void {
 const isWaiting = (chatId: string | null) => (state: Parameters<typeof awaitingKindOfChat>[0]): boolean =>
   chatId !== null && awaitingKindOfChat(state, chatId) !== null;
 
+/** The chat's name; null when it isn't there anymore. */
 function useChatTitle(chatId: string | null): string | null {
-  return useWorkspaceStore((state) => (chatId && state.chats.find((chat) => chat.id === chatId)?.title?.trim()) || null);
+  return useWorkspaceStore((state) => {
+    const chat = chatId ? state.chats.find(({ id }) => id === chatId) : undefined;
+    return chat ? chat.title?.trim() || "The agent" : null;
+  });
 }
 
-type MarkProps = Omit<React.ComponentPropsWithoutRef<typeof Button>, "variant" | "type"> & { state: "working" | "waiting" | "changed"; label: string };
+type MarkState = "working" | "waiting" | "changed";
+type MarkProps = Omit<React.ComponentPropsWithoutRef<typeof Button>, "variant" | "type"> & { state: MarkState; label: string };
 
-/** Plain words and a small sign behind a name, no box. */
+const markClass = (state: MarkState, className: string | undefined) => cn("pointer-events-auto flex shrink-0 items-center gap-1 rounded-none border-0 p-0 text-2xxs leading-4 hover:bg-transparent",
+  state === "waiting" ? "text-orange-text" : "text-fg3 hover:text-fg2", className);
+
+function MarkWords({ state, children }: { state: MarkState; children?: React.ReactNode }) {
+  const words = state === "waiting" ? "Waiting for you" : state === "changed" ? "Changed" : children;
+  return (
+    <>
+      <span aria-hidden className="flex h-4 w-3 shrink-0 items-center justify-center">
+        {state === "working" ? <RunStream size={11} /> : <span className="size-1.5 rounded-full bg-current" />}
+      </span>
+      {words ? <span className="shrink-0">{words}</span> : null}
+    </>
+  );
+}
+
+/** A small sign and plain words behind a name, no box. */
 const DesignAgentMark = React.forwardRef<HTMLButtonElement, MarkProps>(function DesignAgentMark({ state, label, children, className, ...props }, ref) {
   return (
     <Button
@@ -47,17 +68,21 @@ const DesignAgentMark = React.forwardRef<HTMLButtonElement, MarkProps>(function 
       variant="accent"
       data-design-agent-mark={state}
       aria-label={label}
-      className={cn("pointer-events-auto flex shrink-0 items-center gap-1 rounded-none border-0 p-0 text-2xxs leading-4 hover:bg-transparent",
-        state === "waiting" ? "text-orange-text" : "text-fg3 hover:text-fg2", className)}
+      className={markClass(state, className)}
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       {...props}
     >
-      {state === "working" ? <RunStream size={11} /> : state === "waiting" ? "Waiting for you" : "Changed"}
-      {children}
+      <MarkWords state={state}>{children}</MarkWords>
     </Button>
   );
 });
+
+/** In the line of a name the sign always has its place; words that don't fit
+ * beside it wrap below the line, out of sight. The frame's own name goes last. */
+const IN_NAME_LINE = "ml-1.5 h-4 min-w-3 shrink-[9999] flex-wrap content-start justify-start gap-y-0 overflow-hidden";
+/** How wide a frame is on the screen for "Waiting for you" to fit there. */
+const WAITING_WORDS_MIN_PIXELS = 160;
 
 /** Behind the name of a frame, or of one that is just being written. */
 export function DesignAgentFrameMark({ workspaceId, folder, directory, file, selected }: {
@@ -83,18 +108,25 @@ export function DesignAgentFrameMark({ workspaceId, folder, directory, file, sel
     wasSelected.current = selected;
   }, [path, selected, workspaceId]);
 
-  if (writing !== null) return (
-    <Tooltip label={waiting ? "Answer in the chat" : title ?? "The agent works here"} side="top">
-      <DesignAgentMark state={waiting ? "waiting" : "working"} label={waiting ? "The agent waits for you" : `${title ?? "The agent"} works here`}
-        // On a narrow frame its own name goes before the chat's.
-        className={cn("ml-1.5", !waiting && "min-w-3 shrink-[9999] justify-start overflow-hidden")} onClick={() => openAgentChat(chatId)}>
-        {!waiting && writing.startsWith("+") && title ? <span className="max-w-32 truncate">{title}</span> : null}
-      </DesignAgentMark>
-    </Tooltip>
-  );
+  if (writing !== null) {
+    // Without a chat to open it only says what happens.
+    if (!title) return (
+      <Tooltip label="An agent works here" side="top">
+        <span role="img" aria-label="An agent works here" data-design-agent-mark="working" className={markClass("working", IN_NAME_LINE)}><MarkWords state="working" /></span>
+      </Tooltip>
+    );
+    return (
+      <Tooltip label={waiting ? "Waiting for you. Answer in the chat" : title} side="top">
+        <DesignAgentMark state={waiting ? "waiting" : "working"} label={waiting ? "The agent waits for you" : `${title} works here`}
+          className={IN_NAME_LINE} onClick={() => openAgentChat(chatId)}>
+          {writing.startsWith("+") ? <span className="block max-w-32 truncate">{title}</span> : null}
+        </DesignAgentMark>
+      </Tooltip>
+    );
+  }
   return changed ? (
-    <Tooltip label="See the changes" side="top">
-      <DesignAgentMark state="changed" label="Changed by the agent. See the changes" className="ml-1.5" disabled={!folder}
+    <Tooltip label="Changed. See the changes" side="top">
+      <DesignAgentMark state="changed" label="Changed by the agent. See the changes" className={IN_NAME_LINE} disabled={!folder}
         onClick={() => {
           forgetDesignAgentChange(workspaceId, path);
           if (folder) openFilePill(folder, path, "changes");
@@ -115,18 +147,23 @@ interface PageMarkProps {
 
 /** Behind the name of the page: what no frame in view can say. */
 export function DesignAgentPageMark({ zoomActionsRef, ...input }: PageMarkProps) {
-  const { frames, active } = input;
+  const { workspaceId, frames, active } = input;
   const reveal = React.useCallback(({ files, rects, pageId }: DesignAgentRevealTarget) =>
     zoomActionsRef.current?.revealFrames?.({ files, rects, ...(pageId ? { pageId } : {}) }), [zoomActionsRef]);
   const { entries, context, placements } = useDesignAgentActivity({ ...input, onReveal: reveal });
   const working = useMemo(() => active ? entries.filter(({ savedAt }) => savedAt === null) : [], [active, entries]);
-  const placeOf = useMemo(() => new Map(working.map(({ draft: { id, file } }) => [id,
-    frames.find((frame) => frame.file === file && frame.kind !== "text") ?? context.ghosts.find(({ entry }) => entry.draft.id === id)?.rect])), [context, frames, working]);
+  // A chat asked on the canvas draws here, also before its first frame.
+  const activeChatId = useActiveChatId(), asking = useCanvasComposerOpen(workspaceId), chats = useDesignAgentChatStore((state) => state.byWorkspace[workspaceId]);
+  useEffect(() => {
+    if (asking && activeChatId) noteDesignAgentChat(workspaceId, activeChatId);
+  }, [activeChatId, asking, workspaceId]);
+  const waitingChat = useSessionsStore((state) => (active && chats?.find((chatId) => isWaiting(chatId)(state))) || null);
+  const places = useMemo(() => working.flatMap(({ draft: { id, file, chatId } }) => {
+    const rect = frames.find((frame) => frame.file === file && frame.kind !== "text") ?? context.ghosts.find(({ entry }) => entry.draft.id === id)?.rect;
+    return rect ? [{ id, rect, minWidth: waitingChat && chatId === waitingChat ? WAITING_WORDS_MIN_PIXELS : 0 }] : [];
+  }), [context, frames, waitingChat, working]);
   const anchorRef = useRef<HTMLSpanElement>(null);
-  const inView = useNamesInView(anchorRef, placeOf);
-  const activeChatId = useActiveChatId();
-  const waitingChat = useSessionsStore((state) =>
-    active ? [...working.map(({ draft }) => draft.chatId ?? null), activeChatId].find((chatId) => isWaiting(chatId)(state)) ?? null : null);
+  const inView = useNamesInView(anchorRef, places);
   const unseen = working.filter(({ draft }) => !inView.includes(draft.id));
   const go = (entry: DesignAgentDraftEntry) => {
     const target = designAgentRevealTarget(entry, context, placements);
@@ -169,22 +206,27 @@ export function DesignAgentPageMark({ zoomActionsRef, ...input }: PageMarkProps)
 }
 
 const NONE: readonly string[] = [];
+/** The corners stand over the first pixels of the canvas, the bar over the last. */
+const COVERED_EDGE_PIXELS = 44;
+/** So much of the line is needed for a name with the sign behind it. */
+const NAME_LINE_PIXELS = 96;
 
-/** Whose name line can be read right now. Answers again only when one comes
- * into view or leaves it, never while the canvas just moves. */
-function useNamesInView(anchor: RefObject<HTMLElement>, places: ReadonlyMap<string, DesignCanvasRect | undefined>): readonly string[] {
+/** Whose name line can be read right now, with what stands at its end. Answers
+ * again only when that changes for one, never while the canvas just moves. */
+function useNamesInView(anchor: RefObject<HTMLElement>, places: readonly { id: string; rect: DesignCanvasRect; minWidth: number }[]): readonly string[] {
   const [seen, setSeen] = useState(NONE);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const world = anchor.current?.closest("[data-design-workspace-surface]")?.querySelector<HTMLDivElement>("[data-design-canvas-world]");
-    if (!world || !places.size) {
+    if (!world || !places.length) {
       setSeen(NONE);
       return;
     }
-    return observeDesignCanvasPaint(world, ({ zoom, panX, panY }, { width, height }) => {
-      const next = [...places].flatMap(([id, place]) => {
-        if (!place) return [];
-        const left = place.x * zoom + panX, top = place.y * zoom + panY;
-        return top > 0 && top < height && left < width && left + place.width * zoom > 0 ? [id] : [];
+    return observeDesignCanvasPaint(world, ({ zoom, panX, panY }, size) => {
+      const next = places.flatMap(({ id, rect, minWidth }) => {
+        const left = rect.x * zoom + panX, bottom = rect.y * zoom + panY - 4, width = rect.width * zoom;
+        return left >= 0 && left + Math.min(width, NAME_LINE_PIXELS) <= size.width &&
+          bottom - 16 >= COVERED_EDGE_PIXELS && bottom <= size.height - COVERED_EDGE_PIXELS &&
+          width >= minWidth && designFrameNameShows(width, world.childElementCount) ? [id] : [];
       });
       setSeen((current) => current.join() === next.join() ? current : next);
     });

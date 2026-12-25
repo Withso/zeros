@@ -12,12 +12,15 @@ import {
   designAgentDraftsByFile,
   designAgentStylesheetPreviews,
   forgetDesignAgentChange,
+  forgetDesignAgentChanges,
+  noteDesignAgentChat,
   receiveDesignAgentDraft,
   resetDesignAgentDraftsForTests,
   retireDesignAgentDraft,
   setDesignAgentFollowing,
   sweepDesignAgentDrafts,
   useDesignAgentChangeStore,
+  useDesignAgentChatStore,
   useDesignAgentDraftStore,
   useDesignAgentFollowStore,
 } from "../state/design-agent-drafts";
@@ -59,6 +62,26 @@ describe("Design agent draft store", () => {
     receiveDesignAgentDraft("ws_local", draft({ revision: 3, phase: "saved", preview: undefined }), 30);
     expect(changed()).toEqual([]);
     expect(changed("ws_other")).toEqual([]);
+  });
+
+  it("forgets every changed frame of one workspace at once", () => {
+    const changed = (workspaceId: string) => useDesignAgentChangeStore.getState().byWorkspace[workspaceId];
+    for (const workspaceId of ["ws_local", "ws_other"]) for (const id of ["one", "two"])
+      receiveDesignAgentDraft(workspaceId, draft({ id, file: `page-1/${id}.html`, phase: "saved" }), 10);
+    forgetDesignAgentChanges("ws_local");
+    expect([changed("ws_local"), changed("ws_other")?.length]).toEqual([[], 2]);
+  });
+
+  it("knows the chats that draw here, the last eight of a workspace", () => {
+    const chats = () => useDesignAgentChatStore.getState().byWorkspace.ws_local;
+    receiveDesignAgentDraft("ws_local", draft({ file: "tokens.css" }), 10);
+    noteDesignAgentChat("ws_local", "chat-2");
+    receiveDesignAgentDraft("ws_local", draft({ revision: 2, phase: "saved", preview: undefined }), 20);
+    retireDesignAgentDraft("ws_local", "draft1");
+    expect(chats()).toEqual(["chat-1", "chat-2"]);
+    for (let n = 3; n <= 9; n += 1) noteDesignAgentChat("ws_local", `chat-${n}`);
+    expect(chats()).toHaveLength(8);
+    expect(chats()?.[0]).toBe("chat-2");
   });
 
   it("keeps the newest revision and its last preview through preview-less phases", () => {

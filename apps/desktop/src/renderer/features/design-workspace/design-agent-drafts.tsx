@@ -379,7 +379,7 @@ const DesignAgentDraftGhost = React.memo(function DesignAgentDraftGhost({
           transform: `translateY(${designCanvasScreenPixels(mark ? -4 : -8)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
         }}
       >
-        <span className={cn("text-fg3 block truncate", mark ? "text-2xxs" : "text-3xxs font-medium", "leading-4")}>
+        <span className={cn("text-fg3 block truncate", mark ? "text-2xxs" : "text-3xxs", "leading-4 font-medium")}>
           {title}
         </span>
         {mark?.(entry.draft.file)}
