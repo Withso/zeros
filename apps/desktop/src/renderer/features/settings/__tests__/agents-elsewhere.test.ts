@@ -94,7 +94,7 @@ it("saves the projects that were ticked, and Cloud only by its own switch", asyn
   there.studio = computer();
   await show();
   await choose("studio", "Always allow in…");
-  expect(dialog()!.textContent).toContain("Agents on your other machines start work in these projects without asking. In Full access they still ask.");
+  expect(dialog()!.textContent).toContain("Agents on your other machines start work in these projects without asking. In Full access they still ask. Agents in Cloud go on by themselves when the work is done.");
   expect(dialog()!.querySelector("[role=switch]")!.getAttribute("aria-checked")).toBe("false");
   await pressed(box("Docs")); await inDialog("Save");
   expect(hostAutomation.set).toHaveBeenLastCalledWith("studio", { agents: "always", cloud: false, computers: false, projects: [DOCS] });
