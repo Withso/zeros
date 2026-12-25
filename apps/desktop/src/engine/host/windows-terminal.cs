@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -79,6 +80,13 @@ internal static class WorkspaceTerminal {
     [DllImport(Security, SetLastError=true)]
     static extern bool GetKernelObjectSecurity(SafeFileHandle file, int information, byte[] descriptor, int length, out int needed);
     [DllImport(Security, SetLastError=true)] static extern bool SetKernelObjectSecurity(SafeFileHandle file, int information, byte[] descriptor);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Text { public ushort length, maximum; public P buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Named { public int length; public P root, name; public uint flags; public P security, quality; }
+    [DllImport("ntdll.dll")] static extern int NtCreateDirectoryObject(out P handle, uint access, ref Named attributes);
+    [DllImport("ntdll.dll")] static extern int NtCreateSymbolicLinkObject(out P handle, uint access, ref Named attributes, ref Text target);
+    [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(P process, int cls, ref P value, int length);
 
     static int stage = 0;
     static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
@@ -227,6 +235,61 @@ internal static class WorkspaceTerminal {
             } finally { turn.ReleaseMutex(); }
         }
     }
+    // cmd asks for the drive's root before it lists or deletes anything, and an AppContainer may not open C:\. So the checkout is also
+    // a drive of its own, for this one process: Windows doesn't hand it on to what the process starts, nor shows it to anybody else.
+    sealed class Drive : IDisposable {
+        public readonly char Letter;
+        P folder, link;
+        readonly List<P> memory = new List<P>();
+        public Drive(P process, string root, SecurityIdentifier package) {
+            var free = "WVUTSRQPONMZYXLKJIHGFED".Where(letter => !Directory.GetLogicalDrives().Any(drive => Char.ToUpperInvariant(drive[0]) == letter));
+            Letter = free.First();
+            try {
+                var attributes = Attributes(P.Zero, P.Zero, package, 3);
+                Status(NtCreateDirectoryObject(out folder, 0xF000F, ref attributes));
+                var name = Words(Letter + ":");
+                P named = Keep(Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Text))));
+                Marshal.StructureToPtr(name, named, false);
+                attributes = Attributes(folder, named, package, 1);
+                var target = Words(@"\GLOBAL??\" + root);
+                Status(NtCreateSymbolicLinkObject(out link, 0xF0001, ref attributes, ref target));
+                P map = folder;
+                Status(NtSetInformationProcess(process, 23, ref map, P.Size));
+            } catch { Dispose(); throw; }
+        }
+        P Keep(P at) { memory.Add(at); return at; }
+        Text Words(string text) {
+            return new Text { length = (ushort)(text.Length * 2), maximum = (ushort)(text.Length * 2 + 2), buffer = Keep(Marshal.StringToHGlobalUni(text)) };
+        }
+        // This account may do everything with it, the container may only look a name up.
+        Named Attributes(P parent, P name, SecurityIdentifier package, int access) {
+            var acl = new RawAcl(2, 2);
+            acl.InsertAce(0, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, 0xF000F, WindowsIdentity.GetCurrent().User, false, null));
+            acl.InsertAce(1, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, access, package, false, null));
+            var descriptor = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.SelfRelative, null, null, null, acl);
+            var bytes = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(bytes, 0);
+            P security = Keep(Marshal.AllocHGlobal(bytes.Length));
+            Marshal.Copy(bytes, 0, security, bytes.Length);
+            return new Named { length = Marshal.SizeOf(typeof(Named)), root = parent, name = name, flags = 0x40, security = security };
+        }
+        static void Status(int status) { if (status < 0) throw new Win32Exception(status); }
+        public void Dispose() {
+            Close(ref link); Close(ref folder);
+            foreach (P at in memory) Marshal.FreeHGlobal(at);
+            memory.Clear();
+        }
+    }
+    // The line editor's own names for cmd's commands: each goes to the same folder on that drive for as long as it runs. The number
+    // cuts the checkout's own path off the current folder. Somebody who went to the drive stays there.
+    static string Commands(char letter, string root) {
+        var text = new StringBuilder();
+        foreach (var name in new[] { "dir", "del", "erase" })
+            text.Append(name + "=(if /i not \"%CD:~0,2%\"==\"" + letter + ":\" pushd \"" + letter + ":\\%CD:~" + (root.Length + 1) + "%\") & " + name + " $* & popd\r\n");
+        return text.ToString();
+    }
+    const string Ready = "ZEROS_READY";
+    const string Limited = "This terminal is limited to this workspace, without Git and the network.";
     static void Run(string root, int size, bool account) {
         P input = P.Zero, write = P.Zero, output = P.Zero, read = P.Zero, console = P.Zero;
         P job = P.Zero, sid = P.Zero, token = P.Zero, env = P.Zero, cap = P.Zero;
@@ -236,6 +299,7 @@ internal static class WorkspaceTerminal {
         var startup = new Startup { cb = Marshal.SizeOf(typeof(Startup)), flags = 0x100 };
         var child = new ProcessInfo();
         SecurityIdentifier package = null;
+        Drive drive = null;
         bool attrs = false, granted = false;
         try {
             stage = 1;
@@ -277,18 +341,22 @@ internal static class WorkspaceTerminal {
             Install(startup.attributes, 0x20016, console, P.Size);
             stage = 5;
             string bin = Environment.SystemDirectory;
-            string cmd = Path.Combine(bin, "cmd.exe");
+            string cmd = Path.Combine(bin, "cmd.exe"), macros = null;
             if (!account) {
                 P location;
                 Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(package.Value, out location));
                 string appData = Marshal.PtrToStringUni(location);
                 Marshal.FreeCoTaskMem(location);
                 string temp = Path.Combine(appData, "Temp");
+                macros = Path.Combine(temp, "commands");
                 string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + appData + "\0PATH=" + bin +
                     "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
                 env = Marshal.StringToHGlobalUni(block);
             }
-            var command = new StringBuilder("cmd.exe /D /Q /K echo ZEROS_READY");
+            // The window's title shows this line as it is, so the sign is not to be read in it. The shell waits for a key once it has said
+            // it, and clears the screen: Windows paints the whole screen anew at every change of its size.
+            var command = new StringBuilder("cmd.exe /D /Q /K \"echo " + Ready.Insert(5, "^") + "&pause>nul&" +
+                (account ? "cls" : "(if exist \"%TEMP%\\commands\" doskey /macrofile=\"%TEMP%\\commands\")&cls&echo " + Limited) + "\"");
             Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
             stage = 6;
             Check(AssignProcessToJobObject(job, child.process));
@@ -305,12 +373,31 @@ internal static class WorkspaceTerminal {
                     Check(actual != P.Zero && EqualSid(actual, sid));
                 } finally { Marshal.FreeHGlobal(info); }
             }
+            // Without it cmd's own commands stay refused, and everything else works.
+            if (!account) try {
+                drive = new Drive(child.process, root, package);
+                Directory.CreateDirectory(Path.GetDirectoryName(macros));
+                File.WriteAllText(macros, Commands(drive.Letter, root), Encoding.ASCII);
+            } catch (Exception) {}
             stage = 7;
             var source = new FileStream(new SafeFileHandle(read, false), FileAccess.Read);
             var sink = new FileStream(new SafeFileHandle(write, false), FileAccess.Write);
             var done = new ManualResetEvent(false);
             var reader = new Thread(() => {
-                try { source.CopyTo(Console.OpenStandardOutput(), 4096); } catch (IOException) {}
+                try {
+                    var to = Console.OpenStandardOutput();
+                    var chunk = new byte[4096];
+                    var said = new StringBuilder();
+                    for (int count; (count = source.Read(chunk, 0, chunk.Length)) > 0;) {
+                        if (said != null && said.Append(Encoding.ASCII.GetString(chunk, 0, count)).ToString().Contains(Ready)) {
+                            sink.WriteByte(13);
+                            sink.Flush();
+                            said = null;
+                        }
+                        to.Write(chunk, 0, count);
+                        to.Flush();
+                    }
+                } catch (IOException) {}
                 finally { done.Set(); }
             }) { IsBackground = true };
             reader.Start();
@@ -341,6 +428,7 @@ internal static class WorkspaceTerminal {
             Close(ref input); Close(ref output); Close(ref write);
             if (console != P.Zero) ClosePseudoConsole(console);
             Close(ref read);
+            if (drive != null) drive.Dispose();
             if (attrs) DeleteProcThreadAttributeList(startup.attributes);
             Marshal.FreeHGlobal(startup.attributes); Marshal.FreeHGlobal(env);
             Marshal.FreeHGlobal(cap);
