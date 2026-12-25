@@ -1185,6 +1185,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     /** The arrows behind the distance, for layers that change places. */
     keys: (DesignOrderKey | DesignStackKey)[];
     released: boolean;
+    /** ⌘D pressed while the arrow still waits for a save: it comes after. */
+    then?: KeyboardEvent;
   } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
@@ -3239,6 +3241,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     // An arrow still held goes on, so the other key has to be pressed again.
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
+    if (queued.then) void Promise.resolve(nudgeCommitRef.current).then(() => viewportRef.current?.dispatchEvent(queued.then!));
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
   /** Move/resize previews paint one node; release publishes one engine write. */
@@ -6919,6 +6922,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (deleteAcrossFrames()) return;
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
+        } else if (queuedNudgeRef.current) {
+          Object.assign(queuedNudgeRef.current, { released: true, then: new KeyboardEvent("keydown", event) });
         } else {
           if (shortcutFrame?.kind === "text" || !selectedNodeIsTarget) {
             void duplicateSelectedFrame();
