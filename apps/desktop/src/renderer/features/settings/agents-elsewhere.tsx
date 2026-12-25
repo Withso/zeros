@@ -83,7 +83,7 @@ function AlwaysAllow({ computer, shown, others: otherComputers, busy, onSave, on
   // Chosen on another device, for something that this one can't choose. They stay.
   const others = (before?.projects ?? []).filter(row => !projects.some(other => same(row, other)));
   return (
-    <ProjectChoice title={<>Always allow on <bdi>{computer}</bdi></>} description={`Agents on your other machines start work in these ${kind} without asking. In Full access they still ask.${shown.fromServer ? " Agents in Cloud go on by themselves when the work is done." : ""}`}
+    <ProjectChoice title={<>Always allow on <bdi>{computer}</bdi></>} description={`Agents on your other machines start work in these ${kind} without asking. In Full access they still ask. The chat that asked goes on by itself when the work is done.`}
       legend={kind === "projects" ? "Projects" : "Repositories"} projects={projects} others={others.length} busy={busy} onClose={onClose}
       before={projects.filter(row => before?.projects.some(other => same(row, other))).map(row => row.projectId)}
       onSave={chosen => {
@@ -199,7 +199,7 @@ function CloudRow({ surfaceActive, onShown }: { surfaceActive: boolean; onShown(
         </DropdownMenuContent>
       </DropdownMenu>
       {surfaceActive && choosing && <ProjectChoice title="Always allow in Cloud" legend="Projects" projects={projects} before={chosen.map(row => row.projectId)} busy={busy} onSave={wanted => void save(wanted)} onClose={() => setChoosing(false)}
-        description="Agents on your Macs start work in these projects without asking. In Cloud they have full access to their own machine. After ten new workspaces in an hour they ask again." />}
+        description="Agents on your Macs start work in these projects without asking. In Cloud they have full access to their own machine. After ten new workspaces in an hour they ask again. The chat that asked goes on by itself when the work is done." />}
     </SettingsRow>
   );
 }
