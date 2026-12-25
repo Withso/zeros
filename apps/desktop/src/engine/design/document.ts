@@ -59,6 +59,7 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { migrateDesignFoundationManifest } from "@zeros/design-core";
+import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import { designTokenThemeName } from "@zeros/design-web";
 import type { ParserError } from "parse5";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
@@ -1490,6 +1491,8 @@ export function designFrameIdentityContexts(canvas: CanvasDocument): Map<string,
  * keeps a few in flight so the workers never idle between them, and any
  * more wait for a slot. */
 const MAX_PREPARING_BATCHES = 4;
+/** How long confirming frames may hold the engine's thread at a time. */
+const CONFIRM_SLICE_MS = 8;
 let preparingBatches = 0;
 const waitingBatches: Array<() => void> = [];
 
@@ -1510,21 +1513,9 @@ async function withPreparingBatch<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Bound the batch and validate metadata on both sides. Shared CSS, fonts,
- * assets and HTML are re-read by the existing exact render-identity path.
- * Only recovery and the catalog check hold the workspace's mutation lane:
- * preparing frames only reads, so batches overlap and writes never wait for
- * one. Like an external edit, a write may then be seen half applied; each
- * frame's identity is computed from the bytes it read, and the watcher
- * prepares it again. The directory is leased for the batch, and a batch whose
- * catalog or directory moved meanwhile is refused.
- * `forRenderer: false` (work ahead of an open, recording-ahead.ts) reuses a
- * matching context but never publishes one: change attribution diffs the
- * canvas it holds against the current one, as what renderers prepared against. */
-export async function prepareDesignNavigationFrames(workspacePath: string, catalogRevision: string, files: readonly string[], directoryId?: string,
-  options: { forRenderer?: boolean; lintFiles?: readonly string[]; includeComponentIdentity?: boolean } = {}) {
-  if (!files.length || files.length > 16 || new Set(files).size !== files.length) throw new Error("Invalid Design preparation batch.");
-  const { directory, before, revision, context } = await withDocumentWrite(workspacePath, async () => {
+/** The catalog a renderer's request names, checked, with the canvas it was read from. */
+function openPreparationCatalog(workspacePath: string, catalogRevision: string, directoryId?: string, options: { forRenderer?: boolean } = {}) {
+  return withDocumentWrite(workspacePath, async () => {
     await recoverPendingDesignTransactionUnlocked(workspacePath);
     const directory = designDirectoryNameFor(workspacePath);
     const key = JSON.stringify([path.resolve(workspacePath), directory]);
@@ -1543,6 +1534,62 @@ export async function prepareDesignNavigationFrames(workspacePath: string, catal
     }
     return { directory, before, revision, context };
   });
+}
+
+function assertPreparationCatalogUnmoved(workspacePath: string, directory: string, before: ReturnType<typeof inspectDesignCatalog>): void {
+  if (designDirectoryNameFor(workspacePath) !== directory ||
+    !sameDesignCatalogInspection(before, inspectDesignCatalog(workspacePath, directory, { revision: false })))
+    throw new DesignCatalogError("stale");
+}
+
+/** Which of the prepared frames a renderer holds would be prepared the same
+ * again, for design.frames.confirm. It verifies the files each remembered
+ * identity read and prepares nothing: a frame that changed, or that this
+ * engine doesn't remember, is left out for the renderer to prepare. */
+export async function confirmDesignFrames(workspacePath: string, directoryId: string, catalogRevision: string,
+  frames: ReadonlyArray<{ file: string; key: string }>) {
+  const { directory, before, context } = await openPreparationCatalog(workspacePath, catalogRevision, directoryId);
+  const { canvas } = context;
+  const confirmed = await withDesignDirectoryNameLease(workspacePath, directory, () => withDesignReadScope(async () => {
+    const pageIds = designFramePageIds(canvas);
+    const identities = designFrameIdentities(workspacePath, directory);
+    const root = designDirectory(workspacePath);
+    const files: string[] = [];
+    let slice = performance.now();
+    for (const { file, key } of frames) {
+      // Fingerprints hash file bytes on the engine's thread; give other work a turn.
+      if (performance.now() - slice > CONFIRM_SLICE_MS) {
+        await new Promise((resolve) => setImmediate(resolve));
+        slice = performance.now();
+      }
+      const id = canvas.frame_info[file]?.id;
+      const inputs = designFrameIdentityContext(canvas, file, id === undefined ? undefined : pageIds.get(id));
+      const identity = inputs === null ? null : await identities.read(file, inputs);
+      const metadata = identity && await inspectSafeRegularFile(root, path.join(root, assertFrameFile(file)), MAX_DESIGN_TEXT_BYTES);
+      if (metadata && designPreparedFrameKey(registeredFrameRecord(canvas, file, pageIds, identity, metadata.modifiedAt, identity.componentIdentity)) === key)
+        files.push(file);
+    }
+    return files;
+  }));
+  assertPreparationCatalogUnmoved(workspacePath, directory, before);
+  return { directoryId: before.layout.manifest.id, catalogRevision, confirmed };
+}
+
+/** Bound the batch and validate metadata on both sides. Shared CSS, fonts,
+ * assets and HTML are re-read by the existing exact render-identity path.
+ * Only recovery and the catalog check hold the workspace's mutation lane:
+ * preparing frames only reads, so batches overlap and writes never wait for
+ * one. Like an external edit, a write may then be seen half applied; each
+ * frame's identity is computed from the bytes it read, and the watcher
+ * prepares it again. The directory is leased for the batch, and a batch whose
+ * catalog or directory moved meanwhile is refused.
+ * `forRenderer: false` (work ahead of an open, recording-ahead.ts) reuses a
+ * matching context but never publishes one: change attribution diffs the
+ * canvas it holds against the current one, as what renderers prepared against. */
+export async function prepareDesignNavigationFrames(workspacePath: string, catalogRevision: string, files: readonly string[], directoryId?: string,
+  options: { forRenderer?: boolean; lintFiles?: readonly string[]; includeComponentIdentity?: boolean } = {}) {
+  if (!files.length || files.length > 16 || new Set(files).size !== files.length) throw new Error("Invalid Design preparation batch.");
+  const { directory, before, revision, context } = await openPreparationCatalog(workspacePath, catalogRevision, directoryId, options);
   // One read scope per batch: its frames share their stylesheet, font and package reads.
   const prepared = await withPreparingBatch(() => withDesignDirectoryNameLease(workspacePath, directory, () => withDesignReadScope(async () => {
     const frames: DesignCanvasFrame[] = [];
@@ -1568,9 +1615,7 @@ export async function prepareDesignNavigationFrames(workspacePath: string, catal
     const linted = options.lintFiles && await lintPreparedDesignFrames(workspacePath, preparedFiles.filter((file) => options.lintFiles!.includes(file)), context);
     return { frames, errors, ...(linted ? { lint: { checkedFiles: linted.checkedFiles, violations: linted.violations } } : {}) };
   })));
-  if (designDirectoryNameFor(workspacePath) !== directory ||
-    !sameDesignCatalogInspection(before, inspectDesignCatalog(workspacePath, directory, { revision: false })))
-    throw new DesignCatalogError("stale");
+  assertPreparationCatalogUnmoved(workspacePath, directory, before);
   return { directoryId: before.layout.manifest.id, catalogRevision, ...prepared };
 }
 

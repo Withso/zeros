@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import type { DesignWorkspaceSnapshotWire } from "../../../platform/git";
 
-const producer = vi.hoisted(() => ({ navigation: vi.fn(), prepare: vi.fn(), snapshot: vi.fn(), create: vi.fn() }));
+const producer = vi.hoisted(() => ({ navigation: vi.fn(), prepare: vi.fn(), snapshot: vi.fn(), create: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../../platform/git", async (original) => ({
   ...await original<typeof import("../../../platform/git")>(),
   designPrepareFrames: producer.prepare,
+  designConfirmFrames: producer.confirm,
   designSnapshot: producer.snapshot,
   designCreateFrame: producer.create,
 }));
@@ -98,6 +100,103 @@ it.each(["personal", "organization-local", "cloud://organization/workspace"])("k
     expect(designFrameViews(after).map(isPreparedDesignFrame)).toEqual([true, false]);
     expect(published.every(value => isPreparedDesignFrame(designFrameViews(value)[0]!))).toBe(true);
   } finally { held.resolve(reply(next)); await read; unsubscribe(); }
+});
+
+/** A page whose demanded frames were all prepared and linted, one with a row. */
+function settled(workspaceId: string, count = 40) {
+  const before = confirmed(workspaceId, count);
+  const row = { ruleId: "unknown-class", severity: "warning" as const, message: "Held", file: "frame-1.html", line: 1, column: 1 };
+  const held = { ...navigation(before), lint: { ...before.lint, checkedFiles: before.frames.map(frame => frame.file), violations: [row] } };
+  held.preparation!.current = before.frames.map(frame => frame.file);
+  designWorkspaceSnapshotCache.setData(workspaceId, held);
+  designFramePreparation.setDemand(token, { workspaceId, files: held.preparation!.current });
+  producer.navigation.mockResolvedValue({ ...navigation(before), lint: before.lint });
+  producer.prepare.mockImplementation(async (_workspace: string, _directory: string, _revision: string, files: string[], lintFiles: string[] = []) => ({
+    ...reply({ ...before, frames: before.frames.map(frame => ({ ...frame, sourceVersion: "c".repeat(24) })) }, files),
+    lint: { checkedFiles: lintFiles, violations: [] } }));
+  return { before, held, row };
+}
+
+it.each(["personal", "organization-local", "cloud://organization/workspace"])("prepares again only the frames of %s that the engine doesn't confirm", async workspaceId => {
+  // Every change outside Zeros prepared a cloud page's 200 visible frames
+  // again, 13 requests one after another.
+  const { before, held, row } = settled(workspaceId);
+  const files = before.frames.map(frame => frame.file);
+  producer.confirm.mockResolvedValue(files.filter(file => file !== "frame-3.html"));
+  const after = await load(workspaceId);
+  expect(producer.confirm).toHaveBeenCalledOnce();
+  expect(producer.confirm).toHaveBeenCalledWith(workspaceId, before.directoryId, revision,
+    held.frames.map(frame => ({ file: frame.file, key: designPreparedFrameKey(frame) })));
+  expect(producer.prepare).toHaveBeenCalledOnce();
+  expect(producer.prepare).toHaveBeenCalledWith(workspaceId, before.directoryId, revision, ["frame-3.html"], ["frame-3.html"]);
+  expect(after.frames.map(frame => frame.sourceVersion[0])).toEqual(files.map(file => file === "frame-3.html" ? "c" : "b"));
+  expect(designFrameViews(after).every(isPreparedDesignFrame)).toBe(true);
+  expect([...after.lint.checkedFiles].sort()).toEqual([...files].sort());
+  expect(after.lint.violations).toEqual([row]);
+});
+
+it.each([
+  ["other tokens", (next: DesignWorkspaceSnapshotWire) => { next.tokenSourceVersion = "changed"; }],
+  ["another catalog", (next: DesignWorkspaceSnapshotWire) => { next.preparation!.revision = "d".repeat(64); }],
+  ["other project styles", (next: DesignWorkspaceSnapshotWire) => { next.styleSources = [{ id: "app", revision: "2" }] as never; }],
+])("prepares every demanded frame when the navigation reports %s", async (_what, change) => {
+  const { before } = settled("personal");
+  const next = navigation(before);
+  change(next);
+  producer.navigation.mockResolvedValue(next);
+  producer.prepare.mockImplementation(async (_workspace: string, _directory: string, catalogRevision: string, files: string[]) => ({ ...reply(before, files), catalogRevision }));
+  await load("personal");
+  expect(producer.confirm).not.toHaveBeenCalled();
+  expect(producer.prepare).toHaveBeenCalledTimes(3);
+});
+
+it("asks to confirm only frames it prepared and linted, and prepares a page one batch covers directly", async () => {
+  const { held } = settled("personal");
+  const [stale, unlinted, waiting] = ["frame-5.html", "frame-6.html", "frame-7.html"];
+  designWorkspaceSnapshotCache.setData("personal", { ...held, lint: { ...held.lint, checkedFiles: held.lint.checkedFiles.filter(file => file !== unlinted) },
+    preparation: { ...held.preparation!, current: held.preparation!.current.filter(file => file !== stale), lintPending: [waiting!] } });
+  producer.confirm.mockResolvedValue([]);
+  await load("personal");
+  const asked = (producer.confirm.mock.calls[0]![3] as Array<{ file: string }>).map(frame => frame.file);
+  expect(asked).toHaveLength(37);
+  expect(asked.filter(file => [stale, unlinted, waiting].includes(file))).toEqual([]);
+  expect(producer.prepare).toHaveBeenCalledTimes(3);
+
+  producer.confirm.mockClear();
+  producer.prepare.mockClear();
+  settled("small", 16);
+  await load("small");
+  expect(producer.confirm).not.toHaveBeenCalled();
+  expect(producer.prepare).toHaveBeenCalledOnce();
+});
+
+it.each([["cannot answer", null], ["fails", new Error("timed out")]])("prepares every demanded frame when an engine %s", async (_what, answer) => {
+  settled("personal");
+  if (answer) producer.confirm.mockRejectedValue(answer);
+  else producer.confirm.mockResolvedValue(null);
+  const after = await load("personal");
+  expect(producer.prepare).toHaveBeenCalledTimes(3);
+  expect(after.frames.every(frame => frame.sourceVersion === "c".repeat(24))).toBe(true);
+});
+
+it("confirms a page of more frames than one request names in several, and lets no retired visit adopt an answer", async () => {
+  const { before } = settled("personal", 300);
+  producer.confirm.mockImplementation(async (_workspace: string, _directory: string, _revision: string, frames: Array<{ file: string }>) => frames.map(frame => frame.file));
+  await load("personal");
+  expect(producer.confirm.mock.calls.map(call => (call[3] as unknown[]).length)).toEqual([256, 44]);
+  expect(producer.prepare).not.toHaveBeenCalled();
+
+  settled("personal");
+  const answer = deferred<string[]>();
+  producer.confirm.mockReset().mockReturnValue(answer.promise);
+  const read = load("personal");
+  await vi.waitFor(() => expect(producer.confirm).toHaveBeenCalledOnce());
+  // Another visit of the same page: its frames need their own source read.
+  designFramePreparation.setDemand(token, null);
+  designFramePreparation.setDemand(token, { workspaceId: "personal", files: before.frames.slice(0, 20).map(frame => frame.file) });
+  answer.resolve(before.frames.slice(0, 40).map(frame => frame.file));
+  await read;
+  expect(producer.prepare.mock.calls.flatMap(call => call[3] as string[])).toHaveLength(20);
 });
 
 it("keeps first-open navigation lazy and never prepares an inactive destination", async () => {

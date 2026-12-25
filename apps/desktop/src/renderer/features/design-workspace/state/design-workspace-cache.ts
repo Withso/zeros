@@ -35,6 +35,7 @@ import {
   designSetText,
   designSnapshot,
   designPrepareFrames,
+  designConfirmFrames,
   designLintFrames,
   designUpdateToken,
   designUpdateCanvas,
@@ -828,6 +829,7 @@ export const designFramePreparation = new DesignFramePreparation({
     return !hasPendingDesignEdits(workspaceId) && !read.loading && !read.refreshing;
   },
   prepare: designPrepareFrames,
+  confirm: designConfirmFrames,
 });
 
 /** Retirement drops reconstructible source/projections, not semantic state or
@@ -1647,7 +1649,7 @@ export async function fetchDesignWorkspaceSnapshot(
     next = await designFramePreparation.revalidate(workspaceId, next, () => {
       const latest = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
       return latest.data === previous && latest.invalidationVersion === started.invalidationVersion && !hasPendingDesignEdits(workspaceId);
-    });
+    }, sameDesignStyleInputs(previous, next) ? previous : undefined);
   }
   const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (!authoritative && mutation && previous) {

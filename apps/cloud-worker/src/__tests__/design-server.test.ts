@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import { resolveGitdir } from "../design-server/git-dir";
 import { opSettingsResolve, opSettingsWrite } from "../design-server/host/settings-ops";
 
@@ -70,6 +71,14 @@ describe("the desktop Design engine on a VM checkout", () => {
     const prepared = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId,
       catalogRevision: navigation.catalogRevision, files: [file!] }, admission) as { frames: { file: string }[] };
     expect(prepared.frames.map(frame => frame.file)).toEqual([file]);
+
+    // What the machine prepared, it confirms without preparing it again.
+    const ask = (key: string) => engine.handle("design.frames.confirm", { workspaceId: KEY, directoryId: navigation.directoryId,
+      catalogRevision: navigation.catalogRevision, frames: [{ file: file!, key }] }, admission);
+    const whole = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId, catalogRevision: navigation.catalogRevision,
+      files: [file!], surfaceCosts: true, componentOptions: true, includeComponentIdentity: true }, admission) as { frames: Parameters<typeof designPreparedFrameKey>[0][] };
+    expect(await ask(designPreparedFrameKey(whole.frames[0]!))).toMatchObject({ confirmed: [file] });
+    expect(await ask("another")).toMatchObject({ confirmed: [] });
 
     const status = await engine.handle("design.status", { workspaceId: KEY }, admission);
     expect(status).toBeTruthy();

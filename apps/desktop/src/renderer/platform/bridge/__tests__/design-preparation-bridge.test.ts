@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { bridgeDesignLintFrames, bridgeDesignPrepareFrames, bridgeDesignSetRuntimeAudit, rememberDesignDirectoryIdentity } from "../design-bridge";
+import { DESIGN_FRAMES_CONFIRM_CAPABILITY } from "@zeros/design-runtime/frame-confirm";
+import { bridgeDesignConfirmFrames, bridgeDesignLintFrames, bridgeDesignPrepareFrames, bridgeDesignSetRuntimeAudit, rememberDesignDirectoryIdentity } from "../design-bridge";
 import type { RuntimeClient } from "../ws-client";
 import { DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY,
   DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM, DESIGN_PREPARED_FRAME_INVALID_MESSAGE, designPreparedFrameSchema,
@@ -70,6 +71,19 @@ it("asks for written frames' lint rows only from an engine that negotiates desig
     await expect(bridgeDesignLintFrames(engine as unknown as RuntimeClient, { ...asked, workspaceId })).resolves.toBeNull();
     expect(engine.request).not.toHaveBeenCalled();
   }
+});
+it.each(["local", "cloud://org/workspace"])("asks which held frames still hold only from an engine that negotiates it, for %s", async (workspaceId) => {
+  const asked = { workspaceId, directoryId: input.directoryId, catalogRevision: input.catalogRevision, frames: [{ file: frame.file, key: "held" }] };
+  const value = { directoryId: input.directoryId, catalogRevision: input.catalogRevision, confirmed: [frame.file] };
+  const capable = (result: unknown) => ({ ...client(result), supportsEngineCapability: (capability: string) => capability === DESIGN_FRAMES_CONFIRM_CAPABILITY });
+  const bridge = capable(value);
+  await expect(bridgeDesignConfirmFrames(bridge as unknown as RuntimeClient, asked)).resolves.toEqual([frame.file]);
+  expect(bridge.request).toHaveBeenCalledWith({ type: "WORKSPACE_REQUEST", op: "design.frames.confirm", params: asked }, 10_000);
+  for (const foreign of [{ ...value, confirmed: ["page/other.html"] }, { ...value, directoryId: "design_other" }, { ...value, catalogRevision: "c".repeat(64) }])
+    await expect(bridgeDesignConfirmFrames(capable(foreign) as unknown as RuntimeClient, asked)).rejects.toThrow();
+  const old = { ...client(value), supportsEngineCapability: () => false };
+  await expect(bridgeDesignConfirmFrames(old as unknown as RuntimeClient, asked)).resolves.toBeNull();
+  expect(old.request).not.toHaveBeenCalled();
 });
 it("is told a frame shows nothing only after negotiating it, and refuses such a record otherwise", async () => {
   const component = { elements: [], reach: {}, notApplied: "nothing" as const };
