@@ -86,6 +86,23 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   await expect(written("width")).toHaveValue("calc(100% - 48px)");
   check("a value the browser works out stands below as written", true);
 
+  // The browser reports a value and a selector in its own spelling.
+  const lines = await page.evaluate(async () => {
+    const { designRulePlace } = await import("/apps/desktop/src/renderer/features/design-workspace/design-code-place.ts");
+    const css = [
+      ".a { background: #fec }",
+      "@media (max-width: 300px) { .a { background: #135 } }",
+      ".b { width: 50% }",
+      "@media (max-width: 300px) { .b { width: 50% } }",
+      "@supports (display: nothing) { .b { width: 50% } }",
+      "DIV.c:nth-child(even) { top: .5rem }",
+    ].join("\n");
+    const line = (selector, property, value, width = 1280) => designRulePlace(css, { selector, property, value, size: { width, height: 800 } }, false)?.line;
+    return [line(".a", "background-color", "rgb(255, 238, 204)"), line(".a", "background-color", "rgb(17, 51, 85)", 280),
+      line(".b", "width", "50%"), line(".b", "width", "50%", 280), line("div.c:nth-child(2n)", "top", "0.5rem")];
+  });
+  check("the rule that counts in the frame is found, however it is written", lines.join() === "1,2,3,4,6" && await page.locator("body > iframe").count() === 0);
+
   await open("layoutGestures");
   await select("home-heading");
   await page.keyboard.press("Shift+S");
@@ -99,9 +116,9 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   await page.keyboard.press("Enter");
   await expect.poll(() => inline("position")).toBe("sticky");
   await expect(written("position")).toHaveValue("sticky");
-  await written("position").fill("relative");
+  await written("position").fill("static");
   await written("position").press("Enter");
-  await expect.poll(() => inline("position")).toBe("relative");
+  await expect.poll(() => inline("position")).toBe("static");
   await expect(written("position")).toHaveCount(0);
   check("a value no control has, such as sticky, is typed and changed there", true);
   await more.getByRole("button", { name: "Remove flex-shrink" }).click();

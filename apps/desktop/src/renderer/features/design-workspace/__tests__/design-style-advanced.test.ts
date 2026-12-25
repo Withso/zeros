@@ -69,8 +69,9 @@ describe("More styles rows", () => {
   });
 
   it("also lists what a control can't show, once the panel has no code", () => {
-    const listed = (styles: Record<string, string>, written: Record<string, string>) => {
+    const listed = (styles: Record<string, string>, written: Record<string, string>, layer: object = {}) => {
       const details = {
+        ...layer,
         authoredStyleProperties: Object.keys(written),
         authoredStyles: Object.fromEntries(Object.entries(written).map(([name, value]) => [name, { origin: "inline" as const, value }])),
         styles,
@@ -79,11 +80,39 @@ describe("More styles rows", () => {
       return designAdvancedStyleRows(details, true).map((row) => `${row.property}: ${row.value}`);
     };
     expect(listed({ width: "300px", height: "20px" }, { width: "calc(100% - 48px)", height: "20px" })).toEqual(["width: calc(100% - 48px)"]);
-    expect(listed({ position: "sticky", top: "0px" }, { position: "sticky", top: "0px" })).toEqual(["position: sticky"]);
-    expect(listed({ position: "relative" }, { position: "relative" })).toEqual([]);
+    expect(listed({ position: "sticky", top: "0px" }, { position: "sticky", top: "0px" })).toEqual(["position: sticky", "top: 0px"]);
+    expect(listed({ position: "relative" }, { position: "relative" })).toEqual(["position: relative"]);
+    const inFrame = { layout: { parentId: "home", parentDisplay: "block" } };
+    expect(listed({ position: "absolute", top: "4px", left: "50%" }, { position: "absolute", top: "4px", left: "50%", "z-index": "2" }, inFrame)).toEqual(["left: 50%"]);
     expect(listed({ display: "inline-block" }, { display: "inline-block" })).toEqual(["display: inline-block"]);
     expect(listed({ display: "flex", alignSelf: "center" }, { display: "flex", "align-self": "center" })).toEqual(["align-self: center"]);
     expect(listed({ alignSelf: "stretch" }, { "align-self": "stretch" })).toEqual([]);
+    // Each kind of layer has its own controls.
+    const button = { padding: "16px 24px", "border-radius": "999px", "background-image": "linear-gradient(red, blue)", color: "red" };
+    const look = { backgroundImage: "linear-gradient(red, blue)", display: "block" };
+    expect(listed(look, button, { tag: "button", text: "Save", textEditable: true })).toEqual([
+      "padding: 16px 24px", "border-radius: 999px", "background-image: linear-gradient(red, blue)"]);
+    expect(listed({ ...look, display: "flex" }, button, { tag: "div" })).toEqual([]);
+    expect(listed({ display: "flex", rowGap: "4px", columnGap: "9px" }, { gap: "4px 9px", "white-space": "nowrap" })).toEqual(["gap: 4px 9px", "white-space: nowrap"]);
+    expect(listed({ display: "grid" }, { gap: "4px", "grid-template-columns": "1fr 2fr" })).toEqual(["grid-template-columns: 1fr 2fr"]);
+    expect(listed({ display: "grid" }, { "grid-template-columns": "repeat(3, minmax(0, 1fr))" })).toEqual([]);
+    expect(listed({ overflowX: "auto", overflowY: "auto" }, { overflow: "auto" })).toEqual(["overflow: auto"]);
+    expect(listed({ overflowX: "hidden", overflowY: "hidden" }, { overflow: "hidden" })).toEqual([]);
+    expect(listed({}, { "object-fit": "cover" }, { tag: "div" })).toEqual(["object-fit: cover"]);
+    expect(listed({}, { "object-fit": "cover" }, { tag: "img" })).toEqual([]);
+    const words = { tag: "p", text: "Plans", textEditable: true };
+    expect(listed({ textDecoration: "underline wavy", fontStyle: "italic" }, { "text-decoration": "underline wavy", "font-style": "italic" }, words)).toEqual(["text-decoration: underline wavy"]);
+    expect(listed({ textDecoration: "underline line-through", verticalAlign: "4px" }, { "text-decoration": "underline line-through", "vertical-align": "4px" }, words)).toEqual(["vertical-align: 4px"]);
+  });
+
+  it("counts a rule this frame wrote for a tag as design, not as a reset", () => {
+    const rows = (origin: "frame" | "source", selector: string) => designAdvancedStyleRows({
+      authoredStyleProperties: ["cursor", "margin"], baseStyleProperties: ["cursor", "margin"], styles: {},
+      authoredStyles: { cursor: { origin, selector, scope: "base", value: "help" }, margin: { origin, selector, scope: "base", value: "0" } },
+    }, true).map(({ property }) => property);
+    expect(rows("frame", "section")).toEqual(["cursor"]);
+    expect(rows("frame", "*, ::before")).toEqual([]);
+    expect(rows("source", "section")).toEqual([]);
   });
 
   it("leaves Fill and a fixed size to the size control, and lists any other flex", () => {

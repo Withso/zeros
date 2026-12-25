@@ -30,6 +30,7 @@ import {
   DesignTransformSection,
 } from "./design-effect-editor";
 import { DesignAdvancedStyleSection } from "./design-advanced-style-section";
+import { DESIGN_OBJECT_FIT_TAGS } from "./design-style-advanced";
 import {
   DesignAddableSections,
   DesignAddPropertyRow,
@@ -142,8 +143,6 @@ const EASINGS = [
   { value: "ease-out", label: "Ease out" },
   { value: "ease-in-out", label: "Ease in out" },
 ] as const;
-
-const OBJECT_FIT_TAGS = new Set(["img", "video", "canvas", "svg", "iframe"]);
 
 /** A new frame fill starts white, as in Figma. Authored CSS, not chrome. */
 const NEW_FILL_COLOR = "#FFFFFF"; // check:ui ignore-line -- authored CSS default
@@ -328,7 +327,7 @@ export function DesignStyleEditor({
   const rows = card && !only;
   const radiusMixed = designStyleMixed(selection, selectionCount, CORNERS.map(([, property]) => property));
   const radiusUnused = radii.every((radius) => radius === "0px") && !radiusMixed
-    && !isAuthored("border-top-left-radius") && !OBJECT_FIT_TAGS.has(details.tag);
+    && !isAuthored("border-top-left-radius") && !DESIGN_OBJECT_FIT_TAGS.has(details.tag);
   const opacityUnused = styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity");
   useDesignSectionHidden(rows && fillCanAdd ? { id: "fill", written: true, onAdd: addFill } : undefined, fillEmpty, "Fill");
   const radiusHidden = useDesignSectionHidden(rows && !textLayer ? { id: "radius", field: "border-radius" } : undefined, radiusUnused, "Radius");
@@ -455,7 +454,7 @@ export function DesignStyleEditor({
           {...layoutProps}
           onCommit={(styles) => commit(styles, "layout")}
         />
-        {OBJECT_FIT_TAGS.has(details.tag) ? (
+        {DESIGN_OBJECT_FIT_TAGS.has(details.tag) ? (
           <div className="grid grid-cols-2 gap-2">
             <InspectorSelect
               label="Fit"
