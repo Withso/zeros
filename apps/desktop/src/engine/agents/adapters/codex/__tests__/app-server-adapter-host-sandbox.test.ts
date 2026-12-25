@@ -208,7 +208,7 @@ describe("what lies beside a remote host's checkout", () => {
   }
   const hidden = () => (native.boots.at(-1)!.configArgs as string[]).filter(arg => arg.startsWith("permissions.zeros-host.filesystem=")).join();
 
-  it.skipIf(process.platform === "win32")("starts Codex again with the same conversation when another checkout has come since, and only then", async () => {
+  it.skipIf(process.platform === "win32")("starts Codex again with the same conversation when another checkout has come since, or on Linux when one is gone, and only then", async () => {
     const { send } = await host();
     await send(); await send();
     expect(native.boots).toHaveLength(1);
@@ -219,8 +219,10 @@ describe("what lies beside a remote host's checkout", () => {
     expect(native.resumed).toEqual(["thread-host"]);
     expect(hidden()).toContain(`${JSON.stringify(late)}="none"`);
     rmSync(late, { recursive: true });
-    await send();
-    expect(native.boots).toHaveLength(2);
+    await send(); await send();
+    const linux = process.platform === "linux";
+    expect(native.boots).toHaveLength(linux ? 3 : 2);
+    expect(hidden().includes(late)).toBe(!linux);
   });
 
   it.skipIf(process.platform === "win32")("doesn't start Codex again before it has written the conversation down", async () => {
@@ -314,11 +316,23 @@ describe("codexHostSandboxArgs", () => {
   });
 
   it("names a folder hidden inside another one only once, and one that only begins the same", () => {
+    mkdirSync(at(".zeros", "data-2"));
     expect(hides("linux", at(".zeros", "data", "x"), at(".zeros", "data"), at(".zeros", "data-2"))).toEqual(all(".zeros/data", ".zeros/data-2"));
+  });
+
+  it("names on Linux only what exists, by where it lies, and on a Mac each path as given", () => {
+    for (const dir of [".aws", ".config/gh"]) mkdirSync(at("elsewhere", dir), { recursive: true });
+    symlinkSync(at("elsewhere", ".aws"), at(".aws"));
+    symlinkSync(at("elsewhere", ".config"), at(".config"));
+    symlinkSync(at("nowhere"), at(".gnupg"));
+    const given = [".aws", "elsewhere/.aws", ".config/gh", "elsewhere/.config/gh", ".gnupg", ".netrc", ".azure/cli"];
+    expect(hides("linux", ...given.map(name => at(name)))).toEqual(all("elsewhere/.aws", "elsewhere/.config/gh"));
+    expect(hides("darwin", ...given.map(name => at(name)))).toEqual(all(...given));
   });
 
   it("still names what is hidden in the checkout", () => {
     const login = path.join(checkout, "login"), named = ".zeros/workspaces/w/login";
+    mkdirSync(login);
     expect(hides("linux", at(".zeros"), login, path.join(login, "key"))["zeros-host"]).toEqual([named, ".zeros/data", ".zeros/unlock-key", ".zeros/workspaces/other"]);
   });
 
@@ -328,15 +342,16 @@ describe("codexHostSandboxArgs", () => {
       const checkout = path.join(root, "profile", "workspaces", "a");
       const admin = path.join(root, "repo", ".git", "worktrees", "a");
       mkdirSync(checkout, { recursive: true });
-      mkdirSync(path.join(root, "profile", "data"));
+      const odd = path.join(root, 'odd "name"');
+      for (const dir of [path.join(root, "profile", "data"), odd]) mkdirSync(dir);
       mkdirSync(admin, { recursive: true });
       writeFileSync(path.join(checkout, ".git"), `gitdir: ${admin}\n`);
       writeFileSync(path.join(admin, "commondir"), "../..\n");
       expect(hostProjectRoots(checkout)).toEqual([checkout, path.join(root, "repo")]);
-      const args = codexHostSandboxArgs([path.join(root, "profile"), '/odd "name"'], checkout, "linux");
+      const args = codexHostSandboxArgs([path.join(root, "profile"), odd], checkout, "linux");
       const values = args.filter((_, index) => index % 2 === 1);
       const repoGit = JSON.stringify(path.join(root, "repo", ".git"));
-      const hidden = `"/odd \\"name\\""="none",${JSON.stringify(path.join(root, "profile", "data"))}="none"`;
+      const hidden = `${JSON.stringify(odd)}="none",${JSON.stringify(path.join(root, "profile", "data"))}="none"`;
       expect(values).toEqual([
         `permissions.zeros-host-ask.filesystem={"/"="read",${hidden},":workspace_roots"="write",":tmpdir"="write","/tmp"="write",${JSON.stringify(path.join(checkout, ".git"))}="read",${repoGit}="read"}`,
         "permissions.zeros-host-ask.network.enabled=true",
