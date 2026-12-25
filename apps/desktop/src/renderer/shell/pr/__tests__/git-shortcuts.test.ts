@@ -76,7 +76,7 @@ describe("gitShortcutsFor", () => {
     const path = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     const keys = (change: Partial<Workspace>) => [...gitShortcutsFor({ workspace: workspace({ id: path, path, ...change }), originUrl: origin })].sort();
     expect(keys({})).toEqual(["create-pr", "open-on-github", "show-uncommitted"]);
-    expect(keys({ prNumber: 7, prUrl: "https://github.com/acme/app/pull/7" })).toEqual(["commit-and-push", "open-on-github", "pull", "show-uncommitted"]);
+    expect(keys({ prNumber: 7, prUrl: "https://github.com/acme/app/pull/7" })).toEqual(["commit-and-push", "merge", "open-on-github", "pull", "show-uncommitted"]);
   });
 
   it("offers only Changes on Local main and without a GitHub remote", () => {

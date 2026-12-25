@@ -300,7 +300,7 @@ describe("sidebar workspace hover of another computer", () => {
     const pr = { prNumber: 42, prState: "ready", prUrl: "https://github.com/example/web/pull/42" } as const;
     const computer = (change: Partial<Workspace> = {}, rest: Partial<RemoteCheckout> = {}): RemoteCheckout => ({
       workspace: { ...there, baseBranch: "main", prNumber: null, prState: null, prUrl: null, ...change }, originUrl: "https://github.com/example/web",
-      head: "alex/fix-login", connected: true, settled: true, agentsPush: true, renames: true, refusals: {}, ...rest,
+      head: "alex/fix-login", connected: true, settled: true, account: "", agentsPush: true, publishes: true, renames: true, archives: false, refusals: {}, ...rest,
     });
     const button = (name: string) => [...host.querySelectorAll("button")].find(({ textContent }) => textContent === name);
     beforeEach(() => { mocks.remote = { chat: { key: "chat-there", title: "Fix login redirect", updatedAt: 1 }, messages: [] }; });
@@ -326,7 +326,7 @@ describe("sidebar workspace hover of another computer", () => {
       }
     });
 
-    it("offers nothing this device may not do, nothing before it is known, and never Archive or Merge", async () => {
+    it("offers nothing this device may not do, nothing before it is known, and never Merge", async () => {
       mocks.hasChanges = true;
       mocks.computer = computer(pr, { refusals: { commit: "This device needs permission." } });
       await open({ name: "studio", connected: true });
@@ -339,6 +339,15 @@ describe("sidebar workspace hover of another computer", () => {
         mocks.computer = computer(change);
         await open({ name: "studio", connected: true });
         expect([...host.querySelectorAll("button, a")].map(({ textContent }) => textContent)).toEqual(["Open workspace", "#42"]);
+      }
+    });
+
+    it("archives there once the pull request is over, where that computer can", async () => {
+      for (const [change, archives, name] of [[{ prState: "merged" }, true, "Archive"], [{ prState: "closed" }, true, "Archive"], [{ prState: "merged" }, false, "Open workspace"], [{}, true, "Open workspace"]] as const) {
+        mocks.hasChanges = false;
+        mocks.computer = computer({ ...pr, ...change }, { archives });
+        await open({ name: "studio", connected: true });
+        expect([...host.querySelectorAll("button")].map(({ textContent }) => textContent)).toEqual([name]);
       }
     });
   });

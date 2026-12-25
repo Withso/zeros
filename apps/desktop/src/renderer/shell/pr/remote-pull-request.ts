@@ -1,9 +1,10 @@
 // The pull request of a workspace on another computer. Zeros looks on GitHub as this person; that computer has no part in it.
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import type { RemotePullRequestState } from "@zeros/protocol/remote-github";
+import { RemotePullRequestActionSchema, type RemotePullRequestAction, type RemotePullRequestState } from "@zeros/protocol/remote-github";
 import { getStoredAuthUser } from "../../features/auth/auth-store";
 import { controlPlane } from "../../features/team/control-plane";
+import { githubErrorCode } from "../../platform/cloud-github-pr";
 import { useDocumentActive } from "../../state/use-document-active";
 import { PR_STATUS_FULL_POLL_MS, PR_STATUS_RESUME_MIN_AGE_MS } from "./pr-status-refresh";
 
@@ -19,12 +20,18 @@ const LIMIT = 200;
 const known = new Map<string, Known>(), listeners = new Set<() => void>();
 const nothing: RemotePullRequest = { url: null, settled: false };
 
-const asking = new Map<string, Promise<RemotePullRequestState>>();
+/** Whose view of GitHub it is. */
+export function remotePullRequestAccount(): string {
+  const user = getStoredAuthUser();
+  return user?.accountId ?? user?.sub ?? "";
+}
+
+const asking = new Map<string, Promise<unknown>>();
 /** One question to GitHub for all who show the workspace. */
-function ask(account: string, question: { hostId: string; project: string; head: string }): Promise<RemotePullRequestState> {
-  const key = JSON.stringify([account, question]);
-  let open = asking.get(key);
-  if (!open) asking.set(key, open = controlPlane.remotePullRequest(question).finally(() => asking.delete(key)));
+function ask<T>(question: object, send: () => Promise<T>): Promise<T> {
+  const key = JSON.stringify([remotePullRequestAccount(), question]);
+  let open = asking.get(key) as Promise<T> | undefined;
+  if (!open) asking.set(key, open = send().finally(() => asking.delete(key)));
   return open;
 }
 
@@ -46,9 +53,31 @@ function keep(key: string, next: Known) {
   tell();
 }
 
+/** Reads or changes the pull request that was found for this workspace. A change names both commits its view shows. */
+export async function requestRemotePullRequest(id: string, op: RemotePullRequestAction["op"], input: object): Promise<unknown> {
+  const key = `${remotePullRequestAccount()}/${id}`, target = parseRemoteWorkspaceKey(id), found = known.get(key);
+  const { workspaceId: _workspaceId, revision, ...params } = input as { workspaceId?: string; revision?: object; prNumber?: number };
+  const asked = RemotePullRequestActionSchema.safeParse({ hostId: target?.hostId, project: found?.project, head: found?.head, op, params: { ...params, ...revision } });
+  if (!asked.success) throw new Error("Refresh this pull request before applying this action.");
+  const send = () => controlPlane.remotePullRequestAct(asked.data);
+  let result: unknown;
+  try { result = await (op === "gh.prGet" || op === "gh.prChecks" ? ask(asked.data, send) : send()); }
+  catch (error) {
+    const code = githubErrorCode(error);
+    throw code ? Object.assign(new Error((error as Error).message), { code }) : error;
+  }
+  const said = op === "gh.prMerge" ? "merged" : op === "gh.prGet" || op === "gh.prMarkReady" ? (result as { state: "ready" | "draft" | "merged" | "closed" }).state : null;
+  const now = known.get(key);
+  if (said && now?.pull && now.pull.number === params.prNumber) {
+    const state = said === "ready" ? "open" : said;
+    if (now.pull.state !== state) keep(key, { ...now, pull: { number: now.pull.number, state }, at: Date.now() });
+  }
+  return result;
+}
+
 /** `project`: null until that computer named it. `head`: the branch's name there. `busy`: a turn or a Git action, whose end can change the pull request. */
 export function useRemotePullRequest(id: string, project: string | null, head: string, active: boolean, busy: boolean): RemotePullRequest {
-  const user = getStoredAuthUser(), account = user?.accountId ?? user?.sub ?? "", key = `${account}/${id}`;
+  const account = remotePullRequestAccount(), key = `${account}/${id}`;
   const subscribe = useCallback((listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, []);
   const view = useSyncExternalStore(subscribe, () => known.get(key) ?? nothing, () => nothing);
   const awaited = useSyncExternalStore(subscribe, () => expected.get(id) ?? 0, () => 0);
@@ -63,9 +92,12 @@ export function useRemotePullRequest(id: string, project: string | null, head: s
     /** Not again where another view of the same workspace looked less than `age` ago. */
     const look = async (age: number) => {
       if (Date.now() - (before()?.at ?? 0) >= age) try {
-        const { pullRequest } = await ask(account, { hostId: target.hostId, project, head });
+        const question = { hostId: target.hostId, project, head };
+        const { pullRequest } = await ask(question, () => controlPlane.remotePullRequest(question));
         if (!current) return;
-        keep(key, { project, head, pull: pullRequest, url: pullRequest && `https://github.com/${project}/pull/${pullRequest.number}`, settled: true, at: Date.now() });
+        // GitHub's list can be behind its own merge, and nothing opens a merged one again.
+        const last = before()?.pull, pull = last?.state === "merged" && last.number === pullRequest?.number ? last : pullRequest;
+        keep(key, { project, head, pull, url: pull && `https://github.com/${project}/pull/${pull.number}`, settled: true, at: Date.now() });
       } catch {
         // GitHub or Zeros is away, or this person may not look: what was known stays, without a word.
         if (!current) return;
