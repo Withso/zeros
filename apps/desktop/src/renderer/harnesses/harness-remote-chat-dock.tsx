@@ -9,6 +9,7 @@ import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
+import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
 import { setInternalFeatureEnabled } from "../features/settings/internal-features";
@@ -86,7 +87,7 @@ const commands = {
     })),
   }),
   history: async () => ({ ok: false, reason: "not-available" }),
-  prompts: async (_chat: unknown, action: RemotePromptAction) => ok(act(action)),
+  prompts: async (_chat: unknown, action: RemotePromptAction | RemoteDraftAction) => ok(action.do === "draft" || action.do === "keep-draft" ? { text: null } : act(action)),
   read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused,
     waiting: [

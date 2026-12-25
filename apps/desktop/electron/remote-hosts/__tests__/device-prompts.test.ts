@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import type { DevicePromptAction, DevicePromptsView } from "../device-prompts";
+import type { DeviceDraftAction, DevicePromptAction, DevicePromptsView } from "../device-prompts";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
 
@@ -60,7 +60,7 @@ async function world() {
   const chatId = uuid(313), at = workspaceDestination(workspaceId);
   expect(await service.operate(OWNER, HOST, "chats.upsert", at, { chat: { chatId } })).toMatchObject({ ok: true });
   expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
-  const ask = (action: DevicePromptAction, caller = OWNER) => service.devicePrompts(caller, { hostId: HOST, workspaceId, chatId }, action);
+  const ask = (action: DevicePromptAction | DeviceDraftAction, caller = OWNER) => service.devicePrompts(caller, { hostId: HOST, workspaceId, chatId }, action);
   const save = (n: number, text = `prompt ${n}`) => ask({ do: "save", operationId: id(n), text });
   const view = async () => {
     await service["prompts"].idle();
@@ -81,6 +81,26 @@ async function world() {
   const waiting = async () => ((await service.read(OWNER, HOST, "chats.queue", at, { chatId })).result as { waiting: { text: string }[] }).waiting.map(item => item.text);
   return { h, c, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, chatId };
 }
+
+it("keeps what is written and not sent, also before its computer answers, and for its own account alone", async () => {
+  const w = await world();
+  await w.offline();
+  const chat = { hostId: HOST, workspaceId: uuid(900), chatId: uuid(901) }, draft = { ok: true, result: { text: "half a sentence" } };
+  expect(await w.service.devicePrompts(OWNER, chat, { do: "keep-draft", text: "half a sentence" })).toMatchObject({ ok: true });
+  // Nothing of it is a message.
+  expect(await w.view()).toEqual({ here: [], failed: [] });
+  const again = await w.relaunch();
+  // It never opened that workspace, and that computer doesn't know the chat.
+  expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toEqual(draft);
+  expect(await again.devicePrompts({ ...OWNER, contents: 2 }, chat, { do: "draft" })).toEqual({ ok: false, reason: "not-authorized" });
+  expect(await again.devicePrompts(OWNER, { ...chat, hostId: uuid(902) }, { do: "draft" })).toEqual({ ok: false, reason: "not-connected" });
+  w.account.key = { account: "acct_b", session: "s2" };
+  expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toMatchObject({ ok: false });
+  w.account.key = ACCOUNT;
+  expect(await again.devicePrompts(OWNER, chat, { do: "keep-draft", text: "" })).toMatchObject({ ok: true });
+  expect(await again.devicePrompts(OWNER, chat, { do: "draft" })).toEqual({ ok: true, result: { text: null } });
+  expect(w.sends()).toEqual([]);
+});
 
 describe("prompts this device keeps for a chat on another computer", () => {
   it("are saved, edited and taken back without a connection, then sent once each and in order", async () => {
