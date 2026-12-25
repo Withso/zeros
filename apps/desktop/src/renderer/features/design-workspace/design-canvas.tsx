@@ -1214,7 +1214,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     released: boolean;
     /** ⌘D pressed while the arrow still waits for a save: it comes after. */
     then?: KeyboardEvent;
+    /** The copies it is about are selected once they are saved. */
+    follows?: object;
   } | null>(null);
+  const followedCopyRef = useRef<{ selectionEvent: number | undefined } | null>(null);
   // Inline text drafts are ephemeral and remain owned by their exact source key.
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
     null,
@@ -2758,15 +2761,33 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [workspaceId],
   );
 
+  /** The copies of ⌘D take the selection once they are saved. An arrow key
+   * pressed until then is about them, not about what was copied. */
+  const followCopies = useCallback((selecting: Promise<boolean>) => {
+    if (!workspaceId) return;
+    const followed = { selectionEvent: designWorkspaceView(workspaceId).selectionEvent };
+    followedCopyRef.current = followed;
+    void selecting.catch(() => false).then((selected) => {
+      if (followedCopyRef.current === followed) followedCopyRef.current = null;
+      const queued = queuedNudgeRef.current, view = designWorkspaceView(workspaceId);
+      if (queued?.follows !== followed) return;
+      queuedNudgeRef.current = selected && view.selectedFrame ? { ...queued, follows: undefined, frame: view.selectedFrame, selectionEvent: view.selectionEvent,
+        frames: view.selectedTargets.every((target) => !target.nodeId) } : null;
+      setNudgeCommitVersion((version) => version + 1);
+    });
+  }, [workspaceId]);
+
   const duplicateSelectedNode = useCallback(
-    async (duplicateMode: "copy" | "duplicate" = "duplicate") => {
-      if (!workspaceId || !folder) return;
+    async (duplicateMode: "copy" | "duplicate" = "duplicate"): Promise<boolean> => {
+      if (!workspaceId || !folder) return false;
       try {
         const save = applyDesignNodeAction({ workspaceId, folder, action: "duplicate", copy: duplicateMode === "copy" });
         savedEditingSession?.retain(save);
-        await save;
+        const copies = (await save)?.copies, { selectedNodeIds } = designWorkspaceView(workspaceId);
+        return !!copies && selectedNodeIds.length === copies.length && copies.every((id) => selectedNodeIds.includes(id));
       } catch (error) {
         toast.error(duplicateMode === "copy" ? "Couldn’t copy the element" : "Couldn’t duplicate the element", { description: errorMessage(error) });
+        return false;
       }
     },
     [workspaceId, folder, savedEditingSession],
@@ -2913,8 +2934,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const copying = { owner, selectionEvent, selecting };
     acrossCopyRef.current = copying;
     void selecting.finally(() => { if (acrossCopyRef.current === copying) acrossCopyRef.current = null; });
+    followCopies(selecting);
     return true;
-  }, [workspaceId, folder, newDesignTab, duplicateSelectedFrame, revealAgentRects, savedEditingSession]);
+  }, [workspaceId, folder, newDesignTab, duplicateSelectedFrame, followCopies, revealAgentRects, savedEditingSession]);
 
   const deleteSelectedFrame = useCallback(async (frame: DesignCanvasFrameWire) => {
     const pending = pendingFrameCopyRef.current;
@@ -3102,7 +3124,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
       if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) return true;
-      if (nudgeCommitRef.current || queuedNudgeRef.current || pendingEdits) {
+      const followed = followedCopyRef.current?.selectionEvent === selection.selectionEvent ? followedCopyRef.current : null;
+      if (followed || nudgeCommitRef.current || queuedNudgeRef.current || pendingEdits) {
         const previous = queuedNudgeRef.current;
         const queued = previous && previous.selectionEvent === selection.selectionEvent && previous.lifetime === nudgeLifetimeRef.current && previous.frame === selectedFrame.file && previous.theme === selection.activeTheme && isCurrentDesignPageOwner(previous.owner) ? previous : {
           owner: captureDesignPageOwner(workspaceId), frame: selectedFrame.file,
@@ -3114,6 +3137,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         queued.dy += deltaY;
         if (!held || !queued.keys.length) queued.keys.push(...keys);
         queued.released = false;
+        if (followed) queued.follows = followed;
         queuedNudgeRef.current = queued;
         return true;
       }
@@ -3410,7 +3434,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   useEffect(() => {
     const queued = queuedNudgeRef.current;
-    if (!queued || nudgeCommitRef.current || !workspaceId) return;
+    if (!queued || queued.follows || nudgeCommitRef.current || !workspaceId) return;
     const selection = designWorkspaceView(workspaceId);
     if (!active || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
       queued.selectionEvent !== selection.selectionEvent || queued.theme !== selection.activeTheme ||
@@ -7174,11 +7198,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           Object.assign(queuedNudgeRef.current, { released: true, then: new KeyboardEvent("keydown", event) });
         } else {
           if (duplicateAcrossFrames()) return;
-          if (shortcutFrame?.kind === "text" || !selectedNodeIsTarget) {
-            void duplicateSelectedFrame();
-          } else {
-            void duplicateSelectedNode();
-          }
+          followCopies(shortcutFrame?.kind === "text" || !selectedNodeIsTarget
+            ? duplicateSelectedFrame().then((copy) => !!copy && !!workspaceId && designWorkspaceView(workspaceId).selectedFrame === copy.file)
+            : duplicateSelectedNode());
         }
         return;
       }
@@ -7558,6 +7580,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     duplicateAcrossFrames,
     duplicateSelectedFrame,
     duplicateSelectedNode,
+    followCopies,
     commitInlineSpacing,
     folder,
     savedEditingSession,
