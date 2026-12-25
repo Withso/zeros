@@ -1,6 +1,6 @@
 import { visible } from "./permission-text";
 import { someFiles, type PublishCommit, type PublishFacts } from "./publish-request";
-import type { PublishAsk, PublishOutcome } from "./publish-tool";
+import type { PublishAsk, PublishOffer, PublishOutcome } from "./publish-tool";
 import { RemotePublishConsentSchema, RemotePullRequestSchema, remoteSomeFilesText, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import type { StoredChatHistory } from "./stored-history";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, type RemoteQuestion, type RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
@@ -33,7 +33,7 @@ import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } f
 import { decideLaunch, mayActFreely, type LaunchDecision, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostKeptApprovals, TurnApprovals } from "./kept-approvals";
 import type { HostPersonModes } from "./person-modes";
-import { hostMode } from "./session-modes";
+import { hostMode, publishesUnasked } from "./session-modes";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -166,7 +166,7 @@ export interface HostEnginePort {
   /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
   readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string, seesNewFiles?: () => boolean): Promise<unknown>;
   readonly publishingEnabled?: boolean;
-  offerPublishing?(offered: () => boolean): void;
+  offerPublishing?(offered: (native: string) => PublishOffer): void;
   offerHanding?(handing: { offered(): boolean; call(turnId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> }): void;
   /** Whether the agent's call still waits, and its end. False: nobody waits any more. */
   publishWaits?(id: string): boolean;
@@ -691,7 +691,10 @@ export class HostAdapter {
   private readonly newId: () => string;
 
   constructor(private readonly deps: HostAdapterDeps) {
-    deps.port.offerPublishing?.(() => !!deps.access && !!deps.github);
+    deps.port.offerPublishing?.(native => {
+      const repository = [...this.turns.values()].find(turn => turn.nativeWorkspaceId === native)?.repositoryId;
+      return !!deps.access && !!deps.github && (repository !== undefined && this.standingFor(repository) ? "beside-git" : true);
+    });
     if (deps.handouts && deps.sentWork) {
       const elsewhere = new HostElsewhere({ handouts: deps.handouts, sent: deps.sentWork, now: deps.now ?? Date.now });
       deps.port.offerHanding?.({ offered: () => offersHandovers(deps), call: (turnId, name, raw, signal) => this.handOn(elsewhere, turnId, name, raw, signal) });
@@ -1335,9 +1338,34 @@ export class HostAdapter {
     const { base, title, body, draft } = pull.data, files = facts.files, request = { project, pullRequest: pull.data,
       files: { committed: files, added: someFiles(facts.added), leftOut: someFiles(facts.leftOut) } };
     // An app reads `publish`. The title is for one that doesn't know it.
+    if (await this.opensUnasked(turn)) {
+      const target: RemoteResolvedTarget = { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration };
+      return this.startPublishing(owner, { ...owner, repositoryId, workspaceId, bindingGeneration }, target, request, facts, null, providerRequestId);
+    }
+    if (this.turns.get(turn.turnId) !== turn || !port.publishWaits(providerRequestId)) return;
     this.onAgentEvent({ kind: "permission", turnId: turn.turnId, providerRequestId, publish: { request, facts },
       title: [`Open ${draft ? "draft " : ""}pull request: ${title}`,
         `${files ? `Commit ${files} ${files === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, `Into ${base}`, ...body.split(/\r?\n/).filter(line => line.trim())].map(visible).join("\n") });
+  }
+
+  /** Its access to GitHub, where a repository of a person's own computer has one. */
+  private standingFor(repositoryId: string): HostGithubStanding | null {
+    const { standing, github } = this.deps, project = this.offersGithub() && github?.project(repositoryId);
+    return project && standing!.projects().includes(project) ? standing! : null;
+  }
+
+  /** Whether this turn's agent opens a pull request as it would with `git` and `gh`. Work that another place handed over always
+   * asks, also in a chat that doesn't. */
+  private async opensUnasked({ chatId, operationId, repositoryId }: Turn): Promise<boolean> {
+    const { port, github, handovers } = this.deps;
+    if (!publishesUnasked(port.chatProvider?.(chatId) ?? null, port.runningMode?.(chatId) ?? null) || handovers?.byOperation(operationId)) return false;
+    return (await this.standingFor(repositoryId)?.access(github!.project(repositoryId)!))?.state === "token";
+  }
+
+  private startPublishing(...[session, scope, target, request, facts, consent, id]: Parameters<HostAdapter["publishNow"]>): void {
+    const work = this.publishNow(session, scope, target, request, facts, consent, id).catch(() => { this.endPublish(id, "host-failed"); })
+      .finally(() => this.editing.delete(work));
+    this.editing.add(work);
   }
 
   private answerPublish(session: RemotePrincipal, pending: Pending, { request, facts }: PendingPublish, response: Extract<HostAnswerResponse, { decision: unknown }>): HostResult {
@@ -1354,20 +1382,17 @@ export class HostAdapter {
     this.pending.delete(pending.requestId);
     if (!port.publishWaits?.(id)) return refuse("wrong-request");
     if (decision === "deny") port.endPublish?.(id, { state: "declined" });
-    else {
-      const work = this.publishNow(session, scope, target, request, facts, consent!, id).catch(() => { this.endPublish(id, "host-failed"); })
-        .finally(() => this.editing.delete(work));
-      this.editing.add(work);
-    }
+    else this.startPublishing(session, scope, target, request, facts, consent!, id);
     return { ok: true, result: { answered: true } };
   }
 
-  /** Commit, push, open: each only while the person who pressed may still do it, and no further once one didn't work. */
+  /** Commit, push, open: each only while the person who pressed may still do it, and no further once one didn't work.
+   * Without `consent` nobody pressed, so it also ends with the agent's call. */
   private async publishNow(session: RemotePrincipal, scope: PublishBinding["scope"], target: RemoteResolvedTarget, { project, pullRequest }: RemotePublishRequest,
-    facts: PublishFacts, consent: RemotePublishConsent, id: string): Promise<void> {
-    const { port, access, github } = this.deps, { repositoryId, workspaceId } = scope, native = (target as { nativeWorkspaceId: string }).nativeWorkspaceId;
+    facts: PublishFacts, consent: RemotePublishConsent | null, id: string): Promise<void> {
+    const { port, access, github, standing } = this.deps, { repositoryId, workspaceId } = scope, native = (target as { nativeWorkspaceId: string }).nativeWorkspaceId;
     const account = access!.member(session.controllerId, repositoryId)?.accountId;
-    const allowed = () => !!account && account === access!.member(session.controllerId, repositoryId)?.accountId && this.mayPublish(session, target, workspaceId);
+    const allowed = () => (!!consent || !!port.publishWaits?.(id)) && !!account && account === access!.member(session.controllerId, repositoryId)?.accountId && this.mayPublish(session, target, workspaceId);
     const actor = hostGitActor(access, session.controllerId, repositoryId);
     if (actor === null) return this.endPublish(id, "git-identity-missing");
     const committed = await port.commitEverything!(native, repositoryId, pullRequest.title, facts,
@@ -1375,14 +1400,16 @@ export class HostAdapter {
     if (!committed) return this.endPublish(id, !allowed() ? "capability-not-granted" : this.maySend(session, workspaceId, facts) ? "host-operation-failed" : "untracked-files-not-granted");
     if (committed.state !== "committed") return this.endPublish(id, committed.state, "why" in committed ? { why: committed.why } : {});
     const here = facts.files ? { done: "committed" as const } : {};
-    const push = (expectedRemote: string | null) => ({ operation: "git.push" as const, params: { project, branch: pullRequest.head, expectedHead: committed.head, expectedRemote, intent: consent.push } });
-    const sent = await github!.transfer(scope, github!.signed(scope, consent.push, "push", pullRequest) ?? "", push(null), allowed, async (github, current) => {
+    const push = (expectedRemote: string | null) => ({ operation: "git.push" as const, params: { project, branch: pullRequest.head, expectedHead: committed.head, expectedRemote, ...(consent && { intent: consent.push }) } });
+    const transfer = async (github: Extract<PublishBinding["target"], { kind: "github" }>, current: () => boolean) => {
       const send = async (expectedRemote: string | null) => checkoutWriteResults["git.push"].safeParse(await port.changeCheckout?.(native, repositoryId, push(expectedRemote), current,
         { ...session, workspaceId, bindingGeneration: scope.bindingGeneration, enrolled: true, publishes: this.publishes(repositoryId), publishing: { scope, target: github } })).data;
       const first = await send(null);
       // It was published before. The host itself proves that this branch contains the commit it names.
       return first?.state === "conflict" && first.sha ? send(first.sha) : first;
-    }).catch((error: unknown) => {
+    };
+    const sent = await (consent ? github!.transfer(scope, github!.signed(scope, consent.push, "push", pullRequest) ?? "", push(null), allowed, transfer)
+      : github!.pushStanding(repositoryId, standing!, allowed, transfer)).catch((error: unknown) => {
       // The push began and its end never came back. Asked again, the host first looks at what GitHub has.
       if (error instanceof CheckoutUncertain) return null;
       throw error;
@@ -1390,7 +1417,7 @@ export class HostAdapter {
     if (!sent) return this.endPublish(id, "push-unfinished");
     if ("refusal" in sent) return this.endPublish(id, sent.refusal === "host-operation-failed" ? "host-failed" : sent.refusal, here);
     if (sent.result?.state !== "published") return this.endPublish(id, sent.result?.state ?? "changed", here);
-    const opened = await github!.openPullRequest(scope, consent.pullRequest, pullRequest, allowed);
+    const opened = await (consent ? github!.openPullRequest(scope, consent.pullRequest, pullRequest, allowed) : github!.openStanding(repositoryId, standing!, pullRequest, allowed));
     if (opened?.state !== "pull-request")
       return this.endPublish(id, !opened ? "pull-request-unavailable" : opened.reason === "not-allowed" ? "capability-not-granted" : opened.reason, { done: "pushed" });
     port.endPublish?.(id, { state: "opened", number: opened.number, url: opened.url, existing: opened.existing, ...(facts.leftOut.length && { leftOut: remoteSomeFilesText(someFiles(facts.leftOut)) }) });

@@ -1,5 +1,6 @@
 import { remoteGithubSigned } from "@zeros/protocol/remote-github";
 import { HostGithubAccess, pullRequestDigest } from "../github-access";
+import type { HostGithubStanding } from "../github-standing";
 import { generateDeviceKey } from "../device-keys";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -3530,7 +3531,8 @@ describe("shared host turns", () => {
   describe("an agent's pull request", () => {
     const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
     const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
-    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean; personal?: boolean; base?: string } = {}) {
+    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean; personal?: boolean; base?: string;
+      mode?: [provider: string, mode: string]; standing?: Partial<HostGithubStanding>; handed?: boolean } = {}) {
       const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [], branches: (string | undefined)[] = [];
       const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false,
         throws: null as Error | null };
@@ -3540,17 +3542,22 @@ describe("shared host turns", () => {
         return Buffer.from(JSON.stringify(use === "push" ? { state: "token", token: randomUUID(), expiresInMs: 60_000 }
           : state.github === "pull-request" ? { state: "pull-request", number: 12, url: "https://github.com/test/web/pull/12", existing: !pullRequest } : { state: "refused", reason: state.github }));
       });
-      const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey, project: () => change.project === undefined ? project : change.project, ask });
+      const fetcher = vi.fn(async (_url: unknown, init?: RequestInit) => Response.json(init?.method ? { number: 12 } : [], { status: init?.method ? 201 : 200 }));
+      const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey, project: () => change.project === undefined ? project : change.project, ask, fetcher: fetcher as typeof fetch });
       const host = await sharedChat(undefined, true, github), original = host.directory.member, capabilities = change.capabilities ?? CAPABILITIES;
       for (const id of [ME, OTHER]) host.grants[id] = grantFor(id, { web: capabilities }, { epoch: host.grants[id]!.epoch });
       host.directory.member = (id, repository) => { const member = original(id, repository); return member && { ...member, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } }; };
       const commit = vi.fn(async (_native: string, _repository: string, _message: string, _seen: object, authorize: () => boolean) => authorize() ? state.commit : null);
       Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true), ...(change.personal && { machine: { kind: "personal", id: senderId } }) });
-      Object.assign(host.port, { publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
+      if (change.standing) Object.assign(Reflect.get(host.adapter, "deps"), { standing: { projects: () => [project], access: async () => ({ state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 }), ...change.standing },
+        handovers: { byOperation: () => change.handed ? "handed" : undefined } });
+      const tokens: string[] = [], [provider, mode] = change.mode ?? ["claude", "default"];
+      Object.assign(host.port, { chatProvider: () => provider, runningMode: () => mode, publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
         publishedBranch: async (_native: string, _repository: string, id: string, publishes: string | null) => publishes ? "fix-login" : "zeros/" + id,
         endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
-        changeCheckout: async (_: string, __: string, { params }: { params: { branch?: string; expectedHead: string; expectedRemote: string | null } }, current: () => boolean, scope: { publishes?: string | null }) => {
+        changeCheckout: async (_: string, __: string, { params }: { params: { branch?: string; expectedHead: string; expectedRemote: string | null } }, current: () => boolean, scope: { publishes?: string | null; publishing: { target: { token: Buffer } } }) => {
           if (!current()) return null;
+          tokens.push(scope.publishing.target.token.toString());
           pushes.push(params.expectedRemote);
           branches.push(params.branch, scope.publishes ?? undefined);
           if (state.throws) throw state.throws;
@@ -3569,7 +3576,7 @@ describe("shared host turns", () => {
         await flush();
         return result;
       };
-      return { ...host, state, ended, pushes, branches, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
+      return { ...host, state, ended, pushes, branches, tokens, commit, ask, fetcher, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
     }
 
     it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
@@ -3593,6 +3600,71 @@ describe("shared host turns", () => {
       expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest.head).toBe("fix-login");
       const same = await asked({ personal: true, base: "fix-login" });
       expect([same.card, same.ended]).toEqual([undefined, [{ state: "stopped", reason: "on-target" }]]);
+    });
+
+    it.each([["claude", "auto"], ["claude", "bypass"], ["codex", "auto-edit"], ["codex", "full-access"], ["opencode", "bypass"], ["antigravity", "bypass"], ["cursor", "auto"], ["cursor", "agent"]] as const)(
+      "opens it without a card where %s in %s could with git and gh", async (...mode) => {
+        const f = await asked({ personal: true, standing: {}, mode });
+        await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
+        expect([f.card, f.tokens, f.branches]).toEqual([undefined, ["ghu_standing"], ["fix-login", project]]);
+        expect(f.commit.mock.calls[0]!.slice(2, 4)).toEqual(["Fix the login", facts]);
+        // Nobody signed anything, so Zeros' server isn't asked for this one.
+        expect(f.ask).not.toHaveBeenCalled();
+        expect(JSON.parse(f.fetcher.mock.calls[1]![1]!.body as string)).toEqual({ head: "fix-login", base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false });
+      });
+
+    it.each([
+      ["its chat asks", { mode: ["claude", "default"] }], ["its chat plans", { mode: ["claude", "plan"] }], ["only edits go without asking", { mode: ["claude", "accept-edits"] }],
+      ["nobody knows the mode", { mode: ["claude", "newer"] }], ["another place handed the work over", { handed: true }],
+      ["the computer is an organization's", { personal: false }],
+      ["the repository has no access here", { standing: { projects: () => ["test/other"] } }], ["Zeros gives none now", { standing: { access: async () => ({ state: "refused", reason: "unavailable" }) } }],
+    ] as const)("shows its card when %s", async (_, change) => {
+      const f = await asked({ personal: true, standing: {}, mode: ["claude", "auto"], ...change } as Parameters<typeof asked>[0]);
+      await vi.waitFor(() => expect(f.events.some(({ event }) => event.kind === "permission" && event.publish)).toBe(true));
+      expect([f.ended, f.commit.mock.calls.length, f.tokens]).toEqual([[], 0, []]);
+    });
+
+    it.each([
+      ["the agent's call is over", (f: { state: { waits: boolean } }) => { f.state.waits = false; }, []],
+      ["the person lost the right to push", (f: Awaited<ReturnType<typeof asked>>) => { f.grants[ME] = grantFor(ME, { web: ALL }, { epoch: f.grants[ME]!.epoch }); }, []],
+    ] as const)("goes no further without a card once %s", async (_, ends, tokens) => {
+      let go!: () => void;
+      const waits = new Promise<void>(resolve => { go = resolve; }), token = { state: "token" as const, token: "ghu_standing", expiresAt: Date.now() + 60_000 };
+      const f = await asked({ personal: true, mode: ["claude", "auto"], standing: { access: async () => { await waits; return token; } } });
+      ends(f);
+      go();
+      await vi.waitFor(() => expect(f.ended).toHaveLength(1));
+      expect([f.tokens, f.fetcher.mock.calls.length, f.commit.mock.results.length]).toEqual([tokens, 0, 1]);
+      expect(await f.commit.mock.results[0]!.value).toBeNull();
+    });
+
+    it.each([true, false])("asks nobody any more when the agent's call ended while Zeros was asked: %s", async over => {
+      let go!: () => void;
+      const waits = new Promise<void>(resolve => { go = resolve; });
+      const f = await asked({ personal: true, mode: ["claude", "auto"], standing: { access: async () => { await waits; return { state: "refused", reason: "unavailable" }; } } });
+      f.state.waits = !over;
+      go();
+      await flush();
+      expect(f.events.filter(({ event }) => event.kind === "permission" && event.publish)).toHaveLength(over ? 0 : 1);
+    });
+
+    it("says how far it came without a card", async () => {
+      let left = 2;
+      const f = await asked({ personal: true, mode: ["claude", "auto"], standing: { access: async () => left-- > 0 ? { state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 } : { state: "none" } } });
+      await vi.waitFor(() => expect(f.ended).toEqual([{ state: "stopped", reason: "pull-request-unavailable", done: "pushed" }]));
+      expect([f.tokens, f.fetcher.mock.calls.length]).toEqual([["ghu_standing"], 0]);
+    });
+
+    it("tells a session that its own git and gh reach GitHub too, only for a repository with an access", async () => {
+      let offered!: (native: string) => unknown, works: string[] = [];
+      const f = await asked({ personal: true, standing: { projects: () => works } }), turns = Reflect.get(f.adapter, "turns") as Map<string, { nativeWorkspaceId: string }>, native = turns.get(f.turnId)!.nativeWorkspaceId;
+      Object.assign(f.port, { offerPublishing: (given: typeof offered) => { offered = given; } });
+      Reflect.set(new HostAdapter(Reflect.get(f.adapter, "deps")), "turns", turns);
+      expect(offered(native)).toBe(true);
+      works = [project];
+      expect([offered(native), offered("another")]).toEqual(["beside-git", true]);
+      f.directory.machine = { kind: "organization", id: uuid(10) };
+      expect(offered(native)).toBe(true);
     });
 
     it("pushes again onto a branch that was published before", async () => {

@@ -12,7 +12,7 @@ import type { HostGithubCommands } from "./github-commands";
 import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
+import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOffer, type PublishOutcome } from "./publish-tool";
 import { catalogModelName, catalogModels } from "./catalog-models";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -183,7 +183,7 @@ export interface HostSessionEvents {
   /** Whether Claude's own rules decide what this session asks about where the host has no sandbox for it. */
   ownRules(sessionId: string): boolean;
   /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
-  publishing(): boolean;
+  publishing(nativeWorkspaceId?: string): PublishOffer;
   onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
   /** Whether an agent here may hand work to its person's other computers, and its call. */
   handing(): boolean;
@@ -473,13 +473,13 @@ export class HostAgentSessions {
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
     onAgentExit: (_agentId, code, _signal, sessionId) => { if (sessionId) this.onExit(sessionId, code); },
     ownRules: sessionId => this.keeps(this.activeTurn(sessionId)),
-    publishing: () => this.publishing(),
+    publishing: native => this.publishing(native ?? ""),
     onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
     handing: () => !!this.handing?.offered(),
     onHandingTool: (sessionId, name, raw, signal) => this.onHandingTool(sessionId, name, raw, signal),
   };
   /** Set by the host that serves this port, once it can publish for a person. */
-  publishing: () => boolean = () => false;
+  publishing: (nativeWorkspaceId: string) => PublishOffer = () => false;
   /** Set by the host that serves this port, once its agents can hand work on: a call of the turn with this id. */
   handing?: { offered(): boolean; call(turnId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> };
   private readonly publishes = new Map<string, { turnId: string; end(outcome: PublishOutcome): void }>();
