@@ -48,7 +48,9 @@ struct WorkspaceShell: View {
                 }
             } label: { Text(HomePlace.home.title) }
             Tab(value: HomePlace.search) {
-                stack(.search) { WorkspaceSearch(scope: scope, place: $place) }
+                SearchPlace(place: $place, covered: !path.isEmpty || home.settingsOpen, toField: { home.toField += 1 }) {
+                    stack(.search) { WorkspaceSearch(scope: scope, state: home) }
+                }
             } label: { Text(HomePlace.search.title) }
         }
     }

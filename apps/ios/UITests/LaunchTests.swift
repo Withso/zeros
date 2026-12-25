@@ -262,7 +262,7 @@ final class LaunchTests: XCTestCase {
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
         // Apple's X clears the field and closes the keyboard, and only the workspace just opened is recent.
-        app.buttons["Close"].tap()
+        app.buttons["close"].tap()
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { row(1).isShown && !row(3).isShown })
 
@@ -284,7 +284,7 @@ final class LaunchTests: XCTestCase {
         // Search once more opens the keyboard, and the bar leaves under it.
         search.tap()
         XCTAssertTrue(eventually { field.value(forKey: "hasKeyboardFocus") as? Bool == true && home.isShown != app.showsKeyboard })
-        app.buttons["Close"].tap()
+        app.buttons["close"].tap()
         XCTAssertTrue(eventually { home.isShown && search.isSelected })
         // Last, since it changes the text size, at which Home would lose its place.
         try auditNamingIssues(app)

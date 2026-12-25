@@ -5,13 +5,10 @@ import ZerosCore
 /// looks through the lists this iPhone has loaded, so it works offline.
 struct WorkspaceSearch: View {
     let scope: OrganizationStores
-    @Binding var place: HomePlace
+    let state: HomeState
     @State private var query = ""
     @State private var repository: String?
-    @State private var safeBottom: CGFloat = 0
     @FocusState private var typing: Bool
-    @State private var keyboard = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let store = scope.workspaces
@@ -20,8 +17,6 @@ struct WorkspaceSearch: View {
         // Once its last workspace leaves the list there is no chip to undo the choice with.
         let chosen = repositories.first { $0.lowercased() == repository?.lowercased() }
         let rows = words.isEmpty ? store.recent(in: chosen) : store.found(words, in: chosen)
-        // Both: with a keyboard of its own the iPhone can keep the focus after its keyboard on the screen has gone.
-        let covered = typing && keyboard
         List {
             if words.isEmpty, !rows.isEmpty {
                 Text("Recent").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary).boardLine()
@@ -45,22 +40,18 @@ struct WorkspaceSearch: View {
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
-        .safeAreaBar(edge: .bottom, spacing: 0) {
-            // Unseen under the keyboard, not taken away: made anew, its glass slides over from Home each time.
-            PlaceBar(place: place, here: .search) { if $0 == .search { typing = true } else { place = $0 } }
-                .padding(.bottom, BottomGap.of(safeBottom))
-                .opacity(covered ? 0 : 1)
-                .accessibilityHidden(covered)
-        }
         .scrollEdgeEffectHidden(true, for: .bottom)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: covered)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
-        .readsBottomInset(into: $safeBottom)
-        // The bar would ride up on the keyboard while it fades. So the keyboard comes over the last rows, and scrolling
-        // closes it.
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        // After it, so that these words stand in the middle of what the keyboard leaves free.
+        .overlay(alignment: .bottom) {
+            // The rows fade behind the field, as they do behind Home's composer.
+            VStack(spacing: 0) {
+                LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 46)
+                ZerosColor.canvas.frame(height: 58)
+            }
+            .padding(.horizontal, -80)
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
         .overlay {
             switch store.home {
             case .loading: EmptyView()
@@ -69,11 +60,12 @@ struct WorkspaceSearch: View {
             case .rows, .empty, .onlyArchived, .unavailable: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
             }
         }
-        // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
-        .searchFocused($typing)
-        // The account button's row would fold away, and the chips and rows jumped up before the field got there.
+        .toolbar { DefaultToolbarItem(kind: .search, placement: .bottomBar) }
+        .searchable(text: $query, prompt: "Agents and workspaces…")
+        // The account button's row would fold away, and the chips and rows jump up.
         .searchPresentationToolbarBehavior(.avoidHidingContent)
+        .searchFocused($typing)
+        .onChange(of: state.toField) { typing = true }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
     }
