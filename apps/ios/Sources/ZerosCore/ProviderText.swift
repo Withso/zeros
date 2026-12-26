@@ -1,6 +1,6 @@
 import Foundation
 
-/// A provider's own words, made safe to show and to copy, by the Mac's rules (packages/protocol/src/scrub.ts).
+/// A provider's own words, made safe to show and to copy, by the Mac's rules (`scrub.ts` of the shared protocol).
 public enum ProviderText {
     /// Without keys, tokens and addresses.
     public static func withoutSecrets(_ text: String) -> String {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A chat's page on the web, which opens Zeros at that chat for people who may see the workspace. The Mac makes the
-/// same link (packages/protocol/src/cloud-workspace-link.ts).
+/// same link (`cloud-workspace-link.ts` of the shared protocol).
 public enum ChatLink {
     /// Names the web app keeps for its own pages, so no organization's link can start with one.
     private static let reserved: Set<String> = [

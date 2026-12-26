@@ -392,7 +392,11 @@ struct QuietScreen<Control: View>: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
-                control().buttonStyle(.glass(glass))
+                control().buttonStyle(.glass)
+                    // The board's grey on iOS 26. A tint gives it to a button on a screen, but not to one in a sheet.
+                    .overlay {
+                        if #unavailable(iOS 27) { Capsule().fill(.white.opacity(0.06)).allowsHitTesting(false).accessibilityHidden(true) }
+                    }
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
@@ -400,10 +404,13 @@ struct QuietScreen<Control: View>: View {
             .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : place) - space.safeAreaInsets.top))
         }
     }
+}
 
-    /// The board's grey. iOS 26 makes the plain glass darker than what it lies on, so the button would be only an edge;
-    /// iOS 27 gives it the grey by itself and would multiply a tint into it.
-    private var glass: Glass {
+extension Glass {
+    /// Glass in the board's grey. iOS 26 lays a tint over the glass, and its plain glass is darker than the board draws
+    /// it. iOS 27 multiplies a tint into the glass, which makes it nearly black, and its plain
+    /// glass has the grey already.
+    static var board: Glass {
         if #available(iOS 27, *) { .regular } else { .regular.tint(Color(red: 48 / 255, green: 48 / 255, blue: 50 / 255).opacity(0.62)) }
     }
 }
