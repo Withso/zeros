@@ -9,6 +9,7 @@ import { ServerCrash, Settings, TriangleAlert } from "lucide-react";
 import {
   getBotFile,
   removeBotQueueItem,
+  retryBotWake,
   sendBotQueueItem,
   updateBotQueue,
   type BotAction,
@@ -28,6 +29,7 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { toast } from "../../shared/ui/primitives/elements";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
+import { ControlPlaneError } from "../team/control-plane";
 import { BotAvatar } from "./avatar";
 import { PausedLine, PendingCard, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
 import { BotComposer } from "./bot-composer";
@@ -95,8 +97,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const messages = history.data?.messages ?? NO_MESSAGES;
   const archived = lifecycle === "archived";
   const recovery = recoveryOf(history.data);
-  // The same machine may still come up. One that is gone needs a new one, so Recover says that instead.
-  const didntWake = lifecycle === "active" && recovery !== "replace" && wakeFailed(history.data);
+  // The request the machine didn't come up for. It may still come up; one that is gone needs a new one, so Recover says that instead.
+  const last = messages[messages.length - 1];
+  const unanswered = lifecycle === "active" && recovery !== "replace" && wakeFailed(history.data) &&
+    last?.role === "user" && wakeFailed(last) ? last : null;
+  const didntWake = !!unanswered;
   // A paused Bot, a lost machine and one that didn't wake refuse new sends: the draft stays editable until Resume, Recover or Retry.
   const refusesSendRef = useRef(false);
   refusesSendRef.current = lifecycle === "paused" || recovery !== null || didntWake;
@@ -134,6 +139,23 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
       setBusy(null);
     }
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
+
+  /** The service sends the named request again, once; this window never sends it. */
+  const retryWake = useCallback(async (messageId: string) => {
+    setBusy("recover");
+    const failed = await retryBotWake(scope.organizationId, id, revision, messageId).then(() => null, (error: unknown) => ({ error }));
+    // Read what happened before anything is offered again: an answer may be lost, or another window was first.
+    const fresh = await readWholeHistory(scope.organizationId, id).catch(() => null);
+    if (fresh) botHistoryCache.setData(key, fresh);
+    if (failed && (!fresh || wakeFailed(fresh))) {
+      const botName = profile.data?.name ?? summary.name;
+      // A service that doesn't know this Retry answers 400, in words for developers.
+      const error = failed.error instanceof ControlPlaneError && failed.error.status === 400 ? null : failed.error;
+      toast.error(lifecycleErrorText(error, botName, `Couldn’t wake ${botName}`));
+    }
+    refresh();
+    setBusy(null);
+  }, [id, key, profile.data?.name, refresh, revision, scope.organizationId, summary.name]);
 
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
     if (refusesSendRef.current) return;
@@ -300,11 +322,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     },
     onDelete: (rowId: string) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId)),
   };
-  // The message the Bot didn't wake for waits in the card, not in the conversation. The service holds it:
-  // waking the machine lets it go on, once, so it can be neither edited nor sent again here.
-  const last = messages[messages.length - 1];
-  const waiting = didntWake && last?.role === "user" && wakeFailed(last) ? last : null;
-  const shownMessages = useMemo(() => (waiting ? messages.slice(0, -1) : messages), [messages, waiting]);
+  // It stands in the card, not in the conversation. The service can neither change nor delete it.
+  const shownMessages = useMemo(() => (unanswered ? messages.slice(0, -1) : messages), [messages, unanswered]);
   let dock: ReactNode = null;
   if (kind === "restore") {
     dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
@@ -324,20 +343,20 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         {...keptRowHandlers}
       />
     );
-  } else if (kind === "wake") {
+  } else if (kind === "wake" && unanswered) {
     dock = (
       <PendingCard
         kind="wake"
         title={`${name} didn’t wake`}
         lead={<TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
-        rows={waiting ? [{ id: waiting.id, text: waiting.text, editable: false }, ...keptRows] : keptRows}
-        // Starting this machine again is Recover. Without it nothing here can help, so nothing is offered.
+        rows={[{ id: unanswered.id, text: unanswered.text, editable: false }, ...keptRows]}
+        // A machine that can't be started again leaves nothing to offer here.
         action={recovery ? {
           label: "Retry",
           icon: "retry",
           busy: busy === "recover",
           disabledReason: editingReason,
-          onClick: () => void runAction("recover"),
+          onClick: () => void retryWake(unanswered.id),
         } : null}
         {...keptRowHandlers}
       />

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AVATAR_COLORS } from "../../features/bots/avatar";
-import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, watchBot } from "../cloud-bots";
+import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, retryBotWake, watchBot } from "../cloud-bots";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: request }));
@@ -97,6 +97,15 @@ describe("owner Bot requests", () => {
     await performBotAction(org, id, "delete", 3);
     expect(request.mock.lastCall?.[0]).toBe(base);
     expect(request.mock.lastCall?.[2]).toMatchObject({ method: "DELETE", body: { expectedRevision: 3 } });
+  });
+
+  it("names the request on a retry after a failed wake, and never on a plain Recover", async () => {
+    respond({ ok: true });
+    await retryBotWake(org, id, 7, key);
+    expect(request.mock.lastCall?.[0]).toBe(base + "/recover");
+    expect(request.mock.lastCall?.[2]).toMatchObject({ method: "POST", body: { expectedRevision: 7, retryMessageId: key } });
+    await performBotAction(org, id, "recover", 7);
+    expect(request.mock.lastCall?.[2]?.body).toEqual({ expectedRevision: 7 });
   });
 
   it("cancels a subscription at its owner and ignores a late notification", async () => {

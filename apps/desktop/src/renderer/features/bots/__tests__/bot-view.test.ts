@@ -13,6 +13,7 @@ const client = vi.hoisted(() => ({
   removeBotQueueItem: vi.fn(async () => {}),
   sendBotQueueItem: vi.fn(async () => {}),
   performBotAction: vi.fn(async () => {}),
+  retryBotWake: vi.fn(async () => {}),
   getBotFile: vi.fn(),
   getBotResult: vi.fn(),
   sendBotMessage: vi.fn(),
@@ -21,6 +22,10 @@ const client = vi.hoisted(() => ({
   updateBot: vi.fn(),
 }));
 vi.mock("../../../platform/cloud-bots", () => client);
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
+  ...await original<typeof import("../../../shared/ui/primitives/elements")>(), toast,
+}));
 const projects = vi.hoisted(() => ({ getCloudProjects: vi.fn(async () => ({ projects: [] as unknown[] })) }));
 vi.mock("../../../platform/cloud-github-levels", () => projects);
 
@@ -45,7 +50,9 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const fn of Object.values(client)) fn.mockClear();
+  for (const fn of [...Object.values(client), toast, toast.error]) fn.mockClear();
+  client.performBotAction.mockImplementation(async () => {});
+  client.retryBotWake.mockImplementation(async () => {});
   botHistoryCache.clear();
   botProfileCache.clear();
   clearBotsScope(scope);
@@ -417,13 +424,32 @@ describe("BotView", () => {
   const failedWake = (recovery: "replace" | "restart" | null, queue: unknown[] = []) =>
     ({ ...lostHistory(recovery, queue), messages: [wakeRequest], activity: "failed", failureReason: "wake_failed", hasRun: true });
 
-  it("says that the Bot didn't wake, keeps the message in the card and wakes it on Retry without sending it again", async () => {
-    client.getBotMessages.mockResolvedValue(failedWake("restart", [{ id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 5, editing: false }]));
+  /** Answers as the service does: plain Recover cancels the unanswered message, Retry sends exactly the one it names, once. */
+  const wakeService = (queue: unknown[] = []) => {
+    let revision = 4;
+    let page: Record<string, unknown> = failedWake("restart", queue);
+    const settleAs = (status: string, activity: string) => {
+      revision++;
+      page = { ...failedWake(null, queue), activity, failureReason: null, messages: [{ ...wakeRequest, status, failureReason: undefined }] };
+    };
+    client.getBot.mockImplementation(async () => ({ ...summary, createdAt: summary.updatedAt, organizationId: ORG, ownerUserId: "user", projectId: null, instructions: null, agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, revision }));
+    client.getBotMessages.mockImplementation(async () => page);
+    client.performBotAction.mockImplementation(async () => settleAs("cancelled", "waking"));
+    client.retryBotWake.mockImplementation((async (_org: string, _id: string, expected: number, messageId: string) => {
+      if (expected !== revision || messageId !== wakeRequest.id) throw new ControlPlaneError(409, "bot_revision_conflict", "This Bot changed. Reload it before continuing.");
+      settleAs("waking", "waking");
+    }) as never);
+    return { settleAs };
+  };
+  const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
+  const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
+
+  it("says that the Bot didn't wake and keeps the message in the card, where it can't be changed", async () => {
+    wakeService([{ id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 5, editing: false }]);
     const input = await renderView();
-    const card = host.querySelector("[data-bot-pending='wake']")!;
+    const card = wakeCard()!;
     expect(card.querySelector("[data-bot-pending-title]")!.textContent).toBe("Scout didn’t wake");
     expect([...card.querySelectorAll("[data-bot-queue-row]")].map((row) => row.textContent)).toEqual(["Check the refunds", "Then taxes"]);
-    // The service holds the message: it can't be edited or deleted here, and it shows once.
     expect(card.querySelector(`[data-bot-queue-row='${wakeRequest.id}'] button`)).toBeNull();
     expect(host.querySelector("[data-bot-user-message]")).toBeNull();
 
@@ -431,16 +457,59 @@ describe("BotView", () => {
     typeInto(input, "And taxes");
     pressEnter(input);
     await settle();
-    expect(input.value).toBe("And taxes");
-
-    // Woken: the same message goes on from history, in the conversation again.
-    client.getBotMessages.mockResolvedValue({ ...failedWake(null), messages: [{ ...wakeRequest, status: "waking", failureReason: undefined }], activity: "waking", failureReason: null });
-    act(() => { card.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!.click(); });
-    await settle();
-    expect(client.performBotAction.mock.calls).toEqual([[ORG, BOT, "recover", 4]]);
     expect(client.sendBotMessage).not.toHaveBeenCalled();
-    expect(host.querySelector("[data-bot-pending='wake']")).toBeNull();
+    expect(input.value).toBe("And taxes");
+  });
+
+  it("names the message on Retry, so the Bot answers it, and sends nothing itself", async () => {
+    wakeService();
+    await renderView();
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 4, wakeRequest.id]]);
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(wakeCard()).toBeNull();
+    const shown = host.querySelectorAll("[data-bot-user-message]");
+    expect([...shown].map((message) => message.textContent)).toEqual(["Check the refunds"]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an older service doesn't know this Retry", new ControlPlaneError(400, "invalid_request", "Invalid request"), "Couldn’t wake Scout"],
+    ["the answer is lost", new Error("Failed to fetch"), "Couldn’t wake Scout"],
+    ["another window changed the Bot", new ControlPlaneError(409, "bot_revision_conflict", "This Bot changed. Reload it before continuing."), "Scout changed. Check it and try again."],
+  ])("says so and keeps the message when %s", async (_name, error, words) => {
+    wakeService();
+    client.retryBotWake.mockRejectedValue(error as never);
+    await renderView();
+    const reads = client.getBotMessages.mock.calls.length, profiles = client.getBot.mock.calls.length;
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(toast.error.mock.calls).toEqual([[words]]);
+    expect(wakeCard()!.textContent).toContain("Check the refunds");
+    expect(client.getBotMessages.mock.calls.length).toBeGreaterThan(reads);
+    expect(client.getBot.mock.calls.length).toBeGreaterThan(profiles);
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  it("shows what really happened when Retry worked but its answer was lost", async () => {
+    const service = wakeService();
+    client.retryBotWake.mockImplementation((async () => { service.settleAs("waking", "waking"); throw new Error("Failed to fetch"); }) as never);
+    await renderView();
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(wakeCard()).toBeNull();
     expect(host.querySelector("[data-bot-user-message]")!.textContent).toBe("Check the refunds");
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps Recover when no message can be named", async () => {
+    client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), messages: [{ ...wakeRequest, failureReason: undefined }] });
+    await renderView();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-pending-title]")!.textContent).toBe("Scout’s machine stopped");
   });
 
   it("offers no Retry when the machine can't be started again, and sends nothing into it", async () => {

@@ -124,6 +124,11 @@ export async function performBotAction(org: string, id: string, operation: BotAc
   if (operation === "delete") await cloudAccountRequest(url, ok, write({ expectedRevision }, "DELETE"), { signal });
   else await cloudAccountRequest(url + "/" + action.parse(operation), ok, write({ expectedRevision }), { signal });
 }
+/** Starts the machine again and has the service send the request it didn't wake for, once.
+ * Plain Recover cancels that request; a service that doesn't know this refuses it. */
+export async function retryBotWake(org: string, id: string, expectedRevision: number, messageId: string) {
+  await cloudAccountRequest(path(org, id) + "/recover", ok, write({ expectedRevision, retryMessageId: uuid.parse(messageId) }));
+}
 
 const activityHint = z.object({ cursor: z.string().regex(/^[a-f0-9]{64}$/) });
 
