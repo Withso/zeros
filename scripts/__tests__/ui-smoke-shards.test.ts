@@ -137,6 +137,7 @@ const originalOrder = [
   "native-tools",
   "codex-transcript",
   "repo-settings",
+  "settings-project-scroll",
   "folder-workspace",
   "workspace-recovery-navigation",
   "folder-review",

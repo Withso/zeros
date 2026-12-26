@@ -359,6 +359,7 @@ export const scenarioRegistry = [
   shared("native-tools", "native-tools", "runNativeToolsSmoke"),
   shared("codex-transcript", "codex-transcript", "runCodexTranscriptSmoke"),
   shared("repo-settings", "repo-settings", "runRepoSettingsSmoke"),
+  fresh("settings-project-scroll", "settings-scroll", "runSettingsProjectScrollSmoke", 1100, 480),
   shared("folder-workspace", "folder-workspace", "runFolderWorkspaceSmoke"),
   shared(
     "workspace-recovery-navigation",
