@@ -16,7 +16,6 @@ final class ComposerModel {
         case words(String)
     }
 
-
     let key: ChatCacheKey
     let files: AttachmentFiles
     let thumbnails: ComposerThumbnails
@@ -109,8 +108,12 @@ final class ComposerModel {
             guard !ended else { return }
             isLoaded = true
             if let saved {
-                if text.isBlank || isPlainCopy { set(saved.text) }
-                items = saved.items + items
+                if let aside {
+                    self.aside = (aside.text.isBlank || isPlainCopy ? saved.text : aside.text, saved.items + aside.items)
+                } else {
+                    if text.isBlank || isPlainCopy { set(saved.text) }
+                    items = saved.items + items
+                }
                 await uploads.add(saved.items, fromDraft: true)
             } else if !isEmpty {
                 changed()
@@ -482,7 +485,8 @@ final class ComposerModel {
         listening = Task { [weak self] in
             let news = await bridge.news()
             for await one in news {
-                guard case .connected = one, let self else { continue }
+                guard let self else { return }
+                guard case .connected = one else { continue }
                 await self.uploads.connectionReturned()
                 await self.uploads.workspaceAwake()
             }
