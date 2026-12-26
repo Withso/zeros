@@ -58,12 +58,59 @@ extension AgentTask {
         public var conflicted: Int
         public var underway: String?
         public var hasUpstream: Bool?
+        /// A workspace that goes on with somebody's branch pushes to that one, not to its own.
+        public var push: Branch?
+        /// The branch is in a fork, which Zeros can't push to.
+        public var fork: Branch?
 
-        public init(uncommitted: Int? = nil, conflicted: Int = 0, underway: String? = nil, hasUpstream: Bool? = nil) {
+        public struct Branch: Equatable, Sendable {
+            /// The remote, or the fork's repository.
+            public let place: String
+            public let name: String
+
+            public init(place: String, name: String) {
+                self.place = place
+                self.name = name
+            }
+        }
+
+        public init(uncommitted: Int? = nil, conflicted: Int = 0, underway: String? = nil, hasUpstream: Bool? = nil,
+                    push: Branch? = nil, fork: Branch? = nil) {
             self.uncommitted = uncommitted
             self.conflicted = conflicted
             self.underway = underway
             self.hasUpstream = hasUpstream
+            self.push = push
+            self.fork = fork
+        }
+
+        private struct Status: Decodable {
+            struct File: Decodable { let path: String }
+            struct Fork: Decodable { let repository: String, branch: String }
+            let staged: [File]?
+            let unstaged: [File]?
+            let untracked: [String]?
+            let conflicted: [File]?
+            let conflictState: String?
+            let upstream: String?
+            let pushBranch: String?
+            let pushRemote: String?
+            let forkSource: Fork?
+        }
+
+        private struct Counts: Decodable { let uncommitted: Int }
+
+        /// The answers to `git.status` and `git.changeCounts`. Without the first nothing is known.
+        public init(status: CloudJSONValue?, counts: CloudJSONValue?) {
+            guard let status: Status = try? status?.decoded() else { self.init(); return }
+            let conflicted = status.conflicted ?? []
+            var paths = Set(status.untracked ?? [])
+            for files in [status.staged ?? [], status.unstaged ?? [], conflicted] { paths.formUnion(files.map(\.path)) }
+            let counted: Counts? = try? counts?.decoded()
+            self.init(uncommitted: counted?.uncommitted ?? paths.count, conflicted: conflicted.count, underway: status.conflictState,
+                      hasUpstream: status.upstream?.isEmpty == false,
+                      push: status.pushBranch.map { Branch(place: status.pushRemote ?? "origin", name: $0) },
+                      fork: status.forkSource.map { Branch(place: $0.repository, name: $0.branch) })
         }
     }
 
@@ -97,7 +144,8 @@ extension AgentTask {
         case 0?: "- The worktree was reported clean. Do not create an empty commit."
         default: "- Commit them: \(scope)"
         }
-        let create = "gh pr create --repo \(quoted(repository)) --base \(quoted(base)) --head \(quoted(branch))"
+        let create = "gh pr create --repo \(quoted(repository)) --base \(quoted(base)) --head \(quoted(checkout.push?.name ?? branch))"
+        let head = checkout.push.map { quoted("HEAD:refs/heads/\($0.name)") } ?? "HEAD:\(quoted(branch))"
         let brief = ["The user likes the current state of the code.", "", count, "The current branch is \(branch).",
                      "The target branch is \(repository)/\(base).",
                      "The pull request repository is \(repository). Keep existing remote and push URL configuration unchanged.", "",
@@ -107,7 +155,7 @@ extension AgentTask {
                "- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.",
                "- Inspect `git status` and run `git diff` to review uncommitted changes.",
                commit,
-               "- Push with `git push -u \(quoted("https://github.com/\(repository).git")) HEAD:\(quoted(branch))`.",
+               "- Push with `git push -u \(quoted("https://github.com/\(repository).git")) \(head)`.",
                "- Review the full PR diff (target branch to HEAD, after committing) before writing the description.",
                "- Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.",
                "- Use `\(create)` with non-interactive `--title` and `--body-file` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.",
@@ -115,8 +163,16 @@ extension AgentTask {
         return Self(text: only(folder) + with(brief.joined(separator: "\n"), instructions), bubble: "Create a PR", autoAction: "create-pr")
     }
 
-    public static func resolveConflicts(base: String, folder: String? = nil, instructions: String? = nil) -> Self {
-        let brief = "Merge the remote branch (\(base)) into your branch and resolve conflicts. Then, commit and push your changes"
+    public static func resolveConflicts(base: String, checkout: Checkout = Checkout(), folder: String? = nil, instructions: String? = nil) -> Self {
+        var brief = "Merge the remote branch (\(base)) into your branch and resolve conflicts. Then, commit"
+        if let fork = checkout.fork {
+            brief += " your changes. Don't push: this pull request's branch \(fork.name) is in \(fork.place), which Zeros can't push to, and pushing here would create a new branch in this repository instead."
+        } else {
+            brief += " and push your changes"
+            if let push = checkout.push {
+                brief += ". This workspace publishes to \(push.place)/\(push.name): push with `git push \(quoted(push.place)) \(quoted("HEAD:refs/heads/\(push.name)"))`."
+            }
+        }
         return Self(text: only(folder) + with(brief, instructions), bubble: "Resolve", autoAction: "resolve")
     }
 

@@ -150,17 +150,9 @@ public struct CloudPullRequestChecks: Codable, Equatable, Sendable {
     /// Checks GitHub requires that haven't reported yet.
     public let expected: [Expected]?
 
-    /// The checks in the order a person looks for them: failed, waiting for somebody, running, not begun, passed.
+    /// The checks in GitHub's order, with what somebody has to look at in front: failed, then waiting for approval.
     public var ordered: [Check] {
-        func place(_ check: Check) -> Int {
-            switch check.outcome {
-            case .failed: 0
-            case .waiting: 1
-            case .running: 2
-            case .queued: 3
-            case .passed: 4
-            }
-        }
+        func place(_ check: Check) -> Int { check.outcome == .failed ? 0 : check.outcome == .waiting ? 1 : 2 }
         return checks.enumerated().sorted { (place($0.element), $0.offset) < (place($1.element), $1.offset) }.map(\.element)
     }
 

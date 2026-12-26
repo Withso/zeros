@@ -37,7 +37,7 @@ public struct ChangedFile: Equatable, Hashable, Sendable, Identifiable {
     public var folder: String { path.split(separator: "/").dropLast().joined(separator: "/") }
 }
 
-/// Everything a workspace changed, sorted by folder as a file list is: the folders by name, and the files in them.
+/// Everything a workspace changed, sorted by folder as a file list is: a folder before the files beside it, both by name.
 public struct WorkspaceChanges: Equatable, Sendable {
     public struct Folder: Equatable, Sendable, Identifiable {
         public let path: String
@@ -52,7 +52,24 @@ public struct WorkspaceChanges: Equatable, Sendable {
         let unique = files.filter { seen.insert($0.path).inserted }
         folders = Dictionary(grouping: unique, by: \.folder).map { path, files in
             Folder(path: path, files: files.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
-        }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        }.sorted { Self.comes($0.path, before: $1.path) }
+    }
+
+    private static func comes(_ left: String, before right: String) -> Bool {
+        let left = left.split(separator: "/"), right = right.split(separator: "/")
+        for (one, other) in zip(left, right) where one != other {
+            let order = one.localizedStandardCompare(other)
+            return order == .orderedSame ? one < other : order == .orderedAscending
+        }
+        // One is inside the other.
+        return left.count > right.count
+    }
+
+    /// The file a path means: its own, or the full one an agent edited it by, which begins outside the repository.
+    public func file(at path: String) -> ChangedFile? {
+        let files = files
+        return files.first { $0.path == path }
+            ?? files.filter { path.hasSuffix("/" + $0.path) || path.hasSuffix("/" + $0.repositoryPath) }.max { $0.path.count < $1.path.count }
     }
 
     /// The files in the order the list shows them, which is the order the arrows of one file go through.
@@ -113,6 +130,11 @@ public enum FileChange: Equatable, Sendable {
     /// Lines of the file that belong together: what changed, with the unchanged lines around it.
     public struct Passage: Equatable, Sendable {
         public let lines: [Line]
+        /// Where it begins in the old file and in the new one.
+        let old: Int
+        let new: Int
+        func start(_ side: Line.Kind) -> Int { side == .removed ? old : new }
+
         public var additions: Int { lines.count { $0.kind == .added } }
         public var deletions: Int { lines.count { $0.kind == .removed } }
         /// The lines of the new file it covers, or of the old one where nothing is left of them.
@@ -122,7 +144,11 @@ public enum FileChange: Equatable, Sendable {
             return first...max(first, last)
         }
 
-        public init(lines: [Line]) { self.lines = lines }
+        public init(lines: [Line], old: Int = 0, new: Int = 1) {
+            self.lines = lines
+            self.old = old
+            self.new = new
+        }
     }
 
     public struct Line: Equatable, Sendable {
@@ -171,7 +197,7 @@ extension FileChange {
         let answer: File = try file.decoded()
         switch answer.kind {
         case "text":
-            var lines = (answer.content ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            var lines = Self.split(answer.content ?? "")
             if lines.last == "" { lines.removeLast() }
             self = lines.isEmpty ? .noLines : .lines([Passage(lines: lines.enumerated().map { Line(.added, $0.offset + 1, Self.clean($0.element)) })])
         case "image":
@@ -187,11 +213,15 @@ extension FileChange {
         return Data(base64Encoded: String(url[url.index(after: comma)...]))
     }
 
+    /// By scalars: Swift takes "\r\n" for one letter, which would join the lines of a file from Windows.
+    private static func split(_ text: String) -> [String] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
     private static func passage(_ body: String, old: Int, new: Int) -> Passage {
+        let start = (old: old, new: new)
         var old = old, new = new, lines: [Line] = []
-        // Split by scalars: Swift takes "\r\n" for one letter, which would join the lines of a file from Windows.
-        for part in body.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {
-            let text = String(part)
+        for text in split(body) {
             guard let mark = text.unicodeScalars.first else { continue }
             let rest = clean(String(text.unicodeScalars.dropFirst()))
             switch mark {
@@ -201,7 +231,23 @@ extension FileChange {
             default: break // The "@@" line and "\ No newline at end of file".
             }
         }
-        return Passage(lines: lines)
+        return Passage(lines: lines, old: start.old, new: start.new)
+    }
+
+    /// The change as `git diff` writes it, to share it: without the lines git leaves out, and with spaces for tabs.
+    public func text(of file: ChangedFile) -> String? {
+        guard case .lines(let passages) = self else { return nil }
+        var out = ["--- " + (file.kind == .added ? "/dev/null" : "a/" + (file.oldPath ?? file.repositoryPath)),
+                   "+++ " + (file.kind == .deleted ? "/dev/null" : "b/" + file.repositoryPath)]
+        for passage in passages {
+            func place(_ side: Line.Kind) -> String {
+                let lines = passage.lines.filter { $0.kind == .context || $0.kind == side }
+                return "\(passage.start(side)),\(lines.count)"
+            }
+            out.append("@@ -\(place(.removed)) +\(place(.added)) @@")
+            out += passage.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }
+        }
+        return out.joined(separator: "\n") + "\n"
     }
 
     /// A line without the "\r" of a file from Windows, and with tabs as wide as an editor shows them.

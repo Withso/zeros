@@ -259,6 +259,7 @@ actor SessionSampleTransport: ShellTransport {
 
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         guard isSample(key) else { return try await base.openBridge(key) }
+        if (changes["state"] ?? sample.workspace["state"]) == "stopped" { throw CloudRefusal(status: 409, code: LiveAskConnection.notRunning) }
         return SessionSampleBridge(sample)
     }
 

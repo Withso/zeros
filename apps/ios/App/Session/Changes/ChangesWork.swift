@@ -15,8 +15,13 @@ final class ChangesWork {
     @ObservationIgnored private let ask: WorkspaceAsk
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
     let list = Resource<WorkspaceChanges>()
-    /// What each file's page shows, by path, until the list is read again.
+    /// What each file's page shows, by path.
     private var pages: [String: Resource<FileChange>] = [:]
+    /// The pages read since the list was; the others are read again when somebody looks at them.
+    @ObservationIgnored private var fresh: Set<String> = []
+    /// Counts the lists that came, so that an open page knows of a new one.
+    private(set) var round = 0
+    @ObservationIgnored private var cameAt: ContinuousClock.Instant?
     /// The last request found the workspace asleep.
     private(set) var asleep = false
 
@@ -53,20 +58,29 @@ final class ChangesWork {
                     let status = try await ask("git.status", common)
                     files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: checkout.repository, prefix: checkout.folder)
                 }
-                pages = [:]
+                fresh = []
+                round += 1
+                cameAt = .now
                 return WorkspaceChanges(files)
             }
         }
+    }
+
+    /// For a screen that comes up: reads the list again unless it just came.
+    func refresh() async {
+        if let cameAt, cameAt.duration(to: .now) < .seconds(10) { return }
+        await load(again: true)
     }
 
     func page(_ file: ChangedFile) -> Resource<FileChange>? { pages[file.path] }
 
     func load(_ file: ChangedFile, again: Bool = false) async {
         let page = pages[file.path] ?? Resource()
-        pages[file.path] = page
-        guard again || page.value == nil else { return }
+        if pages[file.path] == nil { pages[file.path] = page }
+        guard again || page.value == nil || !fresh.contains(file.path) else { return }
         await page.load { [self] in
-            try await noticingSleep {
+            fresh.insert(file.path)
+            return try await noticingSleep {
                 var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
                 if let repository = file.repository { params["repository"] = .string(repository) }
                 if file.untracked {
@@ -85,6 +99,14 @@ final class ChangesWork {
                 return try FileChange(file: await ask("file.read", read))
             }
         }
+    }
+
+    /// What git says of the open checkout now, for the agent's task. While the workspace sleeps nothing is known.
+    func checkout(_ repository: String?) async -> AgentTask.Checkout {
+        var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
+        if let repository { params["repository"] = .string(repository) }
+        guard let status = try? await ask("git.status", params) else { return AgentTask.Checkout() }
+        return AgentTask.Checkout(status: status, counts: try? await ask("git.changeCounts", params))
     }
 
     nonisolated static func isPicture(_ path: String) -> Bool {

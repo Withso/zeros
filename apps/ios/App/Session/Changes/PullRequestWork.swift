@@ -18,10 +18,14 @@ final class PullRequestWork {
     private(set) var checks: CloudPullRequestChecks?
     /// GitHub was asked and there is none for this branch.
     private(set) var none = false
+    /// The number the document still named then. Another one there is a newer pull request.
+    @ObservationIgnored private var gone: Int?
     /// The last question to GitHub got no answer.
     private(set) var missed = false
     private(set) var loading = false
     private(set) var merging = false
+    /// A button's task is on its way to the agent, so the button takes no second tap.
+    var giving = false
     /// Why the last merge didn't happen, in words.
     var refusal: String?
     @ObservationIgnored private var flight: Task<Void, Never>?
@@ -35,15 +39,26 @@ final class PullRequestWork {
         self.documented = documented
     }
 
+    /// What the document says, while GitHub didn't deny it.
+    private var known: CloudGithubRepositoryState? {
+        guard let known = documented(), let number = known.prNumber, !none || number != gone else { return nil }
+        return known
+    }
+
     /// Nil where there is no pull request, or none is known of.
     var stage: PullRequestStage? {
         if let pull { return .of(pull, checks: checks) }
-        guard !none, let known = documented(), known.prNumber != nil else { return nil }
-        return .of(state: known.prState)
+        return known.flatMap { .of(state: $0.prState) ?? .open }
     }
 
-    var number: Int? { pull?.number ?? (none ? nil : documented()?.prNumber) }
-    var url: URL? { (pull?.url ?? documented()?.prUrl).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } }
+    var number: Int? { pull?.number ?? known?.prNumber }
+    var url: URL? { (pull?.url ?? known?.prUrl).flatMap(Self.web) }
+
+    /// Changes when the workspace's document tells of another pull request or state than before.
+    var recorded: String { documented().map { "\($0.prNumber ?? 0) \($0.prState ?? "")" } ?? "" }
+
+    /// Only a page on the web is opened.
+    nonisolated static func web(_ address: String) -> URL? { URL(string: address).flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil } }
 
     /// Reads it again. A read on its way is waited for instead.
     func read() async {
@@ -66,13 +81,16 @@ final class PullRequestWork {
         if number == nil || stage?.isFinal == true {
             let reply: CloudGithubReply<CloudPullRequest?> = try await transport.github(workspace, .sync(repository: repository))
             guard let found = reply.result else {
+                gone = documented()?.prNumber
                 (pull, checks, none) = (nil, nil, true)
                 return
             }
             none = false
             if found.number != pull?.number { checks = nil }
             // This answer is shorter than a full read's, which stays while both name the same pull request.
-            if pull?.number != found.number || found.isMerged || found.isClosed { pull = found }
+            // Merged is for good: an answer from just before the merge doesn't take it back.
+            let another = pull?.number != found.number
+            if another || found.isMerged || pull?.isMerged != true && (found.isClosed || pull?.isClosed == true) { pull = found }
         }
         guard let number, stage?.isFinal != true else { return }
         async let full: CloudGithubReply<CloudPullRequest> = transport.github(workspace, .get(number, repository: repository))
