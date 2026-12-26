@@ -17,6 +17,7 @@ import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.Rooms
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -64,11 +65,11 @@ public class OrganizationHome internal constructor(
          * What it is at now. A machine that was read as stopped after it was last heard of has ended the work of its
          * agent.
          */
-        fun at(workspace: Workspace): Collection<LiveState> {
+        fun at(workspace: Workspace): Map<String, LiveState> {
             val id = workspace.id.lowercase()
-            val chats = chats[id].orEmpty().values
+            val chats = chats[id].orEmpty()
             val hasEnded = id !in current && workspace.isAtRest && left[id] !== workspace
-            return if (hasEnded) chats - LiveState.Working else chats
+            return if (hasEnded) chats.filterValues { it != LiveState.Working } else chats
         }
 
         operator fun minus(id: String) = Agents(chats - id, current - id, left - id)
@@ -88,9 +89,21 @@ public class OrganizationHome internal constructor(
 
     public val links: WorkspaceLinks = WorkspaceLinks(client, streams, scope, clock)
 
+    public val rooms: Rooms =
+        Rooms(account, organizationId, client, saved, ::workspace, ::agents, scope, clock)
+
     public val state: StateFlow<HomeState> =
         combine(lists.state, preferences.view, agents, unread, ::home)
             .stateIn(scope, SharingStarted.Eagerly, HomeState(organizationId))
+
+    /** What the agents of one workspace are at, by session. The ones that aren't here are idle, or not heard of. */
+    public fun agents(workspaceId: String): Flow<Map<String, LiveState>> =
+        combine(lists.state, agents) { lists, agents ->
+            lists.find(workspaceId)?.let(agents::at).orEmpty()
+        }.distinctUntilChanged()
+
+    /** One workspace as it was read last. Null while no list has it. */
+    public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =
@@ -164,6 +177,7 @@ public class OrganizationHome internal constructor(
     }
 
     internal fun notice(notice: LiveNotice) {
+        rooms.heard(notice)
         when (notice) {
             LiveNotice.Everything -> {
                 scope.launch { lists.refresh() }
@@ -185,6 +199,7 @@ public class OrganizationHome internal constructor(
                 agents.value -= id
                 chats.remove(id)
                 links.remove(id)
+                rooms.remove(id)
                 note(unread.value.forget(id))
             }
         }
@@ -193,10 +208,11 @@ public class OrganizationHome internal constructor(
     /** What the live connection says now. A workspace that is missing isn't heard of, which is never the same as idle. */
     internal fun heard(turns: Map<String, Map<String, LiveState>>) {
         val before = agents.value
-        val lists = lists.state.value
         val known =
-            (lists.active.workspaces.orEmpty() + lists.archived.workspaces.orEmpty()).associateBy { it.id.lowercase() }
+            lists.state.value.known
+                .associateBy { it.id.lowercase() }
         val heard = turns.filterKeys { it in known }
+        rooms.heard(heard)
         val left = (before.current - heard.keys).associateWith { known[it] }
         agents.value = Agents(before.chats + heard, heard.keys, before.left - heard.keys + left)
         val news = heard.filter { (id, chats) -> before.chats[id] != chats }
@@ -268,6 +284,10 @@ public class OrganizationHome internal constructor(
         choices: HomeView,
     ): Boolean = choices.includesArchived || (lists.active.workspaces != null && !lists.active.hasOwned)
 
+    private val WorkspaceListsState.known get() = active.workspaces.orEmpty() + archived.workspaces.orEmpty()
+
+    private fun WorkspaceListsState.find(id: String) = known.firstOrNull { it.id.equals(id, ignoreCase = true) }
+
     private val WorkspaceList.hasOwned: Boolean get() = workspaces.orEmpty().any { it.owner != null }
 
     /** Whose work it is, as on the Mac. */
@@ -285,7 +305,7 @@ public class OrganizationHome internal constructor(
         unread: UnreadWorkspaces,
     ): HomeRow {
         val isUnread = workspace.id.lowercase() in unread
-        val chats = agents.at(workspace)
+        val chats = agents.at(workspace).values
         val status = AgentStatus.of(workspace.machineFailed || workspace.setupFailed, chats, isUnread)
         return HomeRow(
             workspace = workspace,
