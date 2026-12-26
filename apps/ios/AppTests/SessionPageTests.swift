@@ -287,6 +287,16 @@ struct SessionPageTests {
         #expect(page.live == nil)
     }
 
+    @Test func wordsBeforeAQuestionAreWhole() {
+        func isWriting(_ waits: Bool) -> Bool? {
+            let page = Script.page([ask, .agent("One choice is yours.")], working: true) { $0.waitsForYou = waits }
+            guard case .words(let words)? = page.items.last else { return nil }
+            return words.isWriting
+        }
+        #expect(isWriting(false) == true)
+        #expect(isWriting(true) == false)
+    }
+
     @Test func codexSaysWhichWordsAreTheAnswer() {
         let rows: [Script.Stored] = [ask, .agent("I read first.", ["phase": "commentary"]), .read("a.swift"),
                                      .agent("Half of it.", ["phase": "partial_answer"]), .run("pnpm test"), .agent("All of it.", ["phase": "final_answer"])]

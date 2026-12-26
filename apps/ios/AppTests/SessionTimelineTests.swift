@@ -100,8 +100,8 @@ struct SessionTimelineTests {
                 if case .helpers(let card) = row.item { [row.id] + card.helpers.map(\.id) } else { [row.id] }
             }
         }
-        #expect(shown([]) == ["q", "card", "mac", "web"])
-        #expect(shown(["mac"]) == ["q", "card", "web"])
+        #expect(shown([]) == ["q", "helpers-card", "mac", "web"])
+        #expect(shown(["mac"]) == ["q", "helpers-card", "web"])
         #expect(shown(["mac", "web", "other"]) == ["q"])
     }
 
