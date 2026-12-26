@@ -696,11 +696,12 @@ async function executeWithFreshGenerationRetry<T>(
   frame: string,
   requestedSourceVersion: string,
   execute: (sourceVersion: string) => Promise<T>,
+  retry = true,
 ): Promise<T> {
   try {
     return await execute(requestedSourceVersion);
   } catch (error) {
-    if (!isStaleDesignGenerationError(error)) throw error;
+    if (!retry || !isStaleDesignGenerationError(error)) throw error;
     let fresh: string | undefined;
     try {
       const snapshot = await refreshDesignWorkspaceSnapshot(workspaceId);
@@ -2237,6 +2238,8 @@ export async function appendDesignNodeHtmlCached(
     sourceVersion: string;
     html: string;
   },
+  /** Refused once the frame has changed since, as the same fragment may be in it by then. */
+  options?: { onlyThisVersion?: boolean },
 ): Promise<{
   mutation: DesignMutationResultWire;
   snapshot: DesignWorkspaceSnapshotWire;
@@ -2278,6 +2281,7 @@ export async function appendDesignNodeHtmlCached(
         );
         return { mutation: result.mutation, snapshot };
       },
+      !options?.onlyThisVersion,
     ),
   );
 }

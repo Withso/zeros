@@ -213,6 +213,8 @@ export function AgentModelMenu({
   onManageOffered,
   agentsPending = false,
   agentsFailed = false,
+  onReadAgents,
+  place,
   organizationLocal = false,
   initialize = null,
   value,
@@ -242,6 +244,10 @@ export function AgentModelMenu({
   agentsPending?: boolean;
   /** `agents` could not be read and nothing is known. This Mac's own registry says so itself. */
   agentsFailed?: boolean;
+  /** Reads them again after a failure, for a favorite chosen meanwhile. */
+  onReadAgents?: () => void;
+  /** The chat and its workspace. A favorite that waits for the agents is forgotten when it changes. */
+  place?: string;
   organizationLocal?: boolean;
   /** Live capability snapshot for the active chat's agent. Other agent groups
    *  have no active session here and intentionally use the curated fallback. */
@@ -642,10 +648,40 @@ export function AgentModelMenu({
     }
     return null;
   };
-  const pickFavorite = (favorite: (typeof favoriteRows)[number]) => {
-    if (favorite.row && !favorite.row.unavailable) pick(favorite.row);
-    else signInFor(favorite);
+  // Before the agents answer nobody knows whether one is signed in, so a choice waits for that. The last one counts.
+  const known = !!offered || (registry !== null && !failed);
+  const [kept, setKept] = useState<{ agentId: string; model: string; byKey: boolean } | null>(null);
+  const chooseFavorite = (favorite: (typeof favoriteRows)[number], byKey = false) => {
+    const { row, entry } = favorite;
+    if (!known) {
+      setKept({ agentId: entry.agentId, model: entry.model, byKey });
+      if (failed) onReadAgents?.();
+    } else if (!row || row.unavailable) signInFor(favorite);
+    else if (byKey) onSelect({ agentId: row.agent.id, agentName: agentTitle(row.agent, row.family), model: row.model.value });
+    else pick(row);
   };
+  const isKept = ({ entry }: (typeof favoriteRows)[number], choice = kept) => entry.agentId === choice?.agentId && entry.model === choice.model;
+  const chooseKept = useRef((_choice: NonNullable<typeof kept>) => {});
+  chooseKept.current = (choice) => {
+    const favorite = favoriteRows.find((candidate) => isKept(candidate, choice));
+    if (favorite) chooseFavorite(favorite, choice.byKey);
+  };
+  const valueKey = JSON.stringify([value?.agentId, value?.model]);
+  const keptFor = useRef({ open, dockShortcuts, place, valueKey });
+  // One choice is dealt with once: those same changes can render again before the state is cleared.
+  const settled = useRef<typeof kept>(null);
+  useEffect(() => {
+    const last = keptFor.current;
+    keptFor.current = { open, dockShortcuts, place, valueKey };
+    if (!kept || settled.current === kept) return;
+    const left = (last.open && !open) || (last.dockShortcuts && !dockShortcuts) || last.place !== place;
+    // The answer itself may change the value: Create sets its default, a new chat repairs its agent.
+    if (!left && !known && last.valueKey === valueKey) return;
+    settled.current = kept;
+    setKept(null);
+    // After those changes, which other effects of this same answer make.
+    if (known && !left) queueMicrotask(() => chooseKept.current(kept));
+  }, [kept, known, open, dockShortcuts, place, valueKey]);
 
   // Claims global shortcut priority while open so bare digits type into
   // search instead of toggling a background question card.
@@ -678,11 +714,7 @@ export function AgentModelMenu({
       // One that a computer doesn't offer keeps its number, so that a key is the same model everywhere.
       const favorite = favoriteRows.find(({ index }) => index === shortcut.index);
       if (!favorite) return false;
-      if (favorite.row && !favorite.row.unavailable) {
-        onSelect({ agentId: favorite.row.agent.id, agentName: agentTitle(favorite.row.agent, favorite.row.family), model: favorite.row.model.value });
-      } else {
-        signInFor(favorite);
-      }
+      chooseFavorite(favorite, true);
       return true;
     }
     if (shortcut.kind === "model-picker") {
@@ -901,9 +933,10 @@ export function AgentModelMenu({
                         metadata={metadata}
                         isActive={favorite.active}
                         favorite
+                        pressed={isKept(favorite)}
                         highlightMode={hlMode}
                         showCmdkSelection={showCmdkSelection}
-                        onPick={() => pickFavorite(favorite)}
+                        onPick={() => chooseFavorite(favorite)}
                       />
                     );
                   })}
@@ -1087,6 +1120,7 @@ function ListItem({
   disabled = false,
   title,
   favorite = false,
+  pressed = false,
   showIcon = true,
   showCheck = true,
   ariaLabel,
@@ -1106,6 +1140,8 @@ function ListItem({
   disabled?: boolean;
   title?: string;
   favorite?: boolean;
+  /** Chosen, and waiting for the agents: it keeps the fill it has under the pointer. */
+  pressed?: boolean;
   /** Favorites and the outside-favorites row carry the logo; agent pages and
    *  search rows don't (their agent is the page or the group heading). */
   showIcon?: boolean;
@@ -1123,6 +1159,7 @@ function ListItem({
       value={value}
       data-model-key={value}
       data-model-favorite={favorite ? "" : undefined}
+      data-pressed={pressed ? "" : undefined}
       data-model-unavailable={disabled ? "" : undefined}
       aria-current={isActive ? "true" : undefined}
       disabled={disabled}
@@ -1132,6 +1169,7 @@ function ListItem({
         MODEL_ROW_HEIGHT,
         !showCmdkSelection && "data-[selected=true]:bg-bg3",
         showCmdkSelection && highlightMode === "pointer" && "data-[selected=true]:hover:bg-bg3-hover",
+        pressed && "bg-bg3-hover data-[selected=true]:bg-bg3-hover",
       )}
       onSelect={onPick}
     >

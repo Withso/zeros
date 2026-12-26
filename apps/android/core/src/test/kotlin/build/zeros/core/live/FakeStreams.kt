@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 internal class FakeStreams : StreamTransport {
     class Connection(
         val request: HttpRequest,
+        val subprotocol: String? = null,
         private val outgoing: ReceiveChannel<String>? = null,
     ) {
         val incoming = Channel<String>(Channel.UNLIMITED)
@@ -51,10 +52,7 @@ internal class FakeStreams : StreamTransport {
         request: HttpRequest,
         subprotocol: String,
         outgoing: ReceiveChannel<String>,
-    ): Flow<String> {
-        check(subprotocol == "zeros.cloud.v2.account-stream.v1")
-        return connection(sockets) { Connection(request, outgoing) }
-    }
+    ): Flow<String> = connection(sockets) { Connection(request, subprotocol, outgoing) }
 
     private fun connection(
         all: MutableList<Connection>,

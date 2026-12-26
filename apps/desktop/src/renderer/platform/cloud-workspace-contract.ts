@@ -140,6 +140,8 @@ export const CloudWorkspaceDocumentSchema = z.object({
   /** Retention (CLOUD_V2_RETENTION_ENABLED): present only from a server that runs it; absent means no Keep and no dates. */
   retention: lenient(CloudWorkspaceRetentionSchema),
   sharing: lenient(CloudWorkspaceSharingSchema),
+  /** This person's own pin where nobody shares (`sharing` has its own); absent from a server that keeps none. */
+  pinned: lenient(z.boolean()),
   version: z.number().int().nonnegative(),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
   createdAt: z.string().datetime(),

@@ -181,7 +181,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...(workspace.project ? { project: workspace.project } : {}),
     ...(workspace.root && workspace.repositories ? { root: workspace.root, repositories: workspace.repositories } : {}),
     // Malformed optional setup or agent cost must not invalidate the workspace document.
-    ...(sharing ? { sharing } : {}),
+    ...(sharing ? { sharing } : topLevel("pinned", z.boolean(), (workspace as Record<string, unknown>).pinned)),
     ...topLevel("setup", CloudV2SetupStatusSchema, (workspace as Record<string, unknown>).setup),
     ...topLevel("agentCost", CloudV2AgentCostSchema, (workspace as Record<string, unknown>).agentCost),
     ...topLevel("lostWork", CloudLostWorkSchema, (workspace as Record<string, unknown>).lostWork),

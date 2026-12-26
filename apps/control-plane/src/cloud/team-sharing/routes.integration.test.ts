@@ -81,8 +81,16 @@ database("opt-in cloud team sharing through the real router", () => {
     expect(shared.workspace.capabilities.teamSharing).toBeUndefined();
     expect(shared.workspace).toMatchObject({ teamSharing: 1,following: false,pinned: false,followerIds: [],followerCount: 0 });
     const legacy = await (await f.call(path(),"GET",undefined,f.creator,false)).json();
-    for (const key of ["teamSharing","createdByUserId","viewerRole","readOnly","canManage","following","pinned","followerIds","followerCount"])
+    for (const key of ["teamSharing","createdByUserId","viewerRole","readOnly","canManage","following","followerIds","followerCount"])
       expect(legacy.workspace[key]).toBeUndefined();
+    // The creator routes name the caller's own pin too: a Personal organization has no other document.
+    expect(legacy.workspace.pinned).toBe(false);
+    const own = async () => (await (await f.call(path(),"GET",undefined,f.creator,false)).json()).workspace.pinned;
+    await f.call(`${path()}/pin`,"POST",{});
+    expect(await own()).toBe(false);
+    await f.call(`${path()}/pin`,"POST",{},f.creator);
+    expect(await own()).toBe(true);
+    for (const user of [undefined,f.creator]) await f.call(`${path()}/unpin`,"POST",{},user);
   });
 
   it("preserves the Creator's existing GitHub body bound when sharing is opted in", async () => {
