@@ -65,17 +65,7 @@ struct SessionScreen: View {
         .animation(.snappy(duration: 0.25), value: model.fieldIsOpen)
         .animation(.snappy(duration: 0.3), value: model.field.gap(safeBottom))
     }
-    /// The chat fades out behind the message field, from a little above it. It goes on past the screen's edges: with the
-    /// iPhone on its side the safe area leaves the sides open.
-    private var fade: some View {
-        VStack(spacing: 0) {
-            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
-                .frame(height: 55)
-            ZerosColor.canvas.frame(height: 101)
-        }
-        .padding(EdgeInsets(top: 0, leading: -80, bottom: -80, trailing: -80))
-        .allowsHitTesting(false)
-    }
+
     /// The chat fades out behind the message field, from a little above it. It goes on past the screen's edges: with the
     /// iPhone on its side the safe area leaves the sides open.
     private var fade: some View {
