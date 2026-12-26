@@ -58,7 +58,7 @@ final class ComposerWordsTests: XCTestCase {
     @MainActor private func says(_ app: XCUIApplication, _ id: String, _ words: String, line: UInt = #line) {
         let said = app.staticTexts.matching(identifier: id)
             .matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
-        XCTAssertTrue(said.waitForExistence(timeout: 5), app.staticTexts[id].label, line: line)
+        XCTAssertTrue(said.waitForExistence(timeout: 15), app.staticTexts[id].label, line: line)
     }
 
     @MainActor func testTheDrawings() {

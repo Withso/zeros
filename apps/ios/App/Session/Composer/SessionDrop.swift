@@ -45,17 +45,8 @@ private struct ComposerPhotos: View {
         @Bindable var composer = model.composer
         let field = model.field
         ComposerPhotosPanel(picked: $composer.photos, limit: composer.photos.count + composer.room,
-                            camera: camera, close: { field.showsPhotos = false })
-            .background {
-                ComposerPlaceReader { [weak field] place in
-                    guard let field, let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
-                    else { return }
-                    // Pulled up to its full height it covers the field, which stays where it was.
-                    let height = window.screen.bounds.height - place.minY
-                    if height < 500, abs(height - field.panel) > 0.5 { field.panel = height }
-                }
-                .ignoresSafeArea()
-            }
+                            camera: camera, close: { field.showsPhotos = false },
+                            measured: { if abs($0 - field.panel) > 0.5 { field.panel = $0 } })
             .fullScreenCover(isPresented: $showsCamera) {
                 ComposerCamera { model.composer.add(camera: $0) }.ignoresSafeArea()
             }

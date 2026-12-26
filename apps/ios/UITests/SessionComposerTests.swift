@@ -241,7 +241,10 @@ final class SessionComposerTests: SessionCase {
         let pictures = app.scrollViews.images
         waitFor("the pictures are there", seconds: 20) { pictures.count > 2 }
         shoot(app, "composer-16-photos", settled: composer(app))
-        XCTAssertLessThan(composer(app).frame.maxY, app.buttons["photos-close"].frame.minY)
+        // The × stands in the panel's corner, also once the pictures are there.
+        let close = app.buttons["photos-close"].frame
+        XCTAssertEqual(close.minY, composer(app).frame.maxY + 8 + 14, accuracy: 2)
+        XCTAssertGreaterThan(close.minX, 14)
 
         // Dragged up into the chat.
         let first = pictures.element(boundBy: 1).frame, origin = app.coordinate(withNormalizedOffset: .zero)

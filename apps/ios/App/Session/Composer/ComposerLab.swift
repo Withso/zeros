@@ -122,7 +122,7 @@ struct ComposerDropLab: View {
             .navigationTitle("iOS native redesign").navigationBarTitleDisplayMode(.inline)
         }
         .sheet(isPresented: $showsPhotos) {
-            ComposerPhotosPanel(picked: $picked, limit: 100, camera: {}, close: { showsPhotos = false })
+            ComposerPhotosPanel(picked: $picked, limit: 100, camera: {}, close: { showsPhotos = false }, measured: { _ in })
         }
         .onChange(of: picked) { _, now in say("picked \(now.count)") }
     }
