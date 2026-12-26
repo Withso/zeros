@@ -38,7 +38,8 @@ public interface StreamTransport {
 
     /**
      * The messages of a WebSocket, which also sends everything put into [outgoing]. It has no other end than an
-     * exception: [StreamRefused], [SocketClosed] by the server, or [IOException] when it breaks.
+     * exception: [StreamRefused], [SocketClosed] by the server, or [IOException] when it breaks. The [subprotocol] can
+     * be several, with commas between them, of which the server takes one.
      */
     public fun messages(
         request: HttpRequest,
