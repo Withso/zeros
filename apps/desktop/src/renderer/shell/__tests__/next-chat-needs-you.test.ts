@@ -1,10 +1,13 @@
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../../platform/git";
 import type { ChatThread } from "../../state/store";
 
 const harness = vi.hoisted(() => ({
   organizationId: null as string | null,
-  workspace: { activePage: "workspace", activeChatId: null as string | null, chats: [] as unknown[] },
+  workspace: { activePage: "workspace", activeChatId: null as string | null, chats: [] as unknown[], navigationVersion: 0 },
+  waitingElsewhere: {} as Record<string, string[]>,
+  unreadElsewhere: {} as Record<string, string[]>,
   sessions: {} as Record<string, { awaiting: "input" | "approval" | "plan" | null }>,
   askingChats: new Set<string>(),
   unread: new Set<string>(),
@@ -23,6 +26,10 @@ vi.mock("../../features/agent/sessions-store", () => ({
 }));
 vi.mock("../../features/agent/chat-unread", () => ({
   chatUnread: (id: string) => harness.unread.has(id),
+  remoteUnreadChats: (key: string) => harness.unreadElsewhere[key] ?? [],
+}));
+vi.mock("../../platform/bridge/remote-host-bridge", () => ({
+  activeRemoteHostBridge: () => ({ waitingChats: (key: string) => harness.waitingElsewhere[key] ?? [] }),
 }));
 vi.mock("../../state/cloud-account-stream", () => ({ accountStreamLive: () => harness.live }));
 vi.mock("../../state/cloud-workspace-creators", () => ({
@@ -44,7 +51,10 @@ const chat = (id: string, folder: string, updatedAt: number, extra: Partial<Pick
 
 beforeEach(() => {
   harness.organizationId = null;
-  harness.workspace = { activePage: "workspace", activeChatId: null, chats: [] };
+  // The last chat asked for outlives a test, as it outlives the sidebar's list; the window has moved since.
+  harness.workspace = { activePage: "workspace", activeChatId: null, chats: [], navigationVersion: harness.workspace.navigationVersion + 1 };
+  harness.waitingElsewhere = {};
+  harness.unreadElsewhere = {};
   harness.sessions = {};
   harness.askingChats = new Set();
   harness.unread = new Set();
@@ -87,6 +97,74 @@ describe("next chat that needs you", () => {
       expect(open.mock.calls[1]![0]).toBe(b);
     });
   }
+
+  describe("on another computer", () => {
+    const HOST = "00000000-0000-4000-8000-000000000003", id = (n: number) => `00000000-0000-4000-8000-0000000000${n}`;
+    const target = (n: number) => ({ hostId: HOST, workspaceId: id(n) });
+    const there = (n: number, lastActiveAt: number | null) =>
+      ({ id: remoteWorkspaceKey(target(n)), path: remoteWorkspaceKey(target(n)), lastActiveAt, archivedAt: null }) as unknown as Workspace;
+    const on = (n: number, of: number) => remoteScopedId(target(n), id(of));
+    const here = { id: "here", path: "/fixtures/here" } as Workspace;
+    const opens = (reached = true) => vi.fn((_workspace: Workspace, chatId: string) => {
+      if (!reached) return;
+      harness.workspace.activeChatId = chatId;
+      harness.workspace.navigationVersion += 1;
+    });
+    const press = (open: ReturnType<typeof opens>, times: number) =>
+      Array.from({ length: times }, () => openNextChatNeedingYou() ? open.mock.lastCall![1] : null);
+
+    it("finds its chats by themselves, never opened here, in one order with this Mac's", () => {
+      const [one, two] = [there(10, 25), there(11, 5)];
+      harness.workspace.chats = [chat("waits-here", here.path, 20), chat("unread-here", here.path, 1)];
+      harness.sessions = { "waits-here": { awaiting: "approval" } };
+      harness.unread = new Set(["unread-here"]);
+      harness.waitingElsewhere = { [one.path]: [on(10, 21)] };
+      // One that waits and is unread as well comes once.
+      harness.unreadElsewhere = { [one.path]: [on(10, 21), on(10, 22)], [two.path]: [on(11, 23)] };
+      const open = opens();
+      connectNextChatNeedingYou({ organizationId: null, workspaces: [here, one, two], open });
+      expect(press(open, 6)).toEqual(["waits-here", on(10, 21), "unread-here", on(11, 23), on(10, 22), "waits-here"]);
+      expect(open.mock.calls[1]![0]).toBe(one);
+    });
+
+    it("takes a workspace there that is open here from its computer alone, and no chat of one that isn't listed", () => {
+      const row = there(10, 1);
+      // Its chats are among this window's while it is open; their sessions here say nothing about it.
+      harness.workspace.chats = [chat(on(10, 21), row.path, 1)];
+      harness.sessions = { [on(10, 21)]: { awaiting: "input" } };
+      harness.waitingElsewhere = { [there(12, 1).path]: [on(12, 24)] };
+      const open = opens();
+      connectNextChatNeedingYou({ organizationId: null, workspaces: [row], open });
+      expect(openNextChatNeedingYou()).toBe(false);
+      harness.waitingElsewhere[row.path] = [on(10, 21)];
+      expect(press(open, 2)).toEqual([on(10, 21), null]);
+    });
+
+    it("goes on past one that doesn't open, and asks for it again when it's the last", () => {
+      const row = there(10, 1);
+      harness.workspace.activeChatId = "open";
+      harness.workspace.chats = [chat("open", here.path, 0), chat("waits-here", here.path, 9)];
+      harness.sessions = { open: { awaiting: "approval" }, "waits-here": { awaiting: "approval" } };
+      harness.waitingElsewhere = { [row.path]: [on(10, 21)] };
+      const open = opens(false);
+      connectNextChatNeedingYou({ organizationId: null, workspaces: [here, row], open });
+      expect(press(open, 2)).toEqual([on(10, 21), "waits-here"]);
+      harness.sessions = {};
+      connectNextChatNeedingYou({ organizationId: null, workspaces: [row], open });
+      expect(press(open, 2)).toEqual([on(10, 21), on(10, 21)]);
+    });
+
+    it("starts again from the first once the person has been there and gone back", () => {
+      const [one, two] = [there(10, 1), there(11, 2)];
+      harness.waitingElsewhere = { [one.path]: [on(10, 21)], [two.path]: [on(11, 22)] };
+      const open = opens();
+      connectNextChatNeedingYou({ organizationId: null, workspaces: [one, two], open });
+      expect(openNextChatNeedingYou()).toBe(true);
+      harness.workspace.activeChatId = null;
+      harness.workspace.navigationVersion += 1;
+      expect(press(open, 1)).toEqual([on(10, 21)]);
+    });
+  });
 
   it("does nothing when no chat needs you or only the open one does", () => {
     const a = { id: "a", path: "/fixtures/a" } as Workspace;

@@ -739,9 +739,22 @@ export class RemoteHostBridge implements RemoteRouter {
     } catch { return null; }
     const content = this.content(target.hostId);
     if (!content || !this.connectedHost(target.hostId)) return null;
-    const activity = workspaceActivity(content, target.workspaceId, chatId);
-    const asks = [...this.handouts.map(({ hostId, draft: { from } }) => ({ hostId, workspaceId: from.workspaceId, chatId: from.chatId })), ...this.goingOn];
-    return activity !== "input" && asks.some(ask => ask.hostId === target.hostId && ask.workspaceId === target.workspaceId && (chatId === undefined || ask.chatId === chatId)) ? "approval" : activity;
+    const activity = workspaceActivity(content, target.workspaceId, chatId), asked = this.askedBeside(target);
+    return activity !== "input" && (chatId === undefined ? asked.length > 0 : asked.includes(chatId)) ? "approval" : activity;
+  }
+
+  /** The chats of a workspace that wait for the person, by their ids. None for a computer that can't be reached: nobody could answer there. */
+  waitingChats(key: string): string[] {
+    const target = workspaceTarget(key), content = this.content(target.hostId);
+    if (!content || !this.connectedHost(target.hostId)) return [];
+    const asked = Object.values(content.prompts).flatMap(({ workspaceId, chatId }) => workspaceId === target.workspaceId ? [chatId] : []);
+    return [...new Set([...asked, ...this.askedBeside(target)])].map(chatId => remoteScopedId(target, chatId));
+  }
+
+  /** The chats of a workspace there that ask outside of their turn: to hand work on, or to go on without the person. */
+  private askedBeside({ hostId, workspaceId }: RemoteWorkspaceTarget): string[] {
+    return [...this.handouts.map(({ hostId, draft: { from } }) => ({ hostId, workspaceId: from.workspaceId, chatId: from.chatId })), ...this.goingOn]
+      .flatMap(ask => ask.hostId === hostId && ask.workspaceId === workspaceId ? [ask.chatId] : []);
   }
 
   /** What an agent in that chat asks to hand to another computer. */
