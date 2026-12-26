@@ -25,13 +25,12 @@ const claude56 = new Set(["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]);
 export function botClaude56Ready(runtime: { sha256: string; previousSha256?: string },
   features: (pin: string) => Promise<readonly string[] | undefined>) {
   const pins = runtime.previousSha256 ? [runtime.sha256, runtime.previousSha256] : [runtime.sha256];
-  let pending: Promise<boolean> | undefined;
-  return () => pending ??= Promise.all(pins.map(pin => features(pin))).then(records => {
-    if (records.some(record => !record)) pending = undefined;
-    return records.every(record => record?.includes("bot-claude-56-v1") === true);
-  }).catch(() => {
+  let pending: Promise<boolean | undefined> | undefined;
+  return () => pending ??= Promise.all(pins.map(pin => features(pin).catch(() => undefined))).then(records => {
+    if (records.some(record => record && !record.includes("bot-claude-56-v1"))) return false;
+    if (records.every(Boolean)) return true;
     pending = undefined;
-    return false;
+    return undefined;
   });
 }
 
@@ -52,13 +51,21 @@ export function botAgentChoices({ agentLogins, agentModels }: Presentation, read
   });
 }
 
-export async function readBotAgents(pool: pg.Pool, org: string, user: string, ready?: () => Promise<boolean>): Promise<BotAgent[]> {
+export async function readBotAgents(pool: pg.Pool, org: string, user: string, ready: () => Promise<boolean | undefined>,
+  existing?: Pick<CloudBotCreate, "agent" | "model">): Promise<BotAgent[]> {
   const presentation = await withSystemTx(pool, async tx => {
     await authorizeCloudBotOwner(tx, org, user, false);
     const selection = await selectedAgentPresentation(tx, org, user);
     const current = await withoutExpired(tx, { mode: "active", ...selection }, org, user);
     return { ...selection, agentLogins: current.agentLogins };
   }, { consistentRead: true });
-  const needsCheck = presentation.agentLogins.claude && presentation.agentModels.claude?.some(id => claude56.has(id));
-  return botAgentChoices(presentation, needsCheck && await ready?.());
+  const needsCheck = presentation.agentLogins.claude && presentation.agentModels.claude?.some(id =>
+    claude56.has(id) && (!existing || (existing.agent === "claude" && existing.model === id)));
+  if (!needsCheck) return botAgentChoices(presentation);
+  const supported = await ready();
+  // A final model refusal disarms queued work. An unreadable archive does
+  // not revoke an existing choice and must leave its completion retryable.
+  if (existing && supported === undefined)
+    throw new HttpError(503, "worker_runtime_unavailable", "Worker capabilities could not be verified");
+  return botAgentChoices(presentation, supported);
 }

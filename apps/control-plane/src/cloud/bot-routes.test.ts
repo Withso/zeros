@@ -65,8 +65,8 @@ describe("private Cloud Bot routes", () => {
     const old = botClaude56Ready({ sha256: "current", previousSha256: "previous" },
       async pin => pin === "current" ? ["bot-claude-56-v1"] : []);
     expect(await old()).toBe(false);
-    expect(await botClaude56Ready({ sha256: "current" }, async () => undefined)()).toBe(false);
-    expect(await botClaude56Ready({ sha256: "current" }, async () => { throw new Error("offline"); })()).toBe(false);
+    expect(await botClaude56Ready({ sha256: "current" }, async () => undefined)()).toBeUndefined();
+    expect(await botClaude56Ready({ sha256: "current" }, async () => { throw new Error("offline"); })()).toBeUndefined();
   });
 
   it("exposes no routes without the opt-in Cloud project service", async () => {
