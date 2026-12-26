@@ -36,6 +36,8 @@ final class SessionModel {
 
     /// The chat as it is shown, and the workspace's background tasks.
     let chat = SessionChat()
+    /// The pictures and files of the workspace.
+    @ObservationIgnored lazy var files = SessionFiles.shared(by: self)
 
     /// The message field has the keyboard.
     var fieldFocused = false
@@ -50,6 +52,10 @@ final class SessionModel {
 
     var sheet: SessionDestination?
     var pushed: SessionDestination?
+    /// Pictures over the whole screen.
+    var cover: SessionPictureShow?
+    /// A second sheet over the first, such as a file opened from a group's steps.
+    var over: SessionDestination?
 
     private(set) var said: SessionNotice?
     @ObservationIgnored private var saying: Task<Void, Never>?

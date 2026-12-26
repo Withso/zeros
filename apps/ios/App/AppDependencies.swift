@@ -377,7 +377,8 @@ final class OrganizationStores {
     let icons: RepositoryIcons
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
-    private let cache: any AppCache
+    /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
+    let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
     private var accessChanges: Task<Void, Never>?
     private var valid = true

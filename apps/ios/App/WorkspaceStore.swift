@@ -676,6 +676,16 @@ final class WorkspaceStore {
         if fresh { await resource.reload(fetch) } else { await resource.load(fetch) }
     }
 
+    /// Starts a sleeping workspace, because you asked for it.
+    func start(_ key: ChatCacheKey.Workspace) async throws {
+        order += 1
+        let order = order, row = try await transport.startWorkspace(key).workspace
+        guard valid, row.id == key.workspaceID, row.organizationId == owner.organizationID, revoked[row.id.lowercased()] == nil
+        else { return }
+        confirm(row, order)
+        if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
+    }
+
     /// You can send in this workspace, so a new session can start here.
     func canStartSession(in key: ChatCacheKey.Workspace) -> Bool {
         guard let row = document(key) else { return false }
