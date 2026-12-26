@@ -59,6 +59,7 @@ const originalOrder = [
   "overlay-positioning",
   "draft-indicators",
   "app-sidebar",
+  "sidebar-sections",
   "bots",
   "chat-titles",
   "composer-editor",

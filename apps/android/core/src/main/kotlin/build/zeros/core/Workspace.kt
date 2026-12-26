@@ -73,6 +73,12 @@ public data class Workspace(
     val canExecute: Boolean?,
     val canManage: Boolean?,
     val capabilities: WorkspaceCapabilities,
+    /** Who made it. Its creator can have become someone else since. */
+    val createdByUserId: String? = null,
+    /** 1 where sessions can be named, closed and reopened. */
+    val chatEdits: Int? = null,
+    /** It failed, and starting it can still bring it back. */
+    val recoverable: Boolean? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
@@ -104,6 +110,9 @@ public data class WorkspaceSetup(
     val state: String,
     val exitCode: Int?,
     val reason: String?,
+    /** In milliseconds. */
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
 )
 
 @Serializable
@@ -112,6 +121,9 @@ public data class WorkspacePullRequest(
     @SerialName("prNumber") val number: Int?,
     @SerialName("prState") val state: String?,
     @SerialName("prUrl") val url: String?,
+    @SerialName("prTitle") val title: String? = null,
+    val branch: String? = null,
+    val baseBranch: String? = null,
 )
 
 @Serializable
@@ -133,6 +145,7 @@ public data class WorkspaceCapabilities(
     val git: Boolean,
     val agents: List<ServerValue<AgentId>>,
     val promptOutbox: Int?,
+    val githubPullRequests: Int? = null,
 )
 
 /** `GET /v1/cloud-v2/workspaces/{id}`, and the answer to starting or stopping one. */

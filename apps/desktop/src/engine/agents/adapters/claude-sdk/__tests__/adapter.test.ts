@@ -517,6 +517,39 @@ describe("Claude fallback model persistence", () => {
         expect(captured).toHaveLength(2);
       } finally { await adapter.dispose(); }
     });
+  it("sends Google's dated model ID and keeps showing Zeros' own", async () => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn, control, captured } = makeScriptedQuery([[
+      { type: "system", subtype: "init", model: "claude-haiku-4-5@20251001", session_id: "vertex-fixture" },
+      assistantText("Ready"), resultOk("vertex-fixture"),
+    ]], { keepAliveAfterResult: true });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        CLAUDE_CODE_USE_VERTEX: "1", CLOUD_ML_REGION: "global", ANTHROPIC_MODEL: "claude-haiku-4-5",
+      } });
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] });
+      expect(captured[0]?.model).toBe("claude-haiku-4-5@20251001");
+      expect(emitted.some(item => item.update.sessionUpdate === "model_fallback")).toBe(false);
+      await adapter.setModel({ sessionId: session.sessionId, model: "claude-opus-4-8[1m]" });
+      expect(control.models).toContain("claude-opus-4-8[1m]");
+    } finally { await adapter.dispose(); }
+  });
+  it.each([
+    ["auth-required", "Google Cloud credentials expired or invalid · API Error: 401 Request had invalid authentication credentials."],
+    ["protocol-error", "Google Cloud authentication failed · check GCP IAM permissions and Vertex AI model access · API Error: 403 This model requires data sharing to be enabled for your project."],
+  ])("reports a Google Cloud failure as %s, so only a sign-in problem marks Claude as signed out: %s", async (kind, message) => {
+    const { queryFn } = makeScriptedQuery([[initMsg("vertex-failure"),
+      { type: "assistant", error: "authentication_failed", uuid: "vertex-denied", session_id: "vertex-failure",
+        message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: message }] } },
+      { type: "result", subtype: "success", is_error: true, result: message, uuid: "vertex-end" }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { CLAUDE_CODE_USE_VERTEX: "1" } });
+      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] }))
+        .rejects.toMatchObject({ failure: { kind, message: expect.stringContaining("Google Cloud Vertex AI: ") } });
+    } finally { await adapter.dispose(); }
+  });
   it("explains why an unmapped saved model cannot be used on Bedrock", async () => {
     const mock = makeScriptedQuery([[]]);
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });

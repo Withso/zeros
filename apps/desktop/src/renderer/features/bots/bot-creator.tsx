@@ -15,7 +15,9 @@ import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Input } from "../../shared/ui/primitives/input";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { useWorkspaceStore } from "../../state/workspace-store";
 import { AgentIcon } from "../agent/agent-icon";
+import { requestProviderSettings } from "../settings/settings-navigation";
 import {
   AvatarColorRow,
   AvatarCustomize,
@@ -28,8 +30,9 @@ import {
 } from "./avatar";
 import { BotModelMenu } from "./bot-model-menu";
 import { BotRetryLine } from "./bot-retry-line";
-import { botEffortLabel, errorText, fitChoice, modelLabel, type ModelChoice } from "./bots-model";
-import { publishProfile, useBotOptions, type BotsScope } from "./bots-data";
+import { botEffortLabel, errorText, fitChoice, missingBotAgentText, modelLabel, type ModelChoice } from "./bots-model";
+import { publishProfile, scopeKey, useNewBotModels, type BotsScope } from "./bots-data";
+import { newBotDraft } from "./bots-nav";
 
 export const BOT_NAME_MAX = 40;
 
@@ -40,6 +43,8 @@ const ROW_VALUE = cn(
 
 export interface BotCreatorProps {
   scope: BotsScope;
+  /** Named where the owner's agents are connected; null in Personal. */
+  organizationName: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (profile: BotProfile) => void;
@@ -53,13 +58,16 @@ export function BotCreator(props: BotCreatorProps) {
   );
 }
 
-function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
-  const [avatar, setAvatar] = useState<BotAvatarConfig>(() => randomAvatar());
-  const [name, setName] = useState(() => randomBotName());
-  const [choice, setChoice] = useState<ModelChoice | null>(null);
+function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCreatorProps) {
+  // A trip to Settings unmounts the dialog; coming back finds the same Bot.
+  const [draft] = useState(() => newBotDraft(scopeKey(scope)));
+  const [avatar, setAvatar] = useState<BotAvatarConfig>(() => draft.avatar ?? randomAvatar());
+  const [name, setName] = useState(() => draft.name ?? randomBotName());
+  const [choice, setChoice] = useState<ModelChoice | null>(draft.choice ?? null);
   const [customizing, setCustomizing] = useState(false);
   // Each open starts from its own shuffle; Shuffle moves to the next one.
-  const [seed, setSeed] = useState(() => Math.floor(Math.random() * 0x7fffffff));
+  const [seed, setSeed] = useState(() => draft.seed ?? Math.floor(Math.random() * 0x7fffffff));
+  useEffect(() => { Object.assign(draft, { avatar, name, choice, seed }); }, [avatar, choice, draft, name, seed]);
   // The preview mirrors the selected tile's motion; each New Bot has its own source.
   const [motionSource] = useState(createAvatarMotionSource);
   const previewLink = useMemo(() => ({ source: motionSource, key: avatar.type }), [motionSource, avatar.type]);
@@ -67,11 +75,9 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
   const [failure, setFailure] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
-  // One key per exact request: a transport retry of the same input reuses it.
-  const attempt = useRef<{ key: string; body: string } | null>(null);
 
-  const options = useBotOptions(scope);
-  const ready = options.data ?? null;
+  const models = useNewBotModels(scope);
+  const ready = models.options;
 
   // Fit the model to what the organization offers, keeping the owner's pick where it still applies.
   useEffect(() => {
@@ -81,8 +87,9 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
 
   const trimmed = name.trim();
   const noModels = !!ready && !fitChoice(ready);
-  const blocker = noModels ? "No models are available to this organization"
-    : !ready ? (options.readError ? "Couldn’t load models" : "Loading models")
+  const blocker = noModels
+    ? models.missing ? missingBotAgentText(models.missing, organizationName) : "No models are available to this organization"
+    : !ready ? (models.error ? "Couldn’t load models" : "Loading models")
       : !choice ? "Loading models" : null;
 
   const submit = useCallback(async () => {
@@ -98,11 +105,11 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
       agent: choice.agent, model: choice.model, effort: choice.effort, fast: choice.fast,
     };
     const body = JSON.stringify(input);
-    if (attempt.current?.body !== body) attempt.current = { key: crypto.randomUUID(), body };
+    if (draft.attempt?.body !== body) draft.attempt = { key: crypto.randomUUID(), body };
     setCreating(true);
     setFailure(null);
     try {
-      const profile = await createBot(scope.organizationId, input, attempt.current.key);
+      const profile = await createBot(scope.organizationId, input, draft.attempt.key);
       publishProfile(scope, profile);
       onCreated(profile);
     } catch (error) {
@@ -110,7 +117,13 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
     } finally {
       setCreating(false);
     }
-  }, [avatar, choice, creating, onCreated, ready, scope, trimmed]);
+  }, [avatar, choice, creating, draft, onCreated, ready, scope, trimmed]);
+
+  // Settings opens at Claude, with Cursor's tab beside it.
+  const connectAgent = () => {
+    requestProviderSettings("claude");
+    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  };
 
   return (
     <DialogContent
@@ -203,9 +216,10 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
                   options={ready}
                   choice={choice}
                   onChange={setChoice}
-                  waiting={!ready && !options.readError}
-                  error={!ready ? options.readError : null}
-                  onRetry={options.refresh}
+                  waiting={!ready && !models.error}
+                  error={models.error}
+                  onRetry={models.retry}
+                  onConnect={models.missing ? connectAgent : undefined}
                 />
               </DetailRow>
             </dl>
@@ -237,7 +251,7 @@ function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
         </div>
         <div className="mt-4 flex min-h-7 items-center justify-end gap-2">
           <span
-            className={cn("min-w-0 flex-1 text-3xxs leading-4", failure ? "text-red-text" : "text-fg3")}
+            className={cn("min-w-0 flex-1 text-3xxs leading-4 text-balance", failure ? "text-red-text" : "text-fg3")}
             role={failure ? "alert" : undefined}
             aria-live="polite"
             data-bots-creator-hint=""
@@ -278,6 +292,7 @@ function ModelRow({
   waiting,
   error,
   onRetry,
+  onConnect,
 }: {
   options: BotOptions | null;
   choice: ModelChoice | null;
@@ -285,12 +300,17 @@ function ModelRow({
   waiting: boolean;
   error: unknown;
   onRetry: () => void;
+  /** No agent a Bot runs on is connected: the row offers to connect one. */
+  onConnect?: () => void;
 }) {
   const summary = useMemo(() => {
     if (!options || !choice) return null;
     return { label: modelLabel(options, choice.agent, choice.model).replace(/^Claude\s+/i, ""), effort: choice.effort };
   }, [choice, options]);
   if (error) return <BotRetryLine cause="Couldn’t load models" onRetry={onRetry} small className="h-8 px-2" />;
+  if (onConnect) {
+    return <Button type="button" variant="secondary" onClick={onConnect} data-bots-connect-agent="">Connect Claude or Cursor</Button>;
+  }
   if (!options || !choice || !summary) {
     return (
       <span className="text-fg3 -mr-1.5 inline-flex h-7 min-w-0 items-center px-1.5 text-xs leading-4.5" aria-busy={waiting || undefined} data-bots-model-pending="">

@@ -46,6 +46,37 @@ describe("persistent turn failure card", () => {
       expect(failure.remedy).toBeUndefined();
       expect(failure.message).toContain(message);
     });
+  it.each([
+    ["auth-required", "Google Cloud credentials expired or invalid · API Error: 401 Request had invalid authentication credentials.",
+      "Run gcloud auth application-default login in a terminal", "Open Claude settings"],
+    ["protocol-error", "Google Cloud authentication failed · if credentials are current, check GCP IAM permissions and Vertex AI model access · API Error: 403 This model requires data sharing to be enabled for your project.",
+      "This model requires data sharing to be enabled for your project.", "Open Claude settings"],
+    ["protocol-error", "The model claude-opus-5-5 is not available on your vertex deployment. Try --model to switch to claude-opus-5, or ask your admin to enable this model.",
+      "Newer models need the region global, us or eu.", "Choose another model"],
+    ["protocol-error", "No projectId was given and it could not be resolved from credentials.", "Add a project ID in Claude settings", "Open Claude settings"],
+  ])("explains a Google Cloud %s and offers what fixes it: %s", (kind, message, detail, action) => {
+    const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "claude", status: "failed",
+      fallback: { kind, message: `Google Cloud Vertex AI: ${message}` } as never })!;
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onReconnect: vi.fn(), onChooseModel: vi.fn(), onRetry: vi.fn() }));
+    expect(html).toContain(detail);
+    expect(html).toContain(action);
+    expect(html).toContain("Open Claude settings");
+    expect(html).toContain("Retry");
+    expect(html).not.toMatch(/API Error|--model|IAM|Sign in|new chat/);
+  });
+  it.each([
+    ["Could not load Google Cloud credentials · Could not load the default credentials.", "Google Cloud credentials need attention"],
+    ["Google Cloud authentication failed · check GCP IAM permissions · API Error: 403 Permission denied.", "Google Cloud refused the request"],
+  ])("recognizes Google Cloud turned on in Claude's own settings: %s", (message, title) => {
+    expect(turnFailureForCard({ events: [], turnId: "u1", provider: "claude", status: "failed",
+      fallback: { kind: "auth-required", message } as never })).toMatchObject({ remedy: "vertex", title });
+  });
+  it("keeps other Google Cloud errors on their own cards", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message: "Google Cloud Vertex AI: This image format is not supported" }],
+      turnId: "u1", provider: "claude" })!;
+    expect(failure.remedy).toBeUndefined();
+    expect(failure.message).toContain("This image format is not supported");
+  });
   it("offers a model picker for a saved model without a Bedrock mapping", () => {
     const message = "This model is unavailable on Amazon Bedrock. Choose another Claude model.";
     const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "claude",
@@ -334,7 +365,7 @@ describe("a company's outage", () => {
   } as AgentMessage);
   const card = (failure: TurnFailure, props = {}) => {
     const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), onRetryNewChat: vi.fn(), ...props }));
-    return { html, links: [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(([, href, label]) => [href, label.replace(/<[^>]*>/g, "").trim()]) };
+    return { html, links: [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(?:<svg.*?<\/svg>)?([^<]*)/g)].map(([, href, label]) => [href, label.trim()]) };
   };
 
   it.each([

@@ -7,7 +7,7 @@ import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
 import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
-import { botActivitySql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
+import { botActivitySql, botWakeFailedSql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
 import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
 import { mapBounded } from "./source-authority.js";
@@ -35,7 +35,7 @@ type Selection = { bot: CloudBot; project?: CloudProject };
 type Initial = Parameters<CloudV2Store["createWorkspace"]>[0];
 export type BotCompletion = { org: string; user: string; id: string; workspace: string; boot: string; messageId: string };
 type Turn = Receipt & { results: DeliveredResult[] | null; message: string; reply: string | null; file_name: string | null; replied_at: Date | null;
-  state: string | null; machine: string | null };
+  state: string | null; machine: string | null; wake_failed: boolean };
 const missing = () => new HttpError(404, "not_found", "Bot conversation not found");
 const changed = () => new HttpError(409, "project_changed", "The selected project changed. Review its repositories.");
 const unavailable = () => new HttpError(409, "bot_delivery_unavailable", "Bot message delivery is unavailable.");
@@ -44,6 +44,7 @@ const stale = () => new HttpError(409, "bot_turn_inactive", "This Bot turn is no
 
 function status(row: Turn) {
   if (row.reply !== null) return "answered";
+  if (row.wake_failed) return "failed";
   if (row.state === "failed" || row.state === "completed" || !row.state) return "failed";
   if (row.state === "interrupted" || row.state === "cancelled") return row.state;
   if (!row.machine || ["failed", "deleting", "deleted"].includes(row.machine)) return "failed";
@@ -323,12 +324,14 @@ export class CloudBotConversations {
     const selection = await this.select(org, user, id);
     const { page, sources } = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
-      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN p.cancel_requested THEN 'cancelled' ELSE p.state END AS state,w.state AS machine
+      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN p.cancel_requested THEN 'cancelled' ELSE p.state END AS state,w.state AS machine,
+          (${botWakeFailedSql}) AS wake_failed
         FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
         WHERE t.bot_id=$1 AND t.ordinal>$2 ORDER BY t.ordinal LIMIT 51`, [id, after]);
       const pair = (row: Turn) => [
-        { id: row.id, role: "user", text: row.message, createdAt: row.sent_at.toISOString(), status: status(row) },
+        { id: row.id, role: "user", text: row.message, createdAt: row.sent_at.toISOString(), status: status(row),
+          ...(row.wake_failed ? { failureReason: "wake_failed" } : {}) },
         ...(row.reply === null ? [] : [{ id: row.id + ":reply", role: "bot", text: row.reply, createdAt: row.replied_at!.toISOString(),
           ...(row.results?.length ? { results: row.results.map(resultSummary) } : {}),
           ...(row.file_name ? { file: { id: row.id, name: row.file_name } } : {}) }]),

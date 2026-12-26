@@ -113,7 +113,7 @@ export function TurnFailureCard({
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
-  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
+  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model" || failure.remedy === "vertex-model") ? onChooseModel : undefined;
   const binaryNote = customBinaryNote(failure, isCloudWorkspace(folder));
   const binaryProvider = binaryNote ? failure.customBinary?.provider : undefined;
   const binaryAction = !readOnly && binaryProvider && onReconnect ? () => onReconnect(binaryProvider) : undefined;
