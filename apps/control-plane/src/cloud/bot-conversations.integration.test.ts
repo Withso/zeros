@@ -284,6 +284,42 @@ database("private Bot conversations", () => {
     expect(await parent()).toMatchObject([{ id, state: "running" }]);
   });
 
+  it("keeps provider changes closed to clients and isolates the first new request after a confirmed switch", async () => {
+    const { id: credentialId } = await f.login(f.creator, "claude");
+    const model = "claude-haiku-5-5";
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId,
+      credentialRevision: 1, models: [model, "claude-opus-5-5[1m]"], consent: "zeros-managed" });
+    const { id, answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const original = await profile(), before = await history();
+    const oldChat = (await parent())[0].bot_parent.chatId;
+    expect((await modelChange(original.revision, { agent: "claude", model })).status).toBe(422);
+    expect((await modelChange(original.revision, { agent: "claude", model, confirmed: true })).status).toBe(400);
+    const choose = async (agent: "claude" | "cursor", model: string) =>
+      f.cp.routes.bots!.conversations!.changeModel(f.organizationId, f.creator, original.id,
+        { expectedRevision: (await profile()).revision, agent, model, effort: null, fast: false }, "confirmed-provider-change");
+    await choose("claude", model);
+    expect((await modelChange((await profile()).revision, { agent: "claude", model: "claude-opus-5-5[1m]" })).status).toBe(200);
+    await choose("cursor", "default");
+    await choose("claude", model);
+    expect((await history()).messages).toEqual(before.messages);
+    expect(await parent()).toMatchObject([{ id }]);
+    const followup = randomUUID();
+    expect((await send("New question", followup)).status).toBe(202);
+    expect((await send("New question", followup)).status).toBe(202);
+    const machines = await parent();
+    expect(machines).toHaveLength(2);
+    expect(machines.find(row => row.id === id).archived_at).not.toBeNull();
+    const fresh = machines.find(row => row.id !== id);
+    expect(fresh.bot_parent.agent).toBe("claude");
+    expect(fresh.bot_parent.chatId).not.toBe(oldChat);
+    const rows = (await pool.query("SELECT payload FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [fresh.id])).rows;
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0].payload.prompt[0].text)).toEqual({ instructions: original.instructions, message: "New question" });
+    expect((await history()).messages.slice(0, 2)).toEqual(before.messages);
+  });
+
   it("allows another choice before the next send even while the old machine names the previous provider", async () => {
     const { answer, finish } = await running();
     expect((await answer()).status).toBe(200);
