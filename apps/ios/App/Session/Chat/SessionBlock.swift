@@ -21,8 +21,6 @@ nonisolated enum SessionBlock: Equatable, Sendable {
     case table([[AttributedString]])
     case picture(SessionPicture)
     case divider
-
-    static func parse(_ source: String) -> [SessionBlock] { [.text(AttributedString(source))] }
 }
 
 /// A picture in the chat: from the agent's words, from a step, or one you sent.

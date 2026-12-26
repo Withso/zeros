@@ -230,7 +230,7 @@ nonisolated extension SessionCodeReader {
                 mark(start..<at, .string)
             } else if Self.isWord(byte) {
                 skipWord()
-                if start == value, next(from: at) <= 0x20, constants.contains(text(start..<at)) { mark(start..<at, .keyword) }
+                if start == value, [0, 0x0A, 0x0D, 0x23].contains(next(from: at)), constants.contains(text(start..<at)) { mark(start..<at, .keyword) }
             } else {
                 at += 1
             }

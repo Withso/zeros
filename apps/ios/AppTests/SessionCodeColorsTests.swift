@@ -23,11 +23,11 @@ struct SessionCodeColorsTests {
                   .padding()
               }
             }
-            #Preview { ActivityLead(for: "é") }
+            \u{23}Preview { ActivityLead(for: "é") }
             """
         #expect(parts(code, "swift") == [
             "comment: /// The mark at the start of a row.", "keyword: struct", "type: ActivityLead", "keyword: var",
-            "keyword: switch", "keyword: case", "keyword: true", "type: stream", "keyword: default", "keyword: #Preview",
+            "keyword: switch", "keyword: case", "keyword: true", "type: stream", "keyword: default", "keyword: \u{23}Preview",
             "string: \"é\"",
         ])
     }
