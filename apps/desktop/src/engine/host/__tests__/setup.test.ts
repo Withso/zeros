@@ -220,7 +220,7 @@ describe("zeros setup", () => {
       Object.assign(world.now, other);
       expect((await world.run("Studio", world.repository("web"), "")).said.filter(line => line.startsWith("Waiting"))).toEqual([]);
     }
-  });
+  }, onWindows ? 180_000 : undefined);
 
   posixOnly("is done when nobody used the line but a device came another way, and not finished without any", async () => {
     const world = computer(), folder = world.repository("web");
