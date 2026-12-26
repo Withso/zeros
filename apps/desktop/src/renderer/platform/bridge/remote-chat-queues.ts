@@ -11,7 +11,7 @@ const id = z.string().min(1), choice = z.string().nullable().optional(), files =
 const DevicePromptsSchema = z.object({
   prompts: z.array(z.object({
     operationId: id, text: z.string(), files, modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
-    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(), replaces: id.optional(),
+    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(), replaces: id.optional(), joins: id.optional(),
   }).strict()),
   failed: z.array(z.object({ operationId: id, text: z.string(), files }).strict()),
   problem: z.string().optional(), deviceId: id,
@@ -58,7 +58,6 @@ export interface RemoteQueuedMessage {
   text: string;
   /** The text is longer than what is shown. */
   cut: boolean;
-  /** Those of this device's own message. */
   files?: readonly MessageFile[];
   /** Only its computer knows all of it, and whether this person wrote it. */
   ask?: true;
@@ -69,6 +68,8 @@ export interface RemoteQueuedMessage {
   held?: "pairing-changed" | "workspace-changed";
   /** The one whose place it took, changed on this device. */
   replaces?: string;
+  /** On its way into the turn that runs. Its agent reads it once its present step has ended. */
+  joins?: true;
 }
 
 export interface RemoteQueueView {
@@ -93,6 +94,8 @@ export interface RemoteQueueView {
 }
 
 export type WaitingChange = "change" | "steer";
+/** A message as it is, and not as a list shows it. */
+export interface WholeMessage { text: string; files: readonly MessageFile[] }
 /** What waits on a computer, and what it can do with it. */
 export type HostQueue = RemoteChatQueue & { can?: readonly WaitingChange[] };
 
@@ -104,6 +107,8 @@ interface Chat {
   listeners: Set<() => void>;
   device?: DevicePrompts;
   host?: HostQueue;
+  /** Those of what waits there. */
+  files?: ReadonlyMap<string, readonly MessageFile[]>;
   turnId: string | null;
   choice?: RemoteChatChoice;
   /** Chosen here, and not yet saved there. */
@@ -134,6 +139,8 @@ export class RemoteChatQueues {
     prompts(chatKey: string, action: RemotePromptAction | RemoteDraftAction): Promise<unknown>;
     /** Null from a host that keeps no queue. */
     waiting(chatKey: string): Promise<HostQueue | null>;
+    /** Which files waiting messages came with. This device keeps those of its own. */
+    files(chatKey: string, operationIds: readonly string[]): Promise<ReadonlyMap<string, readonly MessageFile[]>>;
     /** All of one that waits there. Null: it no longer waits, or this person didn't write it. */
     whole(chatKey: string, operationId: string): Promise<string | null>;
     /** Whether nothing starts there from it on, while it is changed here. */
@@ -198,14 +205,18 @@ export class RemoteChatQueues {
     } finally { saving?.delete((action as { operationId: string }).operationId); }
   }
 
-  /** The words of one that waits there, which stays there until they were changed or left. Null: an agent wrote them. */
-  async beginChange(chatKey: string, { operationId, text, ask }: Pick<RemoteQueuedMessage, "operationId" | "text" | "ask">): Promise<string | null> {
+  /** All of one that waits there, which stays there until it was changed or left. Null: an agent wrote it. */
+  async beginChange(chatKey: string, { operationId, text, files = [], ask }: Pick<RemoteQueuedMessage, "operationId" | "text" | "files" | "ask">): Promise<WholeMessage | null> {
     const own = await this.deps.keepBack(chatKey, operationId, true).catch((error: unknown) => {
       if (error instanceof RemoteRefusedError && error.reason === "turn-not-owned") return null;
       throw error;
     });
     if (own === null) return null;
-    const whole = !own ? null : ask ? await this.deps.whole(chatKey, operationId).catch((error: unknown) => { this.leaveChange(chatKey, operationId); throw error; }) : text;
+    const asked = async () => {
+      const [words, named] = await Promise.all([this.deps.whole(chatKey, operationId), this.deps.files(chatKey, [operationId])]);
+      return words === null ? null : { text: words, files: named.get(operationId) ?? [] };
+    };
+    const whole = !own ? null : ask ? await asked().catch((error: unknown) => { this.leaveChange(chatKey, operationId); throw error; }) : { text, files };
     if (whole !== null) return whole;
     if (own) this.leaveChange(chatKey, operationId);
     const chat = this.chats.get(chatKey);
@@ -282,7 +293,12 @@ export class RemoteChatQueues {
   event(chatKey: string, { kind, state, turnId, sender }: Pick<RemoteChatEvent, "kind" | "state" | "turnId" | "sender">): void {
     const chat = this.chats.get(chatKey);
     if (!chat) return;
-    if (kind === "message" && sender) this.starts(chat, sender.operationId, state === "running");
+    if (kind === "message" && sender) {
+      // One that the running turn took begins nothing. An older computer puts it into the chat under another number, so no row there would take it away.
+      const joined = state === "running" && !!turnId && turnId === chat.turnId;
+      if (joined) chat.removed.add(sender.operationId);
+      this.starts(chat, sender.operationId, state === "running" && !joined);
+    }
     if (kind === "message" || kind === "queue") void this.read(chatKey, chat);
     if (!turnId || (kind === "message" && state !== "running")) return;
     if (kind !== "done") this.show(chat, { turnId });
@@ -323,19 +339,21 @@ export class RemoteChatQueues {
       while (chat.again) {
         chat.again = false;
         const host = await this.deps.waiting(chatKey).catch(() => undefined);
+        // Without an answer they are shown without their files.
+        const files = host?.waiting.length ? await this.deps.files(chatKey, host.waiting.map(message => message.sender.operationId)).catch(() => undefined) : undefined;
         if (chat.again || !this.deps.connected(chat.hostId)) continue;
         // Without an answer nobody knows whether the choice moved.
-        this.show(chat, { host: host ?? undefined, ...(host !== undefined && { choice: host?.choice }) });
+        this.show(chat, { host: host ?? undefined, files, ...(host !== undefined && { choice: host?.choice }) });
         if (host !== undefined) this.deps.keepChoice?.(chatKey, host?.choice);
       }
     })().finally(() => { chat.reading = undefined; });
   }
 
-  private show(chat: Chat, change: Partial<Pick<Chat, "device" | "host" | "turnId" | "choice" | "wanted">>): void {
+  private show(chat: Chat, change: Partial<Pick<Chat, "device" | "host" | "files" | "turnId" | "choice" | "wanted">>): void {
     Object.assign(chat, change);
     if (!chat.device) return;
     const view: RemoteQueueView = {
-      ...merge(chat.device, chat.host, chat.turnId, chat.starting), ...(chat.choice && { choice: Object.values(chat.wanted).reduce(changedChoice, chat.choice) }),
+      ...merge(chat.device, chat.host, chat.files, chat.turnId, chat.starting), ...(chat.choice && { choice: Object.values(chat.wanted).reduce(changedChoice, chat.choice) }),
     };
     if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
     chat.view = view;
@@ -343,17 +361,18 @@ export class RemoteChatQueues {
   }
 }
 
-function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: HostQueue | undefined, turnId: string | null,
+function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: HostQueue | undefined, files: Chat["files"], turnId: string | null,
   starting: ReadonlyMap<string, RemoteQueuedMessage>): RemoteQueueView {
-  const mine = new Map(prompts.map(({ operationId, text, files, state, held, replaces }) =>
-    [operationId, { operationId, text, cut: false, ...(files && { files }), sender: null, state, ...(held && { held }), ...(replaces && { replaces }) } satisfies RemoteQueuedMessage]));
+  const mine = new Map(prompts.map(({ operationId, text, files, state, held, replaces, joins }) =>
+    [operationId, { operationId, text, cut: false, ...(files?.length && { files }), sender: null, state, ...(held && { held }), ...(replaces && { replaces }), ...(joins && joins === turnId && { joins: true }) } satisfies RemoteQueuedMessage]));
   const changed = new Map(prompts.flatMap(({ operationId, replaces }) => replaces ? [[replaces, operationId] as const] : []));
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
     // Until its list is read again, it still names the one that was changed here.
-    const name = changed.get(sender.operationId) ?? sender.operationId, own = mine.get(name);
+    const name = changed.get(sender.operationId) ?? sender.operationId, own = mine.get(name), came = files?.get(sender.operationId);
     mine.delete(name);
     // This device's own, also where it no longer keeps it.
-    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, ask: true, sender: sender.controllerId === deviceId ? null : sender, state: "waiting" };
+    return own ? { ...own, state: "waiting" }
+      : { operationId: sender.operationId, text, cut, ...(came?.length && { files: came }), ask: true, sender: sender.controllerId === deviceId ? null : sender, state: "waiting" };
   });
   const paused = host?.paused ?? null;
   return {

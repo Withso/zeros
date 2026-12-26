@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { spawnPty } from "./host-pty";
 import type { IsolatedShell } from "./terminals";
-import { boundedCommand, checkout, readyShell, type RunCommand } from "./workspace-shell";
+import { boundedCommand, checkout, LIMITED_TERMINAL, readyShell, type RunCommand } from "./workspace-shell";
 
 // Source-only macOS proof. sandbox-exec is deprecated. Never fall back to
 // using the host's ordinary account when sandbox launch or validation fails.
@@ -40,7 +40,7 @@ function options(root: string) {
 function command(root: string, identity: string, interactive: boolean) {
   const setup = '[[ $(/usr/bin/stat -f "%d:%i" .) == "$1" ]] || exit 1; ';
   const start = interactive
-    ? "exec </dev/tty >/dev/tty 2>/dev/tty || exit 1; printf ZEROS_READY; exec /bin/bash --noprofile --norc -i"
+    ? "exec </dev/tty >/dev/tty 2>/dev/tty || exit 1; printf 'ZEROS_READY%s\\n' '" + LIMITED_TERMINAL + "'; exec /bin/bash --noprofile --norc -i"
     : "exec /bin/bash --noprofile --norc -s";
   return ["-D", "ROOT=" + root, "-D", "GIT=" + root + "/.git", "-D", "STATE=" + root + "/.zeros",
     "-p", interactive ? interactivePolicy : policy, "/bin/bash", "--noprofile", "--norc", "-c", setup + start, "workspace", identity];

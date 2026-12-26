@@ -9,6 +9,7 @@ import type { CloudV2Store, CloudV2Workspace } from "../store.js";
 import type { CloudApiPrompt } from "../prompt-outbox.js";
 import { CloudV2PromptIdSchema } from "../prompt-contract.js";
 import { CloudV2AgentSchema } from "../agent-providers.js";
+import { openingWords } from "../opening-words.js";
 import { createCloudWorkspaceOperations } from "../workspace-create.js";
 import type { RecordQuery } from "./session-records.js";
 import type { ApiChatRow } from "./reads.js";
@@ -128,7 +129,7 @@ export class CloudApiService {
     if (input.message !== undefined) {
       this.requirePrompts();
       initialPrompt = { chatId: randomUUID(), userMessageId: input.messageId ?? randomUUID(), agentId: input.agent!,
-        message: input.message, model: input.model, effort: input.effort, sessionName: input.sessionName, startedAt: Date.now(), createdBySessionId,
+        message: input.message, model: input.model, effort: input.effort, sessionName: input.sessionName ?? openingWords(input.message), startedAt: Date.now(), createdBySessionId,
         senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId, workspaceId: credential.workspaceId } };
     }
     const requestHash = createHash("sha256").update(JSON.stringify({ api: "v0", organizationId: credential.organizationId,

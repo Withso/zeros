@@ -15,6 +15,8 @@ import { SettingsGroup, SettingsRow } from "./settings-ui";
 
 const updates = new KeyedAsyncCache<HostUpdate | "none">({ maxEntries: 16 });
 const POLL_MS = 3_000;
+/** A computer asks for its newest version once somebody looks here, and has the answer a moment later. */
+const NEWS_MS = [3_000, 15_000];
 
 /** A build without a name of its own says "Build 41". */
 const version = (name: string) => name.startsWith("Build ") ? name : `Version ${name}`;
@@ -46,6 +48,14 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `reload` follows the key.
   }, [poll, key]);
+
+  const news = !!shown && !shown.available && !moving && active && connected;
+  useEffect(() => {
+    if (!news) return;
+    const timers = NEWS_MS.map(ms => setTimeout(() => void reload(), ms));
+    return () => timers.forEach(clearTimeout);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `reload` follows the key.
+  }, [news, key]);
 
   /** The press of this device: what ran then, and when the last one before had ended. */
   const asked = useRef<{ kept: string; before?: number } | null>(null);

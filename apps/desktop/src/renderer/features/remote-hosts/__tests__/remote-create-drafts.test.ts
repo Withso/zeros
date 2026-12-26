@@ -1,10 +1,9 @@
 // Gate 2.6c: remote Create drafts are saved here, one per account, Mac and
-// repository, and never touch the Local/Cloud Create drafts. Moving work to a
-// Mac copies the text only: the original stays, attachments don't travel, and
-// the Local/Cloud carry is never used across machines.
+// repository, and never touch the Local/Cloud Create drafts. The Local/Cloud
+// carry is never used across machines.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createComposerDrafts, type CreateComposerDraft } from "../../../state/create-composer-drafts";
-import { copyDraftText, copyTextToRemote, REMOTE_CREATE_DRAFTS_KEY, RemoteCreateDrafts } from "../remote-create-drafts";
+import { createComposerDrafts } from "../../../state/create-composer-drafts";
+import { REMOTE_CREATE_DRAFTS_KEY, RemoteCreateDrafts } from "../remote-create-drafts";
 
 const scope = (account: string, hostId: string, repositoryId: string | null) => ({ account, hostId, repositoryId });
 
@@ -53,6 +52,31 @@ describe("remote Create drafts", () => {
     vi.useRealTimers();
   });
 
+  it("keeps what it can read of a message's files, and nothing that an earlier app would show as a message", () => {
+    const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { disk.set(key, value); } };
+    const file = (n: number) => ({ attachmentId: `66666666-6666-4666-8666-66666666666${n}`, name: `${n}.png`, mimeType: "image/png", size: 3, sourceRecoveryId: `77777777-7777-4777-8777-77777777777${n}` });
+    const drafts = new RemoteCreateDrafts(storage), web = scope("a", "mac1", "web");
+    drafts.set(web, { text: "Look", files: [file(1)] });
+    drafts.set(scope("a", "mac1", "docs"), { text: "", files: [file(2)] });
+    drafts.move(web, "remote:mac1:ws:chat", [file(3), file(4)]);
+    const rows = JSON.parse(disk.get(REMOTE_CREATE_DRAFTS_KEY)!) as [string, string, unknown[]][];
+    // An earlier app reads the key and the text, and leaves out a row without one.
+    expect(rows.map(([, text]) => text)).toEqual(["Look", "", ""]);
+    rows[0]![2].push({ ...file(5), name: "../a.png" }, null, { ...file(6), sourceRecoveryId: 1 });
+    disk.set(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify(rows));
+    const next = new RemoteCreateDrafts(storage);
+    expect([next.get(web), next.get(scope("a", "mac1", "docs"))]).toEqual([{ text: "Look", files: [file(1)] }, { text: "", files: [file(2)] }]);
+    // Only what is in a new chat's box already is on its way.
+    expect([1, 2, 3, 4].map(n => next.going(file(n).attachmentId)?.name)).toEqual([undefined, undefined, "3.png", "4.png"]);
+    for (const n of [1, 3]) next.gone(file(n).attachmentId);
+    expect([next.get(web)?.files, next.going(file(3).attachmentId), next.going(file(4).attachmentId)]).toEqual([[file(1)], undefined, file(4)]);
+    next.gone(file(4).attachmentId);
+    expect(next.size()).toBe(2);
+    next.move(web, "remote:mac1:ws:chat", [file(3)]);
+    next.forget("a", "mac1");
+    expect(next.size()).toBe(0);
+  });
+
   it("keeps a long draft whole: the host's prompt limit is enforced at Create, never by cutting text", () => {
     const drafts = new RemoteCreateDrafts();
     const text = "a".repeat(150_000);
@@ -68,25 +92,5 @@ describe("remote Create drafts", () => {
     drafts.forget("a", "mac1");
     expect(set).not.toHaveBeenCalled();
     expect(carry).not.toHaveBeenCalled();
-  });
-
-  it("Copy text to a Mac copies the text only, keeps the original, and never carries the Local draft", () => {
-    const carry = vi.spyOn(createComposerDrafts, "carry");
-    const local: CreateComposerDraft = {
-      text: "Refactor the parser",
-      attachments: [{ id: "f1", name: "spec.pdf", mimeType: "application/pdf", size: 3, kind: "file", data: "" } as CreateComposerDraft["attachments"][number]],
-      json: { type: "doc" },
-      additionalDirectories: ["/Users/me/other"],
-    };
-    const before = structuredClone(local);
-    const drafts = new RemoteCreateDrafts();
-    expect(copyTextToRemote(drafts, local, scope("a", "mac1", "web"))).toBe(true);
-    expect(drafts.get(scope("a", "mac1", "web"))).toEqual({ text: "Refactor the parser" });
-    expect(local).toEqual(before);
-    expect(carry).not.toHaveBeenCalled();
-    // Text already there stays above the copy; blank text copies nothing.
-    copyTextToRemote(drafts, { text: "And add tests" }, scope("a", "mac1", "web"));
-    expect(drafts.get(scope("a", "mac1", "web"))).toEqual({ text: "Refactor the parser\n\nAnd add tests" });
-    expect(copyDraftText({ text: "   " })).toBeNull();
   });
 });

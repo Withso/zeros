@@ -18,6 +18,7 @@ import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useOptionalAddProject } from "../../shell/add-project-provider";
 import { computerBranchesCache, GITHUB_READ_MAX_AGE_MS } from "../../state/read-caches";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { githubRepository } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { computerSourceReadKey, readComputerBranches } from "../../shell/dispatcher/cloud-computer-source";
@@ -176,10 +177,12 @@ export function CloudProjectPage({ project, organization, canManage, userKey, co
   );
 }
 
-/** The first registered Mac folder of a GitHub repository (`owner/name`). */
+/** The first registered Mac folder of a GitHub repository (`owner/name`). The
+ * list also holds the repository's Cloud workspaces, which are no folder here. */
 export function macFolderFor(projects: readonly Project[], repository: string): Project | null {
   const wanted = repository.toLowerCase();
   return projects.find(project => {
+    if (isCloudWorkspace(project.repoRoot)) return false;
     const found = githubRepository(project.originUrl);
     return found && `${found.owner}/${found.name}` === wanted;
   }) ?? null;

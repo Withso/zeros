@@ -1,0 +1,320 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import type { Editor } from "@tiptap/react";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+
+const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>(), said: [] as string[] }));
+vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
+vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
+vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => null, useRemoteAsk: () => ({ prompt: null }) }));
+vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
+vi.mock("../../../shared/ui/primitives/elements", async original => {
+  const say = (text: string) => { h.said.push(text); };
+  return { ...await original<object>(), toast: Object.assign(say, { info: say, error: say, success: say, warning: say }) };
+});
+import type { MessageFile } from "../../../../../shared/remote-attachment-contract";
+import { RemoteAttachments } from "../../../platform/bridge/remote-attachments";
+import { RemoteChatDrafts, type RemoteDraft } from "../../../platform/bridge/remote-chat-drafts";
+import type { RemotePromptAction, RemoteQueueView } from "../../../platform/bridge/remote-chat-queues";
+import { blobBase64 } from "../../../shared/lib/blob-base64";
+import { newRemoteChat } from "../../../state/remote-new-chats";
+import { resetFileAttachmentTransfersForTests } from "../../agent/file-attachment-transfer";
+import { retainedAttachmentSourceIds } from "../../agent/attachment-source-retention";
+import { RemoteChatDock } from "../remote-chat-dock";
+import { createDrafts } from "../remote-create-drafts";
+import { storeBytes } from "./stored-bytes";
+
+const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", CHAT = "55555555-5555-4555-8555-555555555555";
+const target = { hostId: HOST, workspaceId: WORKSPACE }, folder = remoteWorkspaceKey(target), chatId = remoteScopedId(target, CHAT);
+const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
+const kept = (n: number, name = "plan.png", mimeType = "image/png"): MessageFile => ({ attachmentId: `66666666-6666-4666-8666-${String(n).padStart(12, "0")}`, name, mimeType, size: 3 });
+
+/** What stays when the app is quit: this device's own storage, and the files that are on that computer. */
+const world = () => ({ disk: {} as Record<string, RemoteDraft>, there: new Map<string, string>(), connected: true, takesFiles: true, saidBefore: undefined as boolean | undefined, view: EMPTY, acted: [] as RemotePromptAction[], did: [] as string[], asked: [] as string[], slow: null as Promise<void> | null });
+type World = ReturnType<typeof world>;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  // jsdom reads a file only this way.
+  Object.assign(Blob.prototype, { arrayBuffer(this: Blob) { return blobBase64(this).then(base64 => Uint8Array.from(Buffer.from(base64, "base64")).buffer); } });
+  resetFileAttachmentTransfersForTests();
+  h.said.length = 0;
+});
+afterEach(() => { vi.useRealTimers(); });
+
+/** The app from its start on. */
+async function open(w: World, chat: object = { id: chatId, folder, agentId: "claude", title: "Menu" }) {
+  const drafts = new RemoteChatDrafts(async (chatKey, action) => {
+    if (action.do === "draft") return w.disk[chatKey] ?? { text: null };
+    w.disk[chatKey] = { text: action.text, ...(action.files && { files: action.files }) };
+    return null;
+  });
+  const attachments = new RemoteAttachments({
+    connected: () => w.connected,
+    attach: async (_target, { attachmentId, name, size, offset, base64 }) => {
+      await w.slow;
+      if (w.there.has(attachmentId)) return { attachmentId, state: "attached" };
+      if (!base64 && size) return { attachmentId, state: "receiving", received: offset };
+      w.there.set(attachmentId, name);
+      w.did.push(`attach ${name}`);
+      return { attachmentId, state: "attached" };
+    },
+    detach: async (_target, attachmentId) => { w.did.push(`detach ${w.there.get(attachmentId)}`); w.there.delete(attachmentId); },
+    has: async (_target, attachmentId) => { w.asked.push(attachmentId); return w.there.has(attachmentId); },
+  });
+  h.bridge = {
+    host: () => ({ name: "studio", grant: { repositories: {} } }), connected: () => w.connected, takesFiles: () => w.saidBefore ?? w.takesFiles, readTakesFiles: async () => { if (w.connected) return w.takesFiles; throw new Error("no answer"); }, attachments, rows: { subscribe: () => () => {}, view: () => [] },
+    operate: async (_to: unknown, operation: string, params: { chat?: { title?: string } }) => { w.did.push(`${operation} ${params.chat?.title}`); return { ok: true, result: {} }; },
+    queues: {
+      drafts, subscribe: (_chat: string, listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); }, view: () => w.view, choice: () => undefined,
+      act: async (_chat: string, action: RemotePromptAction) => { w.acted.push(action); },
+    },
+    agentLists: { subscribe: () => () => {}, answered: () => true, refresh: async () => {},
+      view: () => list },
+  };
+  return show(w, drafts, chat);
+}
+/** The chat on screen, until the person leaves it or quits the app. */
+async function show(w: World, drafts: RemoteChatDrafts, chat: object) {
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  let shown = true;
+  const leave = async () => { if (shown) act(() => root.unmount()); shown = false; parent.remove(); };
+  const quit = async () => { if (shown) await drafts.save(); await leave(); };
+  onTestFinished(quit);
+  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: chat as never })));
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+  const box = () => (parent.querySelector("[role=textbox]") as unknown as { editor: Editor }).editor, named = (name: string) => parent.querySelector<HTMLElement>(`[aria-label="${name}"]`);
+  const type = async (text: string) => { await act(async () => { box().commands.insertContent({ type: "text", text }); }); };
+  const pick = async (...files: File[]) => {
+    const input = parent.querySelector("input[type=file]")!;
+    Object.defineProperty(input, "files", { configurable: true, value: files });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  };
+  const send = async () => { await act(async () => named("Send message")!.click()); await settle(); };
+  const pills = () => [...parent.querySelectorAll("[data-attachment-pill]")].map(pill => pill.textContent);
+  const change = async (next: Partial<World>) => { Object.assign(w, next); await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
+  await settle();
+  return { parent, drafts, box, type, pick, send, pills, named, settle, change, quit, leave, again: () => show(w, drafts, chat) };
+}
+const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], models: [{ id: "opus", name: "Claude Opus 5.6" }] }], checkedAt: 1 };
+const file = (name: string, type: string, bytes = "abc") => new File([bytes], name, { type });
+
+it("keeps a file in the box through one more letter and the app's end, and sends it with the message", async () => {
+  const w = world(), before = await open(w);
+  await before.pick(file("plan.png", "image/png"));
+  await before.settle();
+  await before.type("Look at this");
+  await before.quit();
+  const [[id]] = [...w.there] as [[string, string]];
+  expect(w.disk[chatId]).toEqual({ text: expect.stringContaining("Look at this"), files: [{ attachmentId: id, name: "plan.png", mimeType: "image/png", size: 3 }] });
+
+  // Without a connection it can only be written on, and another letter still loses nothing.
+  w.connected = false;
+  const away = await open(w);
+  expect(away.pills()).toEqual(["plan.png"]);
+  await away.type("!");
+  // Whether its computer has it still is asked once that computer is there.
+  expect(w.asked).toEqual([]);
+  await away.change({ connected: true });
+  expect(w.asked).toEqual([id]);
+  await away.quit();
+  expect(w.disk[chatId]?.files).toHaveLength(1);
+
+  w.connected = true;
+  const after = await open(w);
+  expect(after.pills()).toEqual(["plan.png"]);
+  await after.send();
+  expect(w.acted).toEqual([{ do: "save", operationId: expect.any(String), text: "Look at this!", files: [{ attachmentId: id, name: "plan.png", mimeType: "image/png", size: 3 }] }]);
+  expect([after.pills(), after.drafts.get(chatId), w.did]).toEqual([[], undefined, ["attach plan.png"]]);
+});
+
+it("waits with Send until every file is there, and sends one without a word", async () => {
+  const w = world(), at = await open(w);
+  let arrive = () => {};
+  w.slow = new Promise(resolve => { arrive = resolve; });
+  await at.pick(file("notes.md", "text/markdown"));
+  await at.send();
+  expect([w.acted, at.pills()]).toEqual([[], ["notes.md"]]);
+  arrive();
+  await at.settle();
+  expect(w.acted).toMatchObject([{ do: "save", text: "", files: [{ name: "notes.md", mimeType: "text/markdown" }] }]);
+  expect(at.pills()).toEqual([]);
+});
+
+it("knows a message that is on its way when the person leaves its chat and comes back, and sends it once", async () => {
+  const w = world(), at = await open(w);
+  let arrive = () => {};
+  w.slow = new Promise(resolve => { arrive = resolve; });
+  await at.pick(file("plan.png", "image/png"));
+  await at.type("Look at this");
+  await at.send();
+  await at.leave();
+  const back = await at.again();
+  expect([back.pills(), !!back.named("Submitting")]).toEqual([["plan.png"], true]);
+  await act(async () => { back.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  arrive();
+  await back.settle();
+  expect([w.acted, back.pills(), back.box().getText(), back.drafts.get(chatId)]).toMatchObject([[{ text: "Look at this" }], [], "", undefined]);
+
+  // Nobody is there when it goes.
+  w.slow = new Promise(resolve => { arrive = resolve; });
+  await back.pick(file("notes.md", "text/markdown"));
+  await back.send();
+  await back.leave();
+  arrive();
+  await back.settle();
+  const later = await back.again();
+  expect([w.acted.length, later.pills(), later.drafts.get(chatId)]).toEqual([2, [], undefined]);
+});
+
+it("begins a new chat with a file alone, without making up a name for it", async () => {
+  const w = world(), at = await open(w, newRemoteChat(folder));
+  await at.pick(file("plan.png", "image/png"));
+  await at.send();
+  expect([w.did, w.acted]).toMatchObject([["attach plan.png", "chats.upsert undefined"], [{ do: "save", text: "", files: [{ name: "plan.png" }] }]]);
+});
+
+it("has no files for a computer that takes none, and says so where one isn't connected", async () => {
+  const w = world(), at = await open(w);
+  const paste = async () => {
+    const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { types: ["Files"], items: [], files: [file("a.png", "image/png")], getData: () => "" } });
+    await act(async () => { at.parent.querySelector("[role=textbox]")!.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  expect(!!at.named("Add attachment")).toBe(true);
+  await at.change({ connected: false });
+  // The button stays where it is while a connection comes and goes.
+  expect(!!at.named("Add attachment")).toBe(true);
+  expect(await paste()).toBe(true);
+  await at.change({ connected: true, takesFiles: false });
+  expect(!!at.named("Add attachment")).toBe(false);
+  expect(await paste()).toBe(true);
+  expect([h.said, at.pills()]).toEqual([["Connect to that computer first.", "This isn't available in a workspace on another computer yet."], []]);
+});
+
+it("pastes a line letter by letter, also where files can go along", async () => {
+  const w = world(), at = await open(w), line = "  if (a   <  b) zeros://workspace/one";
+  const clipboardData = { types: ["text/plain", "text/html"], items: [], files: [], getData: (type: string) => type === "text/plain" ? line : `<b>if (a</b> <i>&lt; b)</i>` };
+  await act(async () => { at.box().view.dom.dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData })); });
+  await at.send();
+  expect(w.acted).toMatchObject([{ do: "save", text: line }]);
+});
+
+it("keeps the message in the box when a file can't go, and says why", async () => {
+  const w = world(), at = await open(w), large = file("film.mov", "video/quicktime");
+  Object.defineProperty(large, "size", { value: 100_000_001 });
+  await at.pick(large);
+  await at.type("Watch this");
+  await at.send();
+  expect([w.acted, w.did, h.said]).toEqual([[], [], ['"film.mov" wasn\'t sent — File exceeds the 100 MB limit for another computer.']]);
+  expect(at.pills()).toEqual(["film.mov"]);
+  await act(async () => { at.box().commands.clearContent(true); });
+  await at.pick(...Array.from({ length: 51 }, (_, n) => file(`${n}.txt`, "text/plain")));
+  await at.send();
+  expect([w.acted, h.said.at(-1)]).toEqual([[], "A message to another computer can have up to 50 files."]);
+});
+
+it("saves no waiting message that was written on while its file was still going", async () => {
+  const w = { ...world(), view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } }, at = await open(w);
+  let arrive = () => {};
+  w.slow = new Promise(resolve => { arrive = resolve; });
+  await act(async () => at.named("Edit")!.click());
+  await at.pick(file("plan.png", "image/png"));
+  await act(async () => at.named("Save queued message")!.click());
+  await at.type(" more");
+  arrive();
+  await at.settle();
+  expect([w.acted, at.pills()]).toEqual([[], ["plan.png"]]);
+  await act(async () => at.named("Save queued message")!.click());
+  await at.settle();
+  expect(w.acted).toMatchObject([{ do: "save", operationId: CHAT, text: expect.stringContaining("more"), files: [{ name: "plan.png" }] }]);
+});
+
+it("takes a file away again once it is out of the box, but not one that a waiting message has while it is changed", async () => {
+  const w = world();
+  for (const n of [1, 2]) w.there.set(kept(n).attachmentId, `kept ${n}`);
+  w.view = { ...EMPTY, messages: [{ operationId: CHAT, text: "Two plans", cut: false, sender: null, state: "unsent", files: [kept(1), kept(2, "notes.md", "text/markdown")] }] };
+  const at = await open(w);
+  await at.pick(file("wrong.png", "image/png"));
+  await at.settle();
+  vi.useFakeTimers();
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+  await act(async () => { at.box().commands.clearContent(true); });
+  // Undo, or cut and paste, needs it still.
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+  expect(w.did).toEqual(["attach wrong.png"]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+  expect(w.did).toEqual(["attach wrong.png", "detach wrong.png"]);
+
+  await act(async () => at.named("Edit")!.click());
+  await settle();
+  expect(at.pills()).toEqual(["plan.png", "notes.md"]);
+  await act(async () => at.named("Remove plan.png")!.click());
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  expect(w.did).toHaveLength(2);
+  await act(async () => at.named("Save queued message")!.click());
+  await settle();
+  expect(w.acted).toEqual([{ do: "save", operationId: CHAT, text: "Two plans", files: [kept(2, "notes.md", "text/markdown")] }]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  expect(w.did.slice(2)).toEqual(["detach kept 1"]);
+});
+
+it("leaves a file where it is while the box of another chat holds it", async () => {
+  const w = world(), at = await open(w), elsewhere = remoteScopedId(target, WORKSPACE);
+  await at.pick(file("plan.png", "image/png"));
+  await at.settle();
+  const [[id]] = [...w.there] as [[string, string]];
+  // Copied there as a pill.
+  at.drafts.set(elsewhere, "See this", [{ ...kept(1), attachmentId: id }]);
+  vi.useFakeTimers();
+  await act(async () => { at.box().commands.clearContent(true); await vi.advanceTimersByTimeAsync(6_000); });
+  expect([at.pills(), w.did]).toEqual([[], ["attach plan.png"]]);
+});
+
+it("keeps the files of a message that came back, to send it again and to change it first", async () => {
+  const w = world(), files = [kept(1)];
+  w.there.set(files[0]!.attachmentId, "plan.png");
+  w.view = { ...EMPTY, failed: [{ operationId: CHAT, text: "Look", files }] };
+  const at = await open(w);
+  await act(async () => [...at.parent.querySelectorAll("button")].find(button => button.textContent === "Retry")!.click());
+  await at.settle();
+  expect(w.acted).toEqual([{ do: "save", operationId: expect.not.stringMatching(CHAT), text: "Look", files }, { do: "dismiss", operationId: CHAT }]);
+  await act(async () => at.named("Edit")!.click());
+  await at.settle();
+  expect([at.pills(), at.box().getText(), at.drafts.get(chatId)]).toEqual([["plan.png"], "Look", { text: "Look", files }]);
+});
+
+it("goes by what the computer says now, in a chat with nothing to choose too, and until then by what it said last", async () => {
+  const w = { ...world(), connected: false, saidBefore: false }, app = await open(w);
+  expect(app.named("Add attachment")).toBeNull();
+  await app.change({ connected: true });
+  expect(app.named("Add attachment")).not.toBeNull();
+  await app.quit();
+
+  // One that took files and no longer does.
+  const older = await open({ ...world(), connected: false, saidBefore: true, takesFiles: false });
+  expect(older.named("Add attachment")).not.toBeNull();
+  await older.change({ connected: true });
+  expect(older.named("Add attachment")).toBeNull();
+});
+
+it("finds the files of a first message on this device, when the app ended before they were on their computer", async () => {
+  const w = world(), files = [kept(1), kept(2, "notes.md", "text/markdown"), kept(3, "lost.png")], bytes = storeBytes();
+  w.disk[chatId] = { text: "Look at these", files };
+  for (const n of [1, 2]) bytes.set(kept(n + 6).attachmentId, new Blob(["abc"]));
+  createDrafts.move({ account: "me", hostId: HOST, repositoryId: "web" }, chatId, files.map((file, n) => ({ ...file, sourceRecoveryId: kept(n + 7).attachmentId })));
+  onTestFinished(() => createDrafts.clear());
+  const at = await open(w);
+  expect([...w.there.values()]).toEqual(["plan.png", "notes.md"]);
+  // They are on their computer. The third one is on neither.
+  expect([bytes.size, retainedAttachmentSourceIds()]).toEqual([0, [kept(9).attachmentId]]);
+  await at.send();
+  expect([w.acted, h.said.at(-1), at.pills()]).toEqual([[], "This file isn’t on that computer. Attach it again.", ["plan.png", "notes.md", "lost.png"]]);
+  await act(async () => at.named("Remove lost.png")!.click());
+  expect(createDrafts.size()).toBe(0);
+  await at.send();
+  expect(w.acted).toMatchObject([{ do: "save", text: "Look at these", files: files.slice(0, 2) }]);
+});

@@ -11,6 +11,7 @@ import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
 import {
   applyDesignEditCached,
   designWorkspaceSnapshotCache,
+  holdDesignHistory,
   prepareDesignMovementFrame,
   transferDesignNodeCached,
 } from "./state/design-workspace-cache";
@@ -71,6 +72,8 @@ export function startDesignLayoutDrag(input: {
   held?: boolean;
   /** The press became a drag; called before the drag's first request. */
   activated?: () => void;
+  /** A drag that was let go before this one and still waits for a save. */
+  previous?: Promise<void> | null;
   /** `settled` never fails and ends when nothing of the drag is left. */
   saving?: (save: Promise<void>, settled: Promise<void>) => void;
   copied?: (frame: DesignCanvasFrameWire, nodeId: string) => void;
@@ -451,6 +454,7 @@ export function startDesignLayoutDrag(input: {
   const prepare = () =>
     (ready ??= (async () => {
       await previousSave;
+      await input.previous;
       frame = await prepareDesignMovementFrame(workspaceId, frame);
       const currentRuntime = designFrameRuntime(workspaceId, frame.file);
       if (!currentRuntime || (!accepted && !ownsPointer()) || cancelled)
@@ -876,6 +880,9 @@ export function startDesignLayoutDrag(input: {
       await restore();
       input.failed(error);
     })).finally(resumeBackground);
+    // The save may still wait for the one before it and measure: an undo
+    // pressed meanwhile takes the move back, not the change before it.
+    holdDesignHistory(workspaceId, settled);
     input.saving?.(save, settled);
   };
   event.preventDefault();

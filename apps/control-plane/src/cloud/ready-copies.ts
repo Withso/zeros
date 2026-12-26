@@ -602,6 +602,20 @@ export class CloudV2ReadyCopies {
       "UPDATE cloud_v2_ready_copies SET machine_deleted_at=clock_timestamp(), machine_pending=false, updated_at=clock_timestamp() WHERE id=$1", [id]));
   }
 
+  /** What a removed project's builds said goes with it. Their rows name the machines still to be deleted, so an
+   * organization's go once none is left. */
+  async forget(): Promise<void> {
+    await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET setup_output=NULL, failure_detail=NULL, failure_repository=NULL,
+        detail_pruned_at=clock_timestamp()
+      WHERE id IN (SELECT c.id FROM cloud_v2_ready_copies c WHERE c.state IN ('failed','retired') AND c.detail_pruned_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM cloud_projects p WHERE p.id=c.project_id) ORDER BY c.id FOR UPDATE OF c)`));
+    await this.tx(tx => tx.query(`WITH gone AS MATERIALIZED (SELECT c.id FROM cloud_v2_ready_copies c
+        WHERE c.state IN ('failed','retired') AND NOT c.machine_pending AND (c.machine_id IS NULL OR c.machine_deleted_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id=c.org_id) ORDER BY c.id FOR UPDATE OF c),
+      forks AS (DELETE FROM cloud_v2_ready_copy_forks f USING gone WHERE f.copy_id=gone.id)
+      DELETE FROM cloud_v2_ready_copies c USING gone WHERE c.id=gone.id`));
+  }
+
   // ── Forks ───────────────────────────────────────────────
 
   async forkOf(workspaceId: string): Promise<ReadyCopyFork | null> {
@@ -972,6 +986,7 @@ export class CloudV2ReadyCopyBuilder {
     const job = await this.deps.copies.claim(this.now());
     if (job) await this.run(job);
     await this.cleanup();
+    await this.deps.copies.forget();
   }
 
   /** Staleness, refresh queueing and interrupted builds, from the database alone. */

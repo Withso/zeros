@@ -39,8 +39,8 @@ describe("concurrent Alpha preparation and serialized publication", () => {
     expect(Object.keys(parent.jobs).sort()).toEqual(["build", "ci", "metadata", "packages", "publication"]);
     // The packages come after the app, beside its lock: what fails there holds back neither this app nor the next one.
     expect(parent.jobs.packages).toMatchObject({
-      needs: ["metadata", "publication"], if: "github.event.repository.fork == false && needs.publication.result == 'success'", uses: "./.github/workflows/alpha-packages.yml",
-      concurrency: { group: "alpha-packages", "cancel-in-progress": false }, permissions: { contents: "write" }, with: { name: "${{ needs.metadata.outputs.version }}" },
+      needs: ["metadata", "publication"], if: "github.event.repository.fork == false && needs.publication.result == 'success'", uses: "./.github/workflows/packages.yml",
+      concurrency: { group: "alpha-packages", "cancel-in-progress": false }, permissions: { contents: "write" }, with: { channel: "alpha", name: "${{ needs.metadata.outputs.version }}", publish: true },
     });
   });
   it("freezes the original computed full version outside the lock and passes it to signing and every mutation checkpoint", () => {

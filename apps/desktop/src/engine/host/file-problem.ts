@@ -35,6 +35,7 @@ export function fileProblem(error: unknown): string | null {
   if (code === "ENOSPC" || code === "EDQUOT") return `There is no space left for ${path}.`;
   if (code === "EROFS") return `${path} is on a read-only disk.`;
   if (code === "ENOTDIR" || code === "EEXIST") return `${fileAbove(path)} is a file, and Zeros needs a folder there. Move it away, then try again.`;
+  if (code === "EBUSY") return `Another program, such as a virus scanner, is using ${path}. Wait a moment, then try again.`;
   if (code === "EACCES" || code === "EPERM") return `Zeros may not use ${path}. Check its owner and permissions, then try again.`;
   return null;
 }

@@ -13,6 +13,7 @@ import {
 } from "../../features/agent/composer-text-attachment-delivery";
 import { isSideChat } from "../../features/agent/side-chat-seeds";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
+import { chatFolderFor, repositoryFolderOf } from "../../state/workspace-repositories";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -31,6 +32,8 @@ export interface ContinueNoteInput {
   mergedPr?: number | null;
   startCommit?: string;
   conflicts: readonly string[];
+  /** Which repository of a workspace of several moved. */
+  repositoryFolder?: string | null;
 }
 
 const MAX_NOTE_CONFLICTS = 20;
@@ -39,7 +42,7 @@ const MAX_NOTE_CONFLICTS = 20;
 export function buildContinueNote(input: ContinueNoteInput): string {
   const start = input.startCommit ? ` at ${input.startCommit.slice(0, 7)}` : "";
   const lines = [
-    "This workspace moved to a new branch.",
+    `${input.repositoryFolder ? `The repository in \`${input.repositoryFolder}/\`` : "This workspace"} moved to a new branch.`,
     ...(input.mergedPr != null ? [`- PR #${input.mergedPr} was merged into ${input.baseBranch}.`] : []),
     `- Now on ${input.branch}, started from ${input.baseBranch}${start}.`,
     `- The previous branch ${input.previousBranch} is kept.`,
@@ -79,7 +82,7 @@ export function pickContinueNoteChat(
     !chat.archived &&
     chat.kind !== "terminal" &&
     !isSideChat(chat) &&
-    folderIsWithinRoot(chat.folder, workspacePath);
+    folderIsWithinRoot(chat.folder, chatFolderFor(workspacePath));
   const active = chats.find((chat) => chat.id === activeChatId);
   if (active && eligible(active)) return active.id;
   let latest: ChatThread | null = null;
@@ -97,7 +100,7 @@ export function stageContinueNote(
 ): boolean {
   const chatId = pickContinueNoteChat(chats, activeChatId, workspace.path);
   if (!chatId) return false;
-  deliverTextAttachmentToChat(chatId, continueNoteAttachment(workspace.id, input));
+  deliverTextAttachmentToChat(chatId, continueNoteAttachment(workspace.id, { ...input, repositoryFolder: repositoryFolderOf(workspace.path) }));
   return true;
 }
 

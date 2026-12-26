@@ -51,7 +51,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
   const stage = join(root, ".stage-3406cac0-b22a-4372-853c-e49c569697f9");
   if (fault === "partial" || fault === "unexpected" || fault === "uninstall-partial" || fault === "unprotected") {
     fs.mkdirSync(stage, { mode: 0o700 });
-    fs.writeFileSync(join(stage, fault === "unexpected" ? "keep" : "host.cjs"), "partial");
+    fs.writeFileSync(join(stage, fault === "unexpected" ? ".keep" : "host.cjs"), "partial");
   }
   if (fault === "indirect") fs.symlinkSync(source, stage, "junction");
   const rejected = join(root, "rejected-build");
@@ -92,6 +92,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "../../src/cli-place": { builtPlace: null },
     "../../src/engine/host/approval-args": { hostApprovalCode },
     "../../src/engine/host/private-file": {},
+    "../../src/engine/host/move-folder": { renamePatiently: (from: string, to: string) => (modules["node:fs"] as typeof fs).renameSync(from, to) },
     "../../src/engine/host/update-record": { PENDING_UPDATE: "pending-update", UPDATE_ID: "pending-update-id" },
     "../../src/engine/host/update-files": { UPDATE_FILES: [] },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
@@ -692,13 +693,13 @@ installed("checks local policy before download, stages while busy and activates 
   expect(f.events()).not.toContain("off start");
 }, 30000);
 
-installed.each(["protocol", "schema", "hostSchema", "remote", "tampered", "disabled"])(
+installed.each(["schema", "hostSchema", "remote", "tampered", "disabled"])(
   "keeps the installed service running when the automatic release is %s", async cause => {
     const f = await automatic();
     f.configure();
     if (cause === "tampered") fs.writeFileSync(join(f.source, "host.cjs"), "tampered");
     else if (cause === "disabled") f.disableDuringTransfer();
-    else f.metadata(f.source, { [cause]: cause === "remote" ? [3] : cause === "protocol" ? 99 : 1 });
+    else f.metadata(f.source, { [cause]: cause === "remote" ? [3] : 1 });
     const result = await f.tick();
     expect(f.requested).toContain("update.json");
     expect(result.status).toBe(cause === "disabled" ? 0 : 1);
@@ -710,7 +711,8 @@ installed.each(["protocol", "schema", "hostSchema", "remote", "tampered", "disab
 installed("installs an automatic release that changes both databases", async () => {
   const f = await automatic();
   f.configure();
-  f.metadata(f.source, { schema: 57, hostSchema: 19 });
+  // The app's own protocol, which no computer speaks, doesn't hold it back.
+  f.metadata(f.source, { schema: 57, hostSchema: 19, protocol: 99 });
   expect(await f.tick()).toMatchObject({ status: 0 });
   expect([f.active(), fs.existsSync(join(f.root, "build-2"))]).toEqual([["a", "b"], true]);
 }, 30000);
@@ -819,7 +821,8 @@ installed.each(["update-request", "update-result", "update-feed", "update-ended"
   const f = await automatic();
   f.configure();
   fs.writeFileSync(join(f.root, `.${name}.${randomUUID()}.tmp`), "{");
-  expect(f.run("", ["build-version"]).status).toBe(0);
+  const version = f.run("", ["build-version"]);
+  expect([version.status, f.run("", ["--version"])]).toEqual([0, version]);
   expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")]).status).toBe(0);
   press(f.root);
   expect((await f.tick()).status).toBe(0);
@@ -904,7 +907,7 @@ installed("installs what the feed has by then, and names it as its maker does", 
   expect(fs.readdirSync(join(f.root, "build-3"))).toContain("version.json");
 }, 30000);
 
-installed("takes a release over HTTPS, and follows no redirect", async () => {
+installed("takes a release over HTTPS, and follows no redirect to another port", async () => {
   const f = await automatic(), tls = testCertificate(), cert = join(f.home, "tls.crt");
   fs.writeFileSync(cert, tls.cert);
   let moved = true;
@@ -926,19 +929,19 @@ installed("takes a release over HTTPS, and follows no redirect", async () => {
 }, 30000);
 
 /** GitHub's release and its file server, for a released build: `answer` says what each address gives. */
-async function released(answer: (host: string, name: string) => { to?: string; file?: string | Buffer }) {
+async function released(answer: (host: string, name: string) => { to?: string; status?: number; file?: string | Buffer }, packages = "https://github.com/o/r/releases/download/zeros-alpha/") {
   const f = await automatic(), tls = testCertificate(), preload = join(f.home, "github.cjs"), asked: string[] = [];
   const server = createSecureServer(tls, (req, res) => {
     const [host] = req.headers.host!.split(":"), name = req.url!.split("/").at(-1)!.split("?")[0]!;
     asked.push(host + req.url);
-    const { to, file } = answer(host!, name);
-    if (to) return res.writeHead(302, { location: to }).end();
+    const { to, status = 302, file } = answer(host!, name);
+    if (to) return res.writeHead(status, { location: to }).end();
     if (file === undefined) return res.writeHead(404).end();
     res.end(file);
   });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   onTestFinished(() => { server.close(); });
-  fs.writeFileSync(preload, `globalThis.__ZEROS_CLI_PLACE__ = { place: "alpha", packages: "https://github.com/o/r/releases/download/zeros-alpha/" };
+  fs.writeFileSync(preload, `globalThis.__ZEROS_CLI_PLACE__ = { place: "alpha", packages: ${JSON.stringify(packages)} };
     const https = require("node:https"), { get } = https;
     https.get = (url, options, done) => get({ host: "127.0.0.1", port: ${(server.address() as { port: number }).port}, path: url.pathname + url.search, headers: { host: url.host }, rejectUnauthorized: false, ...options }, done);`);
   return { ...f, asked, tick: () => f.tick("", { NODE_OPTIONS: `--require ${preload}` }) };
@@ -961,24 +964,54 @@ installed("updates a released build from its own release, by checksum and with G
   expect([fs.existsSync(join(f.root, "build-2")), f.active()]).toEqual([false, ["a", "b"]]);
   undo();
   expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
-  expect(f.asked.every(url => /^(github\.com\/o\/r\/releases\/download\/zeros-alpha|release-assets\.githubusercontent\.com\/files)\/(zeros-linux-\w+|[a-f0-9]{64})(\?signed=1)?$/.test(url))).toBe(true);
-  // A file here can only switch it off or choose the hour. It can't name another place.
-  const before = f.asked.length;
-  fs.unlinkSync(join(f.root, "update-ended"));
+  // A file here can only switch it off or choose the hour. Another place in it is passed over: only the built-in one is ever asked.
   for (const change of [{ port: 1 }, { feed: "https://elsewhere.example/" }]) {
+    fs.rmSync(join(f.root, "update-ended"), { force: true });
     fs.writeFileSync(join(f.root, "update-policy.json"), JSON.stringify({ enabled: true, ...change }), { mode: 0o600 });
-    expect((await f.tick()).status).toBe(1);
+    const before = f.asked.length;
+    expect((await f.tick()).status).toBe(0);
+    expect(f.asked.length).toBeGreaterThan(before);
   }
+  expect(f.asked.every(url => /^(github\.com\/o\/r\/releases\/download\/zeros-alpha|release-assets\.githubusercontent\.com\/files)\/(zeros-linux-\w+|[a-f0-9]{64})(\?signed=1)?$/.test(url))).toBe(true);
+  const before = f.asked.length;
   fs.writeFileSync(join(f.root, "update-policy.json"), JSON.stringify({ enabled: false }), { mode: 0o600 });
   expect((await f.tick()).output).toMatch(/disabled/i);
   expect(f.asked).toHaveLength(before);
 }, 60000);
 
-installed.each([["to another host", "https://elsewhere.example/x"], ["to a host that only ends alike", "https://evilgithubusercontent.com/x"], ["without HTTPS", "http://release-assets.githubusercontent.com/x"],
-  ["to another port", "https://release-assets.githubusercontent.com:8443/x"], ["with a name and password", "https://a:b@release-assets.githubusercontent.com/x"], ["a second time", CDN + "again"]])("follows no forwarding %s", async (_, to) => {
-  const f = await released((host, name) => host === "github.com" ? { to } : name === "again" ? { to: CDN + "there" } : { file: "" });
+installed("keeps loading from the address it was built with after what lies behind it has moved", async () => {
+  let files = new Map<string, Buffer>();
+  const chain: Record<string, { to: string; status: number }> = {
+    "zeros.example": { status: 302, to: "https://github.com/o/r/releases/download/zeros/" },
+    // What GitHub answers once a repository has another name or owner.
+    "github.com": { status: 301, to: "https://www.github.example/new/r/releases/download/zeros/" },
+    "www.github.example": { status: 308, to: CDN },
+  };
+  const f = await released((host, name) => chain[host] ? { ...chain[host], to: chain[host].to + name } : { file: files.get(name) }, "https://zeros.example/packages/");
+  const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex"), read = (name: string) => fs.readFileSync(join(f.source, name));
+  const names = fs.readdirSync(f.source);
+  files = new Map(names.map(name => [hash(read(name)), read(name)]));
+  files.set(`zeros-linux-${process.arch}`, Buffer.from([`zeros-host-v1 linux ${process.arch}`, ...names.map(name => `${hash(read(name))} ${read(name).length} ${name}`), ""].join("\n")));
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
+  expect(f.asked.slice(0, 4).map(url => url.split("/")[0])).toEqual(["zeros.example", "github.com", "www.github.example", "release-assets.githubusercontent.com"]);
+}, 60000);
+
+installed.each([["without HTTPS", "http://release-assets.githubusercontent.com/x", 1], ["to another port", "https://release-assets.githubusercontent.com:8443/x", 1],
+  ["with a name and password", "https://a:b@release-assets.githubusercontent.com/x", 1], ["in a ring for ever", "https://github.com/o/r/x", 6]])("follows no forwarding %s", async (_, to, asked) => {
+  const f = await released(host => host === "github.com" ? { to } : { file: "" });
   expect((await f.tick()).status).toBe(1);
-  expect(f.asked).toHaveLength(to.endsWith("again") ? 2 : 1);
+  expect(f.asked).toHaveLength(asked);
+}, 30000);
+
+installed("reads past what a later version adds to the small files beside it", async () => {
+  const f = await released(() => ({}));
+  const beside = (name: string, value: object) => fs.writeFileSync(join(f.root, name), JSON.stringify(value), { mode: 0o600 });
+  beside("update-policy.json", { enabled: false, quiet: { from: 22, to: 6 } });
+  beside("update-request", { at: 1, by: "a later version" });
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/disabled/i) });
+  // It was read as a press: without updates it ends as one that failed.
+  expect(left(f.root, "update-result")).toMatchObject({ outcome: "failed" });
+  expect(f.asked).toHaveLength(0);
 }, 30000);
 
 installed("can uninstall after disabling a staged automatic update", async () => {

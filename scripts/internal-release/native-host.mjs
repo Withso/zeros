@@ -407,8 +407,9 @@ export async function verify(record = json(state), reconnect) {
   assert.match(readFileSync(join(profile, "logs", "service.log"), "utf8"), /Zeros is being updated\. No device can use this computer/);
   if (windows) { mark("updated relay"); await reconnect(second); }
   summary.updated = true;
-  // A start writes to some tables by itself. Every other one must be exactly as it was.
-  const kept = databases(profile), own = new Set(changed(atFirst, kept));
+  // A start writes to some tables by itself, and a running host to `host_running` every five minutes. Every other one must be
+  // exactly as it was.
+  const kept = databases(profile), own = new Set(["host.db host_running", ...changed(atFirst, kept)]);
   const unchanged = () => {
     const now = databases(profile);
     assert.deepEqual(changed(kept, now).filter(table => !own.has(table)), []);

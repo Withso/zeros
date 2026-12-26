@@ -3,6 +3,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../agents/adapters/shared/jsonrpc";
 import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../agents/adapters/shared/constants";
+import { CLAUDE_HOST_ENV } from "../agents/adapters/claude-sdk/host-sandbox";
 import { automaticModel } from "../agents/adapters/shared/exact-model-selection";
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
@@ -98,7 +99,7 @@ const PROVIDER_SESSIONS: Record<HostSessionProvider, {
   model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; notices?: Readonly<Record<string, "now" | "refusal">>; swaps?: true; shells?: true;
   env?: Readonly<Record<string, string>>;
 }> = {
-  claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
+  claude: { model: { env: "ANTHROPIC_MODEL" }, env: CLAUDE_HOST_ENV, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed", notices: CODEX_REVIEW_NOTICES },
   opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },
@@ -361,6 +362,8 @@ interface Turn {
   outbox: Outgoing[];
   waiting: { bytes: number; updates: number };
   readyAt?: number;
+  /** When it last sent something, as a number that only grows. The one that waited longest is next. */
+  served?: number;
   /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
   shown: Map<string, string>;
   statuses: Map<string, string>;
@@ -379,7 +382,8 @@ interface Turn {
   notice?: string;
   /** The same for a turn it may yet end as a refusal. */
   refusal?: string;
-  /** Whether the agent has replied, and how its process ended when it did so during the turn. */
+  /** Whether the agent has done or asked anything, whether it has replied, and how its process ended when it did so during the turn. */
+  heard?: boolean;
   replied?: boolean;
   exit?: { sessionId?: string; code: number | null };
 }
@@ -501,10 +505,10 @@ export class HostAgentSessions {
   private readonly sessionModels = new Map<HostSessionProvider, unknown[]>();
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
-  /** The host-wide update budget left, when it was last worked out, its timer, and the chat served last. */
+  /** The host-wide update budget left, when it was last worked out, its timer, and how many updates went out. */
   private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
   private paceTimer?: ReturnType<typeof setTimeout>;
-  private servedLast?: string;
+  private served = 0;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
   readonly events: HostSessionEvents = {
@@ -924,30 +928,51 @@ export class HostAgentSessions {
       await this.tripwire?.settled?.();
       if (!allowed()) return;
       const gateway = (this.gateway ??= this.createGateway(this.events));
-      const { sessionId, fresh, resumeFailed, notices } = await this.openSession(gateway, turn, input, runtime);
-      if (resumeFailed) notices.unshift(HOST_RESUME_FAILED_TEXT);
-      for (const text of notices) {
-        if (!allowed()) break;
-        this.publish(turn, { kind: "text", turnId: turn.turnId, text });
-      }
-      if (!allowed()) {
-        const session = this.sessions.get(turn.chatId);
-        if (session?.sessionId === sessionId) {
-          this.sessions.delete(turn.chatId);
-          await this.endSession(gateway, session);
+      const told = new Set<string>();
+      let response: { stopReason: StopReason } | undefined;
+      for (let lost = 0; ; lost += 1) {
+        const { sessionId, fresh, resumeFailed, notices } = await this.openSession(gateway, turn, input, runtime);
+        if (resumeFailed || lost > 1) notices.unshift(HOST_RESUME_FAILED_TEXT);
+        for (const text of notices) {
+          if (!allowed()) break;
+          if (told.has(text)) continue;
+          told.add(text);
+          this.publish(turn, { kind: "text", turnId: turn.turnId, text });
         }
-        return;
+        if (!allowed()) {
+          const session = this.sessions.get(turn.chatId);
+          if (session?.sessionId === sessionId) {
+            this.sessions.delete(turn.chatId);
+            await this.endSession(gateway, session);
+          }
+          return;
+        }
+        turn.sessionId = sessionId;
+        // One of the session before, which this turn has replaced, says nothing about this one.
+        if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
+        this.bySession.set(sessionId, turn);
+        this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: () => input.authorize() && (!turn.wasFree || turn.mayActFreely()) });
+        const before = fresh ? this.chatSoFar(input) : "";
+        const prompt = gateway.prompt(turn.provider, sessionId, [...(before ? [{ type: "text" as const, text: before }] : []), { type: "text", text: input.prompt }], turn.turnId);
+        // A provider that outlives its grace period settles after the turn has ended.
+        prompt.catch(() => undefined);
+        try {
+          response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
+          break;
+        } catch (error) {
+          const gone = error instanceof AgentFailureError && error.failure.kind === "session-expired";
+          if (!gone || turn.heard || lost > 1 || !allowed()) throw error;
+          // The message never reached the agent, so it goes to the chat's session once more, opened again. Where that one is gone too,
+          // the agent has it no longer, and a new one begins.
+          this.bySession.delete(sessionId);
+          // Between the two it has none, as before its first: what is sent into it now waits, and doesn't go to the one that is gone.
+          turn.sessionId = undefined;
+          const session = this.sessions.get(turn.chatId);
+          if (session) await this.letGo(gateway, turn.chatId, session);
+          if (lost) this.forgetBinding(turn);
+          this.requireAccess(turn);
+        }
       }
-      turn.sessionId = sessionId;
-      // One of the session before, which this turn has replaced, says nothing about this one.
-      if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
-      this.bySession.set(sessionId, turn);
-      this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: () => input.authorize() && (!turn.wasFree || turn.mayActFreely()) });
-      const before = fresh ? this.chatSoFar(input) : "";
-      const prompt = gateway.prompt(turn.provider, sessionId, [...(before ? [{ type: "text" as const, text: before }] : []), { type: "text", text: input.prompt }], turn.turnId);
-      // A provider that outlives its grace period settles after the turn has ended.
-      prompt.catch(() => undefined);
-      const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
       complete = response?.stopReason === "end_turn" && allowed();
       if (response && !["end_turn", "cancelled"].includes(response.stopReason) && allowed())
         turn.notice ??= (response.stopReason === "refusal" ? turn.refusal : undefined) ?? ENDED_EARLY_TEXT[response.stopReason] ?? HOST_FAILED_TURN_TEXT;
@@ -1249,21 +1274,22 @@ export class HostAgentSessions {
 
   /**
    * Publishes as much as the host's budget allows, one update per waiting
-   * turn at a time, starting after the turn served last. Each turn's own
+   * turn at a time, starting with the one that waited longest since its last.
+   * A chat that writes has nothing waiting right after it was served, so it
+   * keeps its place while it isn't among those that wait. Each turn's own
    * updates stay in order; the rest waits for the next window.
    */
   private drain(): void {
     this.paceTimer = undefined;
     this.refill();
     const now = Date.now();
-    const ready = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now);
-    const after = ready.findIndex(turn => turn.chatId === this.servedLast);
-    const order = [...ready.slice(after + 1), ...ready.slice(0, after + 1)];
+    const order = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
+      .sort((a, b) => (a.served ?? 0) - (b.served ?? 0));
     while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
       const turn = order.shift()!;
       const bytes = this.sendNext(turn);
       if (bytes) this.spend(bytes);
-      this.servedLast = turn.chatId;
+      turn.served = ++this.served;
       if (turn.outbox.length) order.push(turn);
     }
     this.schedule();
@@ -1728,7 +1754,7 @@ export class HostAgentSessions {
   private cancelled(gateway: HostSessionGateway, turn: Turn, sessionId: string): Promise<undefined> {
     return new Promise(resolve => {
       const onAbort = () => {
-        if (turn.finished) return;
+        if (turn.finished || turn.sessionId !== sessionId) return;
         void gateway.cancel(turn.provider, sessionId).catch(() => undefined);
         turn.grace = setTimeout(() => {
           const session = this.sessions.get(turn.chatId);
@@ -1794,6 +1820,7 @@ export class HostAgentSessions {
       if (session?.sessionId === sessionId) session.commands.reported(update);
       return;
     }
+    if (update.sessionUpdate !== "error_notice" && update.sessionUpdate !== "current_mode_update") turn.heard = true;
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
@@ -1957,6 +1984,7 @@ export class HostAgentSessions {
       this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
       return;
     }
+    turn.heard = true;
     const roots = { checkout: turn.cwd, home: this.home }, planExit = PROVIDER_SESSIONS[turn.provider].planExit?.(request) === true;
     const optionId = remoteDecisionOption(request.options, "allow");
     const allow = () => void this.gateway?.answerPermission(permissionId, { outcome: { outcome: "selected", optionId: optionId! } });
@@ -1995,6 +2023,7 @@ export class HostAgentSessions {
       this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
       return;
     }
+    turn.heard = true;
     const shown = shownQuestion(request);
     const match = typeof shown === "string" ? null : this.matches([shown.prompt, ...questionTexts(request)]);
     if (match) {

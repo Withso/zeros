@@ -3,6 +3,7 @@ const state = vi.hoisted(() => ({
   channel: "alpha",
   runtimeMode: "prod",
   register: vi.fn(),
+  unregister: vi.fn(),
   capture: vi.fn(),
   init: vi.fn(),
   onFeatureFlags: vi.fn(),

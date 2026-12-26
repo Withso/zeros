@@ -35,6 +35,7 @@ import {
   workbenchScopeForFolder,
   workbenchScopeKey,
 } from "@/renderer/state/workspace-store";
+import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import {
   createFilesTab,
   defaultScopeFor,
@@ -302,7 +303,7 @@ export function useOpenLinkedFileInWorkbench(): (
   return useCallback((cwd, path) => {
     if (!cwd || !path) return;
     const intent = ++latestLinkedFileOpenIntent;
-    const originScope = workbenchScopeForFolder(cwd);
+    const originScope = workbenchScopeForFolder(inWorkspaceFolder(cwd, path).folder);
     const stateAtOpen = useWorkspaceStore.getState();
     const activeScope = workbenchScopeKey(stateAtOpen);
     const activeTabId = selectWorkbench(stateAtOpen).activeId;
@@ -331,11 +332,12 @@ export function useOpenLinkedFileInWorkbench(): (
  *  exact scope at completion time because an uncached reference can resolve
  *  after the user has switched tabs or workspaces. */
 export function openDirectFileTab(cwd: string, target: string, line?: FileLine): void {
-  const scope = workbenchScopeForFolder(cwd);
+  const file = inWorkspaceFolder(cwd, target);
+  const scope = workbenchScopeForFolder(file.folder);
   const state = useWorkspaceStore.getState();
   const scopeState = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
   state.dispatch(
-    buildDirectFileOpenAction(scopeState.tabs, target, {
+    buildDirectFileOpenAction(scopeState.tabs, file.path, {
       preferredExistingTabId: scopeState.activeId,
       scope,
       line,

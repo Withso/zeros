@@ -151,7 +151,7 @@ it("lists a paired computer's workspaces under their repositories, and leaves ev
     const before = await lines(without), after = await lines(page);
     expect(before.slice(0, 2)).toEqual(["My workspaces", "2"]);
     expect(before.join(" ")).toMatch(/atlanta.*denver/);
-    // Its project's own rows come first; one no project here stands for has the computer's name for its repository.
+    // Its last use isn't known yet, so it ends its project's rows; one no project here stands for has the computer's name for its repository.
     const added = ["boston", "studio-linux", "tools", "1", "lisbon", "studio-linux"];
     expect(after.slice(-added.length)).toEqual(added);
     const counts = (rows: string[]) => rows.map(row => /^\d+$/.test(row) ? "n" : row);

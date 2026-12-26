@@ -63,6 +63,7 @@ import {
   prefetchWorkspaceFileRead,
   type WorkspaceFileDiffQuery,
 } from "../../workspace-file-data-cache";
+import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
 import { ChangesImageCompare } from "./changes-image-compare";
@@ -511,8 +512,8 @@ export function ChangesDiffViewer({
   const openFile = useRef(openInWorkbench);
   openFile.current = openInWorkbench;
   const editFile = useCallback(
-    (path: string) => openFile.current(path, CHANGE_EDIT_INTENT),
-    [],
+    (path: string) => openFile.current(inWorkspaceFolder(cwd, path).path, CHANGE_EDIT_INTENT),
+    [cwd],
   );
   const warmFile = useCallback(
     (path: string) => prefetchWorkspaceFileRead(cwd, path),

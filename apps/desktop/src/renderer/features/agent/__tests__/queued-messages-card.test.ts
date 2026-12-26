@@ -30,6 +30,11 @@ describe("cloud readiness in the existing queued card", () => {
     expect(html).toContain("Title for the PR");
     expect(html).toContain("Include the benchmarks");
   });
+  it("names the files of a message without words", () => {
+    const attachments = ["plan.png", "notes.md"].map(name => ({ name, mimeType: "text/plain", size: 3, kind: "file" as const }));
+    expect(render({ messages: [{ ...props.messages[0], text: "", attachments }] })).toContain(">plan.png, notes.md<");
+    expect(render({ messages: [{ ...props.messages[0], attachments }] })).not.toContain("plan.png");
+  });
   it("distinguishes missing resume metadata from a confirmed unsupported provider", () => {
     expect(render({ streaming: true, steeringSupported: undefined })).toContain("Checking steering support");
     expect(render({ streaming: true, steeringSupported: undefined })).not.toContain("support mid-turn steering");
@@ -174,7 +179,8 @@ describe("a first message waiting for its workspace", () => {
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
     const card = queueOf(chat);
     expect(card).toContain("messages: dockQueue,");
-    expect(card).toContain("waitingForWorkspace: !readOnly && pendingAutoSend && workspaceProvisioning,");
+    // What it waits for is checked on the app's own path: runCloudFirstMessageSmoke.
+    expect(card).toContain("waitingForWorkspace,");
     expect(card).toContain("notSent: parkedTurnNotSent ||");
   });
 });

@@ -19,6 +19,7 @@ import type { DesignRuntimeSnapshot } from "@zeros/protocol/design-runtime";
 
 import type { DesignCanvasFrameWire } from "../../platform/git";
 import { useNativeRuntime } from "../../platform/runtime";
+import { useDocumentAddress } from "../../platform/use-document-address";
 import {
   connectDesignFrameRuntime,
   designFrameRuntime,
@@ -690,8 +691,11 @@ function DesignFrameDocumentBuffer({
     runtimeActive,
     useProtocol,
   ]);
+  const document = useProtocol ? undefined : fallback.data?.srcDoc;
+  const address = useDocumentAddress(document, "design");
+  const source = useProtocol ? protocolSource : address;
   const fallbackSrcDoc =
-    fallback.data?.srcDoc ??
+    (address === null ? document : undefined) ??
     '<!doctype html><html><body style="margin:0"></body></html>';
   const interactive = ready && runtimeActive && buffer === "displayed" &&
     playbackSessionId !== null && playingSessionId === playbackSessionId;
@@ -699,7 +703,7 @@ function DesignFrameDocumentBuffer({
   return (
     <iframe
       ref={setIframe}
-      {...(useProtocol ? { src: protocolSource } : { srcDoc: fallbackSrcDoc })}
+      {...(source ? { src: source } : { srcDoc: fallbackSrcDoc })}
       sandbox="allow-scripts"
       data-design-document-source-version={documentSourceVersion}
       data-design-source-version={frame.sourceVersion}
@@ -722,7 +726,8 @@ function DesignFrameDocumentBuffer({
       aria-label={`${frame.title} design frame`}
       aria-hidden={buffer === "incoming" || !runtimeActive ? true : undefined}
       onLoad={() => {
-        if (!useProtocol && !fallback.data) return;
+        // The empty page of a frame that waits for its document.
+        if (!source && !(address === null && document)) return;
         connectionRef.current?.destroy(true);
         connectionRef.current = null;
         loadedKeyRef.current = loadKey;

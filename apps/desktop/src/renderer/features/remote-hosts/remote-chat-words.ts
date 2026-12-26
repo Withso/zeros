@@ -15,6 +15,7 @@ export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => 
 
 /** Why what waits has not gone on: this device's own messages, or else what waits on that computer. */
 export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem" | "waitsForOthers">, host: string, connected: boolean, machine?: { reconnects?: true; paused?: true; local?: true; takenOff?: true }): string | undefined {
+  if (connected && view.messages.some(message => message.joins)) return "The agent reads it after this step.";
   if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return view.waitsForOthers && `Starts when other agents on ${host} are done.`;
   // There is nothing to press, and somebody who waits looks for a button.
   if (!connected && machine?.takenOff) return `${host} isn’t added on this Mac any more.`;
@@ -44,6 +45,7 @@ const REFUSALS: Record<string, string> = {
   "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",
   "turn-ended": "The agent can’t take it now. It stays in line.",
+  "attachment-missing": "A file isn’t on that computer any more. Attach it again.",
   "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",

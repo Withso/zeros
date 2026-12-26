@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync, unlinkSync } from "nod
 import { join } from "node:path";
 import { expect, vi } from "vitest";
 import { RemoteHostSession } from "../../apps/desktop/electron/remote-hosts/controller";
+import { RemoteMessageFiles } from "../../apps/desktop/src/renderer/platform/bridge/remote-message-files";
 import { RemoteTranscripts } from "../../apps/desktop/src/renderer/platform/bridge/remote-transcripts";
 import { result } from "../../apps/desktop/electron/remote-hosts/__tests__/shared-host-cases";
 
@@ -11,12 +12,12 @@ const wait = { timeout: 60_000, interval: 150 };
 
 export function liveChat({ first, dest, bindingGeneration, read, change, host, commands, running, mark, trace }) {
   const chatId = randomUUID(), prompts = [];
-  const transcripts = new RemoteTranscripts({ follows: id => id === dest.hostId, now: Date.now });
+  const transcripts = new RemoteTranscripts({ follows: id => id === dest.hostId, now: Date.now, files: new RemoteMessageFiles() });
   const requests = vi.spyOn(RemoteHostSession.prototype, "read");
   const reads = () => requests.mock.calls.filter(([op, , params]) => op === "messages.window" && params?.chatId === chatId).length;
   const show = () => transcripts.latest({
     target: dest, bindingGeneration: async () => bindingGeneration,
-    read,
+    read, supports: async () => true,
   }, chatId);
   const receive = frame => {
     if (frame.kind === "sync" && frame.mode === "resynced") transcripts.forget(dest.hostId);
@@ -96,6 +97,10 @@ export function liveChat({ first, dest, bindingGeneration, read, change, host, c
     const lines = Array.from({ length: 512 }, (_, n) => "line-" + n + " " + ".".repeat(128)).join("\n");
     expect(response.includes(lines)).toBe(true);
     expect(response.indexOf(lines)).toBe(response.lastIndexOf(lines));
+    // The window hides it when a computer doesn't say which files a message has.
+    const files = await Promise.all(requests.mock.results.filter((_, n) => requests.mock.calls[n][0] === "chats.attachments").map(asked => asked.value));
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.every(answer => answer.ok)).toBe(true);
     expect(reads()).toBe(1);
     mark("liveHistory");
   }

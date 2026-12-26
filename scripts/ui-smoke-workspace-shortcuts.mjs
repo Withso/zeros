@@ -555,6 +555,10 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect(composer()).toBeFocused();
   expect((await state()).chatId).toBe(cloudChatId);
   check("Cloud chat, message and side-tab keys follow the visible tabs and respect Review availability", true);
+  await sideTabs.filter({ hasText: "Design" }).click();
+  await expect(page.locator('[data-workbench-frame="design"]')).toContainText("Design appears when the workspace is ready.");
+  await sideTabs.nth(cloudSideIndex).click();
+  check("A sleeping Cloud workspace keeps its Design tab", true);
   await composer().focus();
   await page.keyboard.press("Meta+Alt+ArrowDown");
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[1]);

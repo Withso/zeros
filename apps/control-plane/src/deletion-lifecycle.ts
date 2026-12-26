@@ -2006,6 +2006,7 @@ export class DeletionLifecycleProcessor {
       await tx.query("DELETE FROM cloud_v2_workspaces WHERE creator_user_id=$1 AND state='deleted'",[request.target_user_id]);
       await tx.query("DELETE FROM cloud_agent_credentials WHERE owner_user_id=$1",[request.target_user_id]);
       await tx.query("DELETE FROM cloud_agent_credential_mutations WHERE owner_user_id=$1",[request.target_user_id]);
+      await tx.query("DELETE FROM cloud_api_keys WHERE owner_user_id=$1",[request.target_user_id]);
       await tx.query("DELETE FROM dev_connection_references WHERE owner_user_id=$1",[request.target_user_id]);
       await eraseComputersOf(tx, request.target_user_id!);
       await tx.query(`DELETE FROM user_identities WHERE user_id = $1`, [

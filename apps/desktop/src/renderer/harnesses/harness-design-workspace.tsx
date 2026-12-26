@@ -7,6 +7,8 @@
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
+import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
+import { createDesignDirectoriesHarness } from "./harness-design-directories";
 import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemReadGate, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
@@ -1534,6 +1536,7 @@ async function main() {
         violations: snapshot.lint.violations.filter(violation => affected.has(violation.file)) },
     } } };
   };
+  const directoriesFixture = new URLSearchParams(location.search).has("folders") ? createDesignDirectoriesHarness("North One - Design") : null;
   setActiveBridge({
     executionIdentity: { kind: "local", sidecar: "active" },
     status: "connected",
@@ -1544,6 +1547,7 @@ async function main() {
       capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY ||
       !noBindingsHarness && capability === DESIGN_COMPONENT_BINDINGS_CAPABILITY ||
       pagesHarness && capability === "design.canvas-items.v1" ||
+      !!directoriesFixture && new URLSearchParams(location.search).get("folders") !== "older-engine" && capability === DESIGN_DIRECTORIES_CAPABILITY ||
       scopedMutationsHarness && capability === "design.mutation-snapshots.v1" ||
       lazyPreparationHarness && ["design.preparation.v1", "design.catalog.read.v1"].includes(capability),
     requestConnected: async (message: { op: string; params: { workspaceId: string; intent: number } }) => {
@@ -1623,6 +1627,8 @@ async function main() {
       if (workbenchHarness && message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: { scripts: {}, design: {} }, sources: {}, warnings: [] } };
       if (workbenchHarness && message.op === "workspace.setupInfo") return { type: "WORKSPACE_RESPONSE", result: { state: "not-configured", hasCommand: false, command: null, truncated: false, log: "" } };
       if (message.op === "design.status") return { type: "WORKSPACE_RESPONSE", result: { conflicts: new URLSearchParams(location.search).has("conflicts") ? ["North One - Design/design.toml"] : [], operation: new URLSearchParams(location.search).has("conflicts") ? "merge" : null } };
+      const directoryReply = directoriesFixture && await directoriesFixture.request(message.op, message.params);
+      if (directoryReply) return { type: "WORKSPACE_RESPONSE", result: directoryReply };
       if (message.op === "design.listDirectories") return { type: "WORKSPACE_RESPONSE", result: { directories: ["North One - Design"], directoryIds: { "North One - Design": "design_harness" }, active: "North One - Design", pointer: "North One - Design", target: { directory: "North One - Design", exists: true } } };
       if (workbenchHarness && message.op === "workspace.list") return { type: "WORKSPACE_RESPONSE", result: { workspaces: message.params?.archived === true ? [] : workspaces } };
       if (workbenchHarness && message.op === "git.status") return { type: "WORKSPACE_RESPONSE", result: { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null, branch: workspace.branch, upstream: null, ahead: 0, behind: 0 } };
@@ -2336,6 +2342,8 @@ async function main() {
             },
           };
         }
+        if ((window as Window & { __zerosHarnessRefuseTextEdits?: boolean }).__zerosHarnessRefuseTextEdits && transaction?.operations?.some((operation) => operation.type === "node.set-text"))
+          throw new Error("The save was refused.");
         // Mirror the adapter: storage cannot hold out-of-range frame geometry.
         for (const operation of transaction?.operations ?? []) {
           const invalid =
@@ -2943,6 +2951,7 @@ async function main() {
       if (message.op === "design.snapshot") {
         if ((window as unknown as { __zerosHarnessDesignSnapshotFailure?: boolean }).__zerosHarnessDesignSnapshotFailure)
           throw new Error("Design snapshot temporarily unavailable");
+        if (directoriesFixture) return { type: "WORKSPACE_RESPONSE", result: { snapshot: directoriesFixture.snapshot(currentWorkspaceSnapshot) } };
         return {
           type: "WORKSPACE_RESPONSE",
           result: { snapshot: workbenchHarness || message.params?.workspaceId !== workspaceId ? { ...currentWorkspaceSnapshot, lint: { ...currentWorkspaceSnapshot.lint, workspacePath: workspaces.find((row) => row.id === message.params?.workspaceId)?.path ?? workspacePath } } : currentWorkspaceSnapshot },
@@ -3306,7 +3315,7 @@ async function main() {
       : <DesignIconSet><DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive}
         onOpenFile={recordOpenedFile} /></DesignIconSet>;
     return (
-      <BridgeContext.Provider value={styleOriginsHarness ? getActiveBridge() : null}>
+      <BridgeContext.Provider value={styleOriginsHarness || directoriesFixture ? getActiveBridge() : null}>
       <ActionsCtx.Provider value={new Proxy({
         setRetainedChatIds: () => {}, getCloseActivity: () => ({ running: false, queuedCount: 0 }), listAgents: async () => [],
         getSession: (chatId: string) => (styleOriginsHarness ? harnessSessions.getState().sessions[chatId] : undefined),

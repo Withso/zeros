@@ -6,7 +6,7 @@ import {
 } from "../design/metadata";
 import {
   scopeDesignRegistryCommit,
-  designRegistryAtGitRef,
+  designRegistrationsAtGitRef,
 } from "../design/metadata-git";
 import {
   DESIGN_DIRECTORY_REGISTRY_FILES,
@@ -679,13 +679,13 @@ export async function commit(opts: CommitOptions, beforeUpdate?: () => void): Pr
             DESIGN_RULES_FILE,
             ...(
               await Promise.all([
-                designRegistryAtGitRef(ws.path, expectedHead),
-                designRegistryAtGitRef(ws.path, ":", snapshot.env),
+                designRegistrationsAtGitRef(ws.path, expectedHead),
+                designRegistrationsAtGitRef(ws.path, ":", snapshot.env),
               ])
-            ).flatMap((registry) =>
-              Object.entries(registry?.directories ?? {})
-                .filter(([, entry]) => entry.path === activeDesignDir)
-                .map(([id]) => designDocumentMetadataDirectory(id)),
+            ).flatMap((registered) =>
+              registered
+                .filter((entry) => entry.path === activeDesignDir)
+                .map((entry) => designDocumentMetadataDirectory(entry.id)),
             ),
           ]
         : [];

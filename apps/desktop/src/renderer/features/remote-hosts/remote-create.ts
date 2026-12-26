@@ -11,8 +11,10 @@
 // unavailable stops the sequence where it is; nothing falls back to This Mac.
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
+import type { RemoteContinuedBranch } from "@zeros/protocol/remote-host-github";
 import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { agentReason } from "./offered-agents";
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
@@ -59,6 +61,8 @@ export interface RemoteCreateInput {
   /** Only the workspace, for somebody who may run no agent there. */
   empty?: true;
   baseBranch?: string;
+  /** The branch on GitHub that it goes on with, in place of a new one from `baseBranch`. */
+  continues?: RemoteContinuedBranch;
   title?: string;
 }
 
@@ -320,7 +324,7 @@ export class RemoteCreateFlow {
   }
 
   private async send(name: RemoteCreateStepName, retryId?: string): Promise<RemoteCallResult> {
-    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId, empty } = this.state.input;
+    const { hostId, repositoryId, chatId, prompt, baseBranch, continues, title, agentId, empty } = this.state.input;
     const fixture = agentId === undefined && !empty && !this.ops.agents && !this.ops.host;
     if (!fixture) {
       const unavailable = { ok: false, reason: "agent-unavailable" };
@@ -328,12 +332,11 @@ export class RemoteCreateFlow {
         if (!this.admitted()) return { ok: false, reason: "not-available" };
       } else if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
       if (name === "workspace" && !empty) {
-        // The host's allowed flag includes session support. A login alone cannot make a provider selectable.
         const list = await this.ops.agents!(hostId, { refresh: true }).catch(error => error instanceof RemoteRefusedError && error.reason === "no-space" ? error.reason : null);
         if (list === "no-space") return { ok: false, reason: list };
         const row = list?.agents.find(agent => agent.provider === agentId);
-        if (!row?.allowed || !row.runtime?.supported || row.unavailable.length ||
-            (row.signIn !== "signed-in" && row.signIn !== "configured") || !this.live() || !this.admitted()) return unavailable;
+        // The same rule as in the box above: an agent whose program that computer still brings can begin too.
+        if (!row || agentReason(row) || !this.live() || !this.admitted()) return unavailable;
       }
     }
     if (retryId !== undefined) return this.ops.retry(hostId, retryId);
@@ -342,6 +345,7 @@ export class RemoteCreateFlow {
       return this.ops.operate({ kind: "repository", hostId, repositoryId }, "workspace.create", {
         ...(!empty && { agentId: agentId ?? FIXTURE_AGENT }),
         ...(baseBranch ? { baseBranch } : {}),
+        ...(continues && { continues }),
       });
     }
     const workspaceId = this.state.workspaceId;

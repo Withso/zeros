@@ -1,18 +1,21 @@
 name: Real agents
 
-# The real Claude Code, Codex and OpenCode in a chat on the systems that a person's computer has: the oldest macOS and Linux
-# that we name, and ARM. Zeros installs OpenCode itself there. A scripted model tells each agent what to run, so no account, key
-# or secret takes part. For changes to how agents are installed or started, and once a week for what changed around them.
+# The real agents in a chat on the systems that a person's computer has: the oldest macOS and Linux that we name, and ARM.
+# Zeros installs them there itself, also with a network that goes and a disk that is full. A scripted model tells each agent
+# what to do, so no account, key or secret takes part. A run downloads about 1.5 GB, so a pull request starts it only for the
+# installation, the sandbox and these tests; everything else is walked once a night on `main`, and by hand.
 on:
   pull_request:
     paths:
-      - "apps/desktop/src/engine/agents/adapters/**"
-      - "apps/desktop/src/engine/agents/rename-folder.ts"
-      - "apps/desktop/src/engine/host/agent-*"
-      - "apps/desktop/src/engine/host/__tests__/host-modes-real.test.ts"
-      - ".github/workflows/real-agents.yml"
+      - "apps/desktop/src/engine/host/agent-install*"
+      - "apps/desktop/src/engine/host/agent-inventory*"
+      - "apps/desktop/src/engine/host/agent-releases*"
+      - "apps/desktop/src/engine/host/sandbox-paths.ts"
+      - "apps/desktop/src/engine/**/host-sandbox.ts"
+      - "apps/desktop/src/engine/host/__tests__/*-real.test.ts"
+      - "scripts/internal-release/**"
   schedule:
-    - cron: "0 5 * * 1" # Mondays 05:00 UTC
+    - cron: "0 1 * * *" # every night, 01:00 UTC
   workflow_dispatch:
 
 permissions:
@@ -31,7 +34,7 @@ jobs:
         # SQLite's ready-made file for ARM needs a newer Linux than 22.04. A package brings its own.
         runner: [macos-15, ubuntu-22.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +51,38 @@ jobs:
       - name: Install, start and every mode
         env:
           ZEROS_TEST_AGENT_MODES: "1"
+          ZEROS_TEST_AGENT_INSTALLS: "1"
         # Not in the folder for temporary files: with an older Bubblewrap Codex runs no command from a home in there.
         run: |
           mkdir "$HOME/homes"
-          ZEROS_TEST_HOMES="$HOME/homes" bash scripts/ci/with-userns.sh pnpm exec vitest run apps/desktop/src/engine/host/__tests__/host-modes-real.test.ts apps/desktop/src/engine/agents/__tests__/rename-folder.test.ts apps/desktop/src/engine/host/__tests__/agent-install.test.ts
+          ZEROS_TEST_HOMES="$HOME/homes" bash scripts/ci/with-userns.sh pnpm exec vitest run --reporter=verbose apps/desktop/src/engine/agents/__tests__/rename-folder.test.ts \
+            apps/desktop/src/engine/host/__tests__/{agent-install,agent-install-real,agent-steps-real,agent-waits-real,host-modes-real}.test.ts
+
+  host:
+    name: ${{ matrix.script }} on ${{ matrix.runner }}
+    # A computer's whole program, installed from a release of its own: two people over the Relay and by SSH, Git, a terminal,
+    # a host that is killed, removal. It checks the terminal and SSH on ARM, too.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-22.04, ubuntu-24.04-arm]
+        script: [native-shared, native-c]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: What a terminal of its own needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq bubblewrap
+      - name: Run it
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: bash scripts/ci/with-userns.sh node "scripts/internal-release/$SCRIPT.mjs"

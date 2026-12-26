@@ -426,19 +426,42 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await page.keyboard.press("Escape");
   await expect(editor).toHaveCount(0);
   await expect(layer("action")).toHaveText("Action two");
-  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("new"))).toBe(false);
   check("words taken back stay away when typing goes on during the undo", true);
   await select("action");
   await type(" five");
+  // The pretend agent can only write a file that no save is about to replace.
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource())).toMatch(/>Action two</);
   await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(">Heading<", ">Agent<")));
   await expect(layer("heading")).toHaveText("Agent");
   await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   await page.keyboard.type(" six");
   await page.keyboard.press("Escape");
   await expect(editor).toHaveCount(0);
-  await expect(layer("action")).toHaveText("Action five six");
+  await expect(layer("action")).toHaveText("Action two five six");
   await expect(layer("heading")).toHaveText("Agent");
   check("words typed while an agent writes the same frame are saved beside its change", true);
+  // A frame that loads anew has no document to show and no layers read.
+  await page.evaluate(async () => {
+    const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+    useDesignRuntimeStore.getState().dropFrameDetails("ws_design_harness", "home.html");
+  });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(" and");
+  await expect(editor).toHaveText("Action two five six and");
+  check("Enter and the first letters open a text whose layer is still being read", true);
+  await page.locator('[data-design-frame="home.html"]').evaluate(async (frame) => {
+    for (const ready of ["data-design-document-ready", "data-design-frame-pixels-ready"]) for (const shown of frame.querySelectorAll(`[${ready}]`)) {
+      shown.removeAttribute(ready);
+      setTimeout(() => shown.setAttribute(ready, ""), 150);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
+  await page.keyboard.type(" on");
+  await expect(editor).toHaveText("Action two five six and on");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action two five six and on");
+  check("a text field stays while its frame loads anew", true);
   // Hiding is on the canvas only, so no document the frame loads knows of it.
   for (const shown of [false, true]) {
     await select("copy");
@@ -465,6 +488,26 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await expect(page.getByText("This text is no longer in the frame")).toBeVisible();
   await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
   check("a text an agent took away meanwhile ends its field", await page.getByRole("button", { name: "Copy your words" }).isVisible());
+  // Today's Design tab and the new one edit a text in two ways.
+  for (const tab of ["", "&newDesignTab&panelClosed"]) {
+    await open(`${tab}&engineDelayMs=80`);
+    await select("action");
+    await page.evaluate(() => { window.__zerosHarnessRefuseTextEdits = true; });
+    await type(" refused");
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("The save was refused.")).toBeVisible();
+    await expect(editor).toHaveText(/ refused$/);
+    // The field paints the words, so the frame's own may not show under them.
+    await page.waitForTimeout(300);
+    await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+    await page.evaluate(() => { window.__zerosHarnessRefuseTextEdits = false; });
+    await editor.focus();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await expect(layer("action")).toHaveText(/ refused$/);
+    await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  }
+  check("words of a refused save are shown once, and can be saved again", true);
 }
 
 export async function runDesignInteractionIntegritySmoke(context) {

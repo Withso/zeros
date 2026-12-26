@@ -4,26 +4,34 @@ import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues"
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { toast } from "../../shared/ui/primitives/elements";
+import type { DispatcherBase } from "../../shell/dispatcher/dispatcher-source";
 import { fallbackChatTitle } from "../agent/chat-title";
+import type { Beginning } from "./computer-sources";
 import { openRemoteWorkspace } from "./open-remote-workspace";
+import { sendFromBox } from "./box-sends";
+import { boxContent, sentFiles } from "./remote-box-files";
 import { refusalText } from "./remote-chat-words";
 import { REMOTE_TITLE_MAX_LENGTH, RemoteCreates, type RemoteCreateFlow } from "./remote-create";
-import { remoteDraftKey, RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
+import { createDrafts, remoteDraftKey, type RemoteCreateDraft, type RemoteDraftScope } from "./remote-create-drafts";
 
 /**
  * Create on another computer. The flow makes the workspace and its chat; the
  * first message then goes through that chat's own queue, which keeps it on
  * this device until the computer has it. The text stays in Create until then.
+ * With files it stands in the chat's box until all of them are there, as one
+ * that is sent from the box does, so nothing of it is lost if the app ends.
  */
 export type CreateScope = RemoteDraftScope & { repositoryId: string };
-interface First { scope: CreateScope; text: string; choice: Partial<RemoteChatChoice>; /** Leaves the message in the chat, unsent. */ hold: boolean }
+interface First {
+  scope: CreateScope; draft: RemoteCreateDraft; choice: Partial<RemoteChatChoice>;
+  /** Leaves the message in the chat, unsent. */
+  hold: boolean;
+}
+const NOTHING: RemoteCreateDraft = { text: "" };
 
 const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>();
 /** With whether its computer was connected when the person was last told. */
 const waiting = new Map<RemoteCreateFlow, boolean>();
-const storage = () => { try { return globalThis.localStorage; } catch { return undefined; } };
-export const createDrafts = new RemoteCreateDrafts(storage());
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => createDrafts.flush());
 const listeners = new Set<() => void>();
 let shown: string | null = null, version = 0;
 const changed = () => { version++; for (const listener of [...listeners]) listener(); };
@@ -72,28 +80,40 @@ export const lastCreateMachine = () => last;
 export const rememberCreateMachine = (pairing: string | null) => { last = pairing; };
 /** What was picked in Create for one computer. The page is built anew each time the person comes back to it. */
 export interface CreatePicks {
-  repositoryId?: string; base?: { repositoryId: string; branch: string } | null;
+  repositoryId?: string;
+  /** Where it begins, and what it merges into. Each counts for its own repository only. */
+  base?: { repositoryId: string; base: DispatcherBase } | null; target?: { repositoryId: string; branch: string } | null;
   agent?: RemoteAgentProvider; choices?: Partial<Record<RemoteAgentProvider, Partial<RemoteChatChoice>>>;
 }
 const picks = new Map<string, CreatePicks & { hostId: string }>();
 export const createPicks = (pairing: string): CreatePicks => picks.get(pairing) ?? {};
+/** Its source belongs to the workspace that was made, as on This Mac and in Cloud: the next one doesn't go on with the same pull request. */
+function begun({ hostId, repositoryId }: CreateScope): void {
+  for (const pick of picks.values()) {
+    if (pick.hostId !== hostId) continue;
+    if (pick.base?.repositoryId === repositoryId) pick.base = null;
+    if (pick.target?.repositoryId === repositoryId) pick.target = null;
+  }
+}
 export const pickForCreate = ({ hostId, pairing }: { hostId: string; pairing: string }, change: CreatePicks) => { picks.set(pairing, { ...picks.get(pairing), ...change, hostId }); };
 
 /** Its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it. */
 const titleOf = (text: string) => fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
 
 /** `agentId` null: this person may run no agent there, so only the workspace is made. What was typed for one stays where it is. */
-export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<First, "text"> & { agentId: RemoteAgentProvider | null; baseBranch?: string }): void {
+export function startCreate({ agentId, begins, ...first }: Omit<First, "draft"> & { agentId: RemoteAgentProvider | null; begins: Beginning }): void {
   const bridge = activeRemoteHostBridge();
   if (!bridge) return;
-  const { hostId, repositoryId } = scope, text = agentId ? createDrafts.get(scope)?.text ?? "" : "";
-  const title = titleOf(text);
+  const { scope } = first, { hostId, repositoryId } = scope, draft = agentId && createDrafts.get(scope) || NOTHING;
+  const title = titleOf(draft.text);
   const flow = creates.begin(scope, crypto.randomUUID(), bridge, {
-    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", ...(agentId ? { agentId } : { empty: true }), ...(title && { title }), ...(baseBranch && { baseBranch }),
+    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", ...(agentId ? { agentId } : { empty: true }), ...(title && { title }), ...begins,
   });
   if (!flow) return;
-  firsts.set(flow, { scope, text, choice, hold });
+  firsts.set(flow, { ...first, draft });
   flow.subscribe(changed);
+  // It tells of its steps only once the first one is over.
+  changed();
   void settle(flow, flow.run());
 }
 
@@ -153,13 +173,13 @@ onRemoteRouterChange(() => {
 
 export const checkCreate = (flow: RemoteCreateFlow) => void settle(flow, flow.recover(), false);
 /** `chosen`: what is on screen now, for a chat that was refused. */
-export function retryCreate(flow: RemoteCreateFlow, chosen?: { agentId: RemoteAgentProvider; choice: Partial<RemoteChatChoice>; hold: boolean }): void {
+export function retryCreate(flow: RemoteCreateFlow, chosen?: { agentId: RemoteAgentProvider } & Pick<First, "choice" | "hold">): void {
   const first = firsts.get(flow)!;
-  first.text = createDrafts.get(first.scope)?.text ?? "";
+  first.draft = createDrafts.get(first.scope) ?? NOTHING;
   if (chosen) Object.assign(first, { choice: chosen.choice, hold: chosen.hold });
   const { steps } = flow.snapshot();
   const step = (["workspace", "chat"] as const).find(name => steps[name].status === "uncertain");
-  void settle(flow, step ? flow.retryStep(step) : flow.again({ title: titleOf(first.text), ...(chosen && { agentId: chosen.agentId }) }));
+  void settle(flow, step ? flow.retryStep(step) : flow.again({ title: titleOf(first.draft.text), ...(chosen && { agentId: chosen.agentId }) }));
 }
 /** The person looked, and goes on without it. */
 export function dropCreate(flow: RemoteCreateFlow): void {
@@ -175,7 +195,7 @@ export function openCreated(flow: RemoteCreateFlow): void {
 }
 
 async function deliver(flow: RemoteCreateFlow): Promise<void> {
-  const { workspaceId, input: { hostId, chatId, empty } } = flow.snapshot(), { scope, text, choice, hold } = firsts.get(flow)!;
+  const { workspaceId, input: { hostId, chatId, empty } } = flow.snapshot(), { scope, draft, choice, hold } = firsts.get(flow)!;
   const bridge = activeRemoteHostBridge(), target = { hostId, workspaceId: workspaceId! };
   if (!bridge) return;
   // Its computer has named the workspace after the chat since the list was read.
@@ -185,20 +205,31 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   const { modeId, ...model } = choice;
   for (const [operation, change] of [...(modeId ? [["AGENT_SET_MODE", { modeId }] as const] : []), ...(model.modelId ? [["AGENT_SET_MODEL", model] as const] : [])])
     await bridge.operate(destination, operation, { chatId, ...change }).catch(() => undefined);
-  if (text.trim()) {
-    let saved = false;
-    if (!hold) try {
-      await bridge.queues.act(chatKey, { do: "save", operationId: crypto.randomUUID(), text, ...choice });
-      saved = true;
-    } catch { /* It waits in the chat's message box instead. */ }
-    if (!saved) bridge.queues.drafts.set(chatKey, text);
+  const open = { label: "Open", onClick: () => void openRemoteWorkspace(made) };
+  const { text } = draft, kept = bridge.takesFiles(hostId) && draft.files || [], files = kept.map(({ attachmentId, name, mimeType, size }) => ({ attachmentId, name, mimeType, size }));
+  if (text.trim() || files.length) {
+    const { drafts } = bridge.queues;
+    drafts.set(chatKey, text, files);
+    if (files.length) {
+      createDrafts.move(scope, chatKey, kept);
+      await drafts.load(chatKey).then(() => drafts.save(), () => undefined);
+    }
+    const sending = !hold && sendFromBox(drafts, chatKey, !!files.length, async () => {
+      const there = !files.length || await sentFiles(remoteWorkspaceKey(target), boxContent("", files).attachments,
+        why => void toast.error(why, { description: "The first message is still in the box of its chat.", action: open }));
+      return !!there && bridge.queues.act(chatKey, { do: "save", operationId: crypto.randomUUID(), text: files.length ? text.trim() : text, ...(files.length && { files }), ...choice })
+        .then(() => true, () => false);
+    });
+    // Its files can take a while. The box of the chat shows how far they are.
+    if (!files.length) await sending;
   }
   const here = shown === remoteDraftKey(scope);
   // Create holds its text until the workspace takes its place.
   if (here) await openRemoteWorkspace(made).catch(() => false);
-  if (!empty && createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
+  if (!empty && JSON.stringify(createDrafts.get(scope)) === JSON.stringify(draft)) createDrafts.delete(scope);
   creates.abandon(scope);
+  begun(scope);
   toast.dismiss(toastOf(flow));
   changed();
-  if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(made) } });
+  if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: open });
 }

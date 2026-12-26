@@ -69,8 +69,10 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await readFile(join(root, (initialized.snapshot as { directory?: string }).directory ?? "", file!), "utf8")).toContain("<");
 
     const navigation = await engine.handle("design.navigation.read", { workspaceId: KEY }, admission) as
-      { owner: { workspaceId: string; placement: string; organizationId: string }; catalogRevision: string; directoryId: string; frames?: { file: string }[]; snapshot: { frames: { file: string }[] } };
+      { owner: { workspaceId: string; placement: string; organizationId: string }; catalogRevision: string; directoryId: string; frames?: { file: string }[]; snapshot: { frames: { file: string }[]; lint: { workspacePath: string } } };
     expect(navigation.owner).toMatchObject({ workspaceId: KEY, placement: "cloud" });
+    // The canvas opens with this answer, and waits without an error while it names the machine's folder.
+    expect(navigation.snapshot.lint.workspacePath).toBe(KEY);
 
     const prepared = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId,
       catalogRevision: navigation.catalogRevision, files: [file!] }, admission) as { frames: { file: string }[] };
@@ -188,6 +190,14 @@ describe("the desktop Design engine on a VM checkout", () => {
     const restored = await change({ kind: "restore", directory: "Brand" });
     expect(restored).toMatchObject({ listing: { directories: ["Brand", "Renamed"], hidden: [], active: "Renamed" } });
     expect(await call("design.listDirectories")).toEqual(restored.listing);
+
+    execFileSync("cp", ["-R", join(root, "Renamed"), join(root, "A copy")]);
+    expect(await call("design.listDirectories")).toMatchObject({ directories: ["Brand", "Renamed"], hidden: ["A copy"], active: "Renamed" });
+    expect((await call("design.frame.create", { title: "Later" })).snapshot).toMatchObject({ directory: "Renamed", directoryId });
+    await expect(call("design.directory.activate", { directory: "A copy" })).rejects.toThrow(/same ID as "Renamed"/);
+    expect((await change({ kind: "restore", directory: "A copy" })).listing).toMatchObject({ directories: ["A copy", "Brand", "Renamed"], hidden: [], active: "Renamed" });
+    await call("design.directory.activate", { directory: "A copy" });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "A copy", frames: [{ title: "Hero" }] });
   });
 
   describe("pictures of saved frames", () => {

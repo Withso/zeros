@@ -6,7 +6,7 @@ import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } 
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
 import { assertDesignCheckoutReadable, readDesignCheckoutStatus } from "@zeros/design-engine/checkout-status";
-import { discoverDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
+import { openableDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
 import { DEFAULT_DESIGN_DIRECTORY_NAME, withDesignDirectoryNameLease } from "@zeros/design-engine/directory-registry";
 import { designDirectoryNameFor, readDesignMutationSnapshot, readDesignNavigationSnapshot, readDesignWorkspaceSnapshot,
   type DesignWorkspaceSnapshot } from "@zeros/design-engine/document";
@@ -16,7 +16,7 @@ import { withWorkspaceGitMutation } from "@zeros/design-engine/host/git-mutation
 import { opSettingsPreviewWrite, opSettingsResolveWithOverride, opSettingsWrite } from "@zeros/design-engine/host/settings-ops";
 import { optStr, reqStr } from "@zeros/design-engine/host/workspace-params";
 import { initializeWorkspaceDesign } from "@zeros/design-engine/initialize";
-import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath } from "@zeros/design-engine/metadata";
+import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath, rememberDesignDirectories } from "@zeros/design-engine/metadata";
 import { designRendererNegotiatedAll, designReplyCarriesFrames, designReplyForOlderRenderer, takeDesignNegotiation } from "@zeros/design-engine/options-shows-compat";
 import { designPagesMigrationGeneration } from "@zeros/design-engine/pages-migration";
 import { DesignPreviewJobs } from "@zeros/design-engine/preview-jobs";
@@ -97,7 +97,9 @@ export class DesignEngine {
             return {
               ...read,
               owner: this.owner(workspace, read.directoryId),
+              // Named by its key, as every other snapshot: the canvas never shows an answer that names another checkout.
               snapshot: { ...read.snapshot, directoryId: read.directoryId, directory: designDirectory,
+                lint: { ...read.snapshot.lint, workspacePath: workspace.id },
                 protocolCapability: hostLocalResources ? this.capability(workspace) : null },
             };
           } catch (error) {
@@ -240,7 +242,7 @@ export class DesignEngine {
     const registered = designDirectoryNameFor(workspace.path);
     const live = (directory: string) => fs.existsSync(designDocumentMetadataPath(workspace.path, directory));
     const selected = pointer.configured && live(pointer.directory) ? pointer.directory : live(registered) ? registered : null;
-    const discovered = selected ? [] : await discoverDesignDirectories(workspace.path);
+    const discovered = selected ? [] : await openableDesignDirectories(workspace.path);
     const designDirectory = selected ?? (discovered.length === 1 ? discovered[0]! : null);
     if (!designDirectory) {
       throw new GitError({
@@ -253,6 +255,7 @@ export class DesignEngine {
     if (!fs.existsSync(nodePath.join(workspace.path, ...designDirectory.split("/"))))
       throw new GitError({ code: "VALIDATION_FAILED", message: "This workspace does not have a readable Design document.",
         remediation: "Restore or initialize the active Design document." });
+    rememberDesignDirectories(workspace.path);
     return withDesignDirectoryNameLease(workspace.path, designDirectory, () =>
       read({ workspace, root: workspace.path, writeBack: false, designDirectory }));
   }

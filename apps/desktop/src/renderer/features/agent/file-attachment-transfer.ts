@@ -16,6 +16,12 @@ import { registerAttachmentSourceOwner } from "./attachment-source-retention";
 import type { ComposerAttachment } from "./composer-attachments";
 import { offerPendingFilePreview } from "../../platform/pending-file-preview";
 import { workspaceFileAccessKey } from "../../platform/workspace-file-scope";
+import { blobBase64 } from "@/renderer/shared/lib/blob-base64";
+import { parseRemoteWorkspaceKey, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { RemoteFileError } from "../../platform/bridge/remote-attachments";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { messageFile, messageFilePath } from "../../platform/bridge/remote-message-files";
+import { createDrafts } from "../remote-hosts/remote-create-drafts";
 
 export type FileAttachmentProgress = {
   phase: "saving" | "ready" | "error";
@@ -101,26 +107,24 @@ async function withUploadSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-async function base64Chunk(blob: Blob): Promise<string> {
-  // The browser encodes in native code; avoid constructing a million-character
-  // JS string for every chunk. The fallback serves DOM-free test runtimes.
-  if (typeof FileReader !== "undefined") {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () =>
-        resolve(String(reader.result).split(",", 2)[1] ?? "");
-      reader.onerror = () => reject(reader.error);
-      reader.onabort = () =>
-        reject(new Error("Attachment read was interrupted"));
-      reader.readAsDataURL(blob);
-    });
-  }
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
+/** A file of a first message was picked before its workspace was there. Its bytes lie on this device until that computer has them. */
+async function keptForComputer(attachmentId: string): Promise<ComposerAttachment | undefined> {
+  const kept = createDrafts.going(attachmentId);
+  if (!kept) return undefined;
+  const source: ComposerAttachment = { ...kept, id: attachmentId, kind: "file", data: "", sourcePortable: true, validation: { ok: true } };
+  source.sourceFile = await prepareAttachmentSource(source, true).then(({ blob }) => blob, () => undefined);
+  return source;
+}
+
+/** To another computer a file goes over that computer's own connection, and no copy of it stays on this device. */
+async function sendToComputer(target: RemoteWorkspaceTarget, attachment: ComposerAttachment, onPercent: (percent: number) => void): Promise<AttachmentWriteResult> {
+  const files = activeRemoteHostBridge()?.attachments, file = messageFile(attachment);
+  if (!files) throw new RemoteFileError("Connect to that computer first.");
+  const kept = await keptForComputer(file.attachmentId), path = messageFilePath(file);
+  await files.send(target, file, attachment.sourceFile ?? kept?.sourceFile, onPercent);
+  createDrafts.gone(file.attachmentId);
+  if (kept) void completeAttachmentSource({ ...kept, diskPath: path, owner: attachmentOwner(remoteWorkspaceKey(target)) }).catch(() => {});
+  return { relativePath: path, absolutePath: path, mimeType: file.mimeType, bytes: file.size };
 }
 
 /** Attach-time and send-time callers share the exact same transfer. Pending
@@ -146,6 +150,7 @@ export async function ensureFileAttachment(
       size: attachment.size,
     });
     if (!validation.ok) throw new Error(validation.reason);
+    const computer = parseRemoteWorkspaceKey(cwd);
     const writeContextAttachment = createContextAttachmentWriter(cwd);
     const canUpload = !!attachment.sourceFile || !!attachment.sourceRecoveryId;
     const args = {
@@ -160,13 +165,13 @@ export async function ensureFileAttachment(
     // A queued transfer owns its immutable source independently of the caller's
     // mutable draft. Another destination may finish and retire that draft's
     // recovery fields before this queue slot is admitted.
-    if (attachment.sourceFile) attachment.sourceRecoveryId ??= crypto.randomUUID();
+    if (attachment.sourceFile && !computer) attachment.sourceRecoveryId ??= crypto.randomUUID();
     const transferSource = { ...attachment };
     const finishPreview = attachment.sourceFile
       ? offerPendingFilePreview(cwd, attachment.diskPath ?? contextAttachmentPath(id, safeAttachmentFilename(attachment.name)), attachment.sourceFile) : undefined;
     publish(key, { phase: "saving", percent: 0 });
     const releaseOwner = registerAttachmentSourceOwner(() => [transferSource, attachment]);
-    flight = withUploadSlot(async () => {
+    flight = (computer ? sendToComputer(computer, attachment, percent => publish(key, { phase: "saving", percent })) : withUploadSlot(async () => {
       if (!canUpload) {
         return writeContextAttachment({ ...args, base64: "", resolve: true });
       }
@@ -225,7 +230,7 @@ export async function ensureFileAttachment(
           offset < source.size;
           offset += ATTACHMENT_CHUNK_BYTES
         ) {
-          const base64 = await base64Chunk(
+          const base64 = await blobBase64(
             source.slice(offset, offset + ATTACHMENT_CHUNK_BYTES),
           );
           result = await writeContextAttachment({
@@ -267,7 +272,7 @@ export async function ensureFileAttachment(
         }).catch(() => {});
         throw error;
       }
-    }).then((result) => {
+    })).then((result) => {
       attachment.diskPath = result.relativePath;
       attachment.absolutePath = result.absolutePath;
       attachment.owner = attachmentOwner(cwd);

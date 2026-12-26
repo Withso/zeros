@@ -3842,15 +3842,22 @@ export class HostAdapter {
             const text = old?.prompt ?? prompt;
             const steer = async () => {
               const result = await this.deps.port.steerTurn?.(chatId, turnId, files.length ? attachments!.told(text, { ids: files }) : text, current).catch(() => "interrupted" as const) ?? "queued";
-              return { result, leaves: result === "steered" || result === "interrupted" };
+              // While this computer stops, one that waited keeps its place and starts after it. The record has it then.
+              if (old && this.queueClosed) return { result: "turn-ended" as const, leaves: false };
+              const leaves = result === "steered" || result === "interrupted";
+              // One that waited keeps its number, in the record as in the queue.
+              if (leaves) this.recordTranscript(turn, { kind: "user", text, sender: old?.sender ?? sender });
+              return { result, leaves };
             };
-            const outcome = replaces ? await this.prompts.offer(message, replaces, sender, steer) : (await steer()).result;
+            const outcome = replaces ? await this.prompts.offer(message, replaces, sender, turnId, steer) : (await steer()).result;
             if (outcome === "denied") throw new HostFailure("turn-not-owned");
             if (outcome === "gone") return { state: "gone" };
             if (outcome === "steered" || outcome === "interrupted") {
-              this.recordTranscript(turn, { kind: "user", text, sender });
-              if (files.length) attachments!.send(operationId, files);
-              this.publishMessage({ ...message, prompt: text }, "running", turnId);
+              // The queue has announced one that waited, and its files are with it.
+              if (!old) {
+                if (files.length) attachments!.send(operationId, files);
+                this.publishMessage({ ...message, prompt: text }, "running", turnId);
+              }
               this.personWrote(chatId, sender.accountId);
               return { state: outcome };
             }
@@ -4180,8 +4187,8 @@ export class HostAdapter {
 
   /** One way, never a second one after it: the access Zeros was given here, the word of the person who asks, then the computer's own sign-in. */
   private fetchAccess(repositoryId: string, signed?: SignedFetch) {
-    // Not on Windows yet. Never on a Mac: its keychain, or an SSH key's agent, may ask on the screen, and that window outlives the fetch.
-    return this.standingFor(repositoryId) ?? signed ?? (this.deps.access?.machine?.kind === "personal" && process.platform === "linux" ? "own" : null);
+    // Never on a Mac: its keychain, or an SSH key's agent, may ask on the screen, and that window outlives the fetch.
+    return this.standingFor(repositoryId) ?? signed ?? (this.deps.access?.machine?.kind === "personal" && process.platform !== "darwin" ? "own" : null);
   }
 
   /** A workspace that goes on with a picked branch begins from what GitHub has of it now, or isn't made. */

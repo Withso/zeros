@@ -28,7 +28,7 @@ import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { IconButton, PanelHeader, Tooltip } from "../../shared/ui/primitives";
 import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
 
-function RegisteredDirectory({ workspace, active }: { workspace: Workspace; active: boolean }) {
+function RegisteredDirectory({ workspace, active, changeable }: { workspace: Workspace; active: boolean; changeable: boolean }) {
   const directory = useDesignDirectoryTarget(
     designDirectoryTargetKeyForWorkspace(workspace.id),
     { enabled: active },
@@ -39,6 +39,7 @@ function RegisteredDirectory({ workspace, active }: { workspace: Workspace; acti
       workspace={workspace}
       active={active}
       name={directory.data?.directory ?? "Design"}
+      changeable={changeable && !!directory.data?.exists}
     />
   );
 }
@@ -137,7 +138,7 @@ export function DesignDirectoryPill({
   const place = (
     <>
       {"workspace" in directory
-        ? <RegisteredDirectory workspace={directory.workspace} active={active} />
+        ? <RegisteredDirectory workspace={directory.workspace} active={active} changeable={!!corners} />
         : directory.menu}
       {page ? (
         <>

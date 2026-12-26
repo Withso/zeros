@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
 import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
@@ -23,22 +23,24 @@ import { PAIRING_ENDED } from "../machine-invite";
 import { parseRepositorySource } from "../repository-source";
 import { SERVICE_EXIT } from "../service-exit";
 import { writeServiceMarker } from "../service-marker";
-import { appRuns, runSetup, type SetupDeps } from "../setup";
-import { chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
+import { appRuns, runSetup, signerIn, type SetupDeps } from "../setup";
+import { checkoutAt, chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
+import { systemGit } from "../system-git";
 import { failed } from "../relay-host";
 import { openHostProfile } from "../start";
+import { onWindows, posixOnly } from "./profile-fixtures";
 
 const LEASE = "zd-1/0123456789ab", RELAY = "https://relay.example", key = generateDeviceKey().signer.publicKey;
-const git = (...args: string[]) => execFileSync("/usr/bin/git", args, { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
+const git = (...args: string[]) => execFileSync(onWindows ? systemGit() : "/usr/bin/git", args, { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
 
 /** A fresh account on a fresh computer. The sign-in, its keys, the profile, the enrolment and the repositories are the real ones. */
 function computer() {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-setup-"))), root = join(home, "zeros-host", "profile"), said: string[] = [], asked: string[] = [], did: string[] = [];
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-setup-"))), root = join(home, "zeros-host", "profile"), said: string[] = [], asked: string[] = [], did: string[] = [];
   onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
   const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
     expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
-  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
+  const now = { signer: "Our Company (OPC) Limited", person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: (onWindows ? "win32" : "linux") as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
   const plane = {
     wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
     send: async (url: string, init: RequestInit) => {
@@ -64,7 +66,7 @@ function computer() {
   const signsIn = <T extends { secret?: unknown }>(deps: T) => ({ ...deps, ...plane,
     secret: async () => { const phrase = await (deps.secret as () => Promise<string>)(); phrases.add(phrase); return phrase; } }) as never;
   const deps = (answers: string[]): SetupDeps => ({
-    home, launcher: now.launcher, cwd: home, platform: now.platform, store: { platform: "linux", exists: () => false }, out: line => said.push(line),
+    home, launcher: now.launcher, cwd: home, platform: now.platform, store: onWindows ? {} : { platform: "linux", exists: () => false }, out: line => said.push(line),
     ask: async question => { asked.push(question); const answer = answers.shift(); if (answer === undefined) throw new Error(`Unanswered: ${question}`); return answer; },
     account: (args, given = {}, work, options) => { if (args[0] === "login" && args[1] === "--preview") did.push("login"); return runCliAccount(args, signsIn(given), work, options); },
     enroll: (args, given = {}) => { did.push(args[0]!); return runEnrollment(args, { ...given, account: signsIn(given.account ?? {}) }); },
@@ -85,7 +87,7 @@ function computer() {
       return 0;
     },
     service: async (args, { io } = {}) => {
-      did.push(args.filter(arg => !arg.startsWith("/")).join(" "));
+      did.push(args.filter(arg => !isAbsolute(arg)).join(" "));
       const at = args[args.indexOf("--profile") + 1]!;
       if (args[0] === "enable") writeFileSync(join(at, "service.json"), "{}", { mode: 0o600 });
       if (args[0] === "enable" || args[0] === "start") now.serving = true;
@@ -98,7 +100,7 @@ function computer() {
       now.devices++;
       return 0;
     },
-    app: () => now.app, appMs: 60,
+    signer: () => now.signer, app: () => now.app, appMs: 60,
     admin: (async (_root: string, { op }: { op: string }) => {
       if (!now.serving || op !== "status") throw new HostNotRunningError("/none");
       return { ok: true, status: { services: { relay: true }, controllers: { active: now.devices } } };
@@ -136,7 +138,43 @@ function computer() {
   return { home, root, now, machines, phrases, deps, run, repository, approved, listed };
 }
 
-describe.skipIf(process.platform === "win32")("zeros setup", () => {
+describe("the copy of a repository", () => {
+  it("copies all of a repository or nothing, and never into a folder that is there", async () => {
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-setup-"))), parent = join(home, "zeros");
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
+    const clone = (whole: boolean) => async (args: string[]) => {
+      expect(args.slice(0, -1)).toEqual(["clone", "--origin", "origin", "--", source.url]);
+      mkdirSync(args.at(-1)!);
+      writeFileSync(join(args.at(-1)!, "a"), "new");
+      return whole;
+    };
+    expect(await copyRepository(source, parent, clone(false))).toBeNull();
+    expect(readdirSync(parent)).toEqual([]);
+    expect(await copyRepository(source, parent, clone(true))).toEqual({ folder: join(parent, "web") });
+    writeFileSync(join(parent, "web", "a"), "mine");
+    expect(await copyRepository(source, parent, clone(true))).toEqual({ taken: join(parent, "web") });
+    // One that somebody makes while it copies.
+    rmSync(join(parent, "web"), { recursive: true });
+    expect(await copyRepository(source, parent, async args => { mkdirSync(join(parent, "web")); return clone(true)(args); })).toEqual({ taken: join(parent, "web") });
+    expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
+  });
+
+  it("is a whole checkout with this account's own Git", async () => {
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-setup-"))), from = join(home, "from"), parent = join(home, "zeros");
+    onTestFinished(() => rmSync(home, { recursive: true, force: true, maxRetries: 10 }));
+    git("init", "-q", from);
+    writeFileSync(join(from, "a"), "new");
+    git("-C", from, "add", "a");
+    git("-C", from, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "a");
+    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
+    const copied = await copyRepository(source, parent, async args => { git(...args.slice(0, -2), from, args.at(-1)!); return true; });
+    expect(copied).toEqual({ folder: join(parent, "web") });
+    expect([readdirSync(parent), readdirSync(join(parent, "web")), checkoutAt(join(parent, "web"))]).toEqual([["web"], [".git", "a"], join(parent, "web")]);
+  });
+});
+
+describe("zeros setup", () => {
   it("takes a fresh computer to a connected device, and asks for no phrase", async () => {
     const world = computer(), folder = world.repository("web", "https://github.com/acme/web.git");
     const first = await world.run("", folder, "", "");
@@ -147,7 +185,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     ]);
     expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
     // The line is long. What somebody needs to know about it stands below it, where they look while they wait.
-    expect(first.said.slice(-4)).toEqual([expect.stringMatching(/Settings › Machines and press Add beside .+\. Or press Add machine and paste this line:$/), "{line}",
+    expect(first.said.filter(line => !line.startsWith("Worth knowing")).slice(-4)).toEqual([expect.stringMatching(/Settings › Machines and press Add beside .+\. Or press Add machine and paste this line:$/), "{line}",
       "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.", "Done."]);
     expect(world.approved()).toEqual([{ id: "web", project: "acme/web" }]);
     expect(world.machines).toHaveLength(1);
@@ -182,9 +220,9 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
       Object.assign(world.now, other);
       expect((await world.run("Studio", world.repository("web"), "")).said.filter(line => line.startsWith("Waiting"))).toEqual([]);
     }
-  });
+  }, onWindows ? 180_000 : undefined);
 
-  it("is done when nobody used the line but a device came another way, and not finished without any", async () => {
+  posixOnly("is done when nobody used the line but a device came another way, and not finished without any", async () => {
     const world = computer(), folder = world.repository("web");
     world.now.unused = true;
     const none = await world.run("Studio", folder, "");
@@ -268,7 +306,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(await world.run("", "")).toMatchObject({ code: 0, did: [] });
   });
 
-  it("never takes a key store that isn't ready for a lost key", async () => {
+  posixOnly("never takes a key store that isn't ready for a lost key", async () => {
     const world = computer();
     let ready = true;
     const store = { platform: "linux" as const, exists: () => ready, run: (_: string, args: readonly string[], input: Buffer) =>
@@ -284,7 +322,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(world.machines).toHaveLength(1);
   });
 
-  it("goes as far as it can without Git, and says what is missing at the end", async () => {
+  posixOnly("goes as far as it can without Git, and says what is missing at the end", async () => {
     const world = computer();
     world.now.git = false;
     const without = await world.run("Studio");
@@ -309,7 +347,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect((await world.run("", "")).said.join("\n")).not.toContain("No agent is signed in");
   });
 
-  it("says how to name commits when this account's Git has no name, and only where Git is", async () => {
+  posixOnly("says how to name commits when this account's Git has no name, and only where Git is", async () => {
     const world = computer(), line = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
     world.now.author = false;
     const unnamed = await world.run("Studio", world.repository("web"), "");
@@ -400,27 +438,6 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros, for example https://github.com/owner/repository: ");
   });
 
-  it("copies all of a repository or nothing, and never into a folder that is there", async () => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-setup-"))), parent = join(home, "zeros");
-    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
-    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
-    const clone = (whole: boolean) => async (args: string[]) => {
-      expect(args.slice(0, -1)).toEqual(["clone", "--origin", "origin", "--", source.url]);
-      mkdirSync(args.at(-1)!);
-      writeFileSync(join(args.at(-1)!, "a"), "new");
-      return whole;
-    };
-    expect(await copyRepository(source, parent, clone(false))).toBeNull();
-    expect(readdirSync(parent)).toEqual([]);
-    expect(await copyRepository(source, parent, clone(true))).toEqual({ folder: join(parent, "web") });
-    writeFileSync(join(parent, "web", "a"), "mine");
-    expect(await copyRepository(source, parent, clone(true))).toEqual({ taken: join(parent, "web") });
-    // One that somebody makes while it copies.
-    rmSync(join(parent, "web"), { recursive: true });
-    expect(await copyRepository(source, parent, async args => { mkdirSync(join(parent, "web")); return clone(true)(args); })).toEqual({ taken: join(parent, "web") });
-    expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
-  });
-
   const other = "zeros-repositories";
   it.each<[string, (home: string) => unknown, string]>([
     ["nothing", () => {}, "zeros"],
@@ -450,7 +467,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     for (const typed of ["", "nowhere", "https://me:secret@github.com/acme/web", "file:///etc"]) expect(chosenRepository(typed, world.home, world.home)).toEqual({ kind: "neither" });
   });
 
-  it("ends with how to call it the next day", async () => {
+  posixOnly("ends with how to call it the next day", async () => {
     const world = computer(), install = join(world.home, ".local-zeros-alpha", "install"), bin = join(world.home, ".local", "bin");
     mkdirSync(install, { recursive: true });
     writeFileSync(join(install, "zeros"), "");
@@ -478,8 +495,14 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     }
   });
 
+  it("reads whose software it is from what macOS says about its own program", () => {
+    const said = (name: string) => `Executable=/x/node\nIdentifier=build.zeros.host\nAuthority=${name}\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\n`;
+    expect(["Developer ID Application: Our Company (OPC) Limited (ABCDE12345)", "Developer ID Application: Node.js Foundation (HX7739G8FX)", "Self-made"].map(name => signerIn(said(name)))).toEqual(["Our Company (OPC) Limited", "Node.js Foundation", "Self-made"]);
+    expect(signerIn("/x/node: code object is not signed at all\n")).toBeNull();
+  });
+
   it("says on a Mac whose software macOS names, once it is registered and not at a later start", async () => {
-    const world = computer(), sentence = expect.stringMatching(/"Node\.js Foundation" can run in the background\. That is Zeros\./);
+    const world = computer(), sentence = expect.stringMatching(/software from "Our Company \(OPC\) Limited" can run in the background\. That is Zeros\./);
     world.now.platform = "darwin";
     const first = await world.run("Studio", world.repository("web"), "");
     expect(first).toMatchObject({ code: 0, said: expect.arrayContaining([sentence]) });
@@ -491,7 +514,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect((await computer().run("Studio", world.repository("other"), "")).said).not.toEqual(expect.arrayContaining([sentence]));
   });
 
-  it("keeps a Linux computer connected after its person signs out, before the service is there, or says what does", async () => {
+  posixOnly("keeps a Linux computer connected after its person signs out, before the service is there, or says what does", async () => {
     const world = computer(), line = "This computer stays connected after you sign out.";
     world.now.stays = false;
     const refused = await world.run("Studio", world.repository("web"), "");
@@ -510,7 +533,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(await world.run("", "")).toMatchObject({ did: [], said: expect.not.arrayContaining([line]) });
   });
 
-  it("runs on a Linux without systemd, says what it can't do there, and starts it again after a restart", async () => {
+  posixOnly("runs on a Linux without systemd, says what it can't do there, and starts it again after a restart", async () => {
     const world = computer(), line = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
     world.now.alone = true;
     const first = await world.run("Studio", world.repository("web"), "");

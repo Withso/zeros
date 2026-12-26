@@ -183,7 +183,7 @@ import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-a
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import {
-  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_HOST_TURN_RULE, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
   claudeHostSandboxStatus, claudeHostWriteRefusal,
   claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
 } from "./host-sandbox";
@@ -218,11 +218,18 @@ function claudeSettingSources(boundary?: PreparedBoundary, host = false): Claude
 }
 
 /**
+ * Claude refuses a prompt or a tool call when its host doesn't answer a hook in time, 30 seconds for a prompt. The hooks with this
+ * limit answer at once, so a late answer only means that this computer stood still. The work waits for it then. In seconds.
+ */
+const LISTENING_HOOK_LIMIT = 600;
+
+/**
  * Says yes for a person who chose Bypass during a turn. A hook and not the permission callback: Claude goes on applying every deny and ask
  * rule after a hook's yes, an organization's among them, and the callback isn't told of a rule that covers one part of a command.
  */
 function claudeBypassHook(state: { bypassHolds?: boolean; permissionMode: ClaudeMode }): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
   return {
+    timeout: LISTENING_HOOK_LIMIT,
     hooks: [async (input) =>
       input.hook_event_name === "PreToolUse" && state.bypassHolds && state.permissionMode === "bypass" ? claudeBypassHookOutput(input.tool_name) : {}],
   };
@@ -4772,7 +4779,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.territory
         ? buildCodeAgentDesignTerritoryNotice(state.territory.designDirectory)
         : "");
-    const systemAppend = [appendSys, nativeInstruction, host?.instructions]
+    const systemAppend = [appendSys, nativeInstruction, host && CLAUDE_HOST_TURN_RULE, host?.instructions]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
     // Zeros no longer configures an overload backup or a spend ceiling.
@@ -4948,6 +4955,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
         Stop: [
           {
+            timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
                 if (input.hook_event_name === "Stop" && ownsActivity()) {
@@ -4963,6 +4971,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         ],
         UserPromptSubmit: [
           {
+            timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
                 if (

@@ -11,6 +11,7 @@ on:
       - "apps/desktop/src/internal-host-entry.ts"
       - "apps/desktop/electron/remote-hosts/internal-*"
       - "scripts/build-internal-*"
+      - "scripts/check-internal-*"
       - "scripts/internal-release/**"
       - "scripts/packages/**"
       - "install.ps1"
@@ -41,6 +42,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Install, update, go back and remove a release, also a damaged one
+        run: node scripts/check-internal-release.mjs --standalone
       - name: Build it and sign it with a key of its own
         run: node scripts/packages/try-own.mjs "$env:RUNNER_TEMP\own"
       - run: Copy-Item install.ps1 "$env:RUNNER_TEMP\own\signed"
@@ -81,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The sign-in's own file takes as long as all the others together: it checks its folder anew at every step.
+        # These two files take as long as all the others together: a sign-in and a setup check their folders anew at every step.
         part: ["1/3", "2/3", "3/3", sign-in]
     runs-on: windows-2022
     timeout-minutes: 40
@@ -102,9 +105,9 @@ jobs:
           PART: ${{ matrix.part }}
         shell: bash
         run: |
-          file=apps/desktop/src/engine/host/__tests__/cli-account.test.ts
-          if [ "$PART" = sign-in ]; then pnpm exec vitest run "$file"
+          account=apps/desktop/src/engine/host/__tests__/cli-account.test.ts setup=apps/desktop/src/engine/host/__tests__/setup.test.ts
+          if [ "$PART" = sign-in ]; then pnpm exec vitest run "$account" "$setup"
           else pnpm exec vitest run apps/desktop/src/engine/host apps/desktop/src/engine/transport scripts/__tests__/windows-start-file.test.ts \
-            apps/desktop/electron/remote-hosts/__tests__/{internal,host-install,relay-host}* --exclude "$file" "--shard=$PART"; fi
+            apps/desktop/electron/remote-hosts/__tests__/{internal,host-install,relay-host}* --exclude "$account" --exclude "$setup" "--shard=$PART"; fi
       - if: steps.tests.outcome == 'failure'
         run: echo "::warning title=Windows::Tests of the host fail on Windows. They don't count yet."

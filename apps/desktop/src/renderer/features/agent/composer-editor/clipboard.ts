@@ -89,8 +89,12 @@ function referenceMetadata(
   };
 }
 
+const onComputer = (owner: Owner) => owner.runtime === "remote";
+
 function sourcePath(a: ComposerAttachment, owner: Owner): string {
   const source = a.owner ?? owner;
+  // Nothing here or in Cloud can open a path on another computer.
+  if (onComputer(source)) return a.name;
   const relative =
     a.diskPath ??
     contextAttachmentPath(
@@ -242,7 +246,7 @@ export function prepareClipboardPaste(
         refs.get(id) ?? unavailableAttachment({ ...node.attrs, attachmentId: id }));
       if (!members.length) throw new Error("Missing attachment");
       if (members.some(a => !sameAttachmentOwner(a.owner ?? payload.owner, owner))) {
-        const text = members.map(a => sourcePath(a, payload.owner)).join("\n");
+        const text = members.map(a => onComputer(owner) ? a.name : sourcePath(a, payload.owner)).join("\n");
         const sources = members.map(a => ({ ...a, owner: a.owner ?? payload.owner }));
         if (cloudAttachmentSourceKey(owner) && sources.every(a => !a.unavailable && cloudAttachmentSourceKey(a.owner)))
           transfers.push({
@@ -272,7 +276,7 @@ export function prepareClipboardPaste(
       const path = String(node.attrs?.path ?? "");
       return {
         type: "text",
-        text: path
+        text: path && !onComputer(owner) && !onComputer(payload.owner)
           ? `${payload.owner.runtime.startsWith("local") ? "" : `[${payload.owner.runtime}] `}${path.startsWith("/") ? path : `${payload.owner.cwd}/${path}`}`
           : String(node.attrs?.token || node.attrs?.label || "@selection"),
       };

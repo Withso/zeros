@@ -17,6 +17,7 @@ import { SERVICE_EXIT } from "../../src/engine/host/service-exit";
 import { SERVICE_CONFIG_FILE, SERVICE_MARKER_FILE } from "../../src/engine/host/service-marker";
 import { acquireHostProfileLock, HostProfileBusyError, HostProfileHeldError } from "../../src/engine/host/profile-lock";
 import { readPrivateFile } from "../../src/engine/host/private-file";
+import { renamePatiently } from "../../src/engine/host/move-folder";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { WINDOWS_START } from "../../src/engine/host/service-definition";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
@@ -33,7 +34,10 @@ import {
 
 declare const __ZEROS_INTERNAL_ISSUER__: string;
 declare const __ZEROS_INTERNAL_STANDALONE__: boolean;
-const issuer = createPublicKey({ type: "spki", format: "der", key: Buffer.from(__ZEROS_INTERNAL_ISSUER__, "base64") });
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+/** Our public keys that this program knows, with a space between: what one of them signed is ours. Each by the start of its fingerprint, as a record names it. */
+const issuers = new Map(__ZEROS_INTERNAL_ISSUER__.split(" ").map(text => Buffer.from(text, "base64"))
+  .map(key => [digest(key).slice(0, 16), createPublicKey({ type: "spki", format: "der", key })]));
 const windows = process.platform === "win32";
 const standalone = typeof __ZEROS_INTERNAL_STANDALONE__ !== "undefined" && __ZEROS_INTERNAL_STANDALONE__;
 const runtime = windows ? "node.exe" : "node";
@@ -51,7 +55,17 @@ const bootstrapManifest = z.tuple([z.literal("zeros.internal.bootstrap.v1"), z.l
     asset.extend({ name: z.literal(runtime) }), asset.extend({ name: z.literal("NODE-LICENSE") }), asset.extend({ name: z.literal(launcher) }),
     // Installations from before it was there have none.
   ]).rest(asset.extend({ name: z.literal(WINDOWS_START) })).refine(files => files.length <= (windows ? 4 : 3))]);
-const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * The newer form, which Production has from its first package on. This program stays until it's exchanged for the first time,
+ * so a later version can bring files, fields and signatures that it doesn't know: it takes any plain file name, reads in
+ * the record which file can be started, and passes over the rest.
+ */
+const plainName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
+  .refine(name => !name.endsWith(".") && !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name));
+const inventoryOf = (own: string[]) => z.array(asset.extend({ name: plainName, start: z.boolean().optional() }).strip()).min(1).max(256)
+  .refine(files => new Set([...own, ...files.map(file => file.name.toLowerCase())]).size === own.length + files.length);
+const here = { platform: z.literal(process.platform), arch: z.literal(process.arch) };
 
 function read(file: string, max = 16384) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -66,19 +80,37 @@ function read(file: string, max = 16384) {
   } finally { closeSync(fd); }
 }
 
+const envelope = z.union([z.strictObject({ payload: z.string(), signature: z.string() }),
+  z.object({ payload: z.string(), signatures: z.array(z.object({ key: z.string(), signature: z.string() })).min(1).max(16) })]);
+
+/** What a record says, once one of our keys has signed it. `newer`: its form. */
 function signed(record: Buffer) {
-  const { payload, signature } = z.strictObject({ payload: z.string(),
-    signature: z.string().regex(/^[\w-]{86}$/) }).parse(JSON.parse(record.toString()));
-  const sig = Buffer.from(signature, "base64url");
-  if (sig.toString("base64url") !== signature || !verify(null, Buffer.from(payload), issuer, sig)) throw unavailable();
-  return { record, contents: JSON.parse(payload) as unknown };
+  const said = envelope.parse(JSON.parse(record.toString())), newer = "signatures" in said;
+  const by = newer ? said.signatures.map(({ key, signature }) => ({ issuer: issuers.get(key), signature })) : [...issuers.values()].map(issuer => ({ issuer, signature: said.signature }));
+  if (!by.some(({ issuer, signature }) => issuer && /^[\w-]{86}$/.test(signature) && Buffer.from(signature, "base64url").toString("base64url") === signature &&
+      verify(null, Buffer.from(said.payload), issuer, Buffer.from(signature, "base64url")))) throw unavailable();
+  return { record, newer, contents: JSON.parse(said.payload) as unknown };
+}
+
+const newerBootstrap = z.tuple([z.literal("zeros.host.bootstrap.v2"), z.object({ ...here, files: inventoryOf(["bootstrap.json"]) })]);
+/** The files that `bootstrap.json` names, and the record of the first version, which the older form names too. */
+function parseBootstrap(contents: unknown, newer: boolean) {
+  if (!newer) {
+    const [, , , first, program, files] = bootstrapManifest.parse(contents);
+    return { first, program, files };
+  }
+  const { files } = newerBootstrap.parse(contents)[1], program = files.find(file => file.name === "zeros.cjs");
+  const beside = files.filter(file => file !== program), known = [...bootstrapNames.slice(1), ...(windows ? [WINDOWS_START] : [])];
+  // It comes with the program that reads it, so it has no name that this one doesn't know.
+  if (!program || !bootstrapNames.slice(1).every(name => beside.some(file => file.name === name)) || !beside.every(file => known.includes(file.name))) throw unavailable();
+  return { program: program.digest, files: beside };
 }
 
 // Services retain this executable path across host updates and rollback.
-function bootstrap(dir: string, release: Buffer, manager: Buffer) {
-  const { record, contents } = signed(read(join(dir, "bootstrap.json")));
-  const [, , , first, hash, files] = bootstrapManifest.parse(contents);
-  if (first !== digest(release) || hash !== digest(manager)) throw unavailable();
+function bootstrap(dir: string, release: () => Buffer, manager: Buffer) {
+  const { record, newer, contents } = signed(read(join(dir, "bootstrap.json")));
+  const { first, program, files } = parseBootstrap(contents, newer);
+  if ((first && first !== digest(release())) || program !== digest(manager)) throw unavailable();
   return [{ name: "bootstrap.json", data: record }, ...files.map(file => ({ name: file.name, data: checked(dir, file) }))];
 }
 
@@ -86,13 +118,15 @@ const compatibility = z.strictObject({
   node: z.int().positive(), protocol: z.int().positive(), remote: z.array(z.int().positive()).min(1).max(16),
   schema: z.int().positive(), hostSchema: z.int().positive(),
 });
-type Compatibility = z.infer<typeof compatibility>;
+/** Without the app's own protocol: no computer speaks it, and a first program that asks for its number would take no update after its next change. */
+const works = compatibility.omit({ protocol: true }).strip();
+type Compatibility = z.infer<typeof works>;
 
 function parseUpdate(record: Buffer, release: Buffer) {
   const [, hash, info] = z.tuple([z.literal("zeros.internal.update.v1"), asset.shape.digest, compatibility])
     .parse(signed(record).contents);
   if (hash !== digest(release)) throw unavailable();
-  return { record, compatibility: info };
+  return info;
 }
 
 /**
@@ -106,13 +140,21 @@ function titled(title: Buffer, release: string): string | undefined {
   } catch { return undefined; }
 }
 
+const newerManifest = z.tuple([z.literal("zeros.host.release.v2"), z.object({ ...here, version: z.int().positive(),
+  files: inventoryOf(["release.json", "update.json", "version.json"]), compatibility: works, title: HostVersionSchema.optional().catch(undefined) })]);
+/** `newer`: this record says everything. With the older form, what a version works with and its name lie beside it. */
 function parseRelease(record: Buffer) {
-  const { contents } = signed(record);
-  const [, , , version, files] = manifest.parse(contents);
+  const { newer, contents } = signed(record);
+  const { version, files, compatibility, title } = newer ? newerManifest.parse(contents)[1] : { ...older(contents), compatibility: undefined, title: undefined };
   const inventory = new Set<string>(files.map(file => file.name));
-  if (inventory.size !== files.length || !["zeros.cjs", "host.cjs", "sqlite.node", windows ? "terminal.exe" : "pty.node"]
-    .every(name => inventory.has(name))) throw unavailable();
-  return { version, files, inventory };
+  // What this program starts. Which other files a version needs is its own matter.
+  const needs = newer ? ["zeros.cjs"] : ["zeros.cjs", "host.cjs", "sqlite.node", windows ? "terminal.exe" : "pty.node"];
+  if (inventory.size !== files.length || !needs.every(name => inventory.has(name))) throw unavailable();
+  return { newer, version, files, inventory, compatibility, title };
+}
+function older(contents: unknown) {
+  const [, , , version, files] = manifest.parse(contents);
+  return { version, files: files.map(file => ({ ...file, start: executableAsset(file.name) })) };
 }
 
 /** A plain file, or one that another command removed since the folder was listed. */
@@ -124,11 +166,11 @@ const finderFile = (dir: string, name: string) => name === ".DS_Store" && passin
 function inspect(dir: string, installed: boolean) {
   if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
   if (installed && basename(dir) === READY && !privateStage(dirname(dir), READY)) throw unavailable();
-  const record = read(join(dir, "release.json"));
-  const { version, files, inventory } = parseRelease(record);
-  const info = join(dir, "update.json");
-  const update = lstatSync(info, { throwIfNoEntry: false }) ? parseUpdate(read(info), record) : null;
-  const label = join(dir, "version.json"), title = lstatSync(label, { throwIfNoEntry: false }) ? read(label, 4096) : null;
+  const record = read(join(dir, "release.json"), RECORD_LIMIT);
+  const { newer, version, files, inventory, ...said } = parseRelease(record);
+  const beside = (name: string, max: number) => !newer && lstatSync(join(dir, name), { throwIfNoEntry: false }) ? read(join(dir, name), max) : null;
+  const update = beside("update.json", 16384), title = beside("version.json", 4096);
+  const compatibility = update ? parseUpdate(update, record) : said.compatibility;
   if (installed) {
     if (update) inventory.add("update.json");
     if (title) inventory.add("version.json");
@@ -137,8 +179,9 @@ function inspect(dir: string, installed: boolean) {
     if (windows) assertWindowsStorage(dir, [...inventory].map(name => join(dir, name)));
   }
   for (const item of files) checked(dir, item);
-  return { record, version, files, update, title, name: title ? titled(title, digest(record)) : undefined };
+  return { record, version, files, update, title, compatibility, name: title ? titled(title, digest(record)) : said.title };
 }
+const RECORD_LIMIT = 64 * 1024;
 
 function checked(dir: string, item: { name: string; bytes: number; digest: string }) {
   const data = read(join(dir, item.name), item.bytes);
@@ -146,7 +189,7 @@ function checked(dir: string, item: { name: string; bytes: number; digest: strin
   return data;
 }
 
-function save(path: string, data: Buffer, executable = false, created?: string[]) {
+function save(path: string, data: Buffer, executable?: boolean, created?: string[]) {
   const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_CREAT | constants.O_EXCL, executable ? 0o700 : 0o600);
   try {
     created?.push(path);
@@ -175,10 +218,10 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
   const created: string[] = [];
   try {
     for (const item of files) {
-      save(join(staging, item.name), checked(from, item), executableAsset(item.name), created);
+      save(join(staging, item.name), checked(from, item), item.start, created);
     }
-    if (release.update) save(join(staging, "update.json"), release.update.record, false, created);
-    if (release.name) save(join(staging, "version.json"), release.title!, false, created);
+    if (release.update) save(join(staging, "update.json"), release.update, false, created);
+    if (release.title && release.name) save(join(staging, "version.json"), release.title, false, created);
     save(join(staging, "release.json"), record, false, created);
     if (!windows) syncDirectory(staging);
     inspect(staging, true);
@@ -186,7 +229,7 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
     // A failed rename can leave the new build visible. Only the original
     // staging directory proves the move did not happen.
     publication.version = version;
-    renameSync(staging, join(root, "build-" + version));
+    renamePatiently(staging, join(root, "build-" + version));
   } catch (error) {
     requireStaging();
     delete publication.version;
@@ -207,7 +250,7 @@ function privateStage(root: string, name: string) {
   if (windows) assertWindowsStorage(dir, []);
   else if (stat.uid !== lstatSync(root).uid || (stat.mode & 0o077)) throw unavailable();
   return readdirSync(dir, { withFileTypes: true }).every(entry =>
-    entry.isFile() && (entry.name === "release.json" || entry.name === "update.json" || entry.name === "version.json" || names.safeParse(entry.name).success));
+    entry.isFile() && plainName.safeParse(entry.name).success);
 }
 
 /** A lock's unfinished file or recovery fence that an ended run left, or what Finder adds to a folder someone opens. None matters here. */
@@ -221,8 +264,13 @@ function unfinished(root: string, name: string) {
     [PENDING_UPDATE, UPDATE_ID, REJECTED, ...UPDATE_FILES].includes(file!) && passing(join(root, name));
 }
 
+/** What a later version puts here: this program doesn't know it and lets it be. It goes with an uninstall. */
+const laterOnes = (name: string) => name.startsWith(".zeros-");
+/** What may still lie here once the program is gone. */
+const leftover = (root: string, name: string) => incidental(root, name) || laterOnes(name);
+
 function installedVersions(root: string, removing = false) {
-  const entries = readdirSync(root);
+  const entries = readdirSync(root).filter(name => !laterOnes(name));
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
   const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", ...(windows && standalone ? [WINDOWS_START] : []), REJECTED, POLICY, READY, ...UPDATE_FILES, ...bootstrapNames];
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
@@ -238,7 +286,7 @@ function installedVersions(root: string, removing = false) {
   const dir = join(root, "build-" + latest);
   const manifest = inspect(dir, true);
   if (manifest.version !== latest) throw unavailable();
-  return { versions, latest, dir, digest: digest(manifest.record), update: manifest.update };
+  return { versions, latest, dir, digest: digest(manifest.record), compatibility: manifest.compatibility };
 }
 
 /** A version as people know it: the app's own number for a released one. */
@@ -279,7 +327,7 @@ function removeVersion(path: string, n: number, owned: () => void) {
 
 /** A version an update rolled back, so a later update does not loop on it. */
 const REJECTED = "rejected-build";
-const rejectedRecord = z.strictObject({ version: z.int().positive(), at: z.iso.datetime() });
+const rejectedRecord = z.object({ version: z.int().positive(), at: z.iso.datetime() });
 
 function readRejected(root: string) {
   let text: Buffer;
@@ -325,7 +373,7 @@ function rollBack(root: string, expected?: { version: number; dev: bigint; ino: 
     // A crash during cleanup must not leave a partially deleted build selected by the launcher.
     const retired = join(root, ".stage-" + randomUUID());
     owned();
-    renameSync(path, retired);
+    renamePatiently(path, retired);
     if (!windows) syncDirectory(root);
     removeVersion(retired, newest, owned);
     if (!windows) syncDirectory(root);
@@ -352,12 +400,12 @@ function publishNext(root: string, source: string, retry: boolean, expected?: Up
       const { version } = next;
       if (activate) {
         const current = inspect(join(root, "build-" + latest), true);
-        if (version <= latest || !next.update || !current.update ||
-            !compatible(current.update.compatibility, next.update.compatibility)) throw unavailable();
+        if (version <= latest || !next.compatibility || !current.compatibility ||
+            !compatible(current.compatibility, next.compatibility)) throw unavailable();
         owned();
         activate();
         publication.version = version;
-        renameSync(source, join(root, "build-" + version));
+        renamePatiently(source, join(root, "build-" + version));
         if (!windows) syncDirectory(root);
       } else publish(root, source, next, latest, owned, publication);
       if (rejected && version >= rejected.version) writeRejected(root, null);
@@ -426,8 +474,8 @@ type Feed = URL | number | { listed: URL };
 /** A file of the release by its own name. */
 type Fetch = (name: string, limit: number) => Promise<Buffer>;
 
-/** For a released build only when to look: where is built in. */
-const schedule = z.strictObject({ enabled: z.boolean(), hourUTC: z.int().min(0).max(23).optional(), deferUntil: z.iso.datetime().optional() });
+/** For a released build only when to look: where is built in. A later version may say more here. */
+const schedule = z.object({ enabled: z.boolean(), hourUTC: z.int().min(0).max(23).optional(), deferUntil: z.iso.datetime().optional() });
 
 /** `pressed`: somebody asked for it, so no time or date holds it back. */
 function readPolicy(root: string, pressed = false) {
@@ -444,20 +492,24 @@ function readPolicy(root: string, pressed = false) {
 const ask = (url: URL, signal: AbortSignal) => new Promise<IncomingMessage>((done, fail) => {
   (url.protocol === "http:" ? get : getSecure)(url, { agent: false, signal }, done).on("error", fail);
 });
-/** GitHub keeps a release's files on a server of its own and sends each download there, once. */
+const FORWARDS = 5;
+/**
+ * Where an answer sends a download on. This program keeps the address it was built with, so what lies behind that one can move:
+ * from ours to GitHub, there to a repository's new name, and to the server with the file. Whoever answers can only hand out what
+ * we signed, so any address will do that is encrypted and takes no name or password.
+ */
 function forwarded(from: URL, response: IncomingMessage): URL | null {
-  if (response.statusCode !== 302 || from.origin !== "https://github.com") return null;
-  const to = URL.parse(response.headers.location ?? "");
-  return to?.protocol === "https:" && to.port === "" && !to.username && !to.password && to.hostname.endsWith(".githubusercontent.com") ? to : null;
+  if (from.protocol !== "https:" || ![301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) return null;
+  const to = URL.parse(response.headers.location ?? "", from.href);
+  return to?.protocol === "https:" && to.port === "" && !to.username && !to.password ? to : null;
 }
-/** A release's maker is known by its signature, so its address needs none of its own. Names are fixed, and no other redirect is followed. */
+/** A release's maker is known by its signature, so its address needs none of its own. Names are fixed. */
 async function download(feed: URL | number, name: string, limit: number, signal: AbortSignal) {
-  const url = typeof feed === "number" ? new URL(`http://127.0.0.1:${feed}/${name}`) : new URL(name, feed);
+  let url = typeof feed === "number" ? new URL(`http://127.0.0.1:${feed}/${name}`) : new URL(name, feed);
   let response = await ask(url, signal);
-  const to = forwarded(url, response);
-  if (to) {
+  for (let left = FORWARDS, to; left > 0 && (to = forwarded(url, response)); left--) {
     response.destroy();
-    response = await ask(to, signal);
+    response = await ask(url = to, signal);
   }
   if (response.statusCode !== 200 || response.headers["content-encoding"]) {
     response.destroy();
@@ -499,7 +551,7 @@ const fetching = async (feed: Feed, signal: AbortSignal): Promise<Fetch> => type
   : (name, limit) => download(feed, name, limit, signal);
 
 function compatible(active: Compatibility, next: Compatibility) {
-  return active.node === 24 && active.node === next.node && active.protocol === next.protocol &&
+  return active.node === 24 && active.node === next.node &&
     // A version that migrates a database and fails is undone, so a newer schema needs nobody there.
     active.schema <= next.schema && active.hostSchema <= next.hostSchema &&
     active.remote.every(version => next.remote.includes(version));
@@ -508,16 +560,16 @@ function compatible(active: Compatibility, next: Compatibility) {
 /** The feed's release when it is newer and this installation can take it. */
 async function newest(root: string, fetch: Fetch) {
   const current = installedVersions(root);
-  const active = current.update?.compatibility;
+  const active = current.compatibility;
   if (!active) throw new UpdateRefused("This build lacks signed compatibility information. Use a manual update.");
-  const release = await fetch("release.json", 16384);
-  const { version, files } = parseRelease(release);
+  const release = await fetch("release.json", RECORD_LIMIT);
+  const { newer, version, files, ...said } = parseRelease(release);
   if (version < current.latest || (version === current.latest && digest(release) !== current.digest)) throw unavailable();
   if (version === current.latest) return null;
-  const metadata = await fetch("update.json", 16384);
-  if (!compatible(active, parseUpdate(metadata, release).compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
+  const metadata = newer ? null : await fetch("update.json", 16384);
+  if (!compatible(active, metadata ? parseUpdate(metadata, release) : said.compatibility!)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
   // Without it the release has only its number.
-  const title = await fetch("version.json", 4096).catch(() => null), name = title ? titled(title, digest(release)) : undefined;
+  const title = newer ? null : await fetch("version.json", 4096).catch(() => null), name = title ? titled(title, digest(release)) : said.title;
   return { version, files, release, metadata, name, title: name ? title : null };
 }
 
@@ -532,10 +584,10 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
   owned();
   if (lstatSync(ready, { throwIfNoEntry: false })) {
     const cached = inspect(ready, true);
-    if (cached.record.equals(release) && cached.update?.record.equals(metadata)) return { source: ready, version, name };
+    if (cached.record.equals(release) && (cached.update && metadata ? cached.update.equals(metadata) : cached.update === metadata)) return { source: ready, version, name };
     const retired = join(root, ".stage-" + randomUUID());
     owned();
-    renameSync(ready, retired);
+    renamePatiently(ready, retired);
     removeVersion(retired, cached.version, owned);
   }
   const staging = join(root, ".stage-" + randomUUID());
@@ -553,15 +605,15 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
       const data = await fetch(item.name, item.bytes);
       if (data.length !== item.bytes || digest(data) !== item.digest) throw unavailable();
       check();
-      save(join(staging, item.name), data, executableAsset(item.name), created);
+      save(join(staging, item.name), data, item.start, created);
     }
     save(join(staging, "release.json"), release, false, created);
-    save(join(staging, "update.json"), metadata, false, created);
+    if (metadata) save(join(staging, "update.json"), metadata, false, created);
     if (title) save(join(staging, "version.json"), title, false, created);
     inspect(staging, true);
     if (!windows) syncDirectory(staging);
     check();
-    renameSync(staging, ready);
+    renamePatiently(staging, ready);
   } catch (error) {
     check();
     for (const file of created) unlinkSync(file);
@@ -651,12 +703,13 @@ async function installNewest(root: string, pressed: boolean) {
   removeOlder(root);
 }
 
-/** Keeps the first version, which the launcher was signed with, the one before and the newest: an update by itself would fill the disk in time. */
+/** Keeps the one before and the newest, and the first where `bootstrap.json` names it: an update by itself would fill the disk in time. */
 function removeOlder(root: string) {
   try {
     const { lock, owned } = lockHostInstallation(root, false);
     try {
-      for (const n of installedVersions(root).versions.slice(1, -2)) {
+      const named = !standalone || !signed(read(join(root, "bootstrap.json"))).newer;
+      for (const n of installedVersions(root).versions.slice(named ? 1 : 0, -2)) {
         const retired = join(root, ".stage-" + randomUUID());
         owned();
         renameSync(join(root, "build-" + n), retired);
@@ -679,7 +732,7 @@ function installFiles(root: string, source: string) {
   const install = inspect(source, false);
   if (lstatSync(root, { throwIfNoEntry: false })) throw unavailable();
   const manager = read(__filename, 8 * 1024 * 1024);
-  const support = standalone ? bootstrap(source, install.record, manager) : [];
+  const support = standalone ? bootstrap(source, () => install.record, manager) : [];
   const { lock, owned } = lockHostInstallation(root, true);
   try {
     if (readdirSync(root).some(name => name !== "install.lock")) throw unavailable();
@@ -707,8 +760,8 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
     if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).some(name => PROFILE.test(name));
     check(root, true);
     const names = readdirSync(root);
-    if (!names.every(name => incidental(root, name) || stillRuns(name))) return false;
-    for (const name of names) rmSync(join(root, name), { force: true });
+    if (!names.every(name => leftover(root, name) || stillRuns(name))) return false;
+    for (const name of names) rmSync(join(root, name), { recursive: true, force: true });
     return true;
   } catch { return false; }
 }
@@ -726,8 +779,8 @@ function removeEmptied(root: string) {
     if (beside.length && !beside.some(name => PROFILE.test(name))) return;
     for (const dir of [root, base]) {
       const names = readdirSync(dir);
-      if (!names.every(name => dir === root ? incidental(root, name) || stillRuns(name) : finderFile(base, name))) return;
-      for (const name of names) if (!stillRuns(name)) rmSync(join(dir, name), { force: true });
+      if (!names.every(name => dir === root ? leftover(root, name) || stillRuns(name) : finderFile(base, name))) return;
+      for (const name of names) if (!stillRuns(name)) rmSync(join(dir, name), { recursive: true, force: true });
       rmdirSync(dir);
     }
   } catch { /* It is gone already, or somebody installs again. */ }
@@ -755,7 +808,7 @@ function installUser() {
       check(base, true);
       check(root, true);
       const { versions, latest } = installedVersions(root);
-      bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
+      bootstrap(root, () => read(join(root, "build-" + versions[0], "release.json"), RECORD_LIMIT), read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
       current = latest;
     } catch {
       throw new UpdateRefused(`Installation in progress or existing folder unverified. Check ${HOME} before retrying.`);
@@ -779,7 +832,7 @@ function installUser() {
       throw error;
     }
     try {
-      renameSync(staged, root);
+      renamePatiently(staged, root);
     } catch (error) {
       if (!removed) rmdirSync(base);
       throw error;
@@ -902,7 +955,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
     if (action === "uninstall") unlock = updateLock(root);
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
-    if (action === "build-version" && args.length === 1) return console.log(called(root, latest).replace(/^i/, "I"));
+    if ((action === "build-version" || action === "--version") && args.length === 1) return console.log(called(root, latest).replace(/^i/, "I"));
     if (manualStop) {
       try { recordServiceStop(root, args); } catch {
         console.error("Could not record the manual stop. Continuing with the owner command. Check the interrupted update before restarting.");
@@ -915,7 +968,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
       ? nothingRuns(root) : undefined;
     try {
       if (action === "uninstall" && args.length === 1) {
-        const support = standalone ? bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(__filename, 8 * 1024 * 1024)) : [];
+        const support = standalone ? bootstrap(root, () => read(join(root, "build-" + versions[0], "release.json"), RECORD_LIMIT), read(__filename, 8 * 1024 * 1024)) : [];
         // Every version is checked before any is removed.
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
         const ready = join(root, READY);
@@ -930,7 +983,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
         }
         unlinkSync(__filename);
         for (const name of readdirSync(root))
-          if (incidental(root, name) || UPDATE_FILES.includes(name) || unfinished(root, name)) rmSync(join(root, name), { force: true });
+          if (leftover(root, name) || UPDATE_FILES.includes(name) || unfinished(root, name)) rmSync(join(root, name), { recursive: true, force: true });
         removeStartFile(join(root, launcher));
         return console.log(builtPlace ? `Uninstalled ${builtPlace.title}. Your repositories, workspaces and chats stay on this computer.` : "Uninstalled internal host. Profiles retained.");
       }

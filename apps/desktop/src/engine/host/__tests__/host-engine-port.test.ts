@@ -41,6 +41,7 @@ vi.mock("../../git/default-branch", async importOriginal => {
 });
 
 import { createHash, randomUUID } from "node:crypto";
+import { CLAUDE_HOST_ENV } from "../../agents/adapters/claude-sdk/host-sandbox";
 import { deleteChat, upsertChat as upsertEngineChat, getChat, updateChatProviderIdentity } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
@@ -2245,7 +2246,7 @@ describe("a served host runs the providers' own sessions", () => {
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
       expect(fake.state.opened).toEqual([{
         agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: runtime.executable,
-        env: { ZEROS_PERMISSION_MODE: "default" },
+        env: { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" },
       }]);
       fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running them." } } });
       fake.state.events!.onPermissionRequest("claude", "perm-1", {
@@ -2317,7 +2318,7 @@ describe("a served host runs the providers' own sessions", () => {
       const native = new HostWorkspaceBindings(hostDbOf(second.running)).get(workspaceId)!.nativeWorkspaceId;
       expect(fake.state.opened[1]).toEqual({
         agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: second.runtime.executable,
-        env: { ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
+        env: { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
       });
       // Only the host's sentence would say a resume failed; this one didn't.
       expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
@@ -2496,7 +2497,7 @@ describe("a served host runs the providers' own sessions", () => {
 
       const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string };
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
-      expect(fake.state.opened[0]!.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+      expect(fake.state.opened[0]!.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
       fake.state.advertised = [{ value: "claude-opus", label: "Opus" }];
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
@@ -2536,7 +2537,7 @@ describe("a served host runs the providers' own sessions", () => {
       provider: "claude", installed: null, runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in",
       allowed: true, unavailable: [],
     };
-    const model = "claude-fable-5-2", env = { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: model };
+    const model = "claude-fable-5-2", chosen = { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: model }, env = { ...CLAUDE_HOST_ENV, ...chosen };
     let issued = { controllerId: "", secret: "" }, workspaceId = "";
     const connect = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
       const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
@@ -2585,7 +2586,7 @@ describe("a served host runs the providers' own sessions", () => {
       expect(await choose({ effort: "low" })).toEqual(saved);
       expect(fake.state.changed).toEqual([]);
       await run("session-1");
-      expect(fake.state.changed).toEqual([`config:session-1:${JSON.stringify({ ...env, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" })}`]);
+      expect(fake.state.changed).toEqual([`config:session-1:${JSON.stringify({ ...chosen, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" })}`]);
       await a.client.close();
     } finally {
       await first.running.stop();

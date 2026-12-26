@@ -7933,6 +7933,9 @@ export class AgentGateway {
     // Session dir must exist before adapters write per-session config into
     // it (idempotent).
     await fsp.mkdir(sessionsRoot(), { recursive: true });
+    // Another chat may have opened meanwhile. A second adapter would replace the one that has its session.
+    const meanwhile = this.adapters.get(agentId);
+    if (meanwhile) return meanwhile;
 
     const ctx: AgentAdapterContext = {
       projectRoot: this.projectRoot,

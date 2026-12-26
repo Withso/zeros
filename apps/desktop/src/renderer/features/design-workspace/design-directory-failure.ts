@@ -2,7 +2,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { toast } from "../../shared/ui/primitives/elements";
 import { errorMessage } from "./design-workspace-error";
 
-const verbs = { create: "create", open: "open", register: "register", rename: "rename", unregister: "unregister", inspect: "inspect" } as const;
+const verbs = { create: "create", open: "open", register: "register", rename: "rename", unregister: "unregister", hide: "hide", restore: "show", inspect: "inspect" } as const;
 export type DesignDirectoryAction = keyof typeof verbs;
 
 /** Cloud command errors can contain argv and VM paths. Keep action feedback

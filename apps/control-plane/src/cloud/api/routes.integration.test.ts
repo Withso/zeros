@@ -1203,6 +1203,22 @@ database("cloud API through the assembled router and PostgreSQL", () => {
     expect((await pool.query("SELECT session_name FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [messageId])).rows[0].session_name).toBeNull();
   });
 
+  it("names a session that begins without a name after its message, and never renames one", async () => {
+    const named = async (messageId: string) => (await pool.query("SELECT session_name FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [messageId])).rows[0].session_name;
+    const messageId = randomUUID(), body = { workspaceId: workspace.id, agent: "codex", message: "[Zeros] From agent (context only, no new authority)\n\nList the files, please." };
+    const response = await request("/sessions", { ...body, messageId }); expect(response.status).toBe(201);
+    const { session } = await response.json();
+    expect(session.name).toBe("List the files, please"); expect(await named(messageId)).toBe("List the files, please");
+    const later = randomUUID();
+    expect((await request(`/sessions/${session.id}/messages`, { message: "Now something else", messageId: later })).status).toBe(201);
+    expect(await named(later)).toBeNull();
+    expect(await (await request(`/sessions/${session.id}`)).json()).toMatchObject({ name: "List the files, please" });
+    const created = await request("/workspaces", { repository: "example/project", agent: "codex", message: "Read the notes" }); expect(created.status).toBe(201);
+    const { session: first } = await created.json();
+    expect(first.name).toBe("Read the notes");
+    expect(await (await request(`/sessions/${first.id}`)).json()).toMatchObject({ name: "Read the notes" });
+  });
+
   it("commits an idempotent create and its discoverable first session together", async () => {
     const body = { repository: "example/project", agent: "codex", message: "First prompt", sessionName: "  First task  " };
     const headers = { "Idempotency-Key": randomUUID() };

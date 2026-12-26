@@ -6,12 +6,16 @@ function Install-Zeros {
   $ErrorActionPreference = 'Stop'
   $from = 'https://github.com/Withso/zeros/releases/download/zeros-alpha'
   $key = 'AAAAC3NzaC1lZDI1NTE5AAAAIElJ1+pbNxBP3OdQkhPUfgOUSOOcvF/j+Hdfk1JW1One' # gitleaks:allow
+  # A second one that counts as well, for the day when the first one has to go. Alpha has none.
+  $spare = ''
   $work = $null
   $because = 'Something went wrong.'
   # It runs in the person's own window: `exit` would close that.
   $global:LASTEXITCODE = 1
   try {
     if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { $because = "This computer's administrator only allows signed programs in PowerShell."; throw 'language' }
+    $because = 'There is no package yet.'
+    if (!$key) { throw 'key' }
     # Named, so that PowerShell doesn't search all its modules for each command: that can take half a minute.
     Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management
     $because = 'It runs on Windows 10 (version 1809), Windows 11 and Windows Server 2019, or newer.'
@@ -47,9 +51,9 @@ function Install-Zeros {
     if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($folder), $acl) } else { $null = [IO.Directory]::CreateDirectory($folder, $acl) }
     $work = $folder
 
-    # GitHub sends each download on to its own file server, once.
+    # Each download may be sent on: what comes is checked against the key, whoever it comes from.
     function Open-ZerosFile([Uri]$address, [int]$hops) {
-      if ($address.Scheme -cne 'https' -or ($address.Host -cne 'github.com' -and $address.Host -cnotlike '*.githubusercontent.com')) { throw 'address' }
+      if ($address.Scheme -cne 'https') { throw 'address' }
       $request = [Net.WebRequest]::Create($address)
       $request.AllowAutoRedirect = $false
       $request.UserAgent = 'zeros-install'
@@ -66,7 +70,7 @@ function Install-Zeros {
         $response = $null
         $file = $null
         try {
-          $response = Open-ZerosFile "$from/$name" 1
+          $response = Open-ZerosFile "$from/$name" 5
           $stream = $response.GetResponseStream()
           $file = [IO.File]::Open([IO.Path]::Combine($work, $to), 'Create', 'Write', 'None')
           $buffer = New-Object byte[] 65536
@@ -97,7 +101,7 @@ function Install-Zeros {
     $index = $list.Substring(0, $at)
     [IO.File]::WriteAllBytes("$work\index", $latin.GetBytes($index))
     [IO.File]::WriteAllBytes("$work\index.sig", $latin.GetBytes($list.Substring($at)))
-    [IO.File]::WriteAllBytes("$work\allowed", $latin.GetBytes("zeros ssh-ed25519 $key`n"))
+    [IO.File]::WriteAllBytes("$work\allowed", $latin.GetBytes((-join ($key, $spare | Where-Object { $_ } | ForEach-Object { "zeros ssh-ed25519 $_`n" }))))
     # From the file itself: PowerShell can put a mark of its own before what it hands to another program.
     $check = New-Object Diagnostics.ProcessStartInfo([IO.Path]::Combine($env:SystemRoot, 'System32\cmd.exe'), "/d /s /c `"`"$verifier`" -Y verify -f allowed -I zeros -n zeros-host-release -s index.sig < index >nul 2>nul`"")
     $check.WorkingDirectory = $work

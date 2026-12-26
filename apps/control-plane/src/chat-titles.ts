@@ -76,6 +76,26 @@ const ResponseSchema = z.object({
     .min(1),
 });
 
+/** Those of https://developers.openai.com/api/docs/guides/error-codes that say what somebody has to do, and the older ones. */
+const REASONS = new Set(["credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+  "organization_usage_limit_exceeded", "slow_down", "insufficient_quota", "invalid_api_key", "model_not_found", "rate_limit_exceeded",
+  "account_deactivated", "billing_hard_limit_reached"]);
+const said = new Map<string, number>();
+/** Without a title the app names the chat by its opening words, so nobody would notice that the service is down. One line for each
+ * reason in ten minutes: OpenAI's status and one of its known codes, never its words, the prompt or the key. */
+function withoutTitle(reason: string): null {
+  if (Date.now() - (said.get(reason) ?? -Infinity) >= 10 * 60_000) {
+    said.set(reason, Date.now());
+    console.warn(`[chat-titles] no title: ${reason}`);
+  }
+  return null;
+}
+async function refusal(response: Response): Promise<string> {
+  const body: unknown = await response.json().catch(() => null);
+  const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
+  return `OpenAI answered ${response.status}${typeof code === "string" && REASONS.has(code) ? ` (${code})` : ""}`;
+}
+
 export async function generateChatTitle(
   apiKey: string,
   prompt: string,
@@ -99,26 +119,24 @@ export async function generateChatTitle(
       signal: AbortSignal.timeout(TIMEOUT_MS),
       redirect: "error",
     });
-    if (!response.ok) {
-      await response.body?.cancel();
-      return null;
-    }
+    if (!response.ok) return withoutTitle(await refusal(response));
     const parsed = ResponseSchema.safeParse(await response.json());
-    if (!parsed.success) return null;
+    if (!parsed.success) return withoutTitle("OpenAI's answer had another form");
     // Responses can place metadata before the assistant message. Never treat
     // a reasoning item, refusal, or tool call as title text.
-    return sanitizeChatTitle(
-      parsed.data.output
-        .flatMap((item) =>
-          item.type === "message"
-            ? [item.content.map((part) => part.text).join("")]
-            : [],
-        )
-        .join("\n"),
-    );
-  } catch {
+    const answer = parsed.data.output
+      .flatMap((item) =>
+        item.type === "message"
+          ? [item.content.map((part) => part.text).join("")]
+          : [],
+      )
+      .join("\n");
+    // Only how long it was: the words are the person's.
+    return sanitizeChatTitle(answer) ??
+      withoutTitle(`OpenAI's answer was no title (${answer.trim().split(/\s+/).filter(Boolean).length} words)`);
+  } catch (error) {
     // Never log prompts, generated text, keys, or upstream error bodies.
-    return null;
+    return withoutTitle((error as Error | null)?.name === "TimeoutError" ? "OpenAI took too long" : "OpenAI couldn't be reached");
   }
 }
 

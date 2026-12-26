@@ -33,7 +33,7 @@ import {
   readDirectoryDesignLayout,
   refreshDesignManifestDiscovery,
 } from "../metadata";
-import { designRegistryAtGitRef } from "../metadata-git";
+import { designRegistrationsAtGitRef } from "../metadata-git";
 import {
   rememberRecognizedDesignDirectories,
   stickyRecognizedDesignDirectories,
@@ -270,17 +270,11 @@ describe("reading Design directory pages", () => {
       `${pagesDirectory}/meta/design.toml`,
       pagesManifest.replace("version = 3", "version = 99"),
     );
-    expect((await designRegistryAtGitRef(root, ":"))?.directories).toEqual({
-      design_pages: { path: pagesDirectory },
-    });
-    expect((await designRegistryAtGitRef(root, "HEAD"))?.directories).toEqual({
-      design_pages: { path: pagesDirectory },
-    });
+    expect(await designRegistrationsAtGitRef(root, ":")).toEqual([{ id: "design_pages", path: pagesDirectory }]);
+    expect(await designRegistrationsAtGitRef(root, "HEAD")).toEqual([{ id: "design_pages", path: pagesDirectory }]);
     await write(`${pagesDirectory}/meta/design.toml`, pagesManifest);
     await runGit(root, ["mv", "--", pagesDirectory, "apps/Moved"]);
-    expect(
-      (await designRegistryAtGitRef(root, ":"))?.directories.design_pages.path,
-    ).toBe("apps/Moved");
+    expect(await designRegistrationsAtGitRef(root, ":")).toEqual([{ id: "design_pages", path: "apps/Moved" }]);
     expect(await discoverDesignDirectories(root)).toEqual([
       "apps/Moved",
       pagesDirectory,

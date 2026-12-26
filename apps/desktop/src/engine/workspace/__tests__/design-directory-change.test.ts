@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesignDirectoryChange, DesignDirectoryChangeReply, DesignDirectoryListing } from "@zeros/design-runtime/directories";
-import { closeState, createWorkspace, setStateRootForTesting } from "../../git";
+import { archiveWorkspace, closeState, createWorkspace, setStateRootForTesting } from "../../git";
+import { archiveSnapshotRef } from "../../git/turns-git";
 import { insertWorkspace } from "../../git/state";
 import { forgetDesignDirectoryName } from "../../design/directory-registry";
 import { resetWorkspaceDesignApisForTests } from "../../design/design-api";
@@ -14,6 +15,7 @@ import { commitDesignMetadata } from "../../design/metadata";
 import * as metadataStorage from "../../design/metadata-storage";
 import { getDesignRuntimeAudit, setDesignRuntimeAudit } from "../../design/runtime-audits";
 import { getDesignSelection, setDesignSelection } from "../../design/selection";
+import { previewCodeAgentTerritory } from "../../agents/gateway";
 import { WorkspaceService } from "../service";
 
 type Frame = { file: string; frameId: string; title: string; pageId: string; x: number; y: number; sourceVersion: string };
@@ -34,6 +36,12 @@ describe("changing a workspace's Design folders", () => {
   });
   const snapshot = async () => (await call("design.snapshot")).snapshot;
   const file = (...parts: string[]) => path.join(checkout, ...parts);
+  /** These folders got their registration long before any other. */
+  const older = (...folders: string[]) => {
+    const { designStorageFileChangedAt: changedAt } = metadataStorage;
+    vi.spyOn(metadataStorage, "designStorageFileChangedAt").mockImplementation((at, name) =>
+      changedAt(at, name) - (folders.some((folder) => name.startsWith(`${folder}/`)) ? 60_000 : 0));
+  };
   const commit = () => { git("add", "-A"); git("commit", "-qm", "Designs"); };
   /** What the next start of the engine finds: nothing kept in memory, nothing remembered beside the checkout. */
   const restart = async () => {
@@ -134,6 +142,48 @@ describe("changing a workspace's Design folders", () => {
     const redone = await snapshot();
     expect({ frames: redone.frames, pages: redone.pages }).toEqual({ frames: before.frames, pages: before.pages });
     expect(existsSync(file(first))).toBe(false);
+  });
+
+  it("goes on in a renamed folder when Git brings back the old one, and gives that one an ID of its own", async () => {
+    await call("design.frame.create", { title: "Hero" });
+    commit();
+    const { directoryId } = await snapshot();
+    await change({ kind: "rename", directory: first, name: "Renamed" });
+    git("checkout", "--", first);
+    older("Renamed");
+    await restart();
+    expect(await listing()).toMatchObject({ directories: ["Renamed"], hidden: [first], directoryIds: { Renamed: directoryId }, active: "Renamed", target: { directory: "Renamed", exists: true } });
+    await call("design.frame.create", { title: "Later" });
+    await expect(service.handle("settings.write", {
+      layer: "workspace-local", repoRoot: checkout, confirmDesignDirectoryChange: true, patch: { design: { directory: first, directory_id: null } },
+    })).rejects.toThrow(/same ID as "Renamed"/);
+
+    const { listing: both } = await change({ kind: "restore", directory: first });
+    expect(both).toMatchObject({ directories: ["Renamed", first].sort(), hidden: [], directoryIds: { Renamed: directoryId }, active: "Renamed" });
+    expect(both.directoryIds[first]).not.toBe(directoryId);
+    await open(first);
+    expect((await snapshot()).frames.map(({ title }) => title)).toEqual(["Hero"]);
+    expect((await call("design.frame.create", { title: "Old" })).snapshot.directory).toBe(first);
+    await open("Renamed");
+    expect((await snapshot()).frames.map(({ title }) => title).sort()).toEqual(["Hero", "Later"]);
+  });
+
+  it("opens the first folder beside a committed copy of it, and lets an agent start beside both", async () => {
+    await call("design.frame.create", { title: "Hero" });
+    execFileSync("cp", ["-Rp", file(first), file("A copy")]);
+    older(first);
+    commit();
+    await restart();
+    expect(await listing()).toMatchObject({ directories: [first], hidden: ["A copy"], active: first });
+    expect((await call("design.frame.create", { title: "Later" })).snapshot.directory).toBe(first);
+    const territory = await previewCodeAgentTerritory({ cwd: checkout, workspaceRoot: checkout, repoRoot: repo });
+    expect(territory).toMatchObject({ designDirectory: file(first) });
+    expect(territory!.protectedDesignDirectories).toEqual(expect.arrayContaining([file("A copy"), file(first)]));
+    commit();
+
+    await change({ kind: "restore", directory: "A copy" });
+    expect(git("diff", "--name-only", "--", "A copy")).toBe('A copy/meta/design.toml');
+    expect(await change({ kind: "hide", directory: first })).toMatchObject({ listing: { directories: ["A copy"], hidden: [first], active: "A copy" } });
   });
 
   it.each(["design.history.undo", "design.history.redo", "design.frame.rename"])("loses no step when %s comes at the same moment as a rename", async (op) => {
@@ -247,12 +297,61 @@ describe("changing a workspace's Design folders", () => {
     expect(await snapshot()).toMatchObject({ directoryId: before.directoryId, frames: before.frames, pages: before.pages });
   });
 
-  it("does not bring back a folder whose ID another one has now", async () => {
+  it("brings back a folder with a new ID when a copy of it has the old one", async () => {
     await change({ kind: "create", directory: "Brand" });
     await change({ kind: "hide", directory: first });
     execFileSync("cp", ["-R", file(first), file("Copy")]);
     await rename(file("Copy/meta/design.unregistered.toml"), file("Copy/meta/design.toml"));
-    expect(await change({ kind: "restore", directory: first })).toMatchObject({ refused: "taken", listing: { hidden: [first] } });
+    const { directoryIds } = await listing();
+    const reply = await change({ kind: "restore", directory: first });
+    expect(reply).toMatchObject({ directory: first, listing: { hidden: [], directories: ["Brand", "Copy", first].sort(), directoryIds } });
+    expect(new Set(Object.values(reply.listing.directoryIds)).size).toBe(3);
+  });
+
+  it("keeps the folder the workspace has open, also when its registration is written again or Git writes both at once", async () => {
+    await call("design.frame.create", { title: "Hero" });
+    await change({ kind: "rename", directory: first, name: "Shop" });
+    const { directoryId } = await snapshot();
+    execFileSync("cp", ["-R", file("Shop"), file("A copy")]);
+    older("A copy");
+    const kept = { directories: ["Shop"], hidden: ["A copy"], directoryIds: { Shop: directoryId }, active: "Shop" };
+    expect(await listing()).toMatchObject(kept);
+    await call("design.frame.create", { title: "Later" });
+    vi.restoreAllMocks();
+    commit();
+    git("rm", "-rq", "Shop", "A copy");
+    git("reset", "-q", "--hard", "HEAD");
+    await restart();
+    expect(await listing()).toMatchObject(kept);
+    expect((await snapshot()).frames.map(({ title }) => title)).toEqual(["Hero", "Later"]);
+
+    older("A copy");
+    expect(await change({ kind: "rename", directory: "Shop", name: "Store" })).toMatchObject({ directory: "Store", listing: { directories: ["Store"], directoryIds: { Store: directoryId } } });
+    git("checkout", "--", "Shop");
+    await restart();
+    expect(await listing()).toMatchObject({ directories: ["Store"], hidden: ["A copy", "Shop"], active: "Store" });
+  });
+
+  it("takes the first name in a workspace that never had either folder open, but none inside another folder", async () => {
+    await change({ kind: "rename", directory: first, name: "Shop" });
+    await change({ kind: "create", directory: "Brand" });
+    for (const copy of ["Shop copy", "Brand/Inner"]) execFileSync("cp", ["-R", file("Shop"), file(copy)]);
+    commit();
+    ({ path: checkout, workspaceId } = await createWorkspace({ repoRoot: repo, repoSlug: "design-folders-other", baseBranch: git("branch", "--show-current") }));
+    expect(await listing()).toMatchObject({ directories: ["Brand", "Shop"], hidden: ["Brand/Inner", "Shop copy"] });
+    await open("Shop");
+    expect((await call("design.frame.create", { title: "Later" })).snapshot.directory).toBe("Shop");
+    const territory = await previewCodeAgentTerritory({ cwd: checkout, workspaceRoot: checkout, repoRoot: repo });
+    expect(territory!.protectedDesignDirectories).toEqual(["Brand", "Brand/Inner", "Shop", "Shop copy"].map((folder) => file(folder)));
+  });
+
+  it("archives a workspace with both a folder and an ignored copy of it", async () => {
+    await writeFile(file(".gitignore"), `${readFileSync(file(".gitignore"), "utf8")}/Copy/\n`);
+    execFileSync("cp", ["-R", file(first), file("Copy")]);
+    await archiveWorkspace({ workspaceId, stashUncommitted: true });
+    checkout = repo;
+    const kept = git("ls-tree", "-r", "--name-only", archiveSnapshotRef(workspaceId)).split("\n");
+    expect(kept).toEqual(expect.arrayContaining([`${first}/meta/canvas.json`, "Copy/meta/canvas.json"]));
   });
 
   it("does not move or hide a folder an agent works beside, and lets it be brought back", async () => {
@@ -296,6 +395,19 @@ describe("changing a workspace's Design folders", () => {
     const { frames: [frame] } = await snapshot();
     expect(frame).toMatchObject({ title: "Home", x: 8, y: 16 });
     expect(readFileSync(file("Renamed", frame!.file), "utf8")).toContain("<h1");
+  });
+
+  it("brings the open folder of the older layout along at its next edit, not a copy of it", async () => {
+    await mkdir(file("Old"));
+    await writeFile(file("Old/home.html"), "<!doctype html><title>Home</title><h1>Hello</h1>");
+    commitDesignMetadata(checkout, "Old", JSON.stringify({ version: 3, frames: { "home.html": { x: 8, y: 16, w: 640, h: 400, z: 1 } } }));
+    await open("Old");
+    await snapshot();
+    execFileSync("cp", ["-R", file("Old"), file("A copy")]);
+    older("A copy");
+    expect((await call("design.frame.create", { title: "Later" })).snapshot).toMatchObject({ directory: "Old" });
+    expect(await listing()).toMatchObject({ hidden: ["A copy"], active: "Old" });
+    expect(existsSync(file("Old/meta/design.toml"))).toBe(true);
   });
 
   it("changes only this workspace, never the repository's own folder, and nothing for a remote client", async () => {
