@@ -56,7 +56,7 @@ struct SessionTimelineScroll: View {
     var body: some View {
         let outgoing = SessionOutgoing.messages(model), page = page
         let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: outgoing, files: extras.files,
-                                          stopped: extras.stopped)
+                                          stopped: extras.stopped, above: model.backgroundRows.helpers)
         let ids = outgoing.map(\.id)
         measured(chat(page, rows), rows)
             .onAppear(perform: appear)
@@ -156,7 +156,8 @@ struct SessionTimelineScroll: View {
     // MARK: Where the chat opens
 
     private func appear() {
-        model.atEnd = openedAt == nil && !placed
+        // Back from another page the chat stands where it was.
+        if placed { judge() } else { model.atEnd = openedAt == nil }
         if model.jumpTarget != nil {
             placed = true
         } else if let place = openedAt, !placed {
@@ -199,6 +200,8 @@ struct SessionTimelineScroll: View {
                 guard !Task.isCancelled, !track.byHand else { return }
                 bring(to: place)
             }
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled, !track.isScrolling { judge() }
         }
     }
 
@@ -209,6 +212,7 @@ struct SessionTimelineScroll: View {
     /// Leaving keeps the place you last stopped at for the next time. A chat you only looked at keeps the one it opened at.
     private func leave() {
         track.settling?.cancel()
+        track.following?.cancel()
         if track.isScrolling { keepPlace() }
         if track.moved { store.place = track.place }
     }
@@ -233,27 +237,54 @@ struct SessionTimelineScroll: View {
         // Your scroll, or one VoiceOver makes, reads where it takes the chat from now on.
         if phase != .idle, !track.toLatest, !targetsOn { targetsOn = true }
         // Read where it stops, not as the screen is taken away: by then it can report nothing in sight.
-        if phase == .idle { keepPlace() }
+        if phase == .idle {
+            judge()
+            keepPlace()
+        }
     }
 
     private func moved(from old: SessionTimelineEnd?, to new: SessionTimelineEnd) {
+        track.end = new
         if new.needsScroll, !isLong { isLong = true }
         guard placed || track.byHand else { return }
         // Words that are written at the end, and a message field that grows, keep the chat at its end.
-        if let old, model.atEnd, editing == nil, !track.isLeaving, new.wasPushedAway(from: old) {
-            position.scrollTo(edge: .bottom)
-        } else if model.atEnd != new.isNear {
-            model.atEnd = new.isNear
-            if new.isNear { unseen = false }
+        switch new.step(from: old, wasAtEnd: model.atEnd, isHeld: editing == nil && !track.isLeaving) {
+        case .follow: follow()
+        case .at(let isAtEnd): stand(isAtEnd)
+        }
+    }
+
+    private func stand(_ isAtEnd: Bool) {
+        if model.atEnd != isAtEnd { model.atEnd = isAtEnd }
+        if isAtEnd, unseen { unseen = false }
+    }
+
+    /// The chat stands still, so its newest place says whether that is its end.
+    private func judge() {
+        if let end = track.end, placed || track.byHand { stand(end.isNear) }
+    }
+
+    /// Goes along with its end. A jump can get lost while something else moves the chat, and then nothing reports a new
+    /// place, so it looks once more.
+    private func follow() {
+        position.scrollTo(edge: .bottom)
+        track.following?.cancel()
+        track.following = Task {
+            for again in [true, false] {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, !track.isScrolling, let end = track.end, !end.isNear else { return }
+                if again, model.atEnd, editing == nil { position.scrollTo(edge: .bottom) } else { judge() }
+            }
         }
     }
 
     private func changed(from old: SessionTimelineRow?, to new: SessionTimelineRow?) {
-        guard placed, old != nil, new != nil else { return }
+        guard placed, let old, let new else { return }
         if !model.atEnd {
-            unseen = true
-        } else if old?.id != new?.id, editing == nil, !track.isLeaving {
-            position.scrollTo(edge: .bottom)
+            // What you sent yourself is no news, neither on its way nor when it arrives.
+            if !new.isOnItsWay, !(old.id == new.id && old.isOnItsWay) { unseen = true }
+        } else if old.id != new.id, editing == nil, !track.isLeaving {
+            follow()
         }
     }
 
@@ -275,12 +306,14 @@ struct SessionTimelineScroll: View {
         track.place = nil
         track.moved = true
         track.toLatest = true
+        unseen = false
         withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(edge: .bottom) }
         track.settling = Task {
             // A long way down goes over rows whose heights were only guessed, and can stop short.
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, !model.atEnd, !track.isByHandNow else { return }
-            position.scrollTo(edge: .bottom)
+            guard !Task.isCancelled, !track.isByHandNow else { return }
+            judge()
+            if !model.atEnd { follow() }
         }
     }
 

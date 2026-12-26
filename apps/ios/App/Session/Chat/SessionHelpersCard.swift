@@ -69,6 +69,7 @@ struct SessionHelpersCard: View {
                 SessionHelperMark(id: helper.id, state: helper.state)
             }
             .padding(.vertical, 10).padding(.horizontal, 2)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: helper.name))

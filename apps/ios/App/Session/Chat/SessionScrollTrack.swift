@@ -18,6 +18,10 @@ import SwiftUI
     var nearTop = false
     /// The last try to read earlier ones failed. Your next scroll tries again.
     var earlierFailed = false
+    /// The newest place of the chat's end. Whether the chat is there is always read from this one.
+    var end: SessionTimelineEnd?
+    /// Looks once more whether the chat followed its end.
+    var following: Task<Void, Never>?
     /// The repeated jumps that bring the chat to where it opens, while rows settle. A jump you ask for ends them.
     var settling: Task<Void, Never>?
 
@@ -32,20 +36,22 @@ import SwiftUI
 nonisolated struct SessionTimelineEnd: Equatable {
     let isNear: Bool
     let content: CGFloat
-    /// The height between the bars, above the message field and the keyboard.
+    /// The height between the bars, above the message field and the keyboard. Apple's container is that already: what the
+    /// insets take is not in it.
     let room: CGFloat
 
     /// Nil while a screen that is being taken away reports no size, which says nothing about where the chat is.
     init?(_ geometry: ScrollGeometry) {
         guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
-        self.init(offset: geometry.contentOffset.y, content: geometry.contentSize.height, container: geometry.containerSize.height,
-                  top: geometry.contentInsets.top, bottom: geometry.contentInsets.bottom)
+        self.init(seen: geometry.visibleRect.maxY, content: geometry.contentSize.height, room: geometry.containerSize.height)
     }
 
-    init(offset: CGFloat, content: CGFloat, container: CGFloat, top: CGFloat, bottom: CGFloat) {
-        isNear = offset + container - bottom >= content - 16
+    /// `seen`: how far down the content is in sight.
+    init(seen: CGFloat, content: CGFloat, room: CGFloat) {
+        // A chat shorter than its room has nothing below it, wherever you pull it.
+        isNear = seen >= content - 16 || content <= room
         self.content = content
-        room = container - top - bottom
+        self.room = room
     }
 
     /// Words were added at the end, or the message field took more room. Whether it was near before says nothing: an
@@ -53,4 +59,13 @@ nonisolated struct SessionTimelineEnd: Equatable {
     func wasPushedAway(from old: SessionTimelineEnd) -> Bool { !isNear && (content > old.content || room < old.room) }
 
     var needsScroll: Bool { content > room }
+
+    enum Step: Equatable { case follow, at(Bool) }
+
+    /// What a chat does that comes from `old` to this: it follows its end, or it says whether it is there. `wasAtEnd`: it
+    /// stood at its end. `isHeld`: nothing else decides where it stands, such as your finger or a message you change.
+    func step(from old: SessionTimelineEnd?, wasAtEnd: Bool, isHeld: Bool) -> Step {
+        if let old, wasAtEnd, isHeld, wasPushedAway(from: old) { return .follow }
+        return .at(isNear)
+    }
 }

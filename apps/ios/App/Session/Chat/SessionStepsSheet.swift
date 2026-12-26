@@ -81,9 +81,7 @@ private struct SessionStepsList: View {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .defaultScrollAnchor(work.isRunning ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
-            } action: { visible = $1 }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { visible = $1 }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in
                 guard new > old, old > 0, follows, work.isRunning, let newest = work.steps.last else { return }
                 withAnimation(motion) { reader.scrollTo(newest.id, anchor: .bottom) }

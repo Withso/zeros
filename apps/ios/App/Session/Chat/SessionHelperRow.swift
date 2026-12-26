@@ -66,7 +66,6 @@ struct SessionHelperRow<Mark: View>: View {
             }
             .frame(minHeight: high)
         }
-        .contentShape(.rect)
     }
 
     private var time: some View { SessionTimeCount(since: since, until: until, size: 12, color: quiet) }

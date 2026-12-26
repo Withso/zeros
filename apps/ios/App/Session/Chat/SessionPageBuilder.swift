@@ -95,7 +95,8 @@ nonisolated struct SessionPageBuilder {
             let isOver = !isWorking || stretch.endedAt != nil || (inputs.waitsForTasks && !scope.isHelper)
             var place = Place(stretch: stretch, isWorking: isWorking,
                               answers: SessionAnswers(scope.rows, in: stretch.rows, isOver: isOver))
-            if !isOver, let last = stretch.rows.last, isWritten(scope.rows[last]) { place.writing = last }
+            // While a card waits for you the agent writes nothing: its last words are whole.
+            if !isOver, scope.isHelper || !inputs.waitsForYou, let last = stretch.rows.last, isWritten(scope.rows[last]) { place.writing = last }
             for index in stretch.rows { read(scope.rows[index], at: index, of: scope, &place, &todos, into: &feed) }
             if isWorking { live = self.live(scope, place, isOver: isOver, &feed) }
         }

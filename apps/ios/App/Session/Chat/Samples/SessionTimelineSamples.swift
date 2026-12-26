@@ -25,7 +25,6 @@ extension SessionSample {
         case "folded-19": SessionSample(messages: folded)
         case "teammate-23": SessionSample(messages: shared, workspace: ["canExecute": true], senders: ["from-maya": "Maya"])
         case "answer-24": SessionSample(messages: answered)
-        case "thinking-29": SessionSample(messages: [.user(ask, ago: 4)], live: .working)
         case "groups-30": SessionSample(messages: working, live: .working)
         case "writing-31": SessionSample(messages: writing, live: .working)
         case "compacting-43": SessionSample(messages: compacting, live: .working)
@@ -40,7 +39,11 @@ extension SessionSample {
     private nonisolated static let startOfChat: Int64 = 1_798_103_520_000
     private nonisolated static let ask = "use the run stream loader for working rows, and match the timing of the Mac"
 
-    /// The steps that make "Explored n files".
+    private nonisolated static func searched(_ words: String, ago: Double? = nil) -> Message {
+        .tool("Grep", kind: "search", input: ["pattern": .string(words)], output: "App/ActivityLead.swift", ago: ago)
+    }
+
+    /// The steps that make "Read n files", and with a search among them "Explored n files".
     private nonisolated static func explored(_ files: String..., ago: Double? = nil) -> [Message] {
         files.map { .tool("Read", kind: "read", input: ["file_path": .string("App/" + $0)], output: "import SwiftUI", ago: ago) }
     }
@@ -76,8 +79,8 @@ extension SessionSample {
                 The setting is read once when the row appears and again when you change it, so you don’t have to open the chat again.
                 """),
             .user("good. now use it for working rows"),
-        ] + explored("WorkspaceRow.swift", "WorkspaceSearch.swift", "HomeList.swift")
-        + [.agent("I’ll start with the row on Home, because every other place takes its loader from there.")]
+        ] + explored("WorkspaceRow.swift", "HomeList.swift")
+        + [searched("RunStream"), .agent("I’ll start with the row on Home, because every other place takes its loader from there.")]
 
     /// More than one page of the server's history.
     private nonisolated static let long: [Message] = (1...250).flatMap { place -> [Message] in
@@ -86,7 +89,7 @@ extension SessionSample {
     }
 
     private nonisolated static let large: [Message] = [.user("how does the run stream loader work on iOS?")]
-        + explored("RunStream.swift", "PuzzleGlyph.swift", "ActivityLead.swift", "Shimmer.swift")
+        + explored("RunStream.swift", "PuzzleGlyph.swift", "ActivityLead.swift") + [searched("RunStream")]
         + [.agent("## Run stream on iOS\n\nIt draws the same pattern as the Mac, with the same timing: a new row starts every 95 ms.")]
 
     private nonisolated static let folded: [Message] = [
@@ -98,6 +101,7 @@ extension SessionSample {
             still use the old one.
             """),
     ] + explored("Home.swift", "Search.swift", "Chat.swift") + [
+        searched("ProgressView"),
         .agent("""
             I found nine places. Six of them can share one view, the other three need their own size.
 
@@ -116,7 +120,8 @@ extension SessionSample {
 
     private nonisolated static let working: [Message] = [
         .user(ask, ago: 130), .agent("I’ll look at how the rows get their mark first.", ago: 125),
-    ] + explored("ActivityLead.swift", "PuzzleGlyph.swift", "WorkspaceRow.swift", ago: 110) + [
+    ] + explored("ActivityLead.swift", "PuzzleGlyph.swift", ago: 110) + [
+        searched("style: .agent", ago: 100),
         .agent("Two places draw the mark on their own. I’ll give both the same view.", ago: 90),
     ] + edited("ActivityLead.swift", "PuzzleGlyph.swift", ago: 60) + [
         .agent("Both use one view now. I’ll check them on the iPhone.", ago: 35),
@@ -168,7 +173,8 @@ extension SessionSample {
     ] + edited("Pull.swift") + [.agent("Done. The list now rests 56 points lower while the loader runs.")]
 
     private nonisolated static let unknown: [Message] = [.user("how does the run stream loader work on iOS?")]
-        + explored("RunStream.swift", "PuzzleGlyph.swift", "ActivityLead.swift", "Shimmer.swift") + [
+        + explored("RunStream.swift", "PuzzleGlyph.swift", "ActivityLead.swift") + [
+            searched("RunStream"),
             .agent("It draws the same pattern as the Mac, with the same timing.", ["phase": "final_answer"]),
             .raw("hologram", ["scene": "loader"]),
             .agent("The rows on Home still use the agent mark. I can change them if you like."),

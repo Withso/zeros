@@ -15,9 +15,11 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
 
     /// The chat's rows and, after them, your messages that it doesn't have yet. A message keeps its id on the way into
     /// the chat, so its bubble stays the same one. `files`: what this iPhone sent along, which it can show at once.
+    /// `above`: helpers that stand over the message field while they go on. The chat has their card once they are done.
     static func all(_ items: [SessionItem], turns: [String: SessionTurn] = [:], outgoing: [OutgoingMessage],
-                    files: [String: [SessionAttachment]] = [:], stopped: [String: String] = [:]) -> [SessionTimelineRow] {
-        var rows = items.map { item -> SessionTimelineRow in
+                    files: [String: [SessionAttachment]] = [:], stopped: [String: String] = [:],
+                    above: Set<String> = []) -> [SessionTimelineRow] {
+        var rows = (above.isEmpty ? items : items.compactMap { $0.without(above) }).map { item -> SessionTimelineRow in
             var row = SessionTimelineRow(item: item)
             if !stopped.isEmpty { row.stopped = stopped[item.id] }
             switch item {
@@ -38,6 +40,15 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
             }
         }
         return rows
+    }
+}
+
+private nonisolated extension SessionItem {
+    /// The same without the helpers in `above`, or nothing when no other is left.
+    func without(_ above: Set<String>) -> SessionItem? {
+        guard case .helpers(let card) = self, card.helpers.contains(where: { above.contains($0.id) }) else { return self }
+        let left = card.helpers.filter { !above.contains($0.id) }
+        return left.isEmpty ? nil : .helpers(SessionHelpers(id: card.id, helpers: left))
     }
 }
 
