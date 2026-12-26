@@ -107,6 +107,24 @@ import ZerosCore
         await screen.close()
     }
 
+    /// Session 98: twenty wait, so no other goes until there is room. A change to one of them still does.
+    @Test(.timeLimit(.minutes(1))) func aFullQueueTakesNoOtherMessage() async throws {
+        let screen = try await SessionTestPhone("98"), model = screen.model
+        try await sessionWait { model.desk.messages.count == ChatSendQueue.limit }
+        await model.composer.load()
+        model.composer.text = ComposerText("one more")
+        #expect(model.composer.canSend && !model.canSendMessage)
+        model.desk.act(.edit(model.desk.messages[1].id))
+        try await sessionWait { model.canSendMessage }
+        await model.desk.sender.stopEditing()
+        model.endEditing()
+        try await sessionWait { model.composer.text == ComposerText("one more") }
+        #expect(!model.canSendMessage)
+        model.desk.act(.delete(model.desk.messages[1].id))
+        try await sessionWait { model.canSendMessage }
+        await screen.close()
+    }
+
     // MARK: What the buttons do
 
     @Test(.timeLimit(.minutes(1))) func aPlanGoesToANewChatAndTheScreenFollows() async throws {

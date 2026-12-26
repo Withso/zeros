@@ -130,7 +130,10 @@ extension SessionModel {
 
     // MARK: Sending
 
-    var canSendMessage: Bool { composer.canSend && sendOptions != nil }
+    /// While as many messages wait as can, only an answer or a change to one of them goes.
+    var canSendMessage: Bool {
+        composer.canSend && sendOptions != nil && (editing != nil || desk.takesWords || !store.sender.queue.isFull)
+    }
 
     func send() {
         let composer = composer
