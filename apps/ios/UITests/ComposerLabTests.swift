@@ -14,10 +14,6 @@ final class ComposerLabTests: XCTestCase {
         shot.name = "composer-lab-" + name
         shot.lifetime = .keepAlways
         add(shot)
-        let tree = XCTAttachment(string: app.debugDescription)
-        tree.name = "composer-lab-" + name + "-tree"
-        tree.lifetime = .keepAlways
-        add(tree)
     }
 
     @MainActor private func events(_ app: XCUIApplication) -> String { app.staticTexts["lab-events"].label }
@@ -30,7 +26,6 @@ final class ComposerLabTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(2))
     }
 
-    /// Fails on purpose at its end: only a failed test keeps its film.
     @MainActor func testDraggingOutOfThePhotosPanel() {
         let app = launch("drop-photos")
         XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 20))
@@ -50,8 +45,7 @@ final class ComposerLabTests: XCTestCase {
         app.buttons["photos-search"].tap()
         RunLoop.current.run(until: Date().addingTimeInterval(3))
         shoot(app, "4-search")
-        XCTAssertTrue(events(app).contains("landed"), events(app))
-        XCTFail("film: " + events(app))
+        XCTAssertTrue(events(app).contains("landed") && events(app).contains("picked 1"), events(app))
     }
 
     @MainActor func testDraggingWithinTheApp() {
@@ -62,6 +56,9 @@ final class ComposerLabTests: XCTestCase {
             drag(app, from: CGPoint(x: frame.midX, y: frame.midY), to: CGPoint(x: 200, y: 480))
             shoot(app, name)
         }
-        XCTFail("film: " + events(app))
+        let events = events(app)
+        // The zip is refused while it is still in the air.
+        XCTAssertEqual(events.split(separator: "\n").filter { $0.hasPrefix("drop ") }.count, 2, events)
+        XCTAssertTrue(events.contains("landed 3"), events)
     }
 }
