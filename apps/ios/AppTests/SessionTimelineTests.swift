@@ -170,6 +170,9 @@ struct SessionTimelineTests {
         // The keyboard comes, and the chat follows. Your own new message does the same.
         #expect(walk([end(1_400, content: 2_000), end(1_400, content: 2_000, field: 440), end(1_740, content: 2_000, field: 440)]) == "EFE")
         #expect(walk([end(1_400, content: 2_000), end(1_400, content: 2_080), end(1_480, content: 2_080)]) == "EFE")
+        // A chat that fits goes up as well when the keyboard or the photos leave less room than it needs, and down again.
+        #expect(walk([end(0, content: 430), end(0, content: 430, field: 440), end(170, content: 430, field: 440),
+                      end(170, content: 430), end(0, content: 430)]) == "EFEEE")
         // Under your finger it stays where you hold it.
         #expect(walk([end(1_400, content: 2_000), end(1_400, content: 2_080), end(1_300, content: 2_080)], byHand: true) == "E--")
     }

@@ -139,6 +139,46 @@ final class SessionTimelineTests: SessionCase {
         XCTAssertTrue(end.isHittable, "The chat isn’t at its end")
     }
 
+    /// What stands at the end goes up with the message field, and comes down again with it.
+    @MainActor func testTheEndStaysInSightAboveTheKeyboardAndThePhotos() {
+        for sample in ["finished", "reading-11"] {
+            let app = launch(sample)
+            let end = app.buttons.matching(identifier: "copy-answer").allElementsBoundByIndex.last, field = element(app, "composer")
+            guard let end, end.isHittable else { return XCTFail("\(sample) didn’t open at its end") }
+            let place = end.frame.minY
+            app.buttons["composer-field"].tap()
+            wait(app.keyboards.firstMatch, "The field has no keyboard")
+            staysAbove(end, field, "\(sample), the keyboard")
+            XCTAssertFalse(app.buttons["jump-latest"].exists, "\(sample): the end is in sight above the keyboard")
+
+            for turn in 1...2 {
+                app.buttons["composer-add"].tap()
+                let photos = app.buttons.matching(NSPredicate(format: "label == 'Photos'")).firstMatch
+                wait(photos, "The menu has no photos")
+                photos.tap()
+                wait(app.buttons["photos-close"], "The photos didn’t open")
+                // Apple says once on every iPhone that the app sees only what you pick.
+                if turn == 1, app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
+                staysAbove(end, field, "\(sample), the photos")
+                app.buttons["photos-close"].tap()
+                XCTAssertTrue(app.buttons["photos-close"].waitForNonExistence(timeout: 5), "The photos stayed")
+                staysAbove(end, field, "\(sample), closed again")
+                XCTAssertTrue(app.buttons["jump-latest"].waitForNonExistence(timeout: 3), "\(sample): the arrow stayed at the end")
+            }
+            XCTAssertFalse(app.showsKeyboard)
+            XCTAssertEqual(end.frame.minY, place, accuracy: 17, "\(sample) stayed up")
+        }
+    }
+
+    @MainActor private func staysAbove(_ end: XCUIElement, _ field: XCUIElement, _ what: String, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(4)
+        while Date() < deadline, end.frame.maxY > field.frame.minY || !end.isHittable {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertLessThanOrEqual(end.frame.maxY, field.frame.minY, "\(what): the end is behind the field", line: line)
+        XCTAssertTrue(end.isHittable, "\(what): the end is out of sight", line: line)
+    }
+
     @MainActor func testTheChatSaysThatSomethingIsNewAndDoesntPullYouDown() {
         let app = launch("activity-12")
         wait(text(app, "start with the row on Home"), "The chat didn’t show")
