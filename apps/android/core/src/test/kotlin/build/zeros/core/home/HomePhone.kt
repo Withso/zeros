@@ -41,6 +41,9 @@ internal class HomePhone(
     val savedChats = FakeSavedChats()
     val history = FakeHistory()
     val machine = FakeWorkspace()
+
+    /** Who answers about sessions. */
+    var sessions: suspend (HttpRequest) -> HttpResponse = history::send
     var now: Instant = Instant.ofEpochSecond(1_766_000_000)
     val clock =
         object : Clock() {
@@ -95,7 +98,7 @@ internal class HomePhone(
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         if (!isOnline) throw IOException()
-        if (request.url.endsWith("/history")) return history.send(request)
+        if (request.url.endsWith("/history")) return sessions(request)
         if ("/connect?" in request.url) return machine.send(request)
         val uri = URI(request.url)
         val path = uri.path.removePrefix("/v1/cloud-v2/")
