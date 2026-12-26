@@ -1,6 +1,8 @@
 package build.zeros.design
 
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.sp
@@ -14,15 +16,20 @@ public object ZerosType {
     public val small: TextStyle = style(size = 14, line = 20)
     public val smallLabel: TextStyle = small.copy(fontWeight = FontWeight.Medium)
     public val part: TextStyle = style(size = 13, line = 20, FontWeight.Medium)
+    public val note: TextStyle = style(size = 13, line = 18)
     public val caption: TextStyle = style(size = 12, line = 16, FontWeight.Medium)
+
+    /** For code only. The licence of the typeface lies in this part's assets, so every copy of the app carries it. */
+    public val mono: FontFamily = FontFamily(Font(R.font.geist_mono))
+    public val code: TextStyle = style(size = 12.5, line = 20).copy(fontFamily = mono)
 
     /** Every line has its full height, the first and the last too, as in the drawings. */
     private fun style(
-        size: Int,
+        size: Number,
         line: Int,
         weight: FontWeight = FontWeight.Normal,
     ) = TextStyle(
-        fontSize = size.sp,
+        fontSize = size.toDouble().sp,
         fontWeight = weight,
         lineHeight = line.sp,
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),

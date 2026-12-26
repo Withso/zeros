@@ -242,6 +242,20 @@ it("falls back to the star when the agent is signed out, turned off or gone, or 
   expect(chosen()).toEqual(star());
 });
 
+it("chooses the model in the same moment in which the agents arrive, so the open menu grows only once", async () => {
+  s.agents = null;
+  await show();
+  expect(s.picker.value).toBeNull();
+  s.agents = [agent("claude")];
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+  const { flushSync } = await import("react-dom"), noop = () => {};
+  flushSync(() => root!.render(createElement(app.TooltipProvider, null,
+    createElement(app.DispatcherPage, { active: true, initialProjectId: "one", onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop }))));
+  expect(chosen()).toEqual(star());
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await settle();
+});
+
 it("keeps no permission mode with a text, and starts as every new chat does", async () => {
   await show();
   await write("Fix the menu");

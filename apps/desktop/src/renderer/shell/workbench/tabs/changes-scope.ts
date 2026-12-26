@@ -51,6 +51,12 @@ export type Scope =
 /** The scope a workspace's Changes tab opens on before the user picks otherwise. */
 export const DEFAULT_SCOPE: Scope = { kind: "all" };
 
+/** The paired bridge accepts only worktree-vs-HEAD. Its git.diff revisions
+ * describe patch details, not a choice of comparisons. */
+export function canChooseChangesScope(target: string): boolean {
+  return !isRemoteDestinationValue(target);
+}
+
 const STORAGE_KEY = "zeros:changes-scope:v1";
 const MAX_PERSISTED_TARGETS = 128;
 

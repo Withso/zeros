@@ -84,7 +84,7 @@ import {
   resolveModelOption,
   type ModelOption,
 } from "./model-catalog";
-import { effectiveFavoriteModel, getFavoriteModel, useFavoritesVersion } from "./model-favorites";
+import { effectiveFavoriteModel, getFavoriteModel, getFavoriteSelection, useFavoritesVersion } from "./model-favorites";
 import {
   rememberModelConfiguration,
   modelForNewChat,
@@ -510,6 +510,13 @@ export function AgentModelMenu({
       agentSupportsFast(value.agentId, activeModel, speedCatalog) || !!activeRow?.model.supportsUltrafast ||
       !!modelContextOptions(activeRow?.model));
 
+  // The favorites show before the agents answer. Effort and Fast can't be set until then, but keep their place, so
+  // the models don't move when they come. While nothing is chosen on Create, the default model decides.
+  const awaited = registry === null && dock.entries.length > 0 ? value?.agentId ? value : getFavoriteSelection() : null;
+  const awaitedModel = awaited && (awaited.model ?? effectiveFavoriteModel(awaited.agentId));
+  const awaitedOptions = awaited
+    ? +agentSupportsEffort(awaited.agentId, awaitedModel, initialize) + +agentSupportsFast(awaited.agentId, awaitedModel, initialize) : 0;
+
   /** What this app remembers a model's effort and speed under. */
   const rememberedAs = (agentId: string, model: string) => offered ? catalogModelId(agentId, model) : model;
   const configureActive = (next: Partial<ModelConfiguration>) => {
@@ -924,6 +931,17 @@ export function AgentModelMenu({
               />
             </div>
           )}
+        {!searching && awaitedOptions > 0 && (
+          <div className="border-border2 border-t">
+            <div data-model-options-waiting="" aria-hidden="true" className={MENU_SURFACE_INSET}>
+              {[40, 28].slice(0, awaitedOptions).map((width) => (
+                <div key={width} className={cn("flex items-center px-2", MODEL_ROW_HEIGHT)}>
+                  <SkeletonLine className="h-3" style={{ width }} />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         </div>
         {hasFooter && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
           <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => { if (!onManageOffered) return openSettings("models"); onOpenChange(false); onManageOffered(); }}>
