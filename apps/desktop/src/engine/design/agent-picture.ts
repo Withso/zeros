@@ -1,7 +1,7 @@
 import { designFrameLayers } from "@zeros/design-runtime/agent-look";
 import { formatDesignAddress, type designPictureAnswerSchema, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import type { z } from "zod";
-import { drawDesignAgentFrame, readDesignAgentFrame, type DesignAgentDrawing } from "./agent-frame";
+import { drawDesignAgentFrame, readableDesignAgentCanvas, readDesignAgentFrame, type DesignAgentDrawing } from "./agent-frame";
 import { designAgentFolders, DesignAgentToolError, designAgentTarget, readDesignAgentAddress, type DesignAgentPlace } from "./agent-target";
 import { DesignBrowserBusyError } from "./capture-client";
 import { withDesignDirectoryNameLease } from "./directory-registry";
@@ -15,7 +15,7 @@ export async function pictureOfDesign({ target: asked, theme, width, height, max
   const { file, id, ...folder } = designAgentTarget(address, await designAgentFolders(place));
   if (!file || file.endsWith("/")) throw new DesignAgentToolError("invalid", target, "A picture shows a frame or one of its layers.");
   return withDesignDirectoryNameLease(folder.checkout.root, folder.directory, async () => {
-    const { canvas } = await readSharedCanvasContext(folder.checkout.root);
+    const { canvas } = await readableDesignAgentCanvas(folder.address, readSharedCanvasContext(folder.checkout.root));
     const source = await readDesignAgentFrame(folder, file);
     const layer = id === undefined ? undefined : designFrameLayers(source).find(({ key }) => key === id)?.renderId;
     if (id !== undefined && layer === undefined) throw new DesignAgentToolError("not_found", target);

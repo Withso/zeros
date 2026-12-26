@@ -51,7 +51,7 @@ export async function checkDesign({ target: asked, theme }: Check, place: Design
     try {
       findings.push(...await inDesignAgentFolder(folder, content => folderFindings(folder, content, address?.path ?? folder.address, target?.id, theme, drawing, signal)));
     } catch (error) {
-      if (signal?.aborted || error instanceof DesignAgentToolError) throw error;
+      if (signal?.aborted || (error instanceof DesignAgentToolError && error.code !== "unavailable")) throw error;
       // A folder that cannot be read is what is wrong, and must not hide the others.
       findings.push({ target: folder.address, rule: "design-unreadable", level: "error", message: error instanceof Error ? error.message : String(error) });
     }

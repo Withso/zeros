@@ -94,4 +94,6 @@ it("says why there is no picture", async () => {
   await expect(picture({ target: HOME }, turn.signal)).rejects.toThrow("Turn ended.");
   setDesignCaptureConfig(undefined);
   expect((await refusal({ target: HOME }))!).toEqual(["unavailable", HOME, "This computer has no browser to take pictures with."]);
+  await writeFile(path.join(place.workingFolder, "Design/meta/canvas.json"), "{");
+  expect((await refusal({ target: HOME }))!.slice(0, 2)).toEqual(["unavailable", "Design/"]);
 });

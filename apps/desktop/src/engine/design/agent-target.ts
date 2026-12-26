@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { DesignAgentToolError, formatDesignAddress, parseDesignAddress, type DesignAddress } from "@zeros/design-runtime/agent-tools";
 import type { DesignAgentMemory } from "./agent-memory";
@@ -56,9 +57,10 @@ export async function designAgentFolders({ checkouts, memory }: DesignAgentPlace
   return folders.flat();
 }
 
-/** The address an agent wrote, in the one form answers use. */
-export function readDesignAgentAddress(value: string, place: DesignAgentPlace): DesignAddress {
-  const address = parseDesignAddress(value, place.workingFolder);
+/** The address an agent wrote, in the one form answers use. A whole path can
+ * also name the real folder of one that goes through a link. */
+export function readDesignAgentAddress(value: string, { workingFolder }: DesignAgentPlace): DesignAddress {
+  const address = parseDesignAddress(value, workingFolder) ?? parseDesignAddress(value, realpathSync(workingFolder));
   if (!address) throw new DesignAgentToolError("invalid", value);
   return address;
 }
