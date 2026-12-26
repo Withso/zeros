@@ -51,7 +51,6 @@ import {
   withEditableContext,
   type EditableDiffUnavailableReason,
 } from "./editable-diff-model";
-import { setFileEditorPreferences } from "./editor-preferences";
 import { FileDiff, FileMinus, FileXCorner } from "lucide-react";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
@@ -85,6 +84,7 @@ interface EditableDiffEditorProps {
   active: boolean;
   onChange: (value: string) => void;
   onSave: (value: string) => void;
+  onTurnOffDiffView: () => void;
   scrollMemoryKey: string;
   lineNumbers?: boolean;
   wordWrap?: boolean;
@@ -149,7 +149,7 @@ export function EditableDiffEditor(props: EditableDiffEditorProps) {
           <div className="flex items-center gap-2">
             <Button
               size="compact"
-              onClick={() => setFileEditorPreferences({ diffView: false })}
+              onClick={props.onTurnOffDiffView}
             >
               Turn off Diff view
             </Button>
