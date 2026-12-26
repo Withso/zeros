@@ -19,9 +19,17 @@ public object ZerosColors {
     public val selectedBg: Color = Color(0xFF2B2B2B)
     public val primaryButtonFg: Color = Color(0xFF0D0D0D)
     public val accent: Color = Color(0xFF4489FF)
+    public val accentText: Color = Color(0xFF6FA7EE)
+    public val greenText: Color = Color(0xFF6CC581)
     public val orangeText: Color = Color(0xFFE39A63)
     public val violetText: Color = Color(0xFFB093E5)
     public val redText: Color = Color(0xFFE97873)
     public val redBg: Color = Color(0xFF391918)
     public val redOnBg: Color = Color(0xFFFEBAB4)
+    public val diffAddition: Color = Color(0xFF4ADE80)
+    public val diffDeletion: Color = Color(0xFFF87272)
+
+    /** The grounds of a changed line. The words on them keep their own colors. */
+    public val diffAdditionBg: Color = diffAddition.copy(alpha = 0.09f)
+    public val diffDeletionBg: Color = diffDeletion.copy(alpha = 0.09f)
 }
