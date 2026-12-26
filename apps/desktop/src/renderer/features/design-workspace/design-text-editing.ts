@@ -75,7 +75,7 @@ function finiteCoordinate(value: number, name: string): number {
   if (!Number.isFinite(value)) {
     throw new Error(`Design text ${name} must be finite.`);
   }
-  return Math.round(value * 100) / 100;
+  return value;
 }
 
 function escapeDesignText(value: string): string {
@@ -100,18 +100,19 @@ export function createDesignTextStyle(
   input: DesignTextInsertionMarkup,
 ): string {
   validateDesignTextInput(input);
-  const x = finiteCoordinate(input.x, "x");
-  const y = finiteCoordinate(input.y, "y");
+  // Whole pixels, as a drawn frame: its edges are rounded, not its size.
+  const x = finiteCoordinate(input.x, "x"), y = finiteCoordinate(input.y, "y");
+  const left = Math.round(x), top = Math.round(y);
   const placement =
     input.placement === "flow"
       ? ""
-      : `position:absolute;left:${x}px;top:${y}px;`;
+      : `position:absolute;left:${left}px;top:${top}px;`;
   const size =
     input.width === undefined
       ? "width:max-content;"
-      : `width:${Math.max(1, finiteCoordinate(input.width, "width"))}px;min-height:${Math.max(
+      : `width:${Math.max(1, Math.round(x + finiteCoordinate(input.width, "width")) - left)}px;min-height:${Math.max(
           1,
-          finiteCoordinate(input.height ?? 1, "height"),
+          Math.round(y + finiteCoordinate(input.height ?? 1, "height")) - top,
         )}px;`;
   const typography = Object.entries(designTextTypography(input.typography ?? {}))
     .map(([key, value]) => `${typeProperties[key as keyof typeof typeProperties]}:${value};`).join("");

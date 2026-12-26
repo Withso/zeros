@@ -23,7 +23,7 @@ describe("design text insertion", () => {
     expect(ampersand).toContain("font-family:&quot;Rock &amp; Roll One&quot;, sans-serif;");
     expect(ampersand).not.toContain("font-size");
   });
-  it("creates stable, escaped multiline text at exact canvas coordinates", () => {
+  it("creates stable, escaped multiline text on whole pixels", () => {
     expect(
       createDesignTextMarkup({
         nodeId: "text-abc123",
@@ -34,7 +34,7 @@ describe("design text insertion", () => {
         height: 72,
       }),
     ).toBe(
-      '<div data-oid="text-abc123" style="position:absolute;left:27.25px;top:48.5px;width:240px;min-height:72px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;">Hello &lt;canvas&gt;\nSecond &amp; line</div>',
+      '<div data-oid="text-abc123" style="position:absolute;left:27px;top:49px;width:240px;min-height:72px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;">Hello &lt;canvas&gt;\nSecond &amp; line</div>',
     );
   });
 
@@ -116,7 +116,7 @@ describe("design text insertion", () => {
         width: 0,
         height: -20,
       }),
-    ).toContain("left:0px;top:12.35px;width:1px;min-height:1px");
+    ).toContain("left:0px;top:12px;width:1px;min-height:1px");
     expect(() =>
       createDesignTextMarkup({
         nodeId: "text-infinite",
