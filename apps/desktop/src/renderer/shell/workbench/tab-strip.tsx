@@ -103,6 +103,7 @@ interface WorkbenchTabStripProps {
   tabs: WorkbenchTab[];
   /** The validated active tab id from the same composition. */
   activeId: string | null;
+  onReselect?: (tab: WorkbenchTab) => void;
   /** The workspace the tabs belong to — a switch restarts the strip's scroll
    *  at the leading edge instead of leaking the previous workspace's offset. */
   folderKey: string;
@@ -114,6 +115,7 @@ interface WorkbenchTabStripProps {
 export function WorkbenchTabStrip({
   tabs,
   activeId,
+  onReselect,
   folderKey,
   workspaceId,
 }: WorkbenchTabStripProps) {
@@ -187,8 +189,9 @@ export function WorkbenchTabStrip({
     dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id });
   };
 
-  const handleActivate = (id: string) => {
-    if (id !== activeId) dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id });
+  const handleActivate = (tab: WorkbenchTab) => {
+    if (tab.id === activeId) onReselect?.(tab);
+    else dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: tab.id });
   };
 
   return (
@@ -231,7 +234,7 @@ export function WorkbenchTabStrip({
                   if (tab.type === "design" && workspaceId && !isCloudWorkspace(folderKey)) warmDesignWorkspaceSnapshot(workspaceId);
                   if (tab.type === "simulator") void warmSimulatorTab(scope).catch(() => {});
                 }}
-                onActivate={() => handleActivate(tab.id)}
+                onActivate={() => handleActivate(tab)}
                 onClose={(e, browserSessionId) =>
                   handleClose(e, tab, browserSessionId)
                 }

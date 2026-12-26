@@ -53,6 +53,7 @@ import {
 } from "./fresh-workspace";
 import {
   clearFirstTerminalLanding,
+  firstPanelKindOf,
   firstPanelOwner,
   observeFirstPanelChoice,
   peekFirstWorkbenchPanel,
@@ -516,6 +517,8 @@ export function WorkbenchPane({
     const previous = lastActiveRef.current;
     const next = { scope, id: storedActiveId };
     lastActiveRef.current = next;
+    // Closing the active tab or losing its terminal selects a neighbour automatically.
+    if (previous?.id && previous.id !== storedActiveId && !allTabs.some(tab => tab.id === previous.id)) return;
     const kind = observeFirstPanelChoice(
       previous,
       next,
@@ -599,6 +602,10 @@ export function WorkbenchPane({
                 <WorkbenchTabStrip
                   tabs={tabs}
                   activeId={activeId}
+                  onReselect={tab => {
+                    const kind = firstPanelKindOf(tab);
+                    if (kind && firstPanelOwnerKey) recordFirstWorkbenchPanel(firstPanelOwnerKey, kind);
+                  }}
                   folderKey={folderKey}
                   workspaceId={refreshWorkspaceId}
                 />
