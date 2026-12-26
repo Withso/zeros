@@ -286,6 +286,70 @@ database("private Bot conversations", () => {
     expect(await parent()).toMatchObject([{ id, state: "running" }]);
   });
 
+  async function switchingBot() {
+    const { id: credentialId } = await f.login(f.creator, "claude");
+    const model = "claude-haiku-5-5";
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId,
+      credentialRevision: 1, models: [model], consent: "zeros-managed" });
+    const { id, answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const bot = await profile(), before = await history();
+    const choose = async (agent: "claude" | "cursor") =>
+      f.cp.routes.bots!.conversations!.changeModel(f.organizationId, f.creator, bot.id,
+        { expectedRevision: (await profile()).revision, agent, model: agent === "claude" ? model : "default", effort: null, fast: false },
+        "confirmed-provider-change");
+    return { id, choose, before };
+  }
+
+  it("signals the switch only until the previous machine has stopped", async () => {
+    const { id, choose } = await switchingBot();
+    const events = async () => (await f.call(root() + "/events")).json();
+    expect(await events()).not.toHaveProperty("switching");
+    await choose("claude");
+    const waiting = await events();
+    expect(waiting.switching).toBe(true);
+    expect(await history()).toMatchObject({ switching: true, recovery: null });
+    expect((await send("Early", randomUUID())).status).toBe(409);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect(await history()).not.toHaveProperty("switching");
+    const ready = await events();
+    expect(ready.cursor).not.toBe(waiting.cursor);
+    expect(ready).not.toHaveProperty("switching");
+    expect(await parent()).toMatchObject([{ id, state: "stopped", archived_at: null }]);
+    const request = randomUUID();
+    vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new HttpError(503, "unavailable", "Try again"));
+    expect((await send("Ready", request)).status).toBe(503);
+    expect(await parent()).toMatchObject([{ id, state: "stopped", archived_at: null }]);
+    expect((await send("Ready", request)).status).toBe(202);
+    expect((await parent()).find(row => row.id === id).state).toBe("deleting");
+  });
+
+  it.each(["failed", "deleted", "missing"])("keeps a %s machine readable through a provider switch and reversal", async state => {
+    const { id, before, choose } = await switchingBot();
+    if (state === "missing") await pool.query("DELETE FROM cloud_v2_workspaces WHERE id=$1", [id]);
+    else await pool.query("UPDATE cloud_v2_workspaces SET state=$2,error_code='sandbox_missing' WHERE id=$1", [id, state]);
+    await choose("claude");
+    const page = await history();
+    expect(page).toMatchObject({ messages: before.messages, recovery: state === "missing" ? "replace" : null });
+    expect(page).not.toHaveProperty("switching");
+    if (state === "missing") {
+      const denied = await send("Wait", randomUUID());
+      expect(denied.status).toBe(409);
+      expect((await denied.json()).error.code).toBe("bot_parent_unavailable");
+    } else expect((await control("recover")).status).toBe(409);
+    await choose("cursor");
+    expect(await history()).toMatchObject({ messages: before.messages, recovery: "replace" });
+    await choose("claude");
+    if (state === "missing") expect((await control("recover")).status).toBe(200);
+    expect((await send("First on Claude", randomUUID())).status).toBe(202);
+    const fresh = (await parent()).find(w => w.id !== id);
+    expect(fresh.bot_parent.agent).toBe("claude");
+    const rows = await pool.query("SELECT payload FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [fresh.id]);
+    expect(rows.rows).toMatchObject([{ payload: { agentId: "claude" } }]);
+    expect((await history()).messages.slice(0, 2)).toEqual(before.messages);
+  });
+
   it("keeps provider changes closed to clients and isolates the first new request after a confirmed switch", async () => {
     const { id: credentialId } = await f.login(f.creator, "claude");
     const model = "claude-haiku-5-5";
@@ -316,7 +380,7 @@ database("private Bot conversations", () => {
     expect((await send("New question", followup)).status).toBe(202);
     const machines = await parent();
     expect(machines).toHaveLength(2);
-    expect(machines.find(row => row.id === id).archived_at).not.toBeNull();
+    expect(machines.find(row => row.id === id).state).toBe("deleting");
     const fresh = machines.find(row => row.id !== id);
     expect(fresh.bot_parent.agent).toBe("claude");
     expect(fresh.bot_parent.chatId).not.toBe(oldChat);
@@ -350,6 +414,11 @@ database("private Bot conversations", () => {
     creator, { "Idempotency-Key": randomUUID() })).json();
     path = base + "/" + bot.id + "/messages";
     const machines = async () => (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE bot_parent->>'id'=$1", [bot.id])).rows;
+    const finishDeletion = async (id: string) => {
+      expect((await machines()).find(row => row.id === id).state).toBe("deleting");
+      await f.cp.store.revoke(id, true);
+      await f.cp.store.transition(id, ["deleting"], "deleted");
+    };
     const bootMachine = async (id: string) => {
       const token = await f.cp.store.rotateWorkerToken(id), boot = randomUUID();
       const features = f.features + ",bot-parent-v1,agent-interactions-v1,bot-projects-v1";
@@ -371,7 +440,8 @@ database("private Bot conversations", () => {
     const read = vi.spyOn(f.cp.routes.bots!, "readSource").mockResolvedValue({
       repository: "example/project", revision: "a".repeat(40), paths: ["private.ts"], total: 1 });
     expect((await worker("bot-source", { ...delivery, chatId, query: { kind: "files", projectId, repository: "example/project" } })).status).toBe(200);
-    const answer = { ...delivery, chatId, text: "Previous reply", file: { name: "old.md", markdown: "Private report" } };
+    const answer = { ...delivery, chatId, text: "Previous reply",
+      results: [{ kind: "git", repository: "example/project", revision: "a".repeat(40) }], file: { name: "old.md", markdown: "Private report" } };
     expect((await worker("bot-reply", answer)).status).toBe(200);
     expect((await worker("prompts/outcome", { userMessageId: delivery.userMessageId, dispatchId, state: "completed" })).status).toBe(200);
     const choose = async (agent: "cursor" | "claude") => f.cp.routes.bots!.conversations!.changeModel(org, creator, bot.id,
@@ -381,7 +451,8 @@ database("private Bot conversations", () => {
     await f.cp.store.transition(old.id, ["stopping"], "stopped", { revoke: true });
     if (back) await choose("claude");
     expect((await send("New question", randomUUID())).status).toBe(202);
-    const all = await machines(), next = all.find(row => row.archived_at === null);
+    const all = await machines(), next = all.find(row => row.state !== "deleting");
+    if (!back) await finishDeletion(old.id);
     expect(all).toHaveLength(back ? 1 : 2);
     expect(next.id === old.id).toBe(back);
     const fresh = await bootMachine(next.id);
@@ -391,10 +462,39 @@ database("private Bot conversations", () => {
     expect(JSON.parse(fresh.prompt.payload.prompt[0].text)).toEqual({ instructions: null, message: "New question" });
     expect(read).toHaveBeenCalledTimes(1);
     expect((await worker("bot-reply", { ...answer, text: "Late" })).ok).toBe(false);
-    expect((await history()).messages[1].text).toBe("Previous reply");
-    vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
+    const saved = (await history()).messages[1];
+    expect(saved.text).toBe("Previous reply");
+    if (!back) {
+      const second = { deliveryId: fresh.prompt.deliveryId, userMessageId: fresh.prompt.payload.userMessageId };
+      const dispatchId = randomUUID();
+      expect((await fresh.worker("prompts/ack", second)).status).toBe(200);
+      expect((await fresh.worker("prompts/begin", { ...second, dispatchId })).status).toBe(200);
+      expect((await fresh.worker("bot-reply", { ...second, chatId: fresh.prompt.payload.chatId, text: "Second reply" })).status).toBe(200);
+      expect((await fresh.worker("prompts/outcome", { userMessageId: second.userMessageId, dispatchId, state: "completed" })).status).toBe(200);
+      const before = await history();
+      await choose("claude");
+      await f.cp.store.transition(next.id, ["stopping"], "stopped", { revoke: true });
+      expect((await machines()).find(row => row.id === next.id).state).toBe("stopped");
+      expect((await send("One more", randomUUID())).status).toBe(202);
+      await finishDeletion(next.id);
+      expect((await history()).messages.slice(0, 4)).toEqual(before.messages);
+    }
+    const resultPath = root() + "/results/" + saved.results[0].id;
+    expect((await f.call(resultPath)).status).toBe(200);
+    expect(await (await f.call(path + "/" + delivery.userMessageId + "/file")).json()).toEqual(answer.file);
+    const access = vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
     expect((await f.call(path)).status).toBe(403);
     expect((await f.call(path + "/" + delivery.userMessageId + "/file")).status).toBe(403);
+    expect((await f.call(resultPath)).status).toBe(403);
+    access.mockRestore();
+    if (!back) {
+      expect((await control("delete")).status).toBe(200);
+      const remaining = (await machines()).filter(row => row.state !== "deleted");
+      expect(remaining).toMatchObject([{ state: "deleting" }]);
+      await finishDeletion(remaining[0].id);
+      expect((await machines()).map(row => row.state)).toEqual(["deleted", "deleted", "deleted"]);
+      expect((await f.call(path)).status).toBe(404);
+    }
   });
 
   it("allows another choice before the next send even while the old machine names the previous provider", async () => {

@@ -9,6 +9,10 @@ export type BotState = {
   parent_workspace_id: string | null; parent_chat_id: string | null;
 };
 export type Parent = Binding & { switching: boolean; state: string; boot: string | null; archived: boolean; recovery: "replace" | "restart" | null };
+export function waitingForProviderSwitch(parent: Pick<Parent, "state" | "switching"> | undefined): boolean {
+  return !!parent?.switching && !["stopped", "failed", "deleted"].includes(parent.state);
+}
+
 export type Latest = { id: string; ordinal: number; state: string | null; answered: boolean; cancelled: boolean; epoch: string; boot: string | null };
 export const busy = (turn: Latest | undefined) => !!turn && !turn.cancelled &&
   (!turn.state || !["completed", "failed", "cancelled", "interrupted"].includes(turn.state));

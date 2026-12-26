@@ -6,7 +6,7 @@ import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
-import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
+import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, waitingForProviderSwitch, type Binding, type BotState } from "./bot-parent-state.js";
 import { botActivitySql, approvedScope, authorizeCloudBotOwner, saveBotModel, type BotModelChange, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
 import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
@@ -100,12 +100,13 @@ export class CloudBotConversations {
       const updated = await saveBotModel(tx, bot, change);
       // Keep the old chat bound until the next send. Switching back before
       // then cancels the handoff and resumes that provider’s native session.
-      if (parent && parent.state !== "deleted" && (bot.fast !== change.fast || bot.agent !== change.agent)) {
+      if (parent && (bot.agent !== change.agent || (parent.state !== "deleted" && bot.fast !== change.fast))) {
         if (parent.state === "running") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
         await tx.query(`UPDATE cloud_v2_workspaces SET bot_parent=CASE WHEN bot_parent->>'agent'=$2
           THEN jsonb_set(bot_parent-'nextAgent','{fast}',to_jsonb($3::boolean))
-          ELSE jsonb_set(bot_parent,'{nextAgent}',to_jsonb($2::text)) END WHERE id=$1`,
-        [parent.workspace, change.agent, change.fast]);
+          ELSE jsonb_set(bot_parent,'{nextAgent}',to_jsonb($2::text)) END
+          WHERE id=$1 AND bot_parent->>'id'=$4 AND bot_parent->>'chatId'=$5`,
+        [parent.workspace, change.agent, change.fast, id, parent.chat]);
       }
       return updated;
     });
@@ -181,7 +182,7 @@ export class CloudBotConversations {
       const receipt = await replay(tx, id, request, text);
       if (receipt) return { replay: receipt };
       const parent = await parentMachine(tx, bot, state, "read");
-      if (parent?.switching && !["stopped", "failed"].includes(parent.state))
+      if (waitingForProviderSwitch(parent))
         throw new HttpError(409, "bot_busy", "Wait for the previous machine to stop.");
       return { bound: parent && !parent.switching };
     });
@@ -196,10 +197,11 @@ export class CloudBotConversations {
       if (state.lifecycle !== "active") throw inactive();
       const { parent, turn } = await parentState(tx, bot, state);
       if (parent?.switching) {
-        if (!initial || state.revision !== bot.revision || !["stopped", "failed"].includes(parent.state) ||
+        if (!initial || state.revision !== bot.revision || waitingForProviderSwitch(parent) ||
             (await pending(tx, id)).length) throw revisionConflict();
-        // The archive and new binding commit with the first message or roll back together.
-        await this.store.manage(parent.workspace, "archive", tx => checkUser(tx, user), undefined, tx);
+        // Deletion must roll back with the new binding if the first send fails.
+        if (parent.state !== "deleted")
+          await this.store.manage(parent.workspace, "delete", tx => checkUser(tx, user), undefined, tx);
         const fresh = await this.provision(tx, bot, initial);
         return this.dispatch(tx, bot, user, fresh, { id: randomUUID(), request_id: request, text });
       }
@@ -397,13 +399,14 @@ export class CloudBotConversations {
       const queue = (await pending(tx, id)).map(({ request_id: _key, ...item }) => item);
       const [summary] = (await tx.query(`SELECT lifecycle,${botActivitySql} FROM cloud_v2_bots b WHERE id=$1`, [id])).rows;
       if (!summary) throw missing();
-      // A failed turn can leave a healthy machine. Only inspect the binding
-      // for failed activity, independently of the requested history page.
-      const recovery = summary.activity === "failed"
-        ? (await parentMachine(tx, selection.bot, state, "read"))?.recovery ?? null : null;
+      // A switch can still be stopping even though activity already reads as sleeping.
+      const parent = summary.activity === "failed" || summary.activity === "sleeping"
+        ? await parentMachine(tx, selection.bot, state, "read") : undefined;
+      const recovery = summary.activity === "failed" ? parent?.recovery ?? null : null;
       const through = nextAfter ?? rows.at(-1)?.ordinal;
       const sources = through ? await this.contextSources(tx, selection.bot, undefined, through) : [];
-      return { page: { messages, nextAfter, queue, ...summary, recovery }, sources };
+      return { page: { messages, nextAfter, queue, ...summary, recovery,
+        ...(waitingForProviderSwitch(parent) ? { switching: true } : {}) }, sources };
     });
     await this.checkContext(selection.bot, sources);
     return page;
