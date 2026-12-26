@@ -73,6 +73,7 @@ import { isRemoteDestinationValue } from "./remote-destination";
 import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import {
   cloudWorkspaceLifecycleTask,
+  getCloudWorkspaceDocuments,
   isCloudWorkspaceArchiveUndone,
   manageCloudWorkspace,
 } from "./cloud-workspace-catalog";
@@ -98,7 +99,7 @@ import {
 } from "./workspace-resolution";
 import { getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import { buildSidebarWorkspaceEntries, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
+import { buildSidebarSections, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
 import { sidebarGroupingId, sidebarProjectionArgs } from "../shell/sidebar-projection";
 import { filterSidebarWorkspaces, type SidebarWorkspaceSignal } from "../shell/sidebar-view-model";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
@@ -109,6 +110,9 @@ import { pullRequestTarget } from "./workspace-repositories";
 import { draftChatIdsByWorkspace } from "./composer-draft-presence";
 import { setupFailureAcknowledged, setupFailureShown } from "./setup-failure-acknowledgements";
 import { sidebarWorkspaceActivity } from "../shell/sidebar-workspace-activity";
+import { myUserId, sharingOrganization } from "../platform/team-sharing-state";
+import { sidebarSectionLookup } from "./cloud-workspace-creators";
+import { pinnedWorkspaceIds } from "./pinned-workspaces";
 import { getSidebarListPreferences, sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "./sidebar-list-preferences";
 import {
   dedupePendingCreates,
@@ -190,8 +194,9 @@ function pickRepointTarget(leaving: Workspace): {
   const filter = sidebarWorkspaceListFilter(state.workspaceListFilter);
   const preferences = getSidebarListPreferences();
   const view = preferences.view;
-  // Removal lands only where the sidebar lists rows: its View filters and its
-  // grouping's order and hidden groups, from the same projection it renders.
+  // Removal lands only where the sidebar lists rows: its View filters, its
+  // sections and its grouping's order and hidden groups, from the same
+  // projection it renders.
   // The departing row stays as the anchor even when the filters drop it.
   const chatIds = sidebarChatIdsByWorkspace(state.chats, cached);
   const activityIds = sidebarChatIdsByWorkspace(state.chats, cached, { includeClosedSideChats: true });
@@ -205,7 +210,9 @@ function pickRepointTarget(leaving: Workspace): {
   const activeAtByWorkspaceId = sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder);
   const shown = filterSidebarWorkspaces(rowsShownForPlacements(cached, hidden), view, signalOf, undefined, islandOf);
   const listed = shown.some((workspace) => workspace.id === leaving.id) ? shown : [...shown, leaving];
-  const entries = buildSidebarWorkspaceEntries({
+  const sections = buildSidebarSections({
+    sectionOf: sidebarSectionLookup(getCloudWorkspaceDocuments(), myUserId(), pinnedWorkspaceIds()),
+    sharing: sharingOrganization(organizationId),
     filter,
     sort: preferences.sort,
     ...sidebarProjectionArgs({
@@ -227,7 +234,7 @@ function pickRepointTarget(leaving: Workspace): {
     projects,
     activity: { activeAtByWorkspaceId },
   });
-  const next = sidebarNeighborAfterRemoval(entries, leaving, archivingIds);
+  const next = sidebarNeighborAfterRemoval(sections.flatMap(section => section.entries), leaving, archivingIds);
   if (next?.kind === "pending" && next.pending.path) {
     return {
       folder: next.pending.path,
