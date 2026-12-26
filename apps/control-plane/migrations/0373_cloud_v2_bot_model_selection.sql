@@ -27,7 +27,7 @@ BEGIN
     SELECT 1 FROM cloud_v2_workspaces w
     WHERE w.id=machine AND (
       w.org_id=OLD.org_id AND w.creator_user_id=OLD.owner_user_id AND w.private_owner_user_id=OLD.owner_user_id
-      AND w.bot_parent->>'id'=OLD.id::text AND w.bot_parent->>'agent'=OLD.agent
+      AND w.bot_parent->>'id'=OLD.id::text
       AND w.bot_parent->>'chatId'=coalesce(OLD.parent_chat_id,
         (SELECT chat_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1))::text
       AND w.execution_mode<>'active' AND w.project_id IS NOT DISTINCT FROM OLD.project_id

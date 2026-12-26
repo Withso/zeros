@@ -215,6 +215,22 @@ database("private Bot conversations", () => {
     return { ...boot, answer, finish, batch };
   }
 
+  it("allows another choice before the next send even while the old machine names the previous provider", async () => {
+    const { answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const bot = await profile();
+    const choose = (revision: number, agent: string, model: string) => withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,fast=false,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, agent, model])).rowCount;
+    });
+    expect(await choose(bot.revision, "claude", "claude-haiku-5-5")).toBe(1);
+    expect(await choose(bot.revision + 1, "claude", "claude-opus-5-5[1m]")).toBe(1);
+    expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
+  });
+
   it.each(["missing", "deleted", "failed", "foreign", "creating", "starting", "stopping", "deleting", "pending"])(
     "checks a %s machine under the application role before changing the model", async state => {
       expect((await send()).status).toBe(202);
