@@ -20,6 +20,8 @@ final class WorkspaceWork {
     var question: WorkspaceQuestion?
     /// Why something couldn't be done, in one sentence.
     var problem: String?
+    /// It was archived from its own screen, which then goes.
+    var archived = false
     /// The computer is being started from here.
     var starting = false
 
@@ -65,7 +67,7 @@ final class WorkspaceWork {
 }
 
 /// The questions that need a yes before something is done.
-nonisolated enum WorkspaceQuestion: Equatable, Identifiable {
+nonisolated enum WorkspaceQuestion: Equatable, Identifiable, Sendable {
     case rename(WorkspaceChat)
     /// The agent works in it, and closing stops it.
     case close(WorkspaceChat)

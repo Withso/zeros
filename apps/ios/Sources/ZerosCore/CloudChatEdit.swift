@@ -69,6 +69,10 @@ public struct WorkspaceChat: Equatable, Sendable, Identifiable {
     public let isClosed: Bool
     /// When something last happened in it. For a closed chat that is when it was closed, as nothing happens in it since.
     public let date: Date?
+
+    public init(id: String, title: String?, isClosed: Bool = false, date: Date? = nil) {
+        (self.id, self.title, self.isClosed, self.date) = (id, title, isClosed, date)
+    }
 }
 
 extension CloudChatSummary {
@@ -117,6 +121,11 @@ extension CloudChatListResult {
     /// The list with a change this phone made, until the server's next list.
     public func applying(_ edit: CloudChatEdit, to chat: String, at date: Date) -> CloudChatListResult {
         CloudChatListResult(chats: chats.map { $0.id == chat ? $0.applying(edit, at: date) : $0 }, chatDeletions: chatDeletions)
+    }
+
+    /// The list with one chat as it stood before.
+    public func restoring(_ chat: CloudChatSummary) -> CloudChatListResult {
+        CloudChatListResult(chats: chats.map { $0.id == chat.id ? chat : $0 }, chatDeletions: chatDeletions)
     }
 
     /// The chats people talk in, the one something happened in last first.

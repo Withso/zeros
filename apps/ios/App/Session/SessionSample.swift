@@ -26,6 +26,11 @@ nonisolated struct SessionSample: Sendable {
     var workspace: [String: CloudJSONValue] = [:]
     /// What the chat's agent is doing, as the account stream says it.
     var live = AccountStreamLiveState.idle
+    /// The same for the other chats, by their ids. One in `unseen` was at work until a moment ago.
+    var lives: [String: AccountStreamLiveState] = [:]
+    var unseen: Set<String> = []
+    /// What Apple's alert asks as the chat opens, for a frame of just that.
+    var question: WorkspaceQuestion?
     var online = true
     var reconnecting = false
     /// Frames the workspace sends once the chat listens: questions, approvals, background tasks.
@@ -49,6 +54,12 @@ nonisolated struct SessionSample: Sendable {
     }()
 
     static let chatID = "session-sample"
+
+    /// What the account stream says of the chats, one after another.
+    var stream: [[String: AccountStreamLiveState]] {
+        let now = lives.merging([Self.chatID: live]) { $1 }
+        return unseen.isEmpty ? [now] : [now.merging(unseen.map { ($0, .working) }) { $1 }, now]
+    }
 
     private static func shared(_ name: String) -> SessionSample? {
         switch name {
@@ -155,6 +166,11 @@ actor SessionSampleTransport: ShellTransport {
 
     private func isSample(_ key: ChatCacheKey.Workspace) -> Bool { key.workspaceID == Self.workspaceID }
 
+    /// The other chats hold the same messages, so that going to one shows something.
+    private func isSample(_ key: ChatCacheKey) -> Bool {
+        key.chatID == SessionSample.chatID || sample.otherChats.contains { $0["id"] == .string(key.chatID) }
+    }
+
     /// Waits for good, or fails, where the sample says so.
     private func hold(_ read: SessionSample.Read) async throws {
         if sample.slow.contains(read) { while true { try await Task.sleep(for: .seconds(3_600)) } }
@@ -191,7 +207,9 @@ actor SessionSampleTransport: ShellTransport {
             return edits[id, default: []].reduce(into: chat) { chat, edit in
                 switch edit {
                 case .rename(let title): chat["title"] = .string(title)
-                case .closed(let closed): chat["archived"] = .bool(closed)
+                case .closed(let closed):
+                    chat["archived"] = .bool(closed)
+                    chat["updatedAt"] = .integer(Int64(SessionSample.time()))
                 }
             }
         }
@@ -199,7 +217,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
-        guard key.chatID == SessionSample.chatID else { return try await base.range(key, request: request) }
+        guard isSample(key) else { return try await base.range(key, request: request) }
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
         let rows = sample.rows
         try await hold(to < rows.count ? .earlier : .messages)
@@ -213,14 +231,14 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        guard key.chatID == SessionSample.chatID else { return try await base.since(key, revision: revision) }
+        guard isSample(key) else { return try await base.since(key, revision: revision) }
         try await hold(.news)
         return try answer(["result": ["resync": .bool(revision != 1), "revision": 1, "fromRevision": .integer(Int64(revision)),
                                       "messageCount": .integer(Int64(sample.messages.count)), "rows": []]])
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
-        guard key.chatID == SessionSample.chatID else { return try await base.prompts(key, query: query) }
+        guard isSample(key) else { return try await base.prompts(key, query: query) }
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
@@ -231,7 +249,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        guard key.chatID == SessionSample.chatID else { return await base.send(key, body: body) }
+        guard isSample(key) else { return await base.send(key, body: body) }
         guard let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid") }
         do { try await hold(.send) } catch { return .lost }
         defer { sends += 1 }
@@ -246,7 +264,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
-        guard key.chatID == SessionSample.chatID else { return try await base.stop(key, stop) }
+        guard isSample(key) else { return try await base.stop(key, stop) }
         try await hold(.stop)
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         return .epochAdvanced

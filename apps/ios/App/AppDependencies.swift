@@ -356,6 +356,7 @@ final class SessionStore {
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
                                       isPersonal: organization.isPersonal, now: now, views: views)
+        next.slug = organization.slug
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -375,6 +376,8 @@ final class OrganizationStores {
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
     let icons: RepositoryIcons
+    /// The organization's name in links to the web, as the account last gave it.
+    var slug: String?
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
     private let cache: any AppCache

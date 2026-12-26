@@ -1,0 +1,231 @@
+import XCTest
+
+/// The chats of a workspace: frames Session 137 to 145, 150 and 153.
+final class SessionChatsTests: SessionCase {
+    /// A button or menu item whose words begin with `words`; its state or day may follow.
+    @MainActor private func item(_ app: XCUIApplication, _ words: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+    }
+
+    @MainActor private func title(_ app: XCUIApplication) -> XCUIElement { app.buttons["session-title"].firstMatch }
+
+    @MainActor private func appears(_ element: XCUIElement, _ words: String, seconds: TimeInterval = 5) {
+        XCTAssertTrue(element.waitForExistence(timeout: seconds), words + " didn’t show")
+    }
+
+    /// Opens "⋯" and waits for its last item.
+    @MainActor private func openMore(_ app: XCUIApplication) {
+        app.buttons["More"].firstMatch.tap()
+        appears(app.buttons["Workspace details"].firstMatch, "The menu")
+    }
+
+    @MainActor private func openAllChats(_ app: XCUIApplication) {
+        title(app).tap()
+        let all = app.buttons["All chats"].firstMatch
+        appears(all, "All chats")
+        all.tap()
+        appears(app.navigationBars["Chats"].firstMatch, "The list of chats")
+    }
+
+    /// Pulls a row to the left just far enough to show its button.
+    @MainActor private func reveal(_ row: XCUIElement) {
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -110, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+
+    @MainActor func testTheTitleShowsTheChatsAndTheirStates() {
+        let app = launch("chats")
+        XCTAssertEqual(title(app).label, "iOS native redesign")
+        XCTAssertEqual(title(app).value as? String, "zeros, Working rows, Working")
+        title(app).tap()
+        for (chat, state) in [("Working rows", "Working"), ("Bottom bar", "Needs you"), ("Search field", "Done"), ("Release notes", "Yesterday")] {
+            appears(item(app, chat), chat)
+            XCTAssertTrue(app.staticTexts[state].firstMatch.exists || item(app, chat).label.contains(state), state)
+        }
+        XCTAssertTrue(app.buttons["New chat"].firstMatch.exists && app.buttons["All chats"].firstMatch.exists)
+        shoot(app, "session-137-title-menu")
+        item(app, "Release notes").tap()
+        expectation(for: NSPredicate(format: "value CONTAINS %@", "Release notes"), evaluatedWith: title(app))
+        waitForExpectations(timeout: 5)
+    }
+
+    @MainActor func testAllChatsWithTheirMarksAndClosing() throws {
+        let app = launch("chats")
+        openAllChats(app)
+        XCTAssertTrue(app.staticTexts["iOS native redesign"].firstMatch.exists)
+        for chat in ["Working rows", "Bottom bar", "Search field", "Release notes", "First look at the code"] { appears(item(app, chat), chat) }
+        XCTAssertTrue(item(app, "Closed chats").label.contains("6"), item(app, "Closed chats").label)
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        let row = item(app, "Release notes")
+        reveal(row)
+        let close = app.buttons["Close"].firstMatch
+        appears(close, "Close")
+        shoot(app, "session-138-chats", settled: close)
+        close.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5), "The closed chat stayed")
+        XCTAssertTrue(item(app, "Closed chats").label.contains("7"), item(app, "Closed chats").label)
+    }
+
+    @MainActor func testClosedChatsCanBeSearchedAndRead() {
+        let app = launch("chats")
+        openAllChats(app)
+        item(app, "Closed chats").tap()
+        appears(app.navigationBars["Closed chats"].firstMatch, "Closed chats")
+        for chat in ["Try the glass bar", "Pull to refresh timing", "Icon sizes", "Which font on iPhone", "Test on iOS 26", "Names of the menus"] {
+            appears(item(app, chat), chat)
+        }
+        XCTAssertTrue(item(app, "Try the glass bar").label.contains("Closed yesterday"), item(app, "Try the glass bar").label)
+        shoot(app, "session-139-closed-chats", settled: item(app, "Names of the menus"))
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("glass")
+        XCTAssertTrue(item(app, "Icon sizes").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(item(app, "Try the glass bar").exists)
+        search.typeText("zz")
+        appears(app.staticTexts["No results for “glasszz”"].firstMatch, "No results")
+        search.typeText(XCUIKeyboardKey.delete.rawValue + XCUIKeyboardKey.delete.rawValue)
+        item(app, "Try the glass bar").tap()
+        expectation(for: NSPredicate(format: "value CONTAINS %@", "Try the glass bar"), evaluatedWith: title(app))
+        waitForExpectations(timeout: 5)
+    }
+
+    @MainActor func testAClosedChatIsThereToRead() {
+        let app = launch("chat-closed")
+        appears(app.staticTexts["Closed"].firstMatch, "The notice")
+        shoot(app, "session-139-closed-open")
+        openMore(app)
+        XCTAssertTrue(app.buttons["Open again"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Rename"].firstMatch.exists || app.buttons["Close chat"].firstMatch.exists)
+        app.buttons["Open again"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForNonExistence(timeout: 5), "It stayed closed")
+    }
+
+    @MainActor func testTheChatsMenu() {
+        let app = launch("chats-idle")
+        openMore(app)
+        var last = CGFloat.zero
+        for words in ["New chat", "Your messages", "Changes", "Pull request", "Tools", "Context and limits", "Workspace details",
+                      "Rename", "Copy or share", "Close chat"] {
+            let item = item(app, words)
+            XCTAssertTrue(item.exists, words)
+            XCTAssertGreaterThan(item.frame.midY, last, words + " isn’t in its place")
+            last = item.frame.midY
+        }
+        shoot(app, "session-140-menu")
+    }
+
+    @MainActor func testRenamingAChat() {
+        let app = launch("chats-idle")
+        openMore(app)
+        app.buttons["Rename"].firstMatch.tap()
+        let alert = app.alerts["Rename chat"], field = alert.textFields.firstMatch
+        appears(alert, "The question")
+        XCTAssertEqual(field.value as? String, "Working rows")
+        appears(app.keyboards.firstMatch, "The keyboard")
+        shoot(app, "session-141-rename", settled: alert)
+        // The old name is selected, so what is typed takes its place.
+        field.typeText("Loaders")
+        XCTAssertEqual(field.value as? String, "Loaders")
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+        XCTAssertFalse(alert.buttons["Save"].isEnabled, "An empty name could be saved")
+        field.typeText("Loaders")
+        alert.buttons["Save"].tap()
+        expectation(for: NSPredicate(format: "value CONTAINS %@", "Loaders"), evaluatedWith: title(app))
+        waitForExpectations(timeout: 5)
+    }
+
+    @MainActor func testClosingAsksOnlyWhileTheAgentWorks() {
+        let app = launch("chats")
+        openMore(app)
+        app.buttons["Close chat"].firstMatch.tap()
+        let alert = app.alerts["Close this chat?"]
+        appears(alert, "The question")
+        XCTAssertTrue(alert.staticTexts["The agent is still working. Closing stops it. You find the chat under Closed chats."].exists)
+        shoot(app, "session-142-close", settled: alert)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(title(app).value as? String, "zeros, Working rows, Working")
+        openMore(app)
+        app.buttons["Close chat"].firstMatch.tap()
+        appears(alert, "The question")
+        alert.buttons["Close"].tap()
+        expectation(for: NSPredicate(format: "value CONTAINS %@", "Bottom bar"), evaluatedWith: title(app))
+        waitForExpectations(timeout: 10)
+    }
+
+    @MainActor func testWorkspaceDetails() throws {
+        let app = launch("workspace-details")
+        openMore(app)
+        app.buttons["Workspace details"].firstMatch.tap()
+        appears(app.navigationBars["Workspace"].firstMatch, "The details")
+        for words in ["zeros", "working-rows", "main", "#1598, open", "Awake", "Zeros Cloud", "You"] {
+            appears(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch, words)
+        }
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        shoot(app, "session-143-workspace")
+        item(app, "Branch").tap()
+        shoot(app, "session-143-branch-copied")
+    }
+
+    @MainActor func testYourMessagesAndJumpingToOne() throws {
+        let app = launch("own-messages")
+        openMore(app)
+        app.buttons["Your messages"].firstMatch.tap()
+        let last = item(app, "then open a pull request"), first = item(app, "how does the run stream loader")
+        appears(last, "The last message")
+        XCTAssertTrue(last.isHittable, "The list didn’t open at its end")
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        shoot(app, "session-144-your-messages", settled: last)
+        for _ in 0..<3 where !first.isHittable { app.collectionViews.firstMatch.swipeDown() }
+        first.tap()
+        XCTAssertTrue(app.navigationBars["Your messages"].firstMatch.waitForNonExistence(timeout: 5), "The list stayed open")
+        appears(app.staticTexts["how does the run stream loader work on iOS?"].firstMatch, "The message in the chat")
+        shoot(app, "session-144-jumped")
+    }
+
+    @MainActor func testCopyOrShare() {
+        let app = launch("chats-idle")
+        openMore(app)
+        item(app, "Copy or share").tap()
+        appears(app.buttons["Copy concise transcript"].firstMatch, "The submenu")
+        for words in ["Copy full transcript", "Copy link", "Share…"] { XCTAssertTrue(app.buttons[words].firstMatch.exists, words) }
+        shoot(app, "session-145-copy-or-share")
+        app.buttons["Copy full transcript"].firstMatch.tap()
+        appears(app.staticTexts["Copied"].firstMatch, "“Copied”")
+    }
+
+    @MainActor func testMergingAsksOnceMore() {
+        let app = launch("merge-question")
+        let alert = app.alerts["Merge #1598 into main?"]
+        appears(alert, "The question")
+        XCTAssertTrue(alert.staticTexts["Use the Run stream for working rows. This can’t be undone."].exists)
+        XCTAssertTrue(alert.buttons["Merge"].exists)
+        shoot(app, "session-150-merge", settled: alert)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testArchivingGoesBack() {
+        let app = launch("archive-question")
+        let alert = app.alerts["Archive this workspace?"]
+        appears(alert, "The question")
+        XCTAssertTrue(alert.staticTexts["You find it again under Archived."].exists)
+        shoot(app, "session-115-archive", settled: alert)
+        alert.buttons["Archive"].tap()
+        XCTAssertTrue(title(app).waitForNonExistence(timeout: 10), "The archived workspace’s chat stayed")
+    }
+
+    @MainActor func testClosingAChatWithALongName() {
+        let app = launch("long-name")
+        openMore(app)
+        app.buttons["Close chat"].firstMatch.tap()
+        let undo = app.buttons["Undo"].firstMatch
+        appears(undo, "Undo")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "A resting chat closes at once")
+        XCTAssertTrue(app.staticTexts["“Snapshots on both phones and in the gallery” closed"].firstMatch.exists)
+        shoot(app, "session-153-long-name", settled: undo)
+        undo.tap()
+        expectation(for: NSPredicate(format: "value CONTAINS %@", "Snapshots on both"), evaluatedWith: title(app))
+        waitForExpectations(timeout: 5)
+    }
+}

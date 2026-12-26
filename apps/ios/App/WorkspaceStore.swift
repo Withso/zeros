@@ -60,6 +60,8 @@ final class WorkspaceStore {
     /// What each workspace's session shows beside the chat.
     @ObservationIgnored private var members: [CloudMember]?
     @ObservationIgnored private var repositoryPrompts: [String: RepositoryPrompts] = [:]
+    /// Changes to chats that the server hasn't answered yet.
+    @ObservationIgnored private var edits: [(id: UUID, chat: ChatCacheKey, edit: CloudChatEdit)] = []
     @ObservationIgnored private var works: [ChatCacheKey.Workspace: WorkspaceWork] = [:]
     /// Asks the open workspace itself, over its live connection.
     @ObservationIgnored var ask: @MainActor (ChatCacheKey.Workspace, String, [String: CloudJSONValue]) async throws -> CloudJSONValue
@@ -672,7 +674,7 @@ final class WorkspaceStore {
         let resource = sessionLists[key] ?? Resource()
         sessionLists[key] = resource
         let fetch: @MainActor () async throws -> CloudChatListResult = { [transport] in
-            let reply: CloudHistoryReply<CloudChatListResult>
+            let reply: CloudHistoryReply<CloudChatListResult>, under = self.edits
             do {
                 reply = try await transport.sessions(key)
                 if let workspace = reply.workspace,
@@ -700,13 +702,16 @@ final class WorkspaceStore {
                 let at = self.now(), result = reply.result
                 self.saves.enqueue { await copy.save(result, of: key.workspaceID, at: at) }
             }
-            return reply.result
+            // A change that was on its way while this read was may not be in it, and the list here shows it already.
+            let since = self.edits.filter { one in !under.contains { $0.id == one.id } }
+            return (under + since).reduce(reply.result) { list, one in
+                one.chat.workspace == key ? list.applying(one.edit, to: one.chat.chatID, at: self.now()) : list
+            }
         }
         if fresh { await resource.reload(fetch) } else { await resource.load(fetch) }
     }
 
-    /// The chats of a workspace, the one something happened in last first. Those started here stand on top until the
-    /// server lists them.
+    /// The chats of a workspace that the server lists, the one something happened in last first.
     func chats(in key: ChatCacheKey.Workspace, closed: Bool = false) -> [WorkspaceChat] {
         sessions(in: key)?.value?.chats(closed: closed) ?? []
     }
@@ -714,17 +719,43 @@ final class WorkspaceStore {
     func isClosed(_ key: ChatCacheKey) -> Bool { session(key)?.isClosed == true }
 
     /// Renames, closes or reopens a chat. The lists show it at once, and take it back when the server refuses.
-    func edit(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws {
+    /// `patience`: how long to ask again while the server says that the chat's agent still works.
+    func edit(_ key: ChatCacheKey, _ edit: CloudChatEdit, patience: Duration = .zero, pause: Duration = .milliseconds(700)) async throws {
         guard valid, !isRevoked(key.workspace.workspaceID), let list = sessionLists[key.workspace] else { throw ShellError.mismatchedOwner }
-        if let before = list.value { list.retain(before.applying(edit, to: key.chatID, at: now())) }
+        let before = session(key), id = UUID()
+        edits.append((id, key, edit))
+        if let shown = list.value { list.retain(shown.applying(edit, to: key.chatID, at: now())) }
+        let clock = ContinuousClock(), end = clock.now + patience
         do {
-            _ = try await transport.editChat(key, edit)
+            while true {
+                do {
+                    _ = try await transport.editChat(key, edit)
+                    break
+                } catch let refusal as CloudRefusal where refusal.code == "session_busy" && clock.now < end {
+                    try await Task.sleep(for: pause)
+                }
+            }
         } catch {
+            edits.removeAll { $0.id == id }
+            // The next list may not come either, so what stood here goes back first.
+            if let before, let shown = list.value { list.retain(shown.restoring(before)) }
             await loadSessions(in: key.workspace, fresh: true)
             throw error
         }
+        edits.removeAll { $0.id == id }
         // The account stream says nothing of it, and a list that was on its way may not have it yet.
         await loadSessions(in: key.workspace, fresh: true)
+    }
+
+    /// A part of a chat's history, for a copy of the whole chat.
+    func history(_ key: ChatCacheKey, _ request: CloudHistoryRequest) async throws -> TranscriptRange {
+        guard valid, !isRevoked(key.workspace.workspaceID) else { throw ShellError.mismatchedOwner }
+        let reply = try await transport.range(key, request: request)
+        if let workspace = reply.workspace,
+           workspace.id != key.workspace.workspaceID || workspace.organizationId != key.workspace.organizationID {
+            throw ShellError.mismatchedOwner
+        }
+        return reply.result
     }
 
     /// Everything a session shows beside the chat, kept while the app runs.
@@ -850,6 +881,7 @@ final class WorkspaceStore {
         sessionLists.removeAll()
         started.removeAll()
         works.removeAll()
+        edits.removeAll()
         live.removeAll()
         unread = WorkspaceUnread()
     }
