@@ -7,8 +7,11 @@ on:
   push:
     branches: [main]
     paths:
+      - "apps/desktop/src/renderer/features/agent/composer-editor/long-paste.ts"
       - "apps/ios/AppTests/PuzzleVectors.json"
       - "apps/ios/Tests/ZerosCoreTests/Fixtures/**"
+      - "packages/protocol/src/attachment-policy.ts"
+      - "packages/protocol/src/cloud-v2-prompts.ts"
       - "styles/tokens/**"
       - ".github/workflows/android.yml"
 

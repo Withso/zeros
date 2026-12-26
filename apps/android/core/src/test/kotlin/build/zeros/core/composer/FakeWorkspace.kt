@@ -1,27 +1,36 @@
 package build.zeros.core.composer
 
+import build.zeros.core.CloudFailure
+import build.zeros.core.link.LinkFrame
+import build.zeros.core.link.LinkState
+import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.util.Base64
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 
 /** Takes files as `apps/cloud-worker/src/workspace/attachments.ts` does, and can lose requests and answers. */
 internal class FakeWorkspace(
     private val scope: CoroutineScope,
-) : UploadLink {
-    override val state = MutableStateFlow(UploadLinkState.Open)
+) : WorkspaceLink {
+    override val state = MutableStateFlow(LinkState.Open)
+    override val frames: Flow<LinkFrame> = emptyFlow()
 
     private class Part(
         val attachment: String,
@@ -52,15 +61,29 @@ internal class FakeWorkspace(
     /** Its machine started again. */
     fun restart(): Unit = parts.keys.toList().forEach(::forget)
 
-    override suspend fun write(params: JsonObject): JsonElement {
-        if (state.value != UploadLinkState.Open) throw AssertionError("Nothing is sent while it is ${state.value}")
+    override suspend fun send(
+        type: String,
+        fields: JsonObject,
+    ): Unit = throw AssertionError("Every upload has an answer")
+
+    override suspend fun ask(
+        type: String,
+        fields: JsonObject,
+        timeout: Duration,
+    ): JsonElement {
+        check(type == "WORKSPACE_REQUEST" && fields.text("op") == "attachment.write")
+        return write(fields.getValue("params").jsonObject)
+    }
+
+    private suspend fun write(params: JsonObject): JsonElement {
+        if (state.value != LinkState.Open) throw AssertionError("Nothing is sent while it is ${state.value}")
         val trouble = troubles.removeFirstOrNull() ?: Trouble.None
         asked += short(params)
-        if (trouble == Trouble.LostRequest) throw IOException("lost")
+        if (trouble == Trouble.LostRequest) throw CloudFailure(CloudFailure.Reason.Unreachable)
         if (trouble == Trouble.Refused) refuse("WORKSPACE_ERROR")
         val answer = runCatching { answer(params) }
         answers.await()
-        if (trouble == Trouble.LostAnswer) throw IOException("lost")
+        if (trouble == Trouble.LostAnswer) throw CloudFailure(CloudFailure.Reason.Unreachable)
         return answer.getOrThrow()
     }
 
@@ -117,7 +140,7 @@ internal class FakeWorkspace(
         parts.remove(upload)?.forgetting?.cancel()
     }
 
-    private fun refuse(code: String): Nothing = throw UploadRefused(code)
+    private fun refuse(code: String): Nothing = throw CloudFailure(CloudFailure.Reason.Refused, code = code)
 
     private fun short(params: JsonObject): String {
         val name = params.text("attachmentId")

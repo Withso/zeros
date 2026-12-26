@@ -3,6 +3,8 @@ package build.zeros.core.composer
 import build.zeros.core.Placement
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -216,7 +218,7 @@ class DraftsTest {
     fun `an address in capitals is the same chat`() =
         runTest {
             val phone = Phone(this)
-            phone.type(DraftAddress(WorkspaceAddress(Placement.Cloud, "ORG", "WORKSPACE-1"), "rows"), "words")
+            phone.type(ChatAddress(WorkspaceAddress(Placement.Cloud, "ORG", "WORKSPACE-1"), "rows"), "words")
             assertEquals("words", phone.drafts[rows].words.text)
             assertEquals(Draft(), phone.drafts[address("ROWS")])
         }
@@ -255,7 +257,7 @@ class DraftsTest {
             assertEquals(TileState.Uploading(0), taken.tile.state)
             phone.drafts.change(rows) { it.remove("film") }
             runCurrent()
-            workspace.state.value = UploadLinkState.Offline
+            workspace.state.value = LinkState.Opening
             runCurrent()
             phone.drafts.change(rows) { it.putBack(taken) }
             runCurrent()
@@ -269,7 +271,7 @@ class DraftsTest {
             assertEquals(SendState.Waiting, phone.drafts[rows].sendState)
 
             workspace.answers.complete(Unit)
-            workspace.state.value = UploadLinkState.Open
+            workspace.state.value = LinkState.Open
             advanceTimeBy(1.minutes)
             assertEquals(SendState.Ready, phone.drafts[rows].sendState)
             assertEquals(SendState.Ready, phone.drafts[other].sendState)
@@ -279,7 +281,7 @@ class DraftsTest {
             assertEquals(emptyMap(), uploads.states.value)
 
             // A draft that is gone takes its uploads with it.
-            workspace.state.value = UploadLinkState.Offline
+            workspace.state.value = LinkState.Opening
             phone.drafts.change(rows) { it.add(files.tile("late")).draft }
             runCurrent()
             assertEquals(setOf("late"), uploads.states.value.keys)
@@ -300,14 +302,14 @@ class DraftsTest {
         suspend fun restarted(): Drafts = launched().also { it.restored() }
 
         fun type(
-            chat: DraftAddress,
+            chat: ChatAddress,
             text: String,
             drafts: Drafts = this.drafts,
         ) = drafts.change(chat) { it.copy(words = it.words.copy(text = text)) }
     }
 
     private class FakeSavedDrafts : SavedDrafts {
-        val saved = mutableMapOf<DraftAddress, String>()
+        val saved = mutableMapOf<ChatAddress, String>()
 
         /** Each save in short, such as `chat words`. */
         val saves = mutableListOf<String>()
@@ -315,14 +317,14 @@ class DraftsTest {
         /** Completes before anything is read or saved. */
         var gate: CompletableDeferred<Unit> = CompletableDeferred(Unit)
 
-        override suspend fun drafts(account: AccountKey): Map<DraftAddress, String> {
+        override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> {
             gate.await()
             return saved.toMap()
         }
 
         override suspend fun save(
             account: AccountKey,
-            chat: DraftAddress,
+            chat: ChatAddress,
             draft: String?,
         ) {
             saves += "${chat.chatId} ${draft?.substringAfter("\"text\":\"")?.substringBefore('"')}"
@@ -344,6 +346,6 @@ class DraftsTest {
         fun address(
             chat: String,
             workspace: String = "workspace-1",
-        ) = DraftAddress(WorkspaceAddress(Placement.Cloud, "org", workspace), chat)
+        ) = ChatAddress(WorkspaceAddress(Placement.Cloud, "org", workspace), chat)
     }
 }

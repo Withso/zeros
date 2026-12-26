@@ -4,6 +4,7 @@ import build.zeros.core.Placement
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,24 +14,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 
-/** The chat a draft is for. */
-public data class DraftAddress(
-    val workspace: WorkspaceAddress,
-    val chatId: String,
-)
-
 /**
  * The drafts of an account, as text, so a later launch has them. As with [build.zeros.core.SavedReads], nothing here
  * fails, and nothing is kept of what the account can't see any more.
  */
 public interface SavedDrafts {
     /** All of them. The ids in the addresses are in lowercase, except those of chats. */
-    public suspend fun drafts(account: AccountKey): Map<DraftAddress, String>
+    public suspend fun drafts(account: AccountKey): Map<ChatAddress, String>
 
     /** Null erases it. */
     public suspend fun save(
         account: AccountKey,
-        chat: DraftAddress,
+        chat: ChatAddress,
         draft: String?,
     )
 
@@ -59,23 +54,23 @@ public class Drafts(
     private val saved: SavedDrafts,
     private val scope: CoroutineScope,
 ) {
-    private val mutableAll = MutableStateFlow<Map<DraftAddress, Draft>>(emptyMap())
+    private val mutableAll = MutableStateFlow<Map<ChatAddress, Draft>>(emptyMap())
 
     /** By addresses in lowercase. An empty one is here as long as its field needs it, but it is not kept. */
-    public val all: StateFlow<Map<DraftAddress, Draft>> = mutableAll.asStateFlow()
+    public val all: StateFlow<Map<ChatAddress, Draft>> = mutableAll.asStateFlow()
 
-    private val mutableUnsent = MutableStateFlow<Map<DraftAddress, UnsentDraft>>(emptyMap())
+    private val mutableUnsent = MutableStateFlow<Map<ChatAddress, UnsentDraft>>(emptyMap())
 
     /** Those with something in them, for a list of chats. It doesn't change while a file goes up. */
-    public val unsent: StateFlow<Map<DraftAddress, UnsentDraft>> = mutableUnsent.asStateFlow()
+    public val unsent: StateFlow<Map<ChatAddress, UnsentDraft>> = mutableUnsent.asStateFlow()
 
     /** Those the storage has. */
-    private var written = emptyMap<DraftAddress, Draft>()
+    private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
 
     /** Made before the saved ones were read, to be made on them again. Null from then on. */
-    private var early: MutableList<(Map<DraftAddress, Draft>) -> Map<DraftAddress, Draft>>? = mutableListOf()
+    private var early: MutableList<(Map<ChatAddress, Draft>) -> Map<ChatAddress, Draft>>? = mutableListOf()
     private val restoring =
         scope.launch {
             written = saved.drafts(account).mapNotNull { (chat, text) -> decoded(text)?.let { chat to it } }.toMap()
@@ -88,11 +83,11 @@ public class Drafts(
     /** From here on [all] has what earlier launches kept. */
     public suspend fun restored(): Unit = restoring.join()
 
-    public operator fun get(chat: DraftAddress): Draft = all.value[chat.lowercase()] ?: Draft()
+    public operator fun get(chat: ChatAddress): Draft = all.value[chat.lowercase()] ?: Draft()
 
     /** A [change] can be made twice, so it depends on nothing but the draft. */
     public fun change(
-        chat: DraftAddress,
+        chat: ChatAddress,
         change: (Draft) -> Draft,
     ) {
         val address = chat.lowercase()
@@ -101,8 +96,8 @@ public class Drafts(
 
     /** The first message of a new chat gave it another id. */
     public fun move(
-        from: DraftAddress,
-        to: DraftAddress,
+        from: ChatAddress,
+        to: ChatAddress,
     ) {
         val old = from.lowercase()
         update { drafts -> drafts[old]?.let { drafts - old + (to.lowercase() to it) } ?: drafts }
@@ -127,7 +122,7 @@ public class Drafts(
         uploads: Uploads,
     ) {
         val address = workspace.lowercase()
-        var last = emptySet<DraftAddress>()
+        var last = emptySet<ChatAddress>()
         combine(all, uploads.states) { drafts, _ -> drafts.filterKeys { it.workspace == address } }.collect { drafts ->
             for (chat in last - drafts.keys) uploads.keep(chat.chatId, emptyList())
             for ((chat, draft) in drafts) uploads.keep(chat.chatId, draft.tiles)
@@ -143,13 +138,13 @@ public class Drafts(
         saving?.join()
     }
 
-    private fun update(change: (Map<DraftAddress, Draft>) -> Map<DraftAddress, Draft>) {
+    private fun update(change: (Map<ChatAddress, Draft>) -> Map<ChatAddress, Draft>) {
         early?.add(change)
         show(change(all.value))
         save()
     }
 
-    private fun show(drafts: Map<DraftAddress, Draft>) {
+    private fun show(drafts: Map<ChatAddress, Draft>) {
         mutableAll.value = drafts.filterValues { it != Draft() }
         mutableUnsent.value = drafts.filterValues { !it.isEmpty }.mapValues { it.value.unsent }
     }
@@ -223,12 +218,12 @@ private val Pill.short: String
 private const val MOST_WORDS = 200
 private val spaces = Regex("""\s+""")
 
-private fun DraftAddress.isIn(
+private fun ChatAddress.isIn(
     placement: Placement,
     workspaceId: String,
 ): Boolean = workspace.placement == placement && workspace.workspaceId == workspaceId
 
-private fun DraftAddress.lowercase() = copy(workspace = workspace.lowercase())
+private fun ChatAddress.lowercase() = copy(workspace = workspace.lowercase())
 
 private fun WorkspaceAddress.lowercase() =
     copy(organizationId = organizationId.lowercase(), workspaceId = workspaceId.lowercase())

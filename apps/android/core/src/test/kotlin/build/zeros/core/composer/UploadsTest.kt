@@ -1,6 +1,7 @@
 package build.zeros.core.composer
 
 import build.zeros.core.composer.FakeWorkspace.Trouble
+import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -53,7 +54,7 @@ class UploadsTest {
             workspace.answers = CompletableDeferred()
         }
 
-        fun go(link: UploadLinkState) {
+        fun go(link: LinkState) {
             workspace.state.value = link
             test.runCurrent()
         }
@@ -147,14 +148,14 @@ class UploadsTest {
             phone.hold()
             phone.keep(film)
             repeat(2) { phone.answer() }
-            phone.go(UploadLinkState.Offline)
+            phone.go(LinkState.Opening)
             assertEquals(TileState.Waiting, phone.state("film"))
             assertEquals(WaitsFor.Connection, phone.uploads.waitsFor.value)
             phone.workspace.asked.clear()
 
             advanceTimeBy(4.minutes)
             phone.assertAsked()
-            phone.go(UploadLinkState.Open)
+            phone.go(LinkState.Open)
             assertEquals(TileState.Uploading(4), phone.state("film"))
             phone.workspace.answers.complete(Unit)
             runCurrent()
@@ -174,16 +175,16 @@ class UploadsTest {
                 phone.workspace.troubles += List(9) { Trouble.LostRequest }
                 phone.keep(other)
                 advanceTimeBy(500.milliseconds)
-                phone.go(UploadLinkState.Offline)
+                phone.go(LinkState.Opening)
                 advanceTimeBy(1.minutes)
                 phone.workspace.troubles.clear()
                 phone.workspace.troubles += List(9) { Trouble.LostRequest }
-                phone.go(UploadLinkState.Open)
+                phone.go(LinkState.Open)
                 assertEquals(TileState.Uploading(0), phone.state("other"))
             }
-            phone.go(UploadLinkState.Offline)
+            phone.go(LinkState.Opening)
             phone.workspace.troubles.clear()
-            phone.go(UploadLinkState.Open)
+            phone.go(LinkState.Open)
             phone.assertArrived(other)
         }
 
@@ -194,12 +195,12 @@ class UploadsTest {
             phone.hold()
             phone.keep(film)
             repeat(2) { phone.answer() }
-            phone.go(UploadLinkState.Offline)
+            phone.go(LinkState.Opening)
             advanceTimeBy(6.minutes)
             assertEquals(0, phone.workspace.partCount)
             phone.workspace.answers.complete(Unit)
             phone.workspace.asked.clear()
-            phone.go(UploadLinkState.Open)
+            phone.go(LinkState.Open)
             phone.assertAsked("film?", "film 4+4", "film 8+4", "film ×")
             advanceTimeBy(1.seconds)
             runCurrent()
@@ -351,17 +352,17 @@ class UploadsTest {
     @Test
     fun `nothing is sent while offline or while the workspace sleeps, and nothing fails`() =
         phone { phone ->
-            for (state in listOf(UploadLinkState.Offline, UploadLinkState.Asleep)) {
+            for (state in listOf(LinkState.Opening, LinkState.Asleep)) {
                 phone.go(state)
                 val tile = phone.files.tile("$state")
                 phone.keep(tile)
                 advanceTimeBy(60.minutes)
                 assertEquals(TileState.Waiting, phone.state("$state"))
-                val waitsFor = if (state == UploadLinkState.Asleep) WaitsFor.Workspace else WaitsFor.Connection
+                val waitsFor = if (state == LinkState.Asleep) WaitsFor.Workspace else WaitsFor.Connection
                 assertEquals(waitsFor, phone.uploads.waitsFor.value)
                 phone.assertAsked()
 
-                phone.go(UploadLinkState.Open)
+                phone.go(LinkState.Open)
                 assertEquals(WaitsFor.Turn, phone.uploads.waitsFor.value)
                 phone.assertArrived(tile)
                 phone.workspace.asked.clear()

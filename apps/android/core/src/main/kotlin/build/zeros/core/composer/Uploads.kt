@@ -1,6 +1,10 @@
 package build.zeros.core.composer
 
+import build.zeros.core.CloudFailure
 import build.zeros.core.WireJson
+import build.zeros.core.link.LinkState
+import build.zeros.core.link.WorkspaceLink
+import build.zeros.core.link.request
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -27,24 +31,6 @@ import java.util.Base64
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
-/** The live connection of one workspace, as far as uploads need it. */
-public interface UploadLink {
-    public val state: StateFlow<UploadLinkState>
-
-    /**
-     * `attachment.write` with [params]. One request can hold a megabyte, which takes a slow phone a minute. Throws
-     * [UploadRefused], or [IOException] when no answer came.
-     */
-    public suspend fun write(params: JsonObject): JsonElement
-}
-
-public enum class UploadLinkState { Open, Offline, Asleep }
-
-/** The workspace answered an upload with an error. */
-public class UploadRefused(
-    public val code: String,
-) : IOException(code)
-
 /** What a tile waits for before its upload starts or goes on. */
 public enum class WaitsFor { Turn, Connection, Workspace }
 
@@ -54,7 +40,7 @@ public enum class WaitsFor { Turn, Connection, Workspace }
  */
 public class Uploads(
     private val workspaceId: String,
-    private val link: UploadLink,
+    private val link: WorkspaceLink,
     private val files: TileFiles,
     private val scope: CoroutineScope,
     private val encoding: CoroutineDispatcher = Dispatchers.Default,
@@ -80,7 +66,7 @@ public class Uploads(
         scope.launch {
             link.state.collect { state ->
                 mutableWaitsFor.value = state.waitsFor
-                if (state != UploadLinkState.Open) uploads.values.filter { it.isRunning }.forEach(::pause)
+                if (state != LinkState.Open) uploads.values.filter { it.isRunning }.forEach(::pause)
                 fill()
             }
         }
@@ -119,7 +105,7 @@ public class Uploads(
     }
 
     private fun fill() {
-        if (link.state.value != UploadLinkState.Open) return
+        if (link.state.value != LinkState.Open) return
         val waiting = orders.values.flatten().filter { states.value[it] == TileState.Waiting }
         val free = AT_ONCE - uploads.values.count { it.isRunning }
         waiting.distinct().take(maxOf(free, 0)).forEach { start(uploads.getValue(it)) }
@@ -168,12 +154,13 @@ public class Uploads(
         while (true) {
             try {
                 return bring(upload)
+            } catch (_: CloudFailure) {
             } catch (_: IOException) {
-                // When the connection broke, this is paused before the wait is over, and it doesn't count as a try.
-                delay(PAUSES.getOrElse(upload.tries) { PAUSES.first() })
-                if (upload.tries == PAUSES.size) return TileState.Failed
-                upload.tries++
             }
+            // When the connection broke, this is paused before the wait is over, and it doesn't count as a try.
+            delay(PAUSES.getOrElse(upload.tries) { PAUSES.first() })
+            if (upload.tries == PAUSES.size) return TileState.Failed
+            upload.tries++
         }
     }
 
@@ -209,8 +196,9 @@ public class Uploads(
                     put("totalBytes", upload.size)
                     put("offset", upload.sent)
                     put("base64", base64)
-                }.also { if (it.pending == isLast) throw UploadRefused(INVALID) }
-            } catch (refused: UploadRefused) {
+                }.also { if (it.pending == isLast) throw CloudFailure(CloudFailure.Reason.Refused, code = INVALID) }
+            } catch (refused: CloudFailure) {
+                if (refused.reason != CloudFailure.Reason.Refused) throw refused
                 upload.unanswered = 0
                 if (unanswered > 0 && !isLast) {
                     upload.sent += unanswered
@@ -232,9 +220,9 @@ public class Uploads(
     private suspend fun find(upload: Upload): TileState? =
         try {
             val answer = write(upload) { put("resolve", true) }
-            if (answer.bytes != upload.size) throw UploadRefused(INVALID)
+            if (answer.bytes != upload.size) throw CloudFailure(CloudFailure.Reason.Refused, code = INVALID)
             answer.ready
-        } catch (refused: UploadRefused) {
+        } catch (refused: CloudFailure) {
             if (refused.code != UNAVAILABLE) throw refused
             null
         }
@@ -246,13 +234,13 @@ public class Uploads(
         upload.id = newId()
         upload.sent = 0
         upload.unanswered = 0
-        if (!hasPart || link.state.value != UploadLinkState.Open) return
+        if (!hasPart || link.state.value != LinkState.Open) return
         try {
             write(upload) {
                 put("uploadId", id)
                 put("abort", true)
             }
-        } catch (_: IOException) {
+        } catch (_: CloudFailure) {
         }
     }
 
@@ -269,12 +257,12 @@ public class Uploads(
                 put("base64", "")
                 more()
             }
-        val answer = link.write(params)
+        val answer = link.request(OPERATION, params, ANSWER_WITHIN)
         currentCoroutineContext().ensureActive()
         return try {
             WireJson.decodeFromJsonElement<Written>(answer)
         } catch (_: SerializationException) {
-            throw UploadRefused(INVALID)
+            throw CloudFailure(CloudFailure.Reason.Refused, code = INVALID)
         }
     }
 
@@ -289,6 +277,10 @@ public class Uploads(
 
     private companion object {
         const val AT_ONCE = 2
+        const val OPERATION = "attachment.write"
+
+        /** One request can hold a megabyte, which takes a slow phone a minute. */
+        val ANSWER_WITHIN = 60.seconds
         const val INVALID = "ATTACHMENT_INVALID"
         const val UNAVAILABLE = "ATTACHMENT_UNAVAILABLE"
         val PAUSES = listOf(1.seconds, 4.seconds, 16.seconds)
@@ -341,10 +333,10 @@ private data class Written(
     val ready: TileState get() = TileState.Ready(relativePath, absolutePath)
 }
 
-private val UploadLinkState.waitsFor: WaitsFor
+private val LinkState.waitsFor: WaitsFor
     get() =
         when (this) {
-            UploadLinkState.Open -> WaitsFor.Turn
-            UploadLinkState.Offline -> WaitsFor.Connection
-            UploadLinkState.Asleep -> WaitsFor.Workspace
+            LinkState.Open -> WaitsFor.Turn
+            LinkState.Asleep -> WaitsFor.Workspace
+            LinkState.Closed, LinkState.Opening, LinkState.Refused -> WaitsFor.Connection
         }

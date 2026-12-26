@@ -7,7 +7,7 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import build.zeros.core.Placement
 import build.zeros.core.WorkspaceAddress
-import build.zeros.core.composer.DraftAddress
+import build.zeros.core.chat.ChatAddress
 
 /** A draft, or a part of it: Android can't read a row of more than two megabytes. The ids are as in [SavedReadRow]. */
 @Entity(tableName = "draft", primaryKeys = ["organization", "placement", "workspace", "chat", "part"])
@@ -50,7 +50,7 @@ internal interface DraftDao {
     @Query("DELETE FROM draft WHERE organization NOT IN (:kept)")
     suspend fun eraseOrganizationsExcept(kept: Collection<String>)
 
-    suspend fun read(): Map<DraftAddress, String> =
+    suspend fun read(): Map<ChatAddress, String> =
         buildMap {
             for ((address, parts) in all().groupBy { it.address }) {
                 if (address != null) put(address, parts.joinToString("") { it.text })
@@ -60,7 +60,7 @@ internal interface DraftDao {
     /** Null erases it. */
     @Transaction
     suspend fun save(
-        chat: DraftAddress,
+        chat: ChatAddress,
         text: String?,
     ) {
         val rows = chat.rows(text.orEmpty())
@@ -72,7 +72,7 @@ internal interface DraftDao {
 /** In characters. Each takes at most three bytes. */
 private const val MOST_CHARACTERS = 300_000
 
-private fun DraftAddress.rows(text: String): List<DraftRow> =
+private fun ChatAddress.rows(text: String): List<DraftRow> =
     text.pieces().mapIndexed { part, piece ->
         DraftRow(
             organization = workspace.organizationId.lowercase(),
@@ -96,8 +96,8 @@ private fun String.pieces(): List<String> =
         } while (start < length)
     }
 
-private val DraftRow.address: DraftAddress?
+private val DraftRow.address: ChatAddress?
     get() =
         Placement.entries
             .find { it.wireName == placement }
-            ?.let { DraftAddress(WorkspaceAddress(it, organization, workspace), chat) }
+            ?.let { ChatAddress(WorkspaceAddress(it, organization, workspace), chat) }

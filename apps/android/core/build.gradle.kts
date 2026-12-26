@@ -43,8 +43,16 @@ dependencies {
 
 val fixtures = layout.settingsDirectory.dir("../ios/Tests/ZerosCoreTests/Fixtures")
 
+val attachmentRules =
+    listOf(
+        "packages/protocol/src/attachment-policy.ts",
+        "packages/protocol/src/cloud-v2-prompts.ts",
+        "apps/desktop/src/renderer/features/agent/composer-editor/long-paste.ts",
+    ).map { layout.settingsDirectory.file("../../$it") }
+
 tasks.test {
     useJUnitPlatform()
     inputs.dir(fixtures).withPropertyName("fixtures").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("zeros.fixtures", fixtures.asFile.path)
+    inputs.files(attachmentRules).withPropertyName("attachmentRules").withPathSensitivity(PathSensitivity.NONE)
 }

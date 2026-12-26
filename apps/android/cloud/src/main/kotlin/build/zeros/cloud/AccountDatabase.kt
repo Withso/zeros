@@ -11,14 +11,16 @@ import androidx.room3.Transaction
 import androidx.room3.Upsert
 
 @Database(
-    entities = [SavedReadRow::class, ChatRow::class, MessageRow::class],
-    version = 2,
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    entities = [SavedReadRow::class, ChatRow::class, MessageRow::class, DraftRow::class],
+    version = 3,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
 )
 internal abstract class AccountDatabase : RoomDatabase() {
     abstract fun savedReads(): SavedReadDao
 
     abstract fun chats(): ChatDao
+
+    abstract fun drafts(): DraftDao
 }
 
 /** Ids are in lowercase, because the server's live updates write them that way. An empty one means none. */
