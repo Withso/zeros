@@ -74,6 +74,7 @@
     "cloud-handouts",
     "local-storage",
     "bots",
+    "sidebar-sections",
     "terminal-workbench",
     "claude-runtime-ui",
     "shared-default-model",

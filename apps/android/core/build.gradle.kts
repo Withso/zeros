@@ -34,6 +34,11 @@ tasks.compileKotlin {
 dependencies {
     api(libs.coroutines.core)
     api(libs.serialization.json)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.autolink)
+    implementation(libs.commonmark.strikethrough)
+    implementation(libs.commonmark.tables)
+    implementation(libs.commonmark.task.lists)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.coroutines.test)
