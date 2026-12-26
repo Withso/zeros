@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// The whole plan on a page of its own, with the card's buttons under it. Closed without an answer, the plan waits.
 struct SessionPlanSheet: View {
@@ -44,6 +43,6 @@ struct SessionPlanSheet: View {
     }
 
     private func copy(_ code: String) {
-        UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [.localOnly: true])
+        SessionClipboard.copy(code)
     }
 }

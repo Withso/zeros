@@ -84,14 +84,11 @@ struct SessionCardButton: View {
     var small = false
     var id = ""
     let action: () -> Void
-    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         let button = Button(action: action) {
-            title.boardFont(small ? 15 : 16, weight: .semibold, relativeTo: .callout)
-                .foregroundStyle(!enabled ? ZerosColor.secondary : bright ? ZerosColor.canvas : ZerosColor.ink)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .frame(maxWidth: fits || small ? nil : .infinity, minHeight: small ? 22 : 30)
+            SessionCardButtonLabel(title: title, bright: bright, small: small)
+                .frame(maxWidth: fits || small ? nil : .infinity)
         }
         .buttonBorderShape(.capsule)
         .tint(ZerosColor.ink)
@@ -99,8 +96,29 @@ struct SessionCardButton: View {
         Group {
             if bright { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
         }
-        // A small one keeps a full-size target.
-        .padding(.vertical, small ? 4 : 0).contentShape(.rect).padding(.vertical, small ? -4 : 0)
+        .sessionCardTarget(small: small)
+    }
+}
+
+/// The words in a card's button, also in one that opens a menu.
+struct SessionCardButtonLabel: View {
+    let title: Text
+    var bright = false
+    var small = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        title.boardFont(small ? 15 : 16, weight: .semibold, relativeTo: .callout)
+            .foregroundStyle(!enabled ? ZerosColor.secondary : bright ? ZerosColor.canvas : ZerosColor.ink)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(minHeight: small ? 22 : 30)
+    }
+}
+
+extension View {
+    /// A small button keeps a full-size target without making its card higher.
+    func sessionCardTarget(small: Bool) -> some View {
+        padding(.vertical, small ? 4 : 0).contentShape(.rect).padding(.vertical, small ? -4 : 0)
     }
 }
 

@@ -1,0 +1,172 @@
+import XCTest
+
+/// The cards above the message field on the real session screen, one sample for each. Every button's other ends, such as
+/// an answer that comes late, are pressed in `SessionAsksLabTests`.
+final class SessionAsksTests: SessionAsksCase {
+    // MARK: Questions
+
+    @MainActor func testQuestions() throws {
+        var app = open("45", "ask-question", picture: "session-45-question")
+        try audit(app)
+        press(option(app, "Agent mark"))
+        press(app.buttons["ask-send"])
+        goes(app, "ask-question")
+
+        _ = open("46", "ask-question", picture: "session-46-several-answers")
+
+        app = open("48", "ask-next", picture: "session-48-several-questions")
+        press(option(app, "Agent mark"))
+        press(app.buttons["ask-next"])
+        press(option(app, "Show no mark at all"))
+        press(app.buttons["ask-next"])
+        press(option(app, "No, leave them"))
+        press(app.buttons["ask-send"])
+        goes(app, "ask-question")
+
+        app = open("49", "ask-secret", picture: "session-49-secret")
+        type("test-key", into: element(app, "ask-secret"))
+        XCTAssertTrue(app.buttons["ask-send"].isHittable, "The card stands above the keyboard")
+        press(app.buttons["ask-send"])
+        goes(app, "ask-question")
+
+        app = open("50", "ask-menu", picture: "session-50-form")
+        press(app.buttons["ask-decline"])
+        goes(app, "ask-question")
+
+        app = open("51", "ask-skip", picture: "session-51-skips-by-itself")
+        press(app.buttons["ask-skip"])
+        goes(app, "ask-question")
+    }
+
+    /// Composer 83 and 84: words in the field make the card small, and it comes back whole without them being lost.
+    @MainActor func testSmallCards() throws {
+        var app = open("composer-83", "ask-question-small", picture: "composer-83-small-question")
+        press(element(app, "ask-question-small"))
+        XCTAssertTrue(option(app, "Agent mark").waitForExistence(timeout: 5), "A tap brings the answers")
+
+        app = open("composer-84", "ask-approval-small", picture: "composer-84-small-approval")
+        try audit(app)
+        press(app.buttons["ask-answer"])
+        press(app.buttons["ask-allow"])
+        goes(app, "ask-approval")
+    }
+
+    // MARK: Approvals and plans
+
+    @MainActor func testApprovals() throws {
+        var app = open("52", "ask-approval", picture: "session-52-run-command")
+        try audit(app)
+        press(app.buttons["ask-allow"])
+        goes(app, "ask-approval")
+
+        app = open("53", "ask-more")
+        press(app.buttons["ask-more"])
+        XCTAssertTrue(app.buttons["Allow for this chat"].waitForExistence(timeout: 5))
+        shoot(app, "session-53-more-ways")
+
+        _ = open("54", "ask-lines", picture: "session-54-apply-changes")
+        _ = open("55", "ask-approval", picture: "session-55-connected-tool")
+        _ = open("56", "ask-page", picture: "session-56-sign-in-page")
+        _ = open("57", "ask-approval", picture: "session-57-write-outside")
+        _ = open("66", "ask-mac-only", picture: "session-66-only-on-the-mac")
+
+        app = open("62", "ask-approval", picture: "session-62-two-approvals")
+        press(app.buttons["ask-allow"])
+        XCTAssertTrue(words(app, "pnpm test:ios").waitForExistence(timeout: 5), "The second one comes to the front")
+        press(app.buttons["ask-deny"])
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testPlans() throws {
+        var app = open("58", "ask-plan", picture: "session-58-plan")
+        try audit(app)
+        XCTAssertFalse(app.buttons["stop"].exists, "A plan that waits is ended by its answer")
+        press(app.buttons["plan-open"])
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+        shoot(app, "session-59-plan-page")
+        press(app.shownButton("plan-reject"))
+        XCTAssertTrue(app.navigationBars["Plan"].waitForNonExistence(timeout: 5))
+        goes(app, "ask-plan")
+
+        app = open("58", "ask-plan")
+        press(app.buttons["plan-more"])
+        press(app.buttons["Implement in new chat"])
+        goes(app, "ask-plan")
+        XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 5), "The new chat opens")
+    }
+
+    // MARK: Messages that wait
+
+    @MainActor func testQueue() throws {
+        let second = "then open a pull request", third = "and write one line for the release notes"
+        for (sample, name) in [("89", "offline"), ("90", "one-waits"), ("98", "queue-is-full"), ("99", "zeros-is-updated"),
+                               ("125", "workspace-did-not-start"), ("148", "creator-has-to-connect")] {
+            _ = open(sample, "queue-card", picture: "session-\(sample)-\(name)")
+        }
+
+        var app = open("91", "queue-card")
+        press(app.buttons["queue-card"])
+        XCTAssertTrue(row(app, third).waitForExistence(timeout: 5))
+        shoot(app, "session-91-queue-open")
+        try audit(app)
+        row(app, third).swipeLeft()
+        press(app.buttons["Delete"])
+        XCTAssertTrue(row(app, third).waitForNonExistence(timeout: 5))
+        hold(row(app, second))
+        XCTAssertTrue(app.buttons["Send now"].waitForExistence(timeout: 5))
+        shoot(app, "session-92-queue-menu")
+
+        app = open("96", "retry-send", picture: "session-96-not-sent")
+        press(app.buttons["retry-send"])
+        goes(app, "queue-card")
+
+        app = open("97", "choose-agent", picture: "session-97-choose-an-agent")
+        press(app.buttons["choose-agent"])
+        press(app.buttons["Codex"])
+        press(app.buttons["GPT-5.5"])
+        goes(app, "queue-card")
+
+        app = open("composer-86", "ask-question", picture: "composer-86-two-cards")
+        XCTAssertTrue(app.buttons["queue-card"].exists, "The queue stays under the question")
+    }
+
+    // MARK: What went wrong
+
+    @MainActor func testErrors() throws {
+        for (sample, name) in [("116", "agent-stopped"), ("122", "answer-cut-off"), ("128", "work-was-lost")] {
+            let app = open(sample, "trouble-act", picture: "session-\(sample)-\(name)")
+            if sample == "116" { try audit(app) }
+            press(app.buttons["trouble-act"])
+            goes(app, "trouble-card", within: 10)
+        }
+        _ = open("121", "trouble-act", picture: "session-121-chat-too-long")
+
+        var app = open("117", "trouble-act", picture: "session-117-usage-limit")
+        press(app.buttons["trouble-act"])
+        goes(app, "trouble-card")
+        XCTAssertTrue(element(app, "queue-card").waitForExistence(timeout: 5), "It waits in the queue for its time")
+
+        app = open("119", "trouble-card", picture: "session-119-signed-out")
+        XCTAssertFalse(app.buttons["trouble-act"].exists, "Only the Mac can sign in")
+
+        app = open("120", "trouble-act", picture: "session-120-model-not-available")
+        press(app.buttons["trouble-act"])
+        XCTAssertTrue(app.buttons["Claude Sonnet 5.5"].waitForExistence(timeout: 5))
+        shoot(app, "session-120-models")
+        press(app.buttons["Claude Sonnet 5.5"])
+        goes(app, "trouble-card")
+
+        app = open("126", "trouble-act", picture: "session-126-tool-sign-in")
+        press(app.buttons["trouble-close"])
+        goes(app, "trouble-card")
+    }
+
+    /// Opens a sample and waits for its card. With `picture` it keeps the frame's picture under that name.
+    @MainActor private func open(_ sample: String, _ identifier: String, picture: String? = nil,
+                                 line: UInt = #line) -> XCUIApplication {
+        let app = launch("asks-" + sample), card = element(app, identifier)
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "\(sample): no \(identifier)", line: line)
+        if let picture { shoot(app, picture, settled: card) }
+        return app
+    }
+}
