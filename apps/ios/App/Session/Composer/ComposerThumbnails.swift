@@ -12,6 +12,8 @@ import ZerosCore
     }
 
     private var made: [String: Made] = [:]
+    /// What was seen of one before its file is read: the picture that was dragged in.
+    private var early: [String: UIImage] = [:]
     @ObservationIgnored private var making: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var newest: Task<Void, Never>?
     @ObservationIgnored private let url: (ComposerItem) -> URL?
@@ -19,7 +21,9 @@ import ZerosCore
     init(url: @escaping (ComposerItem) -> URL?) { self.url = url }
 
     /// Nil also while it is being made.
-    func picture(for item: ComposerItem) -> UIImage? { look(at: item)?.picture }
+    func picture(for item: ComposerItem) -> UIImage? { look(at: item)?.picture ?? early[item.id] }
+
+    func show(_ picture: UIImage, for id: String) { if made[id] == nil { early[id] = picture } }
 
     /// How long a video or a recording is, in seconds.
     func duration(for item: ComposerItem) -> Double? { look(at: item)?.seconds }
@@ -34,6 +38,7 @@ import ZerosCore
     func forget(_ id: String) {
         making.removeValue(forKey: id)?.cancel()
         made[id] = nil
+        early[id] = nil
     }
 
     private func look(at item: ComposerItem) -> Made? {
@@ -47,6 +52,7 @@ import ZerosCore
             let made = await Self.make(item, at: url)
             guard !Task.isCancelled else { return }
             self.made[item.id] = made
+            early[item.id] = nil
             making[item.id] = nil
         }
         making[item.id] = task

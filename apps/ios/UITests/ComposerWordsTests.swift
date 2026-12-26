@@ -27,6 +27,34 @@ final class ComposerWordsTests: XCTestCase {
         field(app).coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150, dy: 12))
     }
 
+    /// Behind the last word.
+    @MainActor private func tapTheEnd(_ app: XCUIApplication) {
+        field(app).coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+    }
+
+    @MainActor private func delete(_ app: XCUIApplication) { field(app).typeText(XCUIKeyboardKey.delete.rawValue) }
+
+    /// Presses a key of a real keyboard until something came of it: iOS keeps the first ones for its own notice that
+    /// there is such a keyboard now.
+    @MainActor private func press(_ key: XCUIKeyboardKey, _ modifiers: XCUIElement.KeyModifierFlags = [],
+                                  in app: XCUIApplication, until happened: () -> Bool) -> Bool {
+        press(key.rawValue, modifiers, in: app, until: happened)
+    }
+
+    @MainActor private func press(_ key: String, _ modifiers: XCUIElement.KeyModifierFlags = [],
+                                  in app: XCUIApplication, until happened: () -> Bool) -> Bool {
+        for _ in 0..<5 {
+            app.typeKey(key, modifierFlags: modifiers)
+            for _ in 0..<10 {
+                if happened() { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+        }
+        return false
+    }
+
+    @MainActor private func heard(_ app: XCUIApplication) -> String { app.staticTexts["lab-heard"].label }
+
     @MainActor private func says(_ app: XCUIApplication, _ id: String, _ words: String, line: UInt = #line) {
         let said = app.staticTexts.matching(identifier: id)
             .matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
@@ -65,15 +93,14 @@ final class ComposerWordsTests: XCTestCase {
     @MainActor func testDeleteSelectsAPillAndThenTakesIt() {
         let app = launch("words-61")
         XCTAssertEqual(words(app), "change ActivityLead.swift")
-        // Typing over a selected pill takes its place; the arrow leaves it.
-        app.typeKey(.rightArrow, modifierFlags: [])
-        app.typeKey(.delete, modifierFlags: [])
+        // Typing over a selected pill takes its place; a tap behind it leaves it.
+        tapTheEnd(app)
+        delete(app)
         XCTAssertEqual(words(app), "change ActivityLead.swift")
         shoot("61-first-delete")
-        app.typeKey(.delete, modifierFlags: [])
+        delete(app)
         XCTAssertEqual(words(app).trimmingCharacters(in: .whitespaces), "change")
-        app.typeKey("z", modifierFlags: .command)
-        XCTAssertEqual(words(app), "change ActivityLead.swift")
+        XCTAssertTrue(press("z", .command, in: app) { words(app) == "change ActivityLead.swift" }, words(app))
         shoot("61-undone")
     }
 
@@ -81,11 +108,12 @@ final class ComposerWordsTests: XCTestCase {
         let app = launch("words-62")
         pill(app).tap()
         shoot("61-tapped")
-        app.typeKey(.delete, modifierFlags: [])
+        delete(app)
         // iOS may take one of the two spaces along.
         XCTAssertEqual(words(app).replacingOccurrences(of: "  ", with: " "), "change and match the timing")
-        app.typeKey("z", modifierFlags: .command)
-        XCTAssertEqual(words(app), "change ActivityLead.swift and match the timing")
+        XCTAssertTrue(press("z", .command, in: app) {
+            words(app) == "change ActivityLead.swift and match the timing"
+        }, words(app))
         pill(app).press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["Copy path"].waitForExistence(timeout: 5))
         shoot("62-menu")
@@ -95,20 +123,21 @@ final class ComposerWordsTests: XCTestCase {
         shoot("62-removed")
     }
 
-    @MainActor func testARealKeyboard() {
+    @MainActor func testARealKeyboard() throws {
         let app = launch("words-try")
+        app.buttons["lab-list"].tap()
+        guard press(.upArrow, in: app, until: { heard(app).hasSuffix("key up") }) else {
+            throw XCTSkip("This simulator has no real keyboard")
+        }
+        for (key, name) in [(XCUIKeyboardKey.downArrow, "down"), (.tab, "choose"), (.escape, "close")] {
+            XCTAssertTrue(press(key, in: app) { heard(app).hasSuffix("key " + name) }, name)
+        }
+        app.buttons["lab-list"].tap()
         app.typeText("one")
         app.typeKey(.return, modifierFlags: .shift)
         app.typeText("two")
         says(app, "lab-sent", "one\ntwo")
-        app.typeKey(.return, modifierFlags: [])
-        says(app, "lab-heard", "key send")
-        app.buttons["lab-list"].tap()
-        for (key, heard) in [(XCUIKeyboardKey.upArrow, "up"), (.downArrow, "down"), (.tab, "choose"),
-                             (.escape, "close")] {
-            app.typeKey(key, modifierFlags: [])
-            says(app, "lab-heard", "key " + heard)
-        }
+        XCTAssertTrue(press(.return, in: app) { heard(app).hasSuffix("key send") })
         says(app, "lab-sent", "one\ntwo")
         shoot("13-keys")
     }
@@ -134,14 +163,19 @@ final class ComposerWordsTests: XCTestCase {
         app.typeText("now")
         says(app, "lab-sent", "ActivityLead.swift` now")
         shoot("52-pill-from-the-list")
-        for _ in 0..<3 where !words(app).contains("@act") { app.typeKey("z", modifierFlags: .command) }
+        // UIKit takes typed words back piece by piece.
+        for _ in 0..<12 where !words(app).contains("@act") { app.typeKey("z", modifierFlags: .command) }
         XCTAssertTrue(words(app).hasPrefix("look at @act"), words(app))
     }
 
     @MainActor func testCopyingAndPasting() {
         let app = launch("words-64")
-        app.typeKey("c", modifierFlags: .command)
-        app.typeKey(.rightArrow, modifierFlags: [])
+        // iOS may keep the first keys for its notice about the keyboard, and copying twice is copying once.
+        for _ in 0..<3 {
+            app.typeKey("c", modifierFlags: .command)
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+        }
+        tapTheEnd(app)
         app.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(words(app), "change ActivityLead.swift and match the timing"
             + "change ActivityLead.swift and match the timing")
@@ -161,8 +195,7 @@ final class ComposerWordsTests: XCTestCase {
         paste.tap()
         says(app, "lab-heard", "pastes 1")
         app.buttons["lab-long"].tap()
-        app.typeKey("v", modifierFlags: .command)
-        says(app, "lab-heard", "long 3500")
+        XCTAssertTrue(press("v", .command, in: app) { heard(app).contains("long 3500") }, heard(app))
         XCTAssertEqual(words(app), "")
     }
 }

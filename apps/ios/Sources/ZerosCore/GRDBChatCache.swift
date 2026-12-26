@@ -3,7 +3,9 @@ import Foundation
 internal import GRDB
 
 /// The app owns one cache for its sandbox; pool access and file removal share this actor.
-public actor GRDBChatCache: ChatCache {
+public actor GRDBChatCache: ChatCache, AttachmentJournal {
+    /// What you bring with messages that aren't sent. Every purge here is one there too.
+    public nonisolated let attachments: AttachmentFiles
     private let directory: URL?
     private let afterWritingRows: @Sendable (Int) throws -> Void
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
@@ -22,11 +24,14 @@ public actor GRDBChatCache: ChatCache {
 
     init(directory: URL) {
         self.directory = directory
+        attachments = AttachmentFiles(directory: directory.appending(path: "Composer", directoryHint: .isDirectory))
         afterWritingRows = { _ in }
     }
 
     init(inMemoryAfterWritingRows: @escaping @Sendable (Int) throws -> Void = { _ in }) {
         directory = nil
+        attachments = AttachmentFiles(directory: URL.temporaryDirectory
+            .appending(path: "Composer-" + UUID().uuidString, directoryHint: .isDirectory))
         afterWritingRows = inMemoryAfterWritingRows
     }
 
@@ -78,7 +83,13 @@ public actor GRDBChatCache: ChatCache {
     /// Access to the workspace ended. Its chats and queued messages go, and until `activate` confirms access again no
     /// late read, commit or queue save can put any of them back. Ids match in any letter case: the account stream
     /// names workspaces in lowercase while reads keep the server's spelling.
-    public func purge(_ scope: ChatCacheKey.Workspace) throws {
+    public func purge(_ scope: ChatCacheKey.Workspace) async throws {
+        let rows = Result { try eraseRows(of: scope) }
+        try await attachments.purge(scope)
+        try rows.get()
+    }
+
+    private func eraseRows(of scope: ChatCacheKey.Workspace) throws {
         let writer = try database(for: scope.account)
         purgedWorkspaces.insert(Fence(scope))
         _ = try writer.write { db in
@@ -89,14 +100,21 @@ public actor GRDBChatCache: ChatCache {
     }
 
     /// Access to the workspace was confirmed again after a purge: it starts empty.
-    public func activate(_ scope: ChatCacheKey.Workspace) throws {
+    public func activate(_ scope: ChatCacheKey.Workspace) async throws {
         purgedWorkspaces.remove(Fence(scope))
+        await attachments.activate(scope)
     }
 
     /// Erases every organization the account no longer belongs to, by the server's complete membership list. Until a
     /// later list names one of them again, its reads, commits and saves are refused, so a save still on its way when
     /// access ended can't put its queue back.
-    public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
+    public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws {
+        let rows = Result { try eraseRows(of: account, keeping: organizationIDs) }
+        try await attachments.purgeOrganizations(of: account, keeping: organizationIDs)
+        try rows.get()
+    }
+
+    private func eraseRows(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
         let writer = try database(for: account)
         let kept = organizationIDs.map { $0.lowercased() }
         members[account] = Set(kept)
@@ -109,11 +127,13 @@ public actor GRDBChatCache: ChatCache {
         }
     }
 
-    public func purge(_ scope: ChatCacheKey.Account) throws {
+    public func purge(_ scope: ChatCacheKey.Account) async throws {
         purgedAccounts.insert(scope)
         purgedWorkspaces = purgedWorkspaces.filter { $0.account != scope }
         members[scope] = nil
-        try removeDatabase(for: scope)
+        let database = Result { try removeDatabase(for: scope) }
+        try await attachments.purge(scope)
+        try database.get()
     }
 
     /// No membership list yet admits every organization: launch erases the ones a list leaves out before queues resume.
@@ -146,7 +166,8 @@ public actor GRDBChatCache: ChatCache {
         return writer
     }
 
-    public func activate(_ account: ChatCacheKey.Account) throws {
+    public func activate(_ account: ChatCacheKey.Account) async throws {
+        try await attachments.activate(account)
         guard purgedAccounts.contains(account) else { return }
         // A failed sign-out cleanup must finish before an old database can be opened again.
         try removeDatabase(for: account)

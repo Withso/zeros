@@ -90,7 +90,7 @@ struct ComposerToolsSheet: View {
                 .frame(minHeight: 36)
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .frame(minHeight: ComposerSize.touch)
-                .contentShape(.rect)
+                .contentShape([.interaction, .accessibility], .rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(words + ", " + tool.name)

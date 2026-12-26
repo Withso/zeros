@@ -19,8 +19,8 @@ struct ComposerDropCatcher: UIViewRepresentable {
     let drop: ([NSItemProvider]) -> [String]
     /// The place of the dropped one's tile, in the window. Nil lets it shrink away where it was let go.
     let landing: (String) -> CGRect?
-    /// It has arrived there.
-    let landed: (String) -> Void
+    /// It has arrived there, with what was seen flying, for the moment until its file is read.
+    let landed: (String, UIImage?) -> Void
 
     func makeUIView(context: Context) -> Anchor {
         let anchor = Anchor()
@@ -70,6 +70,8 @@ struct ComposerDropCatcher: UIViewRepresentable {
         private var hover: ComposerHover?
         /// The dropped ones' ids, by the item that brought each.
         private var ids: [ObjectIdentifier: String] = [:]
+        /// What each looked like when it was let go, by its id.
+        private var looks: [String: UIImage] = [:]
 
         init(_ catcher: ComposerDropCatcher) { self.catcher = catcher }
 
@@ -105,26 +107,53 @@ struct ComposerDropCatcher: UIViewRepresentable {
                              withDefault preview: UITargetedDragPreview) -> UITargetedDragPreview? {
             guard !UIAccessibility.isReduceMotionEnabled, let page = interaction.view,
                   let place = ids[ObjectIdentifier(item)].flatMap(catcher.landing) else { return preview }
-            let size = preview.size
+            let size = preview.view.bounds.size
             guard size.width > 0, size.height > 0 else { return preview }
-            // The tile shows the middle of the picture, so its shorter side fills the tile.
+            if let id = ids[ObjectIdentifier(item)] { looks[id] = Self.look(of: preview.view) }
+            // The tile shows the middle of the picture, so its shorter side fills the tile, and the rest goes on the way.
             let scale = max(place.width / size.width, place.height / size.height)
+            let shown = CGSize(width: place.width / scale, height: place.height / scale)
+            let parameters = UIDragPreviewParameters()
+            parameters.backgroundColor = .clear
+            parameters.visiblePath = UIBezierPath(
+                roundedRect: CGRect(x: (size.width - shown.width) / 2, y: (size.height - shown.height) / 2,
+                                    width: shown.width, height: shown.height),
+                cornerRadius: ComposerSize.tileCorner / scale)
             let center = page.convert(CGPoint(x: place.midX, y: place.midY), from: nil)
-            return preview.retargetedPreview(with: UIDragPreviewTarget(
+            return UITargetedDragPreview(view: preview.view, parameters: parameters, target: UIDragPreviewTarget(
                 container: page, center: center, transform: CGAffineTransform(scaleX: scale, y: scale)))
+        }
+
+        /// Nil when the system draws it where this app can't see it.
+        private static func look(of view: UIView) -> UIImage? {
+            let format = UIGraphicsImageRendererFormat.preferred()
+            format.opaque = false
+            let look = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
+                if !view.drawHierarchy(in: view.bounds, afterScreenUpdates: false) { view.layer.render(in: context.cgContext) }
+            }
+            // One pixel of the whole picture: clear when nothing was drawn.
+            var pixel: [UInt8] = [0, 0, 0, 0]
+            guard let whole = look.cgImage,
+                  let small = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                        space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            small.draw(whole, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return pixel[3] > 200 ? look : nil
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, item: UIDragItem,
                              willAnimateDropWith animator: any UIDragAnimating) {
             guard let id = ids[ObjectIdentifier(item)] else { return }
-            animator.addCompletion { [catcher] _ in catcher.landed(id) }
+            animator.addCompletion { [weak self] _ in self?.land(id) }
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, concludeDrop session: any UIDropSession) {
             // Whatever didn't fly is there all the same.
-            for id in ids.values { catcher.landed(id) }
+            for id in ids.values { land(id) }
             ids = [:]
         }
+
+        private func land(_ id: String) { catcher.landed(id, looks.removeValue(forKey: id)) }
 
         /// Only when nothing you hold can go: next to one that can, a refused one becomes a tile that says so.
         static func refusal(_ providers: [NSItemProvider]) -> String? {

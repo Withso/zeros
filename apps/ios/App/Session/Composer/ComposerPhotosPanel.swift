@@ -14,22 +14,29 @@ struct ComposerPhotosPanel: View {
     let camera: (() -> Void)?
     let close: () -> Void
     @State private var detent = PresentationDetent.height(Self.height)
+    /// The larger picker has its pictures.
+    @State private var isLargeReady = false
 
     private var isFull: Bool { detent == .large }
 
     var body: some View {
-        PhotosPicker(selection: $picked, maxSelectionCount: limit, selectionBehavior: .continuousAndOrdered,
-                     matching: .any(of: [.images, .videos]), preferredItemEncoding: .current,
-                     photoLibrary: .shared()) { Text("Photos") }
-            .photosPickerStyle(.inline)
-            .photosPickerDisabledCapabilities(isFull ? [.stagingArea, .selectionActions]
-                                                     : [.collectionNavigation, .search, .stagingArea, .selectionActions])
-            .photosPickerAccessoryVisibility(isFull ? .automatic : .hidden, edges: .all)
-            // Another picker, since one keeps what it was made with. What you picked stays picked.
-            .id(isFull)
-            .ignoresSafeArea()
+        // The buttons stand on the panel, not on the picker: that one gets larger once it has its pictures.
+        Color.clear
+            .overlay { picker(isLarge: false).allowsHitTesting(!isLargeReady) }
+            .overlay {
+                // Another picker, since one keeps what it was made with. What you picked stays picked. It is grey until
+                // it has its pictures and doesn't say when, so the small one's stay in sight that long.
+                if isFull {
+                    picker(isLarge: true).opacity(isLargeReady ? 1 : 0).allowsHitTesting(isLargeReady)
+                        .task {
+                            try? await Task.sleep(for: .seconds(1.2))
+                            guard !Task.isCancelled else { return }
+                            withAnimation(.easeOut(duration: 0.25)) { isLargeReady = true }
+                        }
+                }
+            }
             .overlay(alignment: .topLeading) {
-                if !isFull { button("lucide-x", "Close", id: "photos-close", action: close).padding(.leading, 10).padding(.top, 14) }
+                if !isFull { button("lucide-x", "Close", id: "photos-close", action: close).padding(14) }
             }
             .overlay(alignment: .bottomLeading) {
                 if !isFull, let camera {
@@ -39,10 +46,23 @@ struct ComposerPhotosPanel: View {
             .overlay(alignment: .bottomTrailing) {
                 if !isFull { button("lucide-search", "Search", id: "photos-search") { detent = .large }.padding(14) }
             }
+            .ignoresSafeArea()
             .presentationDetents([.height(Self.height), .large], selection: $detent)
             .presentationBackgroundInteraction(.enabled(upThrough: .height(Self.height)))
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.scrolls)
+            .onChange(of: isFull) { isLargeReady = false }
+    }
+
+    private func picker(isLarge: Bool) -> some View {
+        PhotosPicker(selection: $picked, maxSelectionCount: limit, selectionBehavior: .continuousAndOrdered,
+                     matching: .any(of: [.images, .videos]), preferredItemEncoding: .current,
+                     photoLibrary: .shared()) { Text("Photos") }
+            .photosPickerStyle(.inline)
+            .photosPickerDisabledCapabilities(isLarge ? [.stagingArea, .selectionActions]
+                                                      : [.collectionNavigation, .search, .stagingArea, .selectionActions])
+            .photosPickerAccessoryVisibility(isLarge ? .automatic : .hidden, edges: .all)
+            .ignoresSafeArea()
     }
 
     private func button(_ image: String, _ label: LocalizedStringKey, id: String,

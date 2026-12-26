@@ -2,13 +2,14 @@
 import SwiftUI
 import ZerosCore
 
-/// The list above a plain text field, with the words of the drawings: `-composer-lab list-52`. The files, commands and
+/// The list above the field, with the words of the drawings: `-composer-lab list-52`. The files, commands and
 /// pull requests are the drawings' too, and the loader finds and orders them as in a chat.
 struct ComposerListLab: View {
     @State private var text: ComposerText
     @State private var picking: ComposerPicking
+    @State private var selection = NSRange(location: .max, length: 0)
+    @State private var isEditing = true
     @State private var action = ""
-    @FocusState private var isWriting: Bool
 
     init(name: String) {
         let file = ComposerPill(kind: .file, value: "apps/ios/App/Design/ActivityLead.swift")
@@ -39,39 +40,34 @@ struct ComposerListLab: View {
             .animation(.easeOut(duration: 0.2), value: picking.isOpen)
             .padding(.horizontal, ComposerSize.openMargin).padding(.bottom, 12)
         }
-        .onAppear {
-            isWriting = true
-            follow()
-        }
+        .onAppear(perform: follow)
+        .onChange(of: text, follow)
+        .onChange(of: selection, follow)
     }
 
     private var field: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Send follow up", text: Binding { text.string } set: { words in
-                text = ComposerText(words, pills: text.pills)
-                follow()
-            })
-            .focused($isWriting)
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .accessibilityIdentifier("lab-field")
-            // A plain field can't show a pill, so what goes to the agent stands below it.
+            ComposerTextView(text: $text, selection: $selection, isEditing: $isEditing, placeholder: "Send follow up",
+                             workspace: "lab", isListOpen: picking.isOpen, pillMenu: { _, _ in nil },
+                             key: { _ in false }, pastes: { _ in }, pastesLong: { _ in }, overflows: { _ in })
+            // What goes to the agent.
             HStack {
                 Text(verbatim: text.sent).accessibilityIdentifier("lab-sent")
                 if !action.isEmpty { Text(verbatim: action).accessibilityIdentifier("lab-action") }
             }
-            .font(.caption).foregroundStyle(ZerosColor.secondary)
+            .font(.caption).foregroundStyle(ZerosColor.secondary).padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(.vertical, 14)
         .composerCard(corner: ComposerSize.openCorner)
     }
 
-    private func follow() { picking.follow(text, cursor: text.string.utf16.count) }
+    private func follow() { picking.follow(text, cursor: min(selection.location, text.string.utf16.count)) }
 
     private func choose(_ row: ComposerPicking.Row) {
         guard let choice = picking.choose(row, in: text) else { return }
         text = choice.edit.text
+        selection = NSRange(location: choice.edit.cursor, length: 0)
         action = choice.action.map { "\($0)" } ?? ""
-        picking.follow(text, cursor: choice.edit.cursor)
     }
 }
 

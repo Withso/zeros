@@ -57,7 +57,7 @@ struct ComposerRoundFace: View {
             .frame(width: side, height: side)
             .background(ZerosColor.ink.opacity(filled ? 0.10 : 0), in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
-            .contentShape(.circle)
+            .contentShape([.interaction, .accessibility], .circle)
             // The touch is wider than what you see, and the row counts what you see.
             .padding((side - ComposerSize.touch) / 2)
     }

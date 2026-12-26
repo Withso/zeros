@@ -19,7 +19,7 @@ nonisolated enum Route: Hashable, Codable {
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceActions {
+protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceActions, ComposerRequests {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
@@ -364,8 +364,8 @@ final class SessionStore {
     }
 }
 
-/// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal & SavedReadJournal
+/// The app keeps queued messages and what you haven't sent beside the transcripts, so sign-out removes all of them.
+typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal & SavedReadJournal & AttachmentJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 

@@ -130,7 +130,7 @@ struct ComposerWordsLab: View {
         + "Home, then Search, then the chat. Take the timing from the Mac and don’t round it. In the chat the running "
         + "step gets it too, but the finished steps keep their icon"
 
-    private static func sample(_ name: String) -> (text: ComposerText, selection: NSRange) {
+    static func sample(_ name: String) -> (text: ComposerText, selection: NSRange) {
         let text = ComposerText(parts(name))
         let end = NSRange(location: text.string.utf16.count, length: 0)
         return switch name {

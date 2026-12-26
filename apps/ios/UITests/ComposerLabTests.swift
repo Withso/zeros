@@ -34,6 +34,8 @@ final class ComposerLabTests: XCTestCase {
     @MainActor func testDraggingOutOfThePhotosPanel() {
         let app = launch("drop-photos")
         XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 20))
+        // Apple says once on every iPhone that the app sees only what you pick.
+        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
         RunLoop.current.run(until: Date().addingTimeInterval(4))
         shoot(app, "1-panel")
         let height = app.frame.height

@@ -7,6 +7,8 @@ public enum CloudReadRoute: String, Sendable {
     case repositories = "/v1/cloud-v2/organizations/:org/computer/repositories"
     case repositoryIcons = "/v1/cloud-v2/organizations/:org/repository-icons"
     case branches = "/v1/cloud-v2/organizations/:org/github/repositories/:owner/:name/branches"
+    /// Of a repository, and of a workspace's branch at its own address.
+    case pullRequests = "/v1/cloud-v2/organizations/:org/github/repositories/:owner/:name/pulls"
     case create = "/v1/cloud-v2/workspaces [create]"
     case sessions = "/v1/cloud-v2/workspaces/:id/history [chats.list]"
     case range = "/v1/cloud-v2/workspaces/:id/history [messages.range]"
@@ -49,7 +51,8 @@ public final class RequestDiagnostics: @unchecked Sendable {
         case .me, .list, .repositoryIcons: "Home"
         case .detail, .sessions, .github, .editChat, .archive, .repositoryPrompts, .members: "Workspace"
         case .since, .range, .prompts, .sentMessages: "Chat"
-        case .send, .stop, .agentOptions, .connect, .start, .recover, .dismissLostWork, .tools, .toolSignIn: "Send"
+        case .send, .stop, .agentOptions, .connect, .start, .recover, .dismissLostWork, .tools, .toolSignIn,
+             .pullRequests: "Send"
         case .repositories, .branches, .create: "New workspace"
         case .events: "Account events"
         case .snapshot, .deletion, .restoreAccount, .revokeOthers, .revoke, .authenticate: "Authentication"

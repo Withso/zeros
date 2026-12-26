@@ -255,7 +255,7 @@ nonisolated enum ComposerTilesPicture {
         return UIGraphicsImageRenderer(size: size).pngData { draw(number, on: $0.cgContext, size) }
     }
 
-    /// 14 seconds, one picture each. In the middle it changes to another scene.
+    /// 14 seconds, one picture each: three scenes.
     @concurrent static func video(to url: URL) async throws {
         let size = CGSize(width: 480, height: 320), file = url.appendingPathExtension("mov")
         let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
@@ -278,7 +278,7 @@ nonisolated enum ComposerTilesPicture {
                                     space: CGColorSpaceCreateDeviceRGB(),
                                     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                                         | CGBitmapInfo.byteOrder32Little.rawValue)
-            if let context { draw(second < 7 ? 4 : 1, on: context, size) }
+            if let context { draw(second < 5 ? 4 : second < 10 ? 2 : 1, on: context, size) }
             CVPixelBufferUnlockBaseAddress(buffer, [])
             pictures.append(buffer, withPresentationTime: CMTime(value: Int64(second), timescale: 1))
         }

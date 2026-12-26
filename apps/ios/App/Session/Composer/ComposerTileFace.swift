@@ -170,7 +170,7 @@ nonisolated struct ComposerFileKind: Equatable {
 
 nonisolated extension ComposerItem {
     /// Its name for you: a pasted text's own is made from the time, for the agent.
-    var title: String { kind == .pastedText ? String(localized: "Pasted text") : name }
+    var title: String { label ?? (kind == .pastedText ? String(localized: "Pasted text") : name) }
 
     /// Agents can't watch it, so it can be turned into pictures.
     var isVideo: Bool { kind == .video || mimeType.hasPrefix("video/") }

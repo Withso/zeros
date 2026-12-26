@@ -64,7 +64,7 @@ final class SessionDesk {
     var sender: ChatSender { store.sender }
     var asks: LiveAskConnection { store.asks }
     /// The words in the field.
-    var words: String { store.draft }
+    var words: String { store.composer.text.sent }
 
     // MARK: The chat around it
 

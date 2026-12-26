@@ -1952,8 +1952,9 @@ struct StoreTests {
 @MainActor private final class ReadSwitch { var on = true }
 
 /// The in-memory store, except that a send queue's saves can wait, and the next one can then fail.
-private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal, SavedReadJournal {
+private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal, SavedReadJournal, AttachmentJournal {
     private let base = GRDBChatCache.inMemory()
+    nonisolated var attachments: AttachmentFiles { base.attachments }
     private var holding = false
     private var failing = false
     private var held: [CheckedContinuation<Void, Never>] = []

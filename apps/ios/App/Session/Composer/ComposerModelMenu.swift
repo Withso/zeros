@@ -6,6 +6,8 @@ import ZerosCore
 /// mode one step deeper. You can set several of those at once, so their choices leave the menu open.
 struct ComposerModelMenu: View {
     let menu: ComposerAgentMenu
+    /// Each time this goes up, the menu opens by itself.
+    var openings = 0
     let choose: (ComposerAgentMenu.Choice) -> Void
 
     var body: some View {
@@ -18,7 +20,7 @@ struct ComposerModelMenu: View {
         .accessibilityHidden(true)
         .composerChip()
         // Apple's button shows nothing itself: its own words would go away while the menu is open.
-        .overlay { ModelMenuButton(menu: menu, choose: choose) }
+        .overlay { ModelMenuButton(menu: menu, openings: openings, choose: choose) }
         .composerChipRow()
     }
 }
@@ -58,14 +60,17 @@ private extension View {
 
 private struct ModelMenuButton: UIViewRepresentable {
     let menu: ComposerAgentMenu
+    let openings: Int
     let choose: (ComposerAgentMenu.Choice) -> Void
 
     final class Shown {
         var menu: ComposerAgentMenu?
+        var openings: Int
+        init(_ openings: Int) { self.openings = openings }
         var choose: (ComposerAgentMenu.Choice) -> Void = { _ in }
     }
 
-    func makeCoordinator() -> Shown { Shown() }
+    func makeCoordinator() -> Shown { Shown(openings) }
 
     func makeUIView(context: Context) -> StayingMenuButton {
         let button = StayingMenuButton()
@@ -79,6 +84,11 @@ private struct ModelMenuButton: UIViewRepresentable {
     func updateUIView(_ button: StayingMenuButton, context: Context) {
         let shown = context.coordinator
         shown.choose = choose
+        if shown.openings != openings {
+            shown.openings = openings
+            // Once the list that asked for it is gone.
+            Task { button.performPrimaryAction() }
+        }
         guard shown.menu != menu else { return }
         shown.menu = menu
         button.accessibilityValue = menu.fast == true ? menu.name + ", " + String(localized: "Fast") : menu.name

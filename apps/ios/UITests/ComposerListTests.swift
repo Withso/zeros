@@ -1,13 +1,13 @@
 import XCTest
 
-/// The list above the field for "@", "/" and "#", on a plain field that the test types into.
+/// The list above the field for "@", "/" and "#", on the field itself.
 final class ComposerListTests: XCTestCase {
     @MainActor private func launch(_ sample: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-composer-lab", sample]
         app.launch()
-        XCTAssertTrue(app.textFields["lab-field"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.textViews["composer-text"].waitForExistence(timeout: 20))
         return app
     }
 
@@ -37,9 +37,21 @@ final class ComposerListTests: XCTestCase {
 
     /// Types at the end of the words, where a tap at the field's far end puts the cursor.
     @MainActor private func type(_ words: String, _ app: XCUIApplication) {
-        let field = app.textFields["lab-field"]
+        let field = app.textViews["composer-text"]
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
         field.typeText(words)
+    }
+
+    /// Taps a row once it stands still: the list moves with the keyboard and with each letter.
+    @MainActor private func choose(_ row: XCUIElement) {
+        var before = CGRect.null
+        for _ in 0..<30 {
+            let now = row.frame
+            if now == before { break }
+            before = now
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        row.tap()
     }
 
     @MainActor private func sent(_ app: XCUIApplication) -> String { app.staticTexts["lab-sent"].label }
@@ -51,19 +63,19 @@ final class ComposerListTests: XCTestCase {
         XCTAssertEqual(all.map(\.isSelected), [false, false, false, true])
         XCTAssertEqual(all.map(\.frame.minY), all.map(\.frame.minY).sorted())
         for row in all { XCTAssertEqual(row.frame.height, 50, accuracy: 0.5) }
-        XCTAssertLessThan(all[3].frame.maxY, app.textFields["lab-field"].frame.minY)
+        XCTAssertLessThan(all[3].frame.maxY, app.textViews["composer-text"].frame.minY)
         shoot("composer-52-files")
 
         type("zleg", app)
         expect(["PuzzleGlyph.swift"], app)
-        rows(app).firstMatch.tap()
+        choose(rows(app).firstMatch)
         XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(sent(app).hasSuffix("and `apps/ios/App/Design/PuzzleGlyph.swift` ")
                         || sent(app).hasSuffix("and `apps/ios/App/Design/PuzzleGlyph.swift`"), sent(app))
 
         // A folder ends with a slash.
         type("@puzzle", app)
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'puzzle/'")).firstMatch.tap()
+        choose(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'puzzle/'")).firstMatch)
         XCTAssertTrue(sent(app).contains("`apps/desktop/src/renderer/shared/puzzle/`"), sent(app))
     }
 
@@ -120,13 +132,13 @@ final class ComposerListTests: XCTestCase {
         // Compact waits in the field for Send, unless you typed its whole name.
         type(XCUIKeyboardKey.delete.rawValue, app)
         expect(["/pr-comments", "/cost", "/context", "/compact"], app)
-        rows(app).element(boundBy: 3).tap()
+        choose(rows(app).element(boundBy: 3))
         XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(sent(app).hasPrefix("/compact"), sent(app))
         XCTAssertEqual(app.staticTexts["lab-action"].exists, false)
         type("then /compact", app)
         expect(["/compact"], app)
-        rows(app).firstMatch.tap()
+        choose(rows(app).firstMatch)
         XCTAssertTrue(app.staticTexts["lab-action"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["lab-action"].label, "compact")
     }
@@ -137,7 +149,7 @@ final class ComposerListTests: XCTestCase {
         app.buttons["composer-list-tab-Skills"].tap()
         expect(["zeros-workspaces", "zeros-ui"], app)
         shoot("composer-58-skills")
-        rows(app).element(boundBy: 1).tap()
+        choose(rows(app).element(boundBy: 1))
         XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))
         type("check it", app)
         XCTAssertEqual(sent(app), "/zeros-ui check it")
@@ -153,7 +165,7 @@ final class ComposerListTests: XCTestCase {
         }
         XCTAssertTrue(all[2].isSelected)
         shoot("composer-59-pull-requests")
-        all[2].tap()
+        choose(rows(app).element(boundBy: 2))
         XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))
         type("and go", app)
         XCTAssertEqual(sent(app), "take the icons from #1611 and go")

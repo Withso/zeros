@@ -28,7 +28,7 @@ struct SessionMoreMenu: View {
 
     @ViewBuilder private var looks: some View {
         item("Tools", "lucide-plug") { model.showTools() }
-        item("Context and limits", "lucide-gauge") { model.showLimits() }
+        item("Context and limits", "lucide-gauge") { model.showContext() }
         item("Workspace details", "lucide-info") { model.showWorkspaceDetails() }
     }
 

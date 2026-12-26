@@ -13,8 +13,10 @@ public struct ComposerItem: Codable, Sendable, Equatable, Identifiable {
     /// Also the attachment's id in the workspace: letters, digits, "_" and "-".
     public let id: String
     public let kind: Kind
-    /// The name the tile shows and the agent reads.
+    /// The file's name, which the agent reads.
     public let name: String
+    /// What the tile says in the name's place: a chat's title, the words of a quote.
+    public var label: String?
     /// The tile's second line while nothing else has to be said: "2.1 MB", "214 lines", "Chat", "ActivityLead.swift, line 42".
     public let detail: String
     public let mimeType: String
@@ -40,11 +42,12 @@ public struct ComposerItem: Codable, Sendable, Equatable, Identifiable {
         case tooLarge, notAllowed, notFound
     }
 
-    public init(id: String, kind: Kind, name: String, detail: String, mimeType: String, size: Int, file: String? = nil,
+    public init(id: String, kind: Kind, name: String, label: String? = nil, detail: String, mimeType: String, size: Int, file: String? = nil,
                 group: CloudPromptSegmentGroupName? = nil, state: State = .preparing) {
         self.id = id
         self.kind = kind
         self.name = name
+        self.label = label
         self.detail = detail
         self.mimeType = mimeType
         self.size = size
