@@ -1,0 +1,85 @@
+import XCTest
+
+/// Notices, rights and the setup: frames Session 129 to 136.
+final class SessionNoticesTests: SessionCase {
+    @MainActor private func notice(_ app: XCUIApplication, _ words: String, seconds: TimeInterval = 8) -> XCUIElement {
+        let notice = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words)).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: seconds), "“\(words)” didn’t show")
+        return notice
+    }
+
+    @MainActor private func field(_ app: XCUIApplication) -> XCUIElement { app.textViews["chat-message"].firstMatch }
+
+    /// The notice stands on one line under the title, over the chat, and reads well there.
+    @MainActor private func check(_ app: XCUIApplication, _ words: String, _ name: String) throws {
+        let pill = notice(app, words)
+        // One line and its touch target; a second line would need more.
+        XCTAssertLessThan(pill.frame.height, 50, "“\(words)” takes more than one line")
+        XCTAssertGreaterThan(pill.frame.minY, app.buttons["session-title"].firstMatch.frame.maxY - 1)
+        XCTAssertEqual(pill.frame.midX, app.frame.midX, accuracy: 2)
+        shoot(app, name, settled: pill)
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+    }
+
+    @MainActor func testTheConnectionsNotices() throws {
+        try check(launch("offline"), "Offline", "session-129-offline")
+        try check(launch("reconnecting"), "Reconnecting…", "session-130-reconnecting")
+    }
+
+    @MainActor func testNotUpToDateIsTappedToTryAgain() throws {
+        let app = launch("not-up-to-date")
+        try check(app, "Not up to date", "session-131-not-up-to-date")
+        let button = app.buttons.matching(NSPredicate(format: "label == %@", "Not up to date")).firstMatch
+        XCTAssertTrue(button.isHittable, "The notice isn’t a button")
+        button.tap()
+        // The server still doesn't answer: it stays, and nothing else changes.
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+    }
+
+    @MainActor func testRightsLeaveNoField() throws {
+        for (sample, words, name) in [("view-only", "View only", "session-132-view-only"), ("archived", "Archived", "session-134-archived")] {
+            let app = launch(sample)
+            try check(app, words, name)
+            XCTAssertFalse(field(app).exists, "\(sample) has a message field")
+        }
+    }
+
+    @MainActor func testAsleepStandsInTheTitle() {
+        let app = launch("asleep")
+        let title = app.buttons["session-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "zeros, Asleep")
+        XCTAssertFalse(app.descendants(matching: .any)["session-notice"].firstMatch.exists)
+        shoot(app, "session-133-asleep")
+    }
+
+    @MainActor func testTheSetupsLineOpensWhatItPrints() throws {
+        let app = launch("setup-running")
+        let line = app.buttons["session-setup"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 8), "The setup’s line didn’t show")
+        XCTAssertGreaterThanOrEqual(line.frame.height, 44)
+        shoot(app, "session-135-setup")
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        line.tap()
+        XCTAssertTrue(app.navigationBars["Setup"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["$ pnpm install && pnpm prepare"].waitForExistence(timeout: 8), "The command didn’t show")
+        XCTAssertTrue(app.staticTexts["Progress: resolved 412, reused 398"].exists)
+        shoot(app, "session-135-setup-output")
+    }
+
+    @MainActor func testAFailedSetupIsShownAndGivenToTheAgent() throws {
+        let app = launch("setup-failed")
+        let again = app.buttons["setup-again"].firstMatch
+        XCTAssertTrue(again.waitForExistence(timeout: 8), "The card didn’t show")
+        XCTAssertTrue(app.staticTexts["The setup failed"].exists)
+        shoot(app, "session-136-setup-failed")
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        app.buttons["setup-show"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["ELIFECYCLE  Command failed with exit code 1."].waitForExistence(timeout: 8), "What it printed didn’t show")
+        shoot(app, "session-136-setup-output")
+        app.navigationBars["Setup"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Setup"].waitForNonExistence(timeout: 5))
+        again.tap()
+        XCTAssertTrue(again.waitForNonExistence(timeout: 8), "The card stayed after the agent got the task")
+    }
+}

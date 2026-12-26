@@ -130,6 +130,8 @@ struct WorkspaceShell: View {
                 scope.chats.connectivity(online: false)
                 return
             }
+            // The phone's own network would bring an offline sample back at once.
+            if SessionSample.chosen?.online == false { return }
             #endif
             for await online in networkPathUpdates() {
                 let back = online && !scope.chats.online
@@ -171,7 +173,7 @@ extension WorkspaceShell {
         path = [.workspace(workspace)]
         for _ in 0..<100 where scope.workspaces.session(chat) == nil { try? await Task.sleep(for: .milliseconds(50)) }
         guard scope.authorizes(.chat(chat)) else { return }
-        scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
+        for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.draft = sample.draft }
         path = [.chat(chat)]
         if sample.reconnecting { scope.chats.connection.stream(away: true) }

@@ -18,6 +18,12 @@ public enum CloudReadRoute: String, Sendable {
     case stop = "/v1/cloud-v2/workspaces/:id/prompts/stop"
     case agentOptions = "/v1/cloud-v2/workspaces/:id/agent-options"
     case connect = "/v1/cloud-v2/workspaces/:id/connect"
+    case github = "/v1/cloud-v2/workspaces/:id/github"
+    case editChat = "/v1/cloud-v2/workspaces/:id/chats/:chat/edit"
+    case sentMessages = "/v1/cloud-v2/workspaces/:id/history [messages.prompts]"
+    case archive = "/v1/cloud-v2/workspaces/:id/archive"
+    case repositoryPrompts = "/v1/cloud-v2/organizations/:org/repository-behavior"
+    case members = "/v1/organizations/:org/members"
     case start = "/v1/cloud-v2/workspaces/:id/start"
     case recover = "/v1/cloud-v2/workspaces/:id/recover"
     case dismissLostWork = "/v1/cloud-v2/workspaces/:id/lost-work/dismiss"
@@ -43,8 +49,8 @@ public final class RequestDiagnostics: @unchecked Sendable {
     func record(_ route: CloudReadRoute, status: Int, elapsed: TimeInterval, bytes: Int) {
         let screen = switch route {
         case .me, .list, .repositoryIcons: "Home"
-        case .detail, .sessions: "Workspace"
-        case .since, .range, .prompts: "Chat"
+        case .detail, .sessions, .github, .editChat, .archive, .repositoryPrompts, .members: "Workspace"
+        case .since, .range, .prompts, .sentMessages: "Chat"
         case .send, .stop, .agentOptions, .connect, .start, .recover, .dismissLostWork, .tools, .toolSignIn,
              .pullRequests: "Send"
         case .repositories, .branches, .create: "New workspace"
