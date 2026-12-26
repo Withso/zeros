@@ -674,6 +674,8 @@ export interface PaletteEntry {
   wordsOnly?: boolean;
   /** Matched outside the palette (message search): shown for any query. */
   matched?: boolean;
+  /** A chat's workspace row that has its name and opens it: All lists that one alone. */
+  sameAs?: string;
   target: PaletteTarget;
   /** Workspace rows: what the row draws besides its label and detail. */
   workspace?: PaletteWorkspaceMeta;
@@ -857,6 +859,7 @@ export function chatPaletteEntries(
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const day = 86_400_000;
+  const openChats = new Map<string, number>();
   const entries = chats
     .flatMap((chat) => {
       // Resolve against ALL owners before filtering. An unrelated nested
@@ -870,6 +873,7 @@ export function chatPaletteEntries(
         (chat.archived && workspaceIsReadOnly(workspace))
       )
         return [];
+      if (!chat.archived) openChats.set(workspace.id, (openChats.get(workspace.id) ?? 0) + 1);
       const age = today.getTime() - chat.updatedAt;
       return [
         {
@@ -908,7 +912,19 @@ export function chatPaletteEntries(
         },
       ];
     })
-    .sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id));
+    .sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id))
+    .map((entry): PaletteEntry & { target: typeof entry.target } => {
+      const { closed, folder, workspace } = entry.target;
+      const opensIt =
+        !closed &&
+        openChats.get(workspace.id) === 1 &&
+        folder === workspace.path &&
+        // Until this window opens it, only its computer knows all its chats.
+        (!isRemoteDestinationValue(workspace.path) || !!remoteProjectForFolder(workspace.path));
+      return opensIt && entry.label === entry.detail
+        ? { ...entry, sameAs: dynamicEntryId("workspace", workspace.id) }
+        : entry;
+    });
   return [
     ...entries.filter((entry) => !entry.target.closed),
     ...entries.filter((entry) => entry.target.closed),
@@ -1198,7 +1214,6 @@ export function selectPaletteEntries(
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
-  const counts = new Map<string, number>();
   // Typing in Design goes on to everything else, below what the tab has.
   const everywhere = category === "all" || (category === "design" && searching);
   // Files keep the shared quick-open order. On All, the group follows other
@@ -1241,8 +1256,17 @@ export function selectPaletteEntries(
     for (const match of matches) if (match.entry.category === "design") match.rank = Math.max(match.rank, lead) + 0.75;
   }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
-  return matches
-    .filter(({ entry }) => {
+  const listed = withinLimits(matches.map(({ entry }) => entry), everywhere, searching);
+  if (category !== "all") return listed;
+  const rows = new Set(listed.map((entry) => entry.id));
+  const once = matches.flatMap(({ entry }) => entry.sameAs && rows.has(entry.sameAs) ? [] : [entry]);
+  return once.length === matches.length ? listed : withinLimits(once, everywhere, searching);
+}
+
+function withinLimits(entries: readonly PaletteEntry[], everywhere: boolean, searching: boolean): PaletteEntry[] {
+  const counts = new Map<string, number>();
+  return entries
+    .filter((entry) => {
       // Message matches have their own budget beside the chats found by name.
       const key = entry.matched ? "messages" : entry.category === "design" ? entry.group : entry.category;
       const count = counts.get(key) ?? 0;
@@ -1257,6 +1281,5 @@ export function selectPaletteEntries(
       counts.set(key, count + 1);
       return count < limit;
     })
-    .slice(0, 100)
-    .map(({ entry }) => entry);
+    .slice(0, 100);
 }
