@@ -89,10 +89,12 @@ function ProjectBuild({ organizationId, projectId, active, canEdit, title = "Clo
     const timer = setInterval(refresh, READY_COPY_PROGRESS_MS);
     return () => clearInterval(timer);
   }, [visible, inProgress, refresh]);
+  // Keep a second click on Retry away from the build action that can appear on the right.
   const retry = read.error && (
-    <SettingsRow label={<span role="alert">Couldn’t load build status.</span>}>
-      <Button variant="secondary" onClick={refresh}>Retry</Button>
-    </SettingsRow>
+    <SettingsRow
+      leading={<Button variant="secondary" onClick={refresh}>Retry</Button>}
+      label={<span role="alert">Couldn’t load build status.</span>}
+    />
   );
   const section = (children?: ReactNode) => (
     <SettingsPageSection title={title} description={description}>
