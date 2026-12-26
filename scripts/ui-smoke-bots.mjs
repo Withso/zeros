@@ -14,6 +14,11 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     instructions: null, agent: "cursor", model: "default", effort: null, fast: false,
   };
   const base = `${root}/bots/${bot.id}`;
+  const bots = [bot];
+  const other = { ...bot, id: randomUUID(), name: "Sprout", activity: "idle" };
+  const otherBase = `${root}/bots/${other.id}`;
+  const sleepResponse = Promise.withResolvers();
+  let sleepReads = 0;
   const message = { id: randomUUID(), role: "user", text: "Check checkout.", createdAt: time, status: "working" };
   const pending = { id: randomUUID(), revision: 1, editing: false, text: "Check retries." };
   const queueItems = [pending];
@@ -31,13 +36,22 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     if (req.method() === "GET") {
       reads.push(path + url.search);
       if (path === root + "/bots/options") return request.fulfill({ json: options });
-      if (path === root + "/bots") return request.fulfill({ json: { bots: [bot] } });
+      if (path === root + "/bots") return request.fulfill({ json: { bots } });
+      if (path === otherBase) return request.fulfill({ json: { bot: other } });
+      if (path === otherBase + "/messages") {
+        if (other.activity === "sleeping") {
+          sleepReads++;
+          await sleepResponse.promise;
+        }
+        return request.fulfill({ json: { queue: [], messages: [], nextAfter: null, lifecycle: other.lifecycle, activity: other.activity } });
+      }
+      if (path === otherBase + "/events" && !url.search) return request.fulfill({ json: { cursor: "a".repeat(64) } });
       if (path === root + "/cloud-projects") return request.fulfill({ json: { projects: [], personalAllowed: true, canCreateOrganization: true } });
       if (path === base) return request.fulfill({ json: { bot } });
       if (path === base + "/messages") return request.fulfill({ json: {
         queue: queueItems, messages: [message], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
       } });
-      if (path === base + "/events") {
+      if (path === base + "/events" || path === otherBase + "/events") {
         await closed;
         return request.abort().catch(() => {});
       }
@@ -209,6 +223,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("New Bot is created without a project, a project read or a picker",
       !reads.some(read => read.includes("/cloud-projects")));
 
+    bots.push(other);
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
     await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
     await page.evaluate(() => window.appSidebarSeedCloud());
@@ -229,7 +244,29 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-rail-bots]")).toBeVisible();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
     check("An engineer's Internal switch hides Bots and brings them back", true);
+
+    const writesBeforeSwitch = writes.length;
+    const select = async id => {
+      await page.locator(`[data-sidebar-bot="${id}"] button`).first().click();
+      await expect(page.locator(`[data-bot-view="${id}"]`)).toBeVisible();
+    };
+    const details = page.locator("[data-bot-details]");
+    await select(other.id);
+    await page.locator("[data-bot-name-pill]").click();
+    await expect(details).toContainText("Cloud · Awake");
+    await page.keyboard.press("Escape");
+    await select(bot.id);
+    other.activity = "sleeping";
+    await select(other.id);
+    await page.locator("[data-bot-name-pill]").click();
+    await expect.poll(() => sleepReads, { timeout: 10_000 }).toBe(1);
+    await expect(details).toContainText("Cloud · Awake");
+    sleepResponse.resolve();
+    await expect(details).toContainText("Cloud · Asleep");
+    expect(sleepReads).toBe(1);
+    check("On return the first history read updates the open Bot details without a message", writes.length === writesBeforeSwitch);
   } finally {
+    sleepResponse.resolve();
     endPoll();
     await page.unroute("https://api.example.test/**", route);
   }
