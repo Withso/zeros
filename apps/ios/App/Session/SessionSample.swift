@@ -26,6 +26,11 @@ nonisolated struct SessionSample: Sendable {
     var workspace: [String: CloudJSONValue] = [:]
     /// What the chat's agent is doing, as the account stream says it.
     var live = AccountStreamLiveState.idle
+    /// The same for the other chats, by their ids. One in `unseen` was at work until a moment ago.
+    var lives: [String: AccountStreamLiveState] = [:]
+    var unseen: Set<String> = []
+    /// What Apple's alert asks as the chat opens, for a frame of just that.
+    var question: WorkspaceQuestion?
     var online = true
     var reconnecting = false
     /// Frames the workspace sends once the chat listens: questions, approvals, background tasks.
@@ -51,6 +56,12 @@ nonisolated struct SessionSample: Sendable {
     }()
 
     static let chatID = "session-sample"
+
+    /// What the account stream says of the chats, one after another.
+    var stream: [[String: AccountStreamLiveState]] {
+        let now = lives.merging([Self.chatID: live]) { $1 }
+        return unseen.isEmpty ? [now] : [now.merging(unseen.map { ($0, .working) }) { $1 }, now]
+    }
 
     private static func shared(_ name: String) -> SessionSample? {
         switch name {
@@ -127,11 +138,14 @@ nonisolated extension SessionSample {
 /// The example account with one workspace, "iOS native redesign", that holds a `SessionSample`. Everything the sample
 /// doesn't speak of comes from the example account.
 actor SessionSampleTransport: ShellTransport {
-    private let sample: SessionSample
+    let sample: SessionSample
     private let base: FixtureTransport
     private var sent: [CloudPromptReceipt] = []
     private var sends = 0
     private var epoch = 0
+    /// What was done to the workspace and its chats since the app opened.
+    var changes: [String: CloudJSONValue] = [:]
+    var edits: [String: [CloudChatEdit]] = [:]
 
     init(_ sample: SessionSample, base: FixtureTransport) {
         self.sample = sample
@@ -149,10 +163,15 @@ actor SessionSampleTransport: ShellTransport {
         row["name"] = "iOS native redesign"
         row["repository"] = "example/zeros"
         row["branch"] = "zeros/ios-native-redesign"
-        return row.merging(sample.workspace) { $1 }
+        return row.merging(sample.workspace) { $1 }.merging(changes) { $1 }
     }
 
     private func isSample(_ key: ChatCacheKey.Workspace) -> Bool { key.workspaceID == Self.workspaceID }
+
+    /// The other chats hold the same messages, so that going to one shows something.
+    private func isSample(_ key: ChatCacheKey) -> Bool {
+        key.chatID == SessionSample.chatID || sample.otherChats.contains { $0["id"] == .string(key.chatID) }
+    }
 
     /// Waits for good, or fails, where the sample says so.
     private func hold(_ read: SessionSample.Read) async throws {
@@ -185,12 +204,22 @@ actor SessionSampleTransport: ShellTransport {
             "agentName": "Claude Code", "model": "claude-opus-5-5", "createdAt": .integer(Int64(SessionSample.time(ago: 3_600))),
             "historyCache": ["revision": 1, "messageCount": .integer(Int64(sample.messages.count))],
         ]
-        let chats = [summary.merging(sample.chat) { $1 }] + sample.otherChats
+        let chats = ([summary.merging(sample.chat) { $1 }] + sample.otherChats).map { chat -> [String: CloudJSONValue] in
+            guard case .string(let id)? = chat["id"] else { return chat }
+            return edits[id, default: []].reduce(into: chat) { chat, edit in
+                switch edit {
+                case .rename(let title): chat["title"] = .string(title)
+                case .closed(let closed):
+                    chat["archived"] = .bool(closed)
+                    chat["updatedAt"] = .integer(Int64(SessionSample.time()))
+                }
+            }
+        }
         return try answer(["result": ["chats": .array(chats.map { .object($0) }), "chatDeletions": []]])
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
-        guard key.chatID == SessionSample.chatID else { return try await base.range(key, request: request) }
+        guard isSample(key) else { return try await base.range(key, request: request) }
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
         let rows = sample.rows
         try await hold(to < rows.count ? .earlier : .messages)
@@ -204,14 +233,14 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        guard key.chatID == SessionSample.chatID else { return try await base.since(key, revision: revision) }
+        guard isSample(key) else { return try await base.since(key, revision: revision) }
         try await hold(.news)
         return try answer(["result": ["resync": .bool(revision != 1), "revision": 1, "fromRevision": .integer(Int64(revision)),
                                       "messageCount": .integer(Int64(sample.messages.count)), "rows": []]])
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
-        guard key.chatID == SessionSample.chatID else { return try await base.prompts(key, query: query) }
+        guard isSample(key) else { return try await base.prompts(key, query: query) }
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
@@ -222,7 +251,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        guard key.chatID == SessionSample.chatID else { return await base.send(key, body: body) }
+        guard isSample(key) else { return await base.send(key, body: body) }
         guard let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid") }
         do { try await hold(.send) } catch { return .lost }
         defer { sends += 1 }
@@ -237,7 +266,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
-        guard key.chatID == SessionSample.chatID else { return try await base.stop(key, stop) }
+        guard isSample(key) else { return try await base.stop(key, stop) }
         try await hold(.stop)
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         return .epochAdvanced
@@ -250,6 +279,7 @@ actor SessionSampleTransport: ShellTransport {
 
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         guard isSample(key) else { return try await base.openBridge(key) }
+        if (changes["state"] ?? sample.workspace["state"]) == "stopped" { throw CloudRefusal(status: 409, code: LiveAskConnection.notRunning) }
         return SessionSampleBridge(sample)
     }
 
@@ -267,7 +297,7 @@ actor SessionSampleTransport: ShellTransport {
 
 /// The sample workspace's live connection: ready at once, then the sample's frames, and an answer to each request.
 nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
-    private let sample: SessionSample
+    let sample: SessionSample
     private let feed: AsyncStream<Data>.Continuation
     private var incoming: AsyncStream<Data>.Iterator
 
@@ -307,7 +337,7 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
         case "WORKSPACE_REQUEST":
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
-            if case .object(let params) = frame["params"], case .string(let value) = params["path"] { path = " " + value }
+            if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
             if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {

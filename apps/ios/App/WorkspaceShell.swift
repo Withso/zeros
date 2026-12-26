@@ -166,7 +166,7 @@ extension WorkspaceShell {
         path = [.workspace(workspace)]
         for _ in 0..<100 where scope.workspaces.session(chat) == nil { try? await Task.sleep(for: .milliseconds(50)) }
         guard scope.authorizes(.chat(chat)) else { return }
-        scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
+        for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.draft = sample.draft }
         path = [.chat(chat)]
         for text in sample.queued {
