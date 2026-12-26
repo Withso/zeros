@@ -626,6 +626,115 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   check("words of a refused save are shown once, and can be saved again", true);
 }
 
+// Words that couldn't be saved say so at their text, for as long as that is so.
+export async function runDesignUnsavedWordsSmoke({ page, check }) {
+  const field = page.locator("[data-design-inline-text-editor]"), sign = page.locator("[data-design-unsaved-words]");
+  const again = sign.getByRole("button", { name: "Try again" });
+  const refused = page.getByText("The save was refused.");
+  const refuse = (value) => page.evaluate((refusing) => { window.__zerosHarnessRefuseTextEdits = refusing; }, value);
+  const url = `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`;
+  const layer = (id) => page.locator('[data-design-frame$="home.html"] iframe[data-design-document-buffer="displayed"]').contentFrame().locator(`[data-oid="home-${id}"]`);
+  const twice = async (id) => {
+    const box = await layer(id).boundingBox();
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  const start = (id) => expect(async () => {
+    await twice(id);
+    await expect(field).toBeFocused({ timeout: 700 });
+  }).toPass();
+  const leaveUnsaved = async (words) => {
+    await start("action");
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(words);
+    await refuse(true);
+    await page.keyboard.press("Escape");
+    await expect(sign).toBeVisible();
+  };
+  for (const tab of ["", "&newDesignTab&panelClosed"]) {
+    const name = tab ? "new tab" : "today's tab";
+    await page.goto(`${url}?autoLayout&layoutGestures&measureManipulation&folders&engineDelayMs=80${tab}`, { waitUntil: "networkidle" });
+    await leaveUnsaved(" one");
+    await expect(refused).toBeVisible();
+    await expect(refused).toHaveCount(0, { timeout: 15_000 });
+    await expect(sign).toContainText("Not saved");
+    await expect(field).toHaveText(/ one$/);
+    await again.click();
+    await expect(refused).toBeVisible();
+    await expect(sign).toBeVisible();
+    check(`words of a refused save say so longer than the message does (${name})`, await again.isEnabled());
+
+    // The second one opens the text it has selected.
+    await twice("copy");
+    await page.waitForTimeout(600);
+    await twice("copy");
+    await page.keyboard.type("no");
+    await page.waitForTimeout(400);
+    await expect(field).toHaveText(/ one$/);
+    await expect(sign).toBeVisible();
+    await refuse(false);
+    await page.waitForTimeout(200);
+    await twice("copy");
+    await page.keyboard.type(" two");
+    await expect(field).toHaveText(/ two$/);
+    await expect(sign).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(layer("action")).toHaveText(/ one$/);
+    await expect(layer("copy")).toHaveText(/ two$/);
+    check(`another text takes the field only once they are saved (${name})`, true);
+
+    await leaveUnsaved(" three");
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await page.keyboard.type(" four");
+    await refuse(false);
+    await again.click();
+    await expect(field).toHaveCount(0);
+    await expect(layer("action")).toHaveText(/ three four$/);
+    check(`Enter goes on typing in them, and Try again saves them (${name})`, true);
+
+    await leaveUnsaved(" five");
+    await refuse(false);
+    await page.evaluate(() => { window.__zerosHarnessConnection("disconnected"); });
+    await page.waitForTimeout(200);
+    await expect(sign).toBeVisible();
+    await page.evaluate(() => { window.__zerosHarnessConnection("connected"); });
+    await expect(field).toHaveCount(0);
+    await expect(layer("action")).toHaveText(/ five$/);
+    check(`they are saved once the connection is back (${name})`, true);
+
+    await leaveUnsaved(" six");
+    await refuse(false);
+    await page.keyboard.press("Delete");
+    await expect(field).toHaveCount(0);
+    await expect(page.getByText("This text is no longer in the frame")).toHaveCount(1);
+    await expect(sign).toHaveCount(0);
+    check(`words whose text is deleted can be copied (${name})`, await page.getByRole("button", { name: "Copy your words" }).isVisible());
+  }
+  await page.goto(`${url}?pages=1&pagesHistory=1&engineDelayMs=80`, { waitUntil: "networkidle" });
+  const canvas = page.locator("[data-design-canvas-viewport]"), room = await canvas.boundingBox();
+  await refuse(true);
+  await canvas.focus();
+  await page.keyboard.press("t");
+  await page.mouse.click(room.x + 200, room.y + room.height - 250);
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Loose words");
+  await page.keyboard.press("Escape");
+  await expect(sign).toBeVisible();
+  await refuse(false);
+  await again.click();
+  await expect(field).toHaveCount(0);
+  await expect(page.locator("[data-design-frame] iframe[data-design-document-buffer='displayed']").last().contentFrame().getByText("Loose words")).toBeVisible();
+  check("a new text beside the frames keeps its words too", true);
+  await leaveUnsaved(" seven");
+  await page.getByRole("button", { name: /^Page: / }).click();
+  await page.getByRole("menuitem", { name: "New page", exact: true }).click();
+  await expect(field).toHaveCount(0);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+  await page.getByRole("button", { name: "Copy your words" }).click();
+  check("and so can words of a page that is left", await page.evaluate(() => navigator.clipboard.readText()).then((words) => words.endsWith(" seven")));
+}
+
 // A click that misses the text leaves it. The words typed then are meant for it.
 export async function runDesignWordsWithoutTextSmoke({ page, check }) {
   for (const tab of ["", "&newDesignTab&panelClosed"]) {
@@ -672,5 +781,6 @@ export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignDragAfterTypingSmoke(context);
   await runDesignDragAfterUndoSmoke(context);
   await runDesignTypingOnSmoke(context);
+  await runDesignUnsavedWordsSmoke(context);
   await runDesignWordsWithoutTextSmoke(context);
 }

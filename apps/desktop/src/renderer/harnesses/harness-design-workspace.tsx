@@ -1537,11 +1537,22 @@ async function main() {
     } } };
   };
   const directoriesFixture = new URLSearchParams(location.search).has("folders") ? createDesignDirectoriesHarness("North One - Design") : null;
+  const writesText = ({ op, params }: { op?: string | undefined; params?: Record<string, unknown> | undefined }) =>
+    op === "design.frame.create" ? params?.kind === "text"
+      : (params?.transaction as { operations?: { type: string }[] } | undefined)?.operations?.some(({ type }) => type === "node.set-text" || type === "node.set-html");
+  const connection = { status: "connected", listeners: new Set<(status: string) => void>() };
+  Object.assign(window, { __zerosHarnessConnection: (status: string) => {
+    connection.status = status;
+    for (const listener of connection.listeners) listener(status);
+  } });
   setActiveBridge({
     executionIdentity: { kind: "local", sidecar: "active" },
-    status: "connected",
+    get status() { return connection.status; },
     on: () => () => {},
-    onStatusChange: () => () => {},
+    onStatusChange: (listener: (status: string) => void) => {
+      connection.listeners.add(listener);
+      return () => { connection.listeners.delete(listener); };
+    },
     supportsEngineCapability: (capability: string) => capability === "design.copy-placement.v1" ||
       capability === "design.linked-component-copy.v1" ||
       capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY ||
@@ -1574,6 +1585,8 @@ async function main() {
         await measurementHolds.get(message.op)?.promise;
         request.released = performance.now();
       }
+      if ((window as Window & { __zerosHarnessRefuseTextEdits?: boolean }).__zerosHarnessRefuseTextEdits && writesText(message))
+        throw new Error("The save was refused.");
       if (measureManipulationHarness && ["design.canvas.update", "design.frames.move", "design.node.transfer"].includes(message.op ?? "")) {
         layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot,
           kind: message.op === "design.node.transfer" ? "transfer" : "geometry",
@@ -2342,8 +2355,6 @@ async function main() {
             },
           };
         }
-        if ((window as Window & { __zerosHarnessRefuseTextEdits?: boolean }).__zerosHarnessRefuseTextEdits && transaction?.operations?.some((operation) => operation.type === "node.set-text"))
-          throw new Error("The save was refused.");
         // Mirror the adapter: storage cannot hold out-of-range frame geometry.
         for (const operation of transaction?.operations ?? []) {
           const invalid =
