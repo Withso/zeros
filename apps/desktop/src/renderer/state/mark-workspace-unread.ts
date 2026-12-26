@@ -4,10 +4,11 @@ import { chatUnread, markChatUnread } from "../features/agent/chat-unread";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import type { Workspace } from "../platform/git";
 import { cloudFolderIsReader } from "./cloud-workspace-creators";
+import { loadProjects } from "./projects-store";
 import { isRemoteDestinationValue } from "./remote-destination";
 import type { WorkspaceState } from "./store";
 import { workspaceIsReadOnly } from "./workspace-history";
-import { folderIsWithinRoot } from "./workspace-resolution";
+import { folderIsOwnedByWorkspace } from "./workspace-resolution";
 import { selectChatToRestoreForFolder, useWorkspaceStore } from "./workspace-store";
 
 /** The chat that marking a workspace unread marks: the one opening it lands
@@ -17,7 +18,8 @@ import { selectChatToRestoreForFolder, useWorkspaceStore } from "./workspace-sto
 export function chatToMarkUnread(state: WorkspaceState, workspace: Workspace): string | null {
   if (workspace.kind === "design" || workspaceIsReadOnly(workspace) ||
     cloudFolderIsReader(workspace.path) || isRemoteDestinationValue(workspace.path)) return null;
-  const open = state.chats.filter((chat) => !chat.archived && folderIsWithinRoot(chat.folder, workspace.path));
+  const projects = loadProjects();
+  const open = state.chats.filter((chat) => !chat.archived && folderIsOwnedByWorkspace(workspace, chat.folder, projects));
   if (open.some((chat) => chatUnread(chat.id))) return null;
   const chats = open.filter((chat) => chat.kind !== "terminal" && !isSideChat(chat));
   return selectChatToRestoreForFolder({ ...state, chats }, workspace.path);

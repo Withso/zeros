@@ -15,6 +15,7 @@ vi.mock("../../state/use-projects", () => ({ notifyWorkspacesChanged: vi.fn() })
 import { chatUnread, markChatUnread, newestUnreadChatInFolder, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { cloudV2Document, CloudV2WorkspaceSchema } from "../../platform/cloud-v2";
 import { WorkspaceContextMenu } from "../../shared/ui/workspace-context-menu";
+import { setSetting } from "../../platform/settings";
 import { clearCloudWorkspaceCatalog, restoreCloudWorkspaceCatalog } from "../../state/cloud-workspace-catalog";
 import { useWorkspaceStore } from "../../state/store";
 
@@ -115,6 +116,14 @@ describe("Mark as unread in a workspace's menu", () => {
     useWorkspaceStore.setState({ chats: [chat("a", "/w"), chat("below", "/w/app")] });
     markChatUnread("below");
     expect(open(row("/w"))).not.toContain("Mark as unread");
+  });
+
+  it("stays for a folder while only a repository inside it is unread, which has its own row", () => {
+    setSetting("projects-v1", ["/notes", "/notes/app"].map((repoRoot) => ({ id: repoRoot, name: repoRoot, repoRoot, repoSlug: repoRoot.slice(1), originUrl: null, addedAt: 1, isGitRepository: false })));
+    useWorkspaceStore.setState({ chats: [chat("a", "/notes"), chat("inner", "/notes/app")] });
+    markChatUnread("inner");
+    mark(row("/notes", { id: "local:notes", repoRoot: "/notes" }));
+    expect(chatUnread("a")).toBe(true);
   });
 
   it("sits above Copy link for a plain folder, which has no Set status", () => {
