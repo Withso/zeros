@@ -130,6 +130,9 @@ private struct SessionFileLoaded: View {
         let changes = model.work.changes, page = changes.page(file)
         if let change = page?.value {
             SessionFileChangeView(change: change, name: file.name)
+                // As dark as the chat, for the colours of the lines.
+                .background(ZerosColor.canvas.ignoresSafeArea())
+                .overlay(alignment: .top) { SessionHairline() }
         } else if model.isAsleep || changes.asleep && page?.loading != true {
             SessionAsleep(model: model) { await changes.load(file, again: true) }
         } else if page?.failed == true {

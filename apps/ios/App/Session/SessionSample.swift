@@ -31,6 +31,8 @@ nonisolated struct SessionSample: Sendable {
     var unseen: Set<String> = []
     /// What Apple's alert asks as the chat opens, for a frame of just that.
     var question: WorkspaceQuestion?
+    /// The changed file that opens with the chat, as a tap on its row there does.
+    var file: String?
     var online = true
     var reconnecting = false
     /// Frames the workspace sends once the chat listens: questions, approvals, background tasks.

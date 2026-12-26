@@ -28,6 +28,7 @@ struct SessionPullRequestSheet: View {
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(14)
+            .contentMargins(.top, 0, for: .scrollContent)
             .environment(\.defaultMinListRowHeight, 46)
             .refreshable { await read(pulls) }
         }
@@ -85,12 +86,15 @@ private struct SessionPullRequestParts: View {
     var body: some View {
         if let stage = pull.stage {
             Section {
-                SessionPullRequestHead(pull: pull, stage: stage, base: model.row.map { model.base(of: pull, $0) } ?? "main")
-                    .bareRow(EdgeInsets(top: several ? 0 : 6, leading: 6, bottom: 0, trailing: 6))
-            } header: { name }
-            let lines = SessionCheckLine.all(pull.checks, now: Date())
-            if !lines.isEmpty {
-                Section { ForEach(lines) { SessionCheckRow(line: $0) } }
+                ForEach(SessionCheckLine.all(pull.checks, now: Date())) { SessionCheckRow(line: $0) }
+            } header: {
+                // Not a row: a list cuts what stands near the round corners of its first and last one.
+                VStack(alignment: .leading, spacing: 8) {
+                    name
+                    SessionPullRequestHead(pull: pull, stage: stage, base: model.row.map { model.base(of: pull, $0) } ?? "main")
+                }
+                .textCase(nil)
+                .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 12, trailing: 6))
             }
             if let url = pull.url {
                 Section {
@@ -160,6 +164,8 @@ private struct SessionCheckRow: View {
             }
         }
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        // The line starts at the mark, not at the words.
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     }
 
     private var words: some View {
@@ -222,8 +228,8 @@ struct SessionListHeader: View {
 
 private extension View {
     /// A row of a grouped list without its card.
-    func bareRow(_ insets: EdgeInsets = EdgeInsets()) -> some View {
-        listRowInsets(insets)
+    func bareRow() -> some View {
+        listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
     }

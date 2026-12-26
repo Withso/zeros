@@ -63,7 +63,12 @@ final class SessionChangesTests: SessionCase {
 
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(app.staticTexts["Lines 24 to 40"].waitForExistence(timeout: 5))
-        shoot(app, "session-110-one-file-landscape")
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        // The app's own picture is cut while it lies on its side.
+        let wide = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        wide.name = "tour-session-110-one-file-landscape"
+        wide.lifetime = .keepAlways
+        add(wide)
         XCUIDevice.shared.orientation = .portrait
 
         app.navigationBars["ActivityLead.swift"].buttons.element(boundBy: 0).tap()
@@ -138,13 +143,27 @@ final class SessionChangesTests: SessionCase {
         shoot(app, "session-115-merged", settled: pill)
     }
 
+    /// 151: a file opened from the chat names itself, also while the workspace's computer sleeps.
+    @MainActor func testAFileOfASleepingWorkspace() {
+        let app = XCUIApplication()
+        // Not `launch`: the sheet covers the chat's own buttons.
+        app.launchArguments = ["-fixture-account", "-new-session", "-session-sample", "asleep-file"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 15), "The file didn’t open")
+        XCTAssertTrue(app.staticTexts["The workspace is asleep"].waitForExistence(timeout: 5))
+        let start = app.buttons["Start"]
+        shoot(app, "session-151-asleep", settled: start)
+        start.tap()
+        XCTAssertTrue(app.staticTexts["Lines 24 to 40"].waitForExistence(timeout: 15))
+    }
+
     /// 151: files need the workspace's computer. Nothing starts it but the button.
     @MainActor func testFilesOfASleepingWorkspace() {
         let app = launch("asleep-files")
         line(app, "4 changed files").tap()
         XCTAssertTrue(app.staticTexts["The workspace is asleep"].waitForExistence(timeout: 10))
         let start = app.buttons["Start"]
-        shoot(app, "session-151-asleep", settled: start)
+        shoot(app, "session-151-asleep-list", settled: start)
         start.tap()
         XCTAssertTrue(row(app, "ActivityLead.swift").waitForExistence(timeout: 15))
         XCTAssertFalse(app.staticTexts["The workspace is asleep"].exists)
