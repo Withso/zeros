@@ -58,7 +58,7 @@ export function McpServerRow({
     onCheckedChange: (checked: boolean) => void;
     disabled?: boolean;
   };
-  menu?: { items: McpRowMenuItem[]; disabled?: boolean };
+  menu?: { items: McpRowMenuItem[]; disabled?: boolean; ref?: React.Ref<HTMLButtonElement> };
   /** Controls after the menu, for rows that have no menu (Override here). */
   trailing?: React.ReactNode;
   /** Opens the server: the name is also the way in, as Edit is in the menu. */
@@ -127,6 +127,7 @@ export function McpServerRow({
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <IconButton
+                  ref={menu.ref}
                   size="compact"
                   label={`More actions for ${name}`}
                   disabled={menu.disabled}
