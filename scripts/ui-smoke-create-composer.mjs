@@ -385,16 +385,20 @@ export async function runCreatePlacementSmoke({ page, check, harnessBase }) {
   await expect(create).toBeEnabled();
   await expect(editor).toHaveText(draft);
   await expect(tray).toHaveCount(0);
-  // A This Mac draft belongs to the device, so the rail's Create shows it under an organization.
+  // The text on This Mac belongs to the device. Only the organization where
+  // it was edited gets a shortcut to it.
   const rail = page.locator("[data-app-rail]");
   const sidebarCreate = rail.getByRole("button", { name: "Create workspace", exact: true });
   await rail.getByRole("button", { name: "Home", exact: true }).click();
   await expect(card).toHaveCount(0);
+  await expect(sidebarCreate.locator("[data-composer-draft]")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show Create", exact: true }).click();
+  await expect(editor).toHaveText(draft);
+  await editor.fill(draft + " here");
+  await editor.fill(draft);
+  await rail.getByRole("button", { name: "Home", exact: true }).click();
   await expect(sidebarCreate.locator("[data-composer-draft]")).toBeVisible();
   await sidebarCreate.click();
-  // Earlier sections registered more projects; return to the draft's own.
-  await page.getByRole("button", { name: "Choose project", exact: true }).click();
-  await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();
   await expect(editor).toHaveText(draft);
   for (const owner of ["other", "sign-out", "personal"]) {
     await page.evaluate(next => window.setCreateOrganization(next), owner);

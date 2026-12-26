@@ -1,3 +1,4 @@
+import { createDraftTarget, editedCreateDraft } from "../../state/create-draft-target";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
@@ -77,8 +78,13 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const repositories = useMemo(() => host ? remoteRepositories(host, rows.filter(row => row.hostId === hostId), projects) : [], [host, hostId, projects, rows]);
   const [, redraw] = useState(0), picked = createPicks(machine.pairing), { choices = {} } = picked;
   const pick = (change: CreatePicks) => { pickForCreate(machine, change); redraw(times => times + 1); };
-  const repository = repositories.find(row => row.repositoryId === picked.repositoryId) ??
-    (repositories.length === 1 || !picked.repositoryId ? repositories.find(row => row.agents) ?? repositories[0] : undefined);
+  const [resume] = useState(() => {
+    const target = createDraftTarget(account);
+    return target?.placement === "remote" && target.hostId === hostId ? target.project : null;
+  });
+  const requested = picked.repositoryId ?? resume;
+  const repository = repositories.find(row => row.repositoryId === requested) ??
+    (repositories.length === 1 || !requested ? repositories.find(row => row.agents) ?? repositories[0] : undefined);
   /** They may run no agent here, so Create makes the workspace alone. */
   const empty = !!repository && !repository.agents;
   const sources = useComputerSources({ account, hostId, name, pairing: machine.pairing, active: active && !!host?.connected, repository: repository && {
@@ -91,7 +97,7 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const begins = beginningOf(base, target, sources.defaultBranch);
   const pickBase = (next: DispatcherBase | null) => pick({ base: next && repository ? { repositoryId: repository.repositoryId, base: next } : null });
   const pickTarget = (next: string | null) => pick({ target: next && repository ? { repositoryId: repository.repositoryId, branch: next } : null });
-  const [last, setLast] = useState<RemoteDraftScope | null>(picked.repositoryId ? { account, hostId, repositoryId: picked.repositoryId } : null);
+  const [last, setLast] = useState<RemoteDraftScope | null>(requested ? { account, hostId, repositoryId: requested } : null);
   /** The box's repository isn't offered any more, and words for it stand there. */
   const gone = last?.repositoryId && last.account === account && last.hostId === hostId && createDrafts.get(last) && !repositories.some(row => row.repositoryId === last.repositoryId) ? last : null;
   const goneFlow = gone && createFor(gone)?.snapshot().phase;
@@ -144,8 +150,11 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       const typed = serialize();
       if (!typed) return;
       const now = written(typed);
-      if (mark(now) !== drafted) createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files,
-        choice: saved.choice ?? (picked.agent && choiceOf(picked.agent, choices[picked.agent] ?? {})) });
+      if (mark(now) !== drafted) {
+        createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files,
+          choice: saved.choice ?? (picked.agent && choiceOf(picked.agent, choices[picked.agent] ?? {})) });
+        if (createDrafts.get(scope)) editedCreateDraft(remoteDraftKey(scope));
+      }
       preview.changed(typed.attachments);
     },
     initialContent: useRef(createContent(draft)).current,
@@ -181,8 +190,14 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   useLayoutEffect(() => {
     if (waits || (gone && empty)) return;
     if (gone) createDrafts.moveInto(gone, scope);
+    if (active && host?.connected && !empty && !busy && !gone) {
+      for (const from of createDrafts.projects(scope)) {
+        if (!repositories.some(row => row.repositoryId === from.repositoryId) && !createFor(from))
+          createDrafts.moveInto(from, scope);
+      }
+    }
     setLast(scope);
-  }, [empty, gone, scope, waits]);
+  }, [active, busy, empty, gone, host?.connected, repositories, scope, waits]);
   const holding = phase !== undefined && phase !== "failed";
   const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;

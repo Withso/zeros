@@ -72,7 +72,7 @@ import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-s
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { useArchiveWorkspace } from "../state/archive-actions";
 import { draftChatIdsByWorkspace } from "../state/composer-draft-presence";
-import { createComposerDraftOwner, useCreateComposerHasDraft } from "../state/create-composer-drafts";
+import { reopenCreateDraft, useCreateDraftTarget } from "../state/create-draft-target";
 import {
   dedupePendingCreates,
   useLiveVisible,
@@ -197,6 +197,7 @@ import {
   type SidebarPrFilter,
 } from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
+import { machineShownHere } from "../features/remote-hosts/machine-owner";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { useMachineSignals } from "./use-machine-signals";
 import { isRemoteDestinationValue } from "../state/remote-destination";
@@ -365,17 +366,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   });
   const ownerOrganizationId = getActiveOrganizationIdSnapshot();
   const filterOwner = sidebarRepositoryFilterOwner(userId ?? getTeamStoreState().me?.user.id, ownerOrganizationId);
-  const createDraftOwner = createComposerDraftOwner({
-    backend: CONTROL_PLANE_URL,
-    userId: userId ?? getTeamStoreState().me?.user.id,
-    organizationId: ownerOrganizationId,
-  });
-  // unified-workspaces: Create's This Mac drafts belong to the device under every owner.
-  const hasLocalCreateDraft = useCreateComposerHasDraft(
-    localWorkShowsEverywhere() && createDraftOwner !== "local" ? "local" : null,
-  );
-  const hasCreateDraft = useCreateComposerHasDraft(createDraftOwner) || hasLocalCreateDraft;
-  const showCreateDraft = activePage !== "create" && hasCreateDraft;
+  const draftTarget = useCreateDraftTarget(userId ?? getTeamStoreState().me?.user.id ?? null, projects);
   const preferences = useSidebarListPreferences();
   const repositoryIds = sidebarRepositoryIds(filterOwner);
   const unifiedPlacements = localWorkShowsEverywhere();
@@ -524,6 +515,15 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const dockBadge = isElectron();
   const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, true);
   const machines = useRemoteMachines();
+  const hasCreateDraft = !!draftTarget && (draftTarget.placement !== "remote" || machines.some(machine =>
+    machine.hostId === draftTarget.hostId && (machine.organizationId === undefined || machineShownHere(machine.organizationId)),
+  ));
+  const showCreateDraft = activePage !== "create" && hasCreateDraft;
+  const createProject = useCallback(() => {
+    if (!hasCreateDraft) return contextProject?.id ?? null;
+    reopenCreateDraft();
+    return null;
+  }, [hasCreateDraft, contextProject?.id]);
   const pairedRows = useMemo(() => remote && machines.length ? machineRows(remote, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
   const machineSignals = useMachineSignals(pairedRows);
@@ -920,8 +920,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   );
 
   const handleCreateWorkspace = useCallback(
-    () => openDispatcher(contextProject?.id),
-    [contextProject?.id, openDispatcher],
+    () => openDispatcher(createProject() ?? undefined),
+    [createProject, openDispatcher],
   );
   // ⌘1–9 and ⌥⌘↑/↓ follow the rows on screen: a collapsed section, repository
   // or group hides its other workspaces from numbering, as from view.
@@ -946,10 +946,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     });
     return () => connectNextChatNeedingYou(null);
   }, [countedWorkspaces, openWorkspace, ownerOrganizationId]);
-  // ⌘N opens a new tab on Create for the current repository.
   const handleNewTab = useCallback(
-    () => openNewShellTab(contextProject?.id ?? null),
-    [contextProject?.id],
+    () => openNewShellTab(createProject()),
+    [createProject],
   );
   // ⇧⌘N does the same with its branch and pull request picker open.
   const handleNewTabFromSource = useCallback(() => {

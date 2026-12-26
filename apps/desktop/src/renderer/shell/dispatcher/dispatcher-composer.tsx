@@ -1,3 +1,4 @@
+import { editedCreateDraft } from "../../state/create-draft-target";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // DispatcherComposer — the "What do you want to work on?" composer
@@ -209,7 +210,7 @@ export function DispatcherComposer({
   }, [draftKey]);
   const activeRef = useRef(active);
   activeRef.current = active;
-  const draftChangedRef = useRef(() => {});
+  const draftChangedRef = useRef<(editing?: boolean) => void>(() => {});
   const draftErrorShown = useRef(false);
   const savingDraftRef = useRef(false);
   const draftWriteFailedRef = useRef(false);
@@ -354,7 +355,7 @@ export function DispatcherComposer({
       return true;
     },
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
-    onChange: () => draftChangedRef.current(),
+    onChange: () => draftChangedRef.current(true),
     initialContent: initialDraft ? { json: initialDraft.json ?? textToDoc(initialDraft.text), attachments: initialDraft.attachments } : undefined,
     attachmentImagesActive: active,
     portableAttachmentSources: true,
@@ -400,7 +401,7 @@ export function DispatcherComposer({
     recovery.confirmVisible();
   }, [active, designMode, draftKey, editor, recovery, setContent, onAttachmentsChange]);
 
-  draftChangedRef.current = () => {
+  draftChangedRef.current = (editing = false) => {
     const snapshot = serialize();
     if (!snapshot) return;
     if (draftKey) {
@@ -414,8 +415,10 @@ export function DispatcherComposer({
       }
       try {
         savingDraftRef.current = true;
-        createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
+        const previous = createComposerDrafts.get(draftKey);
+        const record = createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
           additionalDirectories: linkedDirsRef.current, ...(choiceRef.current ? { choice: choiceRef.current } : {}) });
+        if (editing && record && record !== previous) editedCreateDraft(draftKey);
         draftWriteFailedRef.current = false;
       } catch (error) {
         draftWriteFailedRef.current = true;
@@ -470,7 +473,7 @@ export function DispatcherComposer({
     setLinkedDirs(next);
     // These pills live outside TipTap. Persist them at the same boundary as
     // editor changes, before a route switch or a native close can unmount us.
-    draftChangedRef.current();
+    draftChangedRef.current(true);
   };
 
   submitRef.current = (afterReads = false, holdPrompt = false) => {

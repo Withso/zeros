@@ -413,6 +413,25 @@ it("takes words along that came from This Mac to a project that is removed later
 });
 
 const site = { id: "88888888-8888-4888-8888-888888888883", name: "Site", repositories: [{ repository: "acme/site" }, { repository: "acme/docs" }] };
+it("recovers a removed Cloud project's other text only after a current read", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { projects: [shop, site], chosen: shop.id, repositories: [web] });
+  await show(null);
+  await write("For Shop");
+  leave();
+  s.chosen = site.id;
+  await show("cloud-project:x:project:" + site.id);
+  await write("For Site");
+  await restart();
+  Object.assign(s, { projects: [site], stale: true });
+  await show(null);
+  expect(text()).toBe("For Site");
+  s.stale = false;
+  await show(null);
+  expect(texts()).toEqual(["For Site\n\nFor Shop"]);
+  expect(text()).toContain("For Shop");
+});
+
 const api: Row = { ...web, id: "acme/api", name: "api" };
 const pages = { ...site, id: "88888888-8888-4888-8888-888888888884", name: "Pages" };
 const link = async (repository: string) => { const { requestCreateLink } = await import("../create-link-request"); await act(async () => requestCreateLink({ repository, branch: null })); };

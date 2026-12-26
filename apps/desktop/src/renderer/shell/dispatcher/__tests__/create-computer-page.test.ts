@@ -104,6 +104,7 @@ beforeEach(() => {
   localStorage.removeItem(createSourceTabStorageKey);
   resetComputerSourcesForTests();
   resetCreateFromSourceRequestForTests();
+  createDrafts.clear();
   retainCreates(new Set());
   c = computer();
 });
@@ -824,6 +825,26 @@ it("puts words that were written before a project was known after a text that wa
   createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
   await show();
   expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them\n\nPlan it", "Sharpen them\n\nPlan it", undefined]);
+});
+
+it("returns to the last text after a restart even when its repository comes second", async () => {
+  const leave = await onTools("web", "tools", "api");
+  leave();
+  appEnds();
+  await show();
+  expect(prompt().value).toBe("Plan it");
+});
+
+it("recovers a removed repository's other text without touching a second computer", async () => {
+  const other = { account: "me", hostId: "other", repositoryId: "gone" };
+  const leave = await onTools("web", "tools");
+  leave();
+  createDrafts.set(other, { text: "Elsewhere" });
+  createDrafts.set({ ...other, hostId: HOST }, { text: "Still here" });
+  await show();
+  expect(prompt().value).toBe("Plan it\n\nStill here");
+  expect(createDrafts.get(other)?.text).toBe("Elsewhere");
+  expect(at("gone")).toBeUndefined();
 });
 
 it("takes the words along when their project was taken away while Create was closed", async () => {

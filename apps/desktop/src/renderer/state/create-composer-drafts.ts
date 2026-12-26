@@ -1,6 +1,6 @@
+import { createDraftNotes } from "./create-draft-notes";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { isAttachmentSourceId, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
-import { useCallback, useSyncExternalStore } from "react";
 import { registerAttachmentSourceOwner } from "../features/agent/attachment-source-retention";
 import type { ComposerAttachment } from "../features/agent/composer-attachments";
 import { composerDraftHasPayload, joinComposerDrafts } from "./composer-draft-payload";
@@ -133,7 +133,7 @@ export class CreateComposerDraftStore {
   private errorListeners = new Set<() => void>();
   private ownerCounts = new Map<string, number>();
   private presenceListeners = new Map<string, Set<() => void>>();
-  constructor(private readonly storage: DraftStorage | undefined) {
+  constructor(private readonly storage: DraftStorage | undefined, private readonly notes?: typeof createDraftNotes) {
     try {
       const raw = storage?.getItem(CREATE_DRAFT_STORAGE_KEY);
       if (!raw || raw.length > MAX_STORE_BYTES) return;
@@ -200,6 +200,7 @@ export class CreateComposerDraftStore {
     if (!pending || !pendingKey) return undefined;
     this.records.delete(pendingKey);
     this.records.set(key, pending);
+    this.notes?.move(pendingKey, key);
     this.changed(pendingKey);
     this.changed(key);
     return pending.record;
@@ -214,6 +215,7 @@ export class CreateComposerDraftStore {
     if (hasPayload(this.records.get(to)?.record.draft)) return false;
     this.records.delete(from);
     this.records.set(to, source);
+    this.notes?.move(from, to);
     if (fromScope.owner !== toScope.owner) {
       this.changePresence(fromScope.owner, -1);
       this.changePresence(toScope.owner, 1);
@@ -233,6 +235,7 @@ export class CreateComposerDraftStore {
     try {
       this.set(to, { ...joinComposerDrafts(own, words)!, ...(directories.length ? { additionalDirectories: directories } : {}), ...(choice ? { choice } : {}) });
     } catch { return false; }
+    this.notes?.move(from, to);
     this.delete(from);
     return true;
   }
@@ -268,9 +271,26 @@ export class CreateComposerDraftStore {
     const record = this.get(key);
     if (!record || revision !== undefined && record.revision !== revision) return false;
     this.records.delete(key);
+    this.notes?.move(key);
     if (hasPayload(record.draft)) this.changePresence(parseCreateComposerDraftKey(key)!.owner, -1);
     this.changed(key);
     return true;
+  }
+  keysFor(owner: string, placement: CreateDraftScope["placement"]): string[] {
+    return [...this.records.keys()].filter(key => {
+      const scope = parseCreateComposerDraftKey(key);
+      return scope?.owner === owner && scope.placement === placement;
+    });
+  }
+  removeLocalProject(owns: (project: string) => boolean): void {
+    for (const key of this.keysFor("local", "local")) {
+      const project = parseCreateComposerDraftKey(key)?.project;
+      if (project && owns(project)) this.moveInto(key, pendingCreateComposerDraftKey(key)!);
+    }
+    for (const [key, scope] of this.selections) if (scope.placement === "local" && scope.project && owns(scope.project)) {
+      this.selections.delete(key);
+      this.changed();
+    }
   }
   prune(remove: (scope: CreateDraftScope) => boolean): void {
     for (const key of this.records.keys()) {
@@ -312,12 +332,7 @@ export class CreateComposerDraftStore {
 function browserStorage(): DraftStorage | undefined {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
 }
-export const createComposerDrafts = new CreateComposerDraftStore(browserStorage());
-export function useCreateComposerHasDraft(owner: string | null): boolean {
-  const subscribe = useCallback((listener: () => void) => createComposerDrafts.subscribePresence(owner, listener), [owner]);
-  const snapshot = useCallback(() => createComposerDrafts.hasDraft(owner), [owner]);
-  return useSyncExternalStore(subscribe, snapshot);
-}
+export const createComposerDrafts = new CreateComposerDraftStore(browserStorage(), createDraftNotes);
 /** Membership reads are authoritative only for this account and backend. A
  * sign-out or an unrelated account's catalog must not discard unsent work. */
 export function pruneCreateComposerOwners(backend: string | null, userId: string, organizationIds: readonly string[]): void {
