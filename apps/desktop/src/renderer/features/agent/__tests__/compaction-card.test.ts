@@ -6,6 +6,7 @@ import { applyUpdate, type AgentMessage, type AgentToolMessage } from "@zeros/pr
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import { claudeCompactionContent, CLAUDE_COMPACTION_ID_PREFIX, CLAUDE_COMPACTION_SUMMARY_LIMIT } from "@zeros/protocol/claude-compaction";
 
+import { toast } from "../../../shared/ui/primitives/elements";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { fromPersistedMessage } from "../agent-history-client";
 import { CompactionRecordCard } from "../renderers/compaction-card";
@@ -18,6 +19,8 @@ afterEach(async () => {
   await act(async () => root?.unmount());
   host?.remove();
   host = root = null;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const SUMMARY = "1. **Goal**: ship the panel\n2. Next: `pnpm test`";
@@ -81,6 +84,7 @@ describe("what the agent kept after compacting", () => {
 
   it("shows the facts, the label and the summary as sanitized Markdown, and copies its text", async () => {
     const writeText = vi.fn(async () => {});
+    vi.stubGlobal("isSecureContext", true);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const unsafe = `${SUMMARY}\n\n<script>alert(1)</script><img src="https://example.com/pixel.png">\n\n![x](https://example.com/pixel.png)`;
     await mount(row({ content: [{ type: "content", content: { type: "text", text: unsafe } }] }));
@@ -91,6 +95,17 @@ describe("what the agent kept after compacting", () => {
     await press(detail()!.querySelector('[aria-label="Copy summary"]')!);
     expect(writeText).toHaveBeenCalledWith(unsafe);
     expect(detail()!.querySelector('[aria-label="Copied"]')).not.toBeNull();
+  });
+
+  it("says so when the summary can't be copied", async () => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => { throw new Error("blocked"); }) } });
+    await mount(row({ content }));
+    await press(toggle());
+    await press(detail()!.querySelector('[aria-label="Copy summary"]')!);
+    expect(error).toHaveBeenCalledWith("Couldn’t copy the summary");
+    expect(detail()!.querySelector('[aria-label="Copied"]')).toBeNull();
   });
 
   it("ends a summary that was cut with a note, also after an open code fence", async () => {

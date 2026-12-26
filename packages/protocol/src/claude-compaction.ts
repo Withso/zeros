@@ -9,12 +9,18 @@ export const CLAUDE_COMPACTION_SUMMARY_LIMIT = 100_000;
 
 /** The summary Claude goes on with, from the raw reply its PostCompact hook
  * reports: `<analysis>` is scratch work Claude drops, `<summary>` wraps the
- * rest, and Claude can leave the closing tag out. */
+ * rest, and Claude can leave either closing tag out. */
 function summaryText(raw: unknown): string {
   if (typeof raw !== "string") return "";
-  const reply = raw.replace(/^\s*<analysis>[\s\S]*?<\/analysis>/i, "").trim();
-  const wrapped = /^<summary>([\s\S]*)$/i.exec(reply) ?? /\n<summary>[ \t]*\r?\n([\s\S]*)$/i.exec(reply);
-  return wrapped ? wrapped[1]!.replace(/<\/summary>\s*$/i, "").trim() : reply;
+  let reply = raw.trim();
+  if (/^<analysis>/i.test(reply)) {
+    const closed = /<\/analysis>/i.exec(reply);
+    const start = closed ? closed.index + closed[0].length : reply.search(/\n<summary>/i);
+    reply = start < 0 ? "" : reply.slice(start).trim();
+  }
+  return /^<summary>/i.test(reply)
+    ? reply.replace(/^<summary>/i, "").replace(/<\/summary>$/i, "").trim()
+    : reply;
 }
 
 /** What Claude kept, as the content of its compaction row. The cut-off note is

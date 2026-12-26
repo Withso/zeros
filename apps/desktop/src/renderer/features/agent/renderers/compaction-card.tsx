@@ -24,7 +24,9 @@ import { Check, CircleCheckBig, CircleDot, CircleSlash, Copy } from "lucide-reac
 import { CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
 
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
+import { copyToClipboardWithFallback } from "@/renderer/shared/lib/clipboard";
 import { Badge, IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { DETAIL_BODY_CLS } from "./tool-detail-surface";
 
@@ -92,11 +94,15 @@ function CompactionSummary({ content, label, divided, workspaceCwd }: {
     if (timer.current) window.clearTimeout(timer.current);
   }, []);
   const copy = () => {
-    void navigator.clipboard?.writeText(blocks.join("\n\n")).then(() => {
+    void copyToClipboardWithFallback(blocks.join("\n\n")).then((ok) => {
+      if (!ok) {
+        toast.error("Couldn’t copy the summary");
+        return;
+      }
       setCopied(true);
       if (timer.current) window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setCopied(false), 1500);
-    }, () => {});
+    });
   };
   return (
     <div className={cn(DETAIL_BODY_CLS, divided && "border-border1 border-t")}>
