@@ -26,6 +26,7 @@ import { useMyUserId } from "../../platform/team-sharing-state";
 import { CreateComputerPage } from "./create-computer-page";
 import { RunOnMenu } from "./run-on-menu";
 import { setCreateModelChoice } from "./create-model-choice";
+import { cloudDraftProjectOf, useCloudDraftProject } from "./use-cloud-draft-project";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { connectCloudAgentMessage, createTrayState } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
@@ -131,7 +132,7 @@ import { CreatePage } from "./create-page";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
-import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts, type CreateComposerDraft } from "../../state/create-composer-drafts";
+import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts, parseCreateComposerDraftKey, type CreateComposerDraft } from "../../state/create-composer-drafts";
 import { useCreateAttachmentPreview } from "./use-create-attachment-preview";
 import { cloudCreateConfiguration, missingCloudAgent, useCloudCreateAgents } from "./cloud-create-agents";
 
@@ -391,8 +392,7 @@ function ActiveDispatcherPage({
       userId: computerIdentity?.[0],
       organizationId: target === "cloud" ? computerIdentity![1] : null,
     });
-  // A project of one repository keeps that repository's draft; one of several has its own.
-  const cloudDraftProject = severalRepositories ? `project:${cloud.project!.id}` : cloud.computerRepository?.id ?? null;
+  const cloudDraftProject = cloud.project ? cloudDraftProjectOf(cloud.project) : cloud.computerRepository?.id ?? null;
   const { connections, projects: levelProjects } = cloud.githubLevels;
   const cloudUnread = cloud.computerRepositories === undefined || connections === undefined || (connections !== null && levelProjects === undefined);
   // Until the cloud's list is read, its draft is the one of the place Create was opened from, else the last one
@@ -402,12 +402,24 @@ function ActiveDispatcherPage({
     if (contextDocument?.project && (contextDocument.repositories?.length ?? 0) > 1) return `project:${contextDocument.project.id}`;
     return preferredCloudRepository ?? (initialProjectId?.startsWith("cloud-") ? null : createComposerDrafts.selectedProject(owner, "cloud"));
   };
+  const cloudOwner = placement === "cloud" && computerIdentity ? draftOwnerFor("cloud") : null;
+  const listedCloudProjects = useMemo(() => levelProjects
+    ? new Set(levelProjects.projects.map(cloudDraftProjectOf))
+    : cloud.computerRepositories ? new Set(cloud.computerRepositories.map(repository => repository.id)) : null,
+  [levelProjects, cloud.computerRepositories]);
+  const removed = useCloudDraftProject({
+    owner: cloudOwner, opens: cloudDraftProject, offered: listedCloudProjects, unread: cloudUnread, listRead: cloud.listRead, busy, route: initialProjectId ?? null,
+    remembered: cloudOwner && !contextDocument && !initialProjectId?.startsWith("cloud-") ? createComposerDrafts.selectedProject(cloudOwner, "cloud") : null,
+  });
   const draftKeyFor = (target: CreatePlacement) => {
     const owner = draftOwnerFor(target);
     const expected = expectedCloudProject(owner);
-    // The repositories can be read before the projects that hold them.
+    // The repositories can be read before the projects that hold them. Until then a text whose project isn't among
+    // them stays in the box.
+    const stays = !!expected && (expected.startsWith("project:") || (!listedCloudProjects?.has(expected) &&
+      !!createComposerDrafts.get(createComposerDraftKey({ owner: owner!, placement: "cloud", project: expected }))));
     const project = target === "cloud"
-      ? (expected?.startsWith("project:") ? expected : cloudDraftProject ?? expected) ?? cloud.rememberedRepositoryId
+      ? removed.holds ?? (stays ? expected : cloudDraftProject ?? expected) ?? cloud.rememberedRepositoryId
       : selectedProject?.repoRoot;
     return owner ? createComposerDraftKey({ owner, project: project ?? null, placement: target }) : null;
   };
@@ -416,10 +428,20 @@ function ActiveDispatcherPage({
   const choosePlacement = (next: CreatePlacement) => {
     if (next === placement || busy) return;
     const destination = draftKeyFor(next);
-    if (draftKey && destination) createComposerDrafts.carry(draftKey, destination);
+    const carried = !!draftKey && !!destination && createComposerDrafts.carry(draftKey, destination), to = carried && next === "cloud" ? parseCreateComposerDraftKey(destination) : null;
+    if (to) removed.brought(to, createComposerDrafts.selectedProject(to.owner, "cloud"));
     rememberCreatePlacement(next);
     // The route's project hint named the side the user just left.
     if (initialProjectId) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
+  };
+  const chooseCloudProject = (id: string) => {
+    const project = cloud.projects?.projects.find(project => project.id === id);
+    if (project) removed.choose(cloudDraftProjectOf(project));
+    cloud.selectProject(id);
+  };
+  const chooseCloudRepository = (id: string) => {
+    removed.choose(id);
+    cloud.selectComputerRepository(id);
   };
   const currentSurface = useRef({ active, draftKey });
   currentSurface.current = { active, draftKey };
@@ -432,12 +454,15 @@ function ActiveDispatcherPage({
   useLayoutEffect(() => {
     if (active) return registerVisibleCreateDraft(draftKey);
   }, [active, draftKey]);
+  useLayoutEffect(() => {
+    if (active && draftKey) removed.show(parseCreateComposerDraftKey(draftKey)?.project ?? null);
+  });
   useEffect(() => {
     if (active && placement === "local" && selectedProject)
       createComposerDrafts.selectProject({ owner: "local", placement, project: selectedProject.repoRoot });
-    if (active && placement === "cloud" && draftOwner && cloudDraftProject && !cloudUnread)
+    if (active && placement === "cloud" && draftOwner && cloudDraftProject && !cloudUnread && !removed.holds)
       createComposerDrafts.selectProject({ owner: draftOwner, placement, project: cloudDraftProject });
-  }, [active, placement, selectedProject, draftOwner, cloudDraftProject, cloudUnread]);
+  }, [active, placement, selectedProject, draftOwner, cloudDraftProject, cloudUnread, removed.holds]);
   const preview = useCreateAttachmentPreview(active, draftKey);
   // Escape leaves Create the way Settings leaves: out of the prompt first, then
   // back through the sidebar's history. A shown attachment preview closes first.
@@ -623,8 +648,8 @@ function ActiveDispatcherPage({
       setSourceSelection(null);
       return;
     }
-    if (decision.kind === "cloud-project") cloud.selectProject(decision.projectId);
-    else cloud.selectComputerRepository(decision.repositoryId);
+    if (decision.kind === "cloud-project") chooseCloudProject(decision.projectId);
+    else chooseCloudRepository(decision.repositoryId);
     setComputerSource(null);
   });
   useEffect(() => {
@@ -895,6 +920,7 @@ function ActiveDispatcherPage({
                 setProjectDialog(null);
                 patchCloudProject(cloud.githubLevels.key, created);
                 cloud.githubLevels.refresh();
+                removed.choose(cloudDraftProjectOf(created));
                 cloud.selectProject(created.id);
               }} />
           )}
@@ -926,7 +952,7 @@ function ActiveDispatcherPage({
               onOpenChange={setProjectMenuOpen}
               disabled={busy}
               onSelect={id => {
-                cloud.selectProject(id);
+                chooseCloudProject(id);
                 followRepositoryWithSource();
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
@@ -945,7 +971,7 @@ function ActiveDispatcherPage({
               onOpenChange={setProjectMenuOpen}
               disabled={busy}
               onSelect={id => {
-                cloud.selectComputerRepository(id);
+                chooseCloudRepository(id);
                 followRepositoryWithSource();
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
@@ -1090,8 +1116,8 @@ function ActiveDispatcherPage({
             <DispatcherComposer
               key={draftKey ?? JSON.stringify([draftOwner, placement])}
               draftKey={draftKey}
-              focusOnReady={openFocus.requested}
-              onFocused={openFocus.take}
+              focusOnReady={openFocus.requested || removed.refocus}
+              onFocused={() => { removed.focused(); return openFocus.take(); }}
               initialConfiguration={placement === "cloud"
                 ? cloudCreateConfiguration(getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration)
                 : getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}

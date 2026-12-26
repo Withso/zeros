@@ -177,6 +177,8 @@ export function useCloudCreate(
     computerRepository,
     rememberedRepositoryId: selection.rememberedId,
     computerRepositories: computer.repositories ?? undefined,
+    /** The whole list was really read just now, so what isn't in it is gone. */
+    listRead: levels.fresh.connections && (levels.connections === null ? computer.fresh : levels.fresh.projects && levels.projects !== null),
     selectComputerRepository: selection.select,
     sourceOwner,
     computerBase,

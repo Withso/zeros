@@ -3,7 +3,7 @@ import { isAttachmentSourceId, validateAttachmentFile } from "@zeros/protocol/at
 import { useCallback, useSyncExternalStore } from "react";
 import { registerAttachmentSourceOwner } from "../features/agent/attachment-source-retention";
 import type { ComposerAttachment } from "../features/agent/composer-attachments";
-import { composerDraftHasPayload } from "./composer-draft-payload";
+import { composerDraftHasPayload, joinComposerDrafts } from "./composer-draft-payload";
 import { isRemoteDestinationValue } from "./remote-destination";
 import type { ChatEffort, ComposerDraft } from "./store";
 
@@ -220,6 +220,20 @@ export class CreateComposerDraftStore {
     }
     this.changed(from);
     this.changed(to);
+    return true;
+  }
+  /** The project of `from` is gone and Create opens another one: its words move there, after a text that is
+   * there already. False leaves both as they are. */
+  moveInto(from: string, to: string): boolean {
+    const fromScope = parseCreateComposerDraftKey(from), toScope = parseCreateComposerDraftKey(to);
+    const words = this.get(from)?.draft, own = this.get(to)?.draft;
+    if (from === to || !words || !toScope || fromScope?.owner !== toScope.owner || fromScope.placement !== toScope.placement) return false;
+    if (!hasPayload(own)) return this.carry(from, to);
+    const directories = [...new Set([...own!.additionalDirectories ?? [], ...words.additionalDirectories ?? []])], choice = words.choice ?? own!.choice;
+    try {
+      this.set(to, { ...joinComposerDrafts(own, words)!, ...(directories.length ? { additionalDirectories: directories } : {}), ...(choice ? { choice } : {}) });
+    } catch { return false; }
+    this.delete(from);
     return true;
   }
   subscribe(listener: (key: string) => void): () => void {

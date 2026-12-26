@@ -13,7 +13,7 @@ import { remoteBox } from "../../features/remote-hosts/letters-only";
 import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
-import { createDrafts, type KeptChoice, remoteDraftKey, type RemoteCreateDraft } from "../../features/remote-hosts/remote-create-drafts";
+import { createDrafts, type KeptChoice, remoteDraftKey, type RemoteCreateDraft, type RemoteDraftScope } from "../../features/remote-hosts/remote-create-drafts";
 import { createContent, filesAreReady, keptFiles } from "../../features/remote-hosts/remote-create-files";
 import {
   createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
@@ -91,7 +91,14 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const begins = beginningOf(base, target, sources.defaultBranch);
   const pickBase = (next: DispatcherBase | null) => pick({ base: next && repository ? { repositoryId: repository.repositoryId, base: next } : null });
   const pickTarget = (next: string | null) => pick({ target: next && repository ? { repositoryId: repository.repositoryId, branch: next } : null });
-  const scope = useMemo(() => ({ account, hostId, repositoryId: repository?.repositoryId ?? null }), [account, hostId, repository?.repositoryId]);
+  const [last, setLast] = useState<RemoteDraftScope | null>(picked.repositoryId ? { account, hostId, repositoryId: picked.repositoryId } : null);
+  /** The box's repository isn't offered any more, and words for it stand there. */
+  const gone = last?.repositoryId && last.account === account && last.hostId === hostId && createDrafts.get(last) && !repositories.some(row => row.repositoryId === last.repositoryId) ? last : null;
+  const goneFlow = gone && createFor(gone)?.snapshot().phase;
+  /** Offline its list may be an old one, and a message on its way belongs to its own repository. */
+  const waits = !!gone && (!host?.connected || (!!goneFlow && goneFlow !== "failed"));
+  const shownId = waits ? gone.repositoryId : repository?.repositoryId ?? null;
+  const scope = useMemo(() => ({ account, hostId, repositoryId: shownId }), [account, hostId, shownId]);
   const saved = !empty && createDrafts.get(scope) || EMPTY, { text } = saved;
   /** A text brings its own model, while its computer still has it. */
   const keptIn = (rows: typeof agents): KeptChoice | undefined => {
@@ -156,21 +163,26 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
 
   const chooseRepository = (repositoryId: string) => {
     const next = { ...scope, repositoryId };
-    // What is typed goes along, unless something is waiting there already.
-    if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents) {
-      createDrafts.set(next, saved);
-      createDrafts.delete(scope);
+    if (waits) {
+      createDrafts.moveInto(gone, next);
+      setLast(next);
     }
+    // What is typed goes along, unless something is waiting there already.
+    else if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents)
+      createDrafts.moveInto(scope, next);
     pick({ repositoryId });
   };
   // Written before a repository was known, here or for another place.
   useEffect(() => {
     if (!scope.repositoryId || empty) return;
-    const before = { ...scope, repositoryId: null }, written = createDrafts.get(before);
-    if (!written) return;
-    if (!createDrafts.get(scope)) createDrafts.set(scope, written);
-    createDrafts.delete(before);
+    createDrafts.moveInto({ ...scope, repositoryId: null }, scope);
   }, [scope, empty]);
+  // Where nobody may run an agent the box is hidden, so the words wait for the next repository.
+  useLayoutEffect(() => {
+    if (waits || (gone && empty)) return;
+    if (gone) createDrafts.moveInto(gone, scope);
+    setLast(scope);
+  }, [empty, gone, scope, waits]);
   const holding = phase !== undefined && phase !== "failed";
   const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;
