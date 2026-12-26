@@ -6,6 +6,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
+import { isVertexAccessError, isVertexModelMissing } from "@zeros/protocol/claude-vertex";
 import { isOlderCliVersion, parseProviderBinaryOverride, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
@@ -18,7 +19,7 @@ export interface TurnFailure {
   kind: string;
   newChatAllowed: boolean;
   title?: string;
-  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock" | "codex-policy";
+  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock" | "vertex" | "codex-policy";
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
@@ -188,6 +189,8 @@ export function turnFailureForCard(input: {
       title: credentials ? "Amazon Bedrock credentials need attention" : "Amazon Bedrock model access denied",
       message: credentials ? "Refresh your AWS credentials and check the selected profile." : "Check model access in the selected AWS region.",
     };
+    const vertex = vertexFailure(raw, kind);
+    if (vertex) return { kind, provider, newChatAllowed: false, ...vertex };
   }
   const cleaned = failureLine(message) || "The provider could not complete the request.";
   const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
@@ -234,6 +237,24 @@ export function turnFailureForCard(input: {
   };
 }
 
+function vertexFailure(raw: string, kind: string): Pick<TurnFailure, "remedy" | "title" | "message"> | undefined {
+  if (!/\bGoogle Cloud Vertex AI\b/i.test(raw)) return;
+  if (isVertexModelMissing(raw)) return {
+    remedy: "model", title: "Model unavailable on Google Cloud",
+    message: "Choose another model, or change the region in Claude settings. Newer models need global, us or eu.",
+  };
+  if (kind === "auth-required" || kind === "cloud-credentials-unavailable") return {
+    remedy: "vertex", title: "Google Cloud credentials need attention",
+    message: "Run gcloud auth application-default login in a terminal, then retry.",
+  };
+  // Google names the permission, API or terms that are missing, so show its own words.
+  if (isVertexAccessError(raw)) return {
+    remedy: "vertex", title: "Google Cloud refused the request",
+    message: failureLine(/\bAPI Error: 403\s+([^\n]+)/.exec(raw)?.[1] ?? "").slice(0, 1000) ||
+      "Check the project's permissions and model access in Google Cloud.",
+  };
+}
+
 const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
 
 /** A newer or equal custom binary is not the likely cause, so it goes unmentioned. */
@@ -270,7 +291,7 @@ export function turnFailureDisplay(failure: TurnFailure, creatorName: string | n
   // viewer can connect fixes it, whoever pays. Provider actions stay for the provider rejecting the viewer's own login.
   if (reason === "credentials-unavailable")
     return { message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false };
-  if (failure.remedy === "bedrock")
+  if (failure.remedy === "bedrock" || failure.remedy === "vertex")
     return { message: failure.message, retry: true, reconnect: true, reconnectLabel: "Open Claude settings", reassign: false };
   if (failure.remedy === "sign-in" && !failure.cloud)
     return { message: `Sign in to ${providerName?.trim() || "your provider"} to continue`, retry: true, reconnect: true, reconnectLabel: "Sign in", reassign: false };

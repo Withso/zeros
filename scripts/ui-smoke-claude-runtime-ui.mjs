@@ -188,6 +188,13 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
     await bedrock.getByRole("button", { name: "Open Claude settings" }).click();
     await expect(page.getByRole("tab", { name: "Claude Code", exact: true })).toHaveAttribute("aria-selected", "true");
     check(`Bedrock failure opens Claude provider settings for Local ${owner}`, true);
+    await page.goto(`${transcript}?owner=${owner}`);
+    await expect(page.locator("#claude-vertex-sign-in")).toContainText("Run gcloud auth application-default login in a terminal, then retry.");
+    await expect(page.locator("#claude-vertex-refusal")).toContainText("This model requires data sharing to be enabled for your project.");
+    await expect(page.locator("#claude-vertex-model").getByRole("button", { name: "Choose another model" })).toBeVisible();
+    await page.locator("#claude-vertex-sign-in").getByRole("button", { name: "Open Claude settings" }).click();
+    await expect(page.getByRole("tab", { name: "Claude Code", exact: true })).toHaveAttribute("aria-selected", "true");
+    check(`Google Cloud failures say what to do for Local ${owner}`, true);
   }
 
   for (const placement of ["local", "cloud"]) {

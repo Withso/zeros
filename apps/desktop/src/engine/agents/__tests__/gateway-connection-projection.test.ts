@@ -189,6 +189,19 @@ describe("Local provider connection projection", () => {
       expect(updates.at(-1)?.env).toMatchObject({ AWS_REGION: "eu-west-1", CLAUDE_CODE_USE_BEDROCK: "1" });
       expect(updates.at(-1)?.env).not.toHaveProperty("AWS_ENDPOINT_URL_BEDROCK_RUNTIME");
       expect(updates.at(-1)?.keys).toContain("AWS_ENDPOINT_URL_BEDROCK_RUNTIME");
+
+      vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", undefined);
+      vi.stubEnv("CLAUDE_CODE_USE_VERTEX", "1");
+      vi.stubEnv("CLOUD_ML_REGION", "us");
+      vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", undefined);
+      internals.executionConnectionSources.set("live", {
+        cwd,
+        env: { GOOGLE_APPLICATION_CREDENTIALS: "/checkout/service.json" },
+      });
+      await send();
+      expect(updates.at(-1)?.env).toMatchObject({ CLOUD_ML_REGION: "us", CLAUDE_CODE_USE_VERTEX: "1" });
+      expect(updates.at(-1)?.env).not.toHaveProperty("GOOGLE_APPLICATION_CREDENTIALS");
+      expect(updates.at(-1)?.keys).toEqual(expect.arrayContaining(["GOOGLE_APPLICATION_CREDENTIALS", "CLAUDE_CODE_USE_BEDROCK"]));
     } finally {
       await gateway.dispose();
     }

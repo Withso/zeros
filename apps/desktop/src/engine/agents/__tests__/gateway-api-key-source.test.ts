@@ -10,7 +10,7 @@ import { resolveBundledClaudeCli } from "../adapters/claude-sdk/binary-resolver"
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 import { applyUserProviderConfig } from "../../settings/provider-env";
 import { opSettingsWriteRaw } from "../../settings/ops";
-import { claudeSdkModel } from "@zeros/protocol/claude-bedrock";
+import { claudeSdkModel } from "@zeros/protocol/claude-route";
 import { setupFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
 
 setupFreshSettingsDb();
@@ -155,6 +155,34 @@ describe("registry API key source", () => {
     }
     gateway.markAuthOk("claude");
     expect((await agent("claude")).authenticated).toBe(true);
+  });
+  it("reports Google Cloud from the pinned Claude, and clears a rejected sign-in once Google's file changes", async () => {
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(directory, "claude-config"));
+    vi.stubEnv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", undefined);
+    vi.stubEnv("CLOUDSDK_CONFIG", directory);
+    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", undefined);
+    const file = path.join(directory, "application_default_credentials.json");
+    writeFileSync(file, "{}");
+    const binary = resolveBundledClaudeCli();
+    writeFileSync(path.join(directory, "settings.toml"), [
+      "[providers.claude]", 'auth = "cli"', "vertex = true", 'vertex_project = "fixture-project"', 'vertex_region = "eu"',
+      `executable_path = ${JSON.stringify(binary)}`,
+    ].join("\n"));
+    vi.mocked(probes.evaluateAuthProbe).mockImplementation((probe, runner) => {
+      if (probe.kind !== "command" || probe.binary !== "claude" || !runner) return Promise.resolve(false);
+      return evaluateAuthProbe(probe, { ...runner, run: (command, args) => runner.run(command, args, { timeoutMs: 15_000 }) });
+    });
+    const entry = await agent("claude");
+    expect(entry).toMatchObject({ authenticated: true, vertexRegion: "eu" });
+    expect(entry).not.toHaveProperty("bedrockRegion");
+    expect(JSON.stringify(entry)).not.toContain("fixture-project");
+    expect(cloudAgentManifest().some(row => "vertexRegion" in row)).toBe(false);
+    gateway.markAuthFailed("claude");
+    expect(await agent("claude")).toMatchObject({ authenticated: false, vertexRegion: "eu" });
+    writeFileSync(file, '{ "refreshed": true }');
+    expect(await agent("claude")).toMatchObject({ authenticated: true, vertexRegion: "eu" });
   });
   it("uses the native provider verdict when it disagrees with the projected Bedrock route", async () => {
     vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
