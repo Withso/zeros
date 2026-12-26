@@ -74,6 +74,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   };
   await page.route("https://api.example.test/**", route);
   try {
+    await page.clock.install();
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
     await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
     await expect(page.getByRole("button", { name: "Workspaces", exact: true }).first()).toBeVisible();
@@ -125,6 +126,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
 
     // New Bot loads organization options at once and has no project picker.
+    // Hold the opening poses while Playwright checks the controls. A plush can wake during those checks.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     await page.locator("[data-bots-new]").first().click();
     const creator = page.locator("[data-bots-creator]");
     await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
@@ -132,7 +135,6 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
     await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
-    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
 
     // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
@@ -183,7 +185,10 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     };
     // The gallery opens with all six states: thinking and done wherever it is in view, one sleeping and one blocked plush, never needs you.
     const special = ["thinking", "done"];
-    const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
+    await page.clock.runFor(16); // Let the gallery paint its opening frame before rotation starts.
+    const { tiles: openingTiles, previewPose } = await sample();
+    const opening = openingTiles.map(([, pose]) => pose);
+    expect(previewPose).not.toBe("needs");
     expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
     // Which tiles show them is chance, but some tile in view always does.
     for (const state of special) expect(openingTiles.filter(([, , inView]) => inView).map(([, pose]) => pose)).toContain(state);
@@ -191,7 +196,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
       expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);
     }
+    await page.clock.resume();
     expect(await watch(4000)).toBeGreaterThan(5);
+    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
     expect(await watch(2000)).toBeGreaterThan(0);
     await creator.locator("[data-bots-customize]").click();
