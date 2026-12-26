@@ -5,9 +5,9 @@ function Install-Zeros {
   Set-StrictMode -Off
   $ErrorActionPreference = 'Stop'
   $from = 'https://zeros.build/packages'
-  $key = '' # gitleaks:allow
+  $key = 'AAAAC3NzaC1lZDI1NTE5AAAAIBg6Pm/eoViSL51BiXYlhwjlKgpsxctubn5RjL7mT7Os' # gitleaks:allow
   # A second one that counts as well, for the day when the first one has to go.
-  $spare = ''
+  $spare = 'AAAAC3NzaC1lZDI1NTE5AAAAIGWu6f82ZNAaArDBVl4Q+/zAwtb0h3THIa/0HEzCdwam'
   $work = $null
   $because = 'Something went wrong.'
   # It runs in the person's own window: `exit` would close that.
