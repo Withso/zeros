@@ -5,8 +5,6 @@ import ZerosCore
 @Observable final class HomeState {
     /// Counts the taps on Home in its own bottom bar, each of which goes to its top.
     var toTop = 0
-    /// Counts the taps on Search in its own bottom bar, each of which goes to its field.
-    var toField = 0
     var settingsOpen = false
     /// Home's sections stand in the list's place to be put in order, from the View menu.
     var arranging = false
