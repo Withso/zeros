@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DESIGN_CATALOG_READ_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY } from "@zeros/protocol/design-catalog";
 import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folder";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
@@ -49,6 +49,66 @@ afterEach(() => {
   bindActiveWorkspaceFolder(() => null);
   publishCloudRepositoryLayouts(new Map());
   vi.unstubAllGlobals();
+});
+
+describe("a line that broke", () => {
+  const edit = () => request("design.frame.create", { workspaceId: key });
+  const sent = () => state.invoke.mock.calls.filter(([op]) => op === "cloud_design_engine_request").map(([, args]) => (args as { timeoutMs: number }).timeoutMs);
+  const line = (dials: object[], answers: object[] = []) => state.invoke.mockImplementation(async (op: string, args: { frame: { id: string } }) =>
+    op === "cloud_design_dial" ? dials.shift() ?? { open: true, instanceId, engine } : op === "cloud_design_engine_request" ? answers.shift() ?? replied(args) : true);
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("is waited for within the request's own time, and the request goes once", async () => {
+    line([{ open: false, again: 500 }, { open: false, again: 1_000 }]);
+    const asked = requestCloudDesignEngine(edit(), 5_000);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(sent()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(asked).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    expect(sent()).toEqual([3_500]);
+    expect(state.edit).toHaveBeenCalledTimes(1);
+  });
+
+  it("isn't waited for longer than that, nor after a refusal", async () => {
+    line([{ open: false, again: 4_000 }]);
+    await expect(requestCloudDesignEngine(edit(), 3_000)).rejects.toThrow(/unavailable/);
+    line([{ open: false }]);
+    await expect(requestCloudDesignEngine(edit(), 5_000)).rejects.toThrow(/unavailable/);
+    expect(sent()).toEqual([]);
+  });
+
+  it("under a request sends a read again, and never an edit, which may have arrived", async () => {
+    const lost = { unavailable: "closed" };
+    line([], [lost, lost]);
+    await expect(requestCloudDesignEngine(request(), 5_000)).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    expect(sent()).toHaveLength(3);
+    state.invoke.mockClear();
+    line([], [lost]);
+    await expect(requestCloudDesignEngine(edit(), 5_000)).rejects.toThrow(/unavailable/);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("is no longer waited for once nobody wants the answer", async () => {
+    const controller = new AbortController();
+    line([{ open: false, again: 1_000 }]);
+    const asked = requestCloudDesignEngine(request(), { timeoutMs: 5_000, signal: controller.signal });
+    const refused = expect(asked).rejects.toThrow(/abort/i);
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    await refused;
+    expect(sent()).toEqual([]);
+  });
+
+  it("is left alone once another workspace is shown, since both would take the one socket from each other", async () => {
+    line([{ open: false, again: 1_000 }]);
+    const refused = expect(requestCloudDesignEngine(request(), 5_000)).rejects.toThrow(/unavailable/);
+    await vi.advanceTimersByTimeAsync(10);
+    bindActiveWorkspaceFolder(() => null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refused;
+    expect(state.invoke.mock.calls.map(([op]) => op)).toEqual(["cloud_design_dial"]);
+  });
 });
 
 it("claims only a cloud checkout's design requests", () => {

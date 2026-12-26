@@ -106,6 +106,12 @@ export function connectCloudDesignEngine(key: string, retry = false): Promise<vo
 /** Never sent: the socket was not open, was replaced or was renewing. One fresh dial may carry it. */
 const UNSENT = new Set<CloudReadRelayReason>(["not_open", "instance", "expiring"]);
 
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener("abort", done, { once: true });
+});
+
 /** Answer a desktop Design request for a cloud checkout as its Local engine would: a WORKSPACE_RESPONSE, or a
  * WORKSPACE_ERROR with the engine's code, message and remediation. */
 export async function requestCloudDesignEngine(message: Wire, options: number | { timeoutMs?: number; signal?: AbortSignal } = 5000): Promise<Wire> {
@@ -121,24 +127,38 @@ export async function requestCloudDesignEngine(message: Wire, options: number | 
   const raw = JSON.stringify(frame);
   if (raw.length * 3 > DESIGN_ENGINE_LIMITS.requestBytes && new TextEncoder().encode(raw).byteLength > DESIGN_ENGINE_LIMITS.requestBytes)
     throw new Error("This change is too large to send to the cloud workspace.");
+  const until = performance.now() + timeoutMs;
+  let left = timeoutMs;
   let sent: Owner | undefined;
   const abort = () => { if (sent) void nativeInvoke("cloud_design_cancel", { workspaceId: sent.workspaceId, id }).catch(() => {}); };
   signal?.addEventListener("abort", abort, { once: true });
   try {
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0; ; ) {
       signal?.throwIfAborted();
       const owner = cloudDesignOwner(String(params.workspaceId));
       if (!owner) throw new Error("Design unavailable for this workspace.");
       const dial = await nativeInvoke<CloudReadDialReply>("cloud_design_dial", owner);
       if (dial.open) remember(owner, dial.engine);
+      // Nothing was sent yet: a line that broke may open again within the time this request has anyway.
+      else if (dial.again !== undefined && performance.now() + dial.again < until) {
+        await pause(dial.again, signal);
+        left = Math.max(1_000, Math.round(until - performance.now()));
+        continue;
+      }
       if (!dial.open || !dial.engine) throw new Error("Direct Design connection unavailable.");
       signal?.throwIfAborted();
       if (attempt === 0 && DESIGN_EDITS.has(op)) void recordCloudFileEdit(cloudWorkspaceKey(key));
       sent = owner;
-      const reply = await nativeInvoke<Wire>("cloud_design_engine_request", { instanceId: dial.instanceId, frame, timeoutMs });
+      const reply = await nativeInvoke<Wire>("cloud_design_engine_request", { instanceId: dial.instanceId, frame, timeoutMs: left });
       if ("unavailable" in reply) {
         sent = undefined;
-        if (attempt === 0 && UNSENT.has(reply.unavailable as CloudReadRelayReason)) continue;
+        // An edit on a line that broke may have arrived. A read may be asked again.
+        const lost = reply.unavailable === "closed" && !DESIGN_EDITS.has(op) && performance.now() < until;
+        if (lost || (attempt === 0 && UNSENT.has(reply.unavailable as CloudReadRelayReason))) {
+          attempt++;
+          left = Math.max(1_000, Math.round(until - performance.now()));
+          continue;
+        }
         signal?.throwIfAborted();
         throw new Error("Direct Design connection unavailable.");
       }
