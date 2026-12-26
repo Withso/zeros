@@ -163,10 +163,13 @@ export function dockSidebarPeek(): boolean {
 let onPage = true;
 /** ShellFrame says whether the page on screen has a sidebar. */
 export function setSidebarOnPage(next: boolean): void {
+  if (onPage === next) return;
   onPage = next;
+  for (const listener of listeners) listener();
 }
+export const useSidebarOnPage = (): boolean => useSyncExternalStore(subscribe, () => onPage, () => true);
 
-/** ⌘B and View › Toggle Sidebar. On a page without a sidebar nothing changes, also not for the next page. */
+/** ⌘B, View › Toggle Sidebar and ⌘K. On a page without a sidebar nothing changes, also not for the next page. */
 export function toggleSidebar(): void {
   if (onPage && !dockSidebarPeek()) toggleSidebarCollapsed();
 }
