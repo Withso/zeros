@@ -199,7 +199,7 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
 
   const sidebar = (
     <BotsSidebar
-      bots={listed}
+      bots={bots}
       error={!bots && !!list.readError}
       refreshFailed={!!bots && !!list.error}
       onRetry={list.refresh}
