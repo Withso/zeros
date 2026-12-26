@@ -13,6 +13,11 @@ const s = vi.hoisted(() => ({
   cloudAgents: null as Array<Record<string, unknown>> | null,
   repositories: null as Row[] | null,
   project: null as null | { id: string; name: string; repositories: { repository: string }[] },
+  /** The cloud's list of projects, where it has one: Create opens the chosen one of them. */
+  projects: null as null | { id: string; name: string; repositories: { repository: string }[] }[],
+  menu: null as null | { onSelect(id: string): void; onNewProject?(): void },
+  created: null as null | ((project: object) => void),
+  chosen: null as string | null,
   picker: null as never as { value: { agentId: string; model: string | null } | null; effort: string; speed: string; onChange(next: object): void; onConfigure(next: object): void },
   unread: false,
   /** The last read of the list failed, or it is an older copy. */
@@ -24,6 +29,9 @@ const s = vi.hoisted(() => ({
   createLocal: vi.fn(async (_input: object) => ({})),
 }));
 vi.mock("../agent-model-picker", () => ({ AgentModelPicker: (props: typeof s.picker) => { s.picker = props; return null; } }));
+vi.mock("../cloud-project-picker", async original => ({ ...(await original<object>()), CloudProjectPicker: (props: NonNullable<typeof s.menu>) => { s.menu = props; return null; } }));
+vi.mock("../cloud-computer-repository-picker", () => ({ CloudComputerRepositoryPicker: (props: NonNullable<typeof s.menu>) => { s.menu = props; return null; } }));
+vi.mock("../../../features/settings/cloud-project-page", () => ({ AddRepositoriesDialog: () => null, NewProjectDialog: ({ onCreated }: { onCreated: NonNullable<typeof s.created> }) => { s.created = onCreated; return null; } }));
 vi.mock("../../../features/agent/composer-pills", async original => ({ ...(await original<object>()),
   PermissionToggle: ({ currentModeId }: { currentModeId: string | null }) => { s.mode = currentModeId; return null; } }));
 vi.mock("../../../platform/settings", () => ({
@@ -57,11 +65,13 @@ vi.mock("../create-from-source", () => ({ CreateFromSource: () => null, warmCrea
 vi.mock("../cloud-computer-source", () => ({ CloudComputerSourcePicker: () => null, computerSourceReadKey: () => "source", computerBranchBase: () => null, warmComputerSources: () => {}, CloudCreateTarget: () => null }));
 vi.mock("../cloud-create", () => ({
   useCloudCreate: (_active: boolean, _source: unknown, _preferred: unknown, _intent: unknown, placement?: "local" | "cloud") => {
-    const computerMode = placement === "cloud", row = s.project ? { id: s.project.repositories[0]!.repository, owner: "acme", name: "web", defaultBranch: "main" } : s.repositories?.[0] ?? null;
+    const project = s.projects ? s.projects.find(({ id }) => id === s.chosen) ?? s.projects[0]! : s.project;
+    const computerMode = placement === "cloud", row = project ? { id: project.repositories[0]!.repository, owner: "acme", name: "web", defaultBranch: "main" } : s.repositories?.find(({ id }) => id === s.chosen) ?? s.repositories?.[0] ?? null;
+    const list = s.projects && !s.unread ? { projects: s.projects, limits: {}, canCreateOrganization: true } : undefined, choose = (id: string) => { s.chosen = id; };
     return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: JSON.stringify(["member", s.organization]),
       repository: computerMode && row ? { owner: row.owner, repo: row.name } : null, baseBranch: null, computerRepository: computerMode ? row : null, rememberedRepositoryId: null,
-      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: () => {}, projects: null, project: computerMode ? s.project : null, projectBases: {},
-      githubLevels: { key: "levels", connections: s.unread ? undefined : null, projects: undefined, refresh: () => {} }, sourceOwner: computerMode && row ? "owner" : null, computerBase: null, defaultBranch: "main",
+      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: choose, selectProject: choose, projects: computerMode ? list ?? null : null, project: computerMode ? project : null, projectBases: {},
+      githubLevels: { key: "levels", connections: s.unread ? undefined : list ? {} : null, projects: list, refresh: () => {} }, sourceOwner: computerMode && row ? "owner" : null, computerBase: null, defaultBranch: "main",
       refreshComputer: () => {}, recoverComputerError: () => null, isCurrentComputerSource: () => true, warm: () => {}, warmAccess: () => {}, warmRepositoryAccess: () => {},
       computerRequired: false, computerReason: null, canManageComputer: false, warmComputer: () => {} };
   },
@@ -106,7 +116,7 @@ beforeEach(async () => {
   localStorage.clear();
   s.settings.clear();
   s.settings.set("create:placement:v1", "local");
-  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, unread: false, stale: false, organization: ORG });
+  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, projects: null, menu: null, created: null, chosen: null, unread: false, stale: false, organization: ORG });
   s.createCloud.mockReset();
   s.createLocal.mockClear();
   container = document.body.appendChild(document.createElement("div"));
@@ -353,4 +363,107 @@ it("never takes words from one organization to another", async () => {
   Object.assign(s, { organization: ORG, project: shop, repositories: [] });
   await show(null);
   expect(text()).toBe("Plan it");
+});
+
+const flip = async (name: string) => { await act(async () => container.querySelector<HTMLElement>(`[role=tab][aria-label="${name}"]`)!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))); await settle(); };
+
+it("takes words along that came from This Mac to a project that is gone by then", async () => {
+  await onShop(shop);
+  await flip("This Mac");
+  await write("Plan it");
+  await flip("Cloud");
+  expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+  Object.assign(s, withoutShop);
+  await show(null);
+  expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+  leave();
+  await show(null);
+  expect(text()).toBe("Plan it");
+});
+
+it("takes words along that came from This Mac to a project that is removed later, while Create is open", async () => {
+  await onShop(shop);
+  await flip("This Mac");
+  await write("Plan it");
+  await flip("Cloud");
+  Object.assign(s, { project: shop, repositories: [web], unread: false });
+  await show(null);
+  expect(text()).toBe("Plan it");
+  Object.assign(s, withoutShop);
+  await show(null);
+  expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+});
+
+const site = { id: "88888888-8888-4888-8888-888888888883", name: "Site", repositories: [{ repository: "acme/site" }, { repository: "acme/docs" }] };
+const api: Row = { ...web, id: "acme/api", name: "api" };
+const pages = { ...site, id: "88888888-8888-4888-8888-888888888884", name: "Pages" };
+const link = async (repository: string) => { const { requestCreateLink } = await import("../create-link-request"); await act(async () => requestCreateLink({ repository, branch: null })); };
+for (const [name, list, chosenId, choosing] of [
+  ["a project in the menu", { projects: [site, pages] }, pages.id, async () => { await act(async () => s.menu!.onSelect(pages.id)); }],
+  ["a repository in the menu", { repositories: [web, api] }, api.id, async () => { await act(async () => s.menu!.onSelect(api.id)); }],
+  ["a link", { repositories: [web, api] }, api.id, () => link(api.id)],
+  ["a new project", { projects: [site] }, pages.id, async () => {
+    await act(async () => s.menu!.onNewProject!());
+    s.projects = [site, pages];
+    await act(async () => s.created!(pages));
+  }],
+] as const)
+  it(`takes words that wait along to another project: ${name}`, async () => {
+    await onShop(shop, "Plan it");
+    Object.assign(s, withoutShop, { stale: true }, list);
+    await show(null);
+    expect(text()).toBe("Plan it");
+    await choosing();
+    await show(null);
+    expect([s.chosen, text(), texts()]).toEqual([chosenId, "Plan it", ["Plan it"]]);
+    s.stale = false;
+    await show(null);
+    expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+  });
+
+it("keeps the words in the box when another repository is chosen before the projects are read", async () => {
+  for (const removed of [shop, shopAlone]) {
+    await onShop(removed, "Plan it");
+    Object.assign(s, { repositories: [web, api] });
+    await show(null);
+    expect(text()).toBe("Plan it");
+    await act(async () => s.menu!.onSelect(api.id));
+    await show(null);
+    expect(text()).toBe("Plan it");
+    Object.assign(s, withoutShop, { repositories: [web, api] });
+    await show(null);
+    expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+    leave();
+    app.createComposerDrafts.prune(() => true);
+    s.chosen = null;
+  }
+});
+
+it("leaves words with their project when another one is chosen while theirs is there", async () => {
+  await onShop(shop, "Plan it");
+  Object.assign(s, { projects: [shop, site], repositories: [web], unread: false });
+  await show(null);
+  await act(async () => s.menu!.onSelect(site.id));
+  await show(null);
+  expect([text(), texts()]).toEqual(["", ["Plan it"]]);
+  await act(async () => s.menu!.onSelect(shop.id));
+  await show(null);
+  expect(text()).toBe("Plan it");
+});
+
+it("moves no words while their workspace is being created, and none that were sent", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { project: shop, repositories: [web] });
+  let done!: (value: object) => void, failed!: (error: Error) => void;
+  const start = async () => { s.createCloud.mockReturnValueOnce(new Promise((resolve, reject) => { done = resolve; failed = reject; })); Object.assign(s, { project: shop }); await show(null); await write("Plan it"); await create(); Object.assign(s, withoutShop); await show(null); };
+  await start();
+  expect([s.createCloud.mock.calls.length, text(), texts()]).toEqual([1, "Plan it", ["Plan it"]]);
+  await act(async () => failed(new Error("No space")));
+  await show(null);
+  expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  await start();
+  await act(async () => done({ id: "33333333-3333-4333-8333-333333333333", organizationId: ORG }));
+  await show(null);
+  expect(texts()).toEqual([]);
 });

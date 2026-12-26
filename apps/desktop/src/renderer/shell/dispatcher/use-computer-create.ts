@@ -168,10 +168,8 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       setLast(next);
     }
     // What is typed goes along, unless something is waiting there already.
-    else if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents) {
-      createDrafts.set(next, saved);
-      createDrafts.delete(scope);
-    }
+    else if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents)
+      createDrafts.moveInto(scope, next);
     pick({ repositoryId });
   };
   // Written before a repository was known, here or for another place.

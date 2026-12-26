@@ -145,8 +145,9 @@ export class RemoteCreateDrafts {
   moveInto(from: RemoteDraftScope, to: RemoteDraftScope): boolean {
     const words = this.get(from), own = this.get(to);
     if (!words || from.account !== to.account || from.hostId !== to.hostId || from.repositoryId === to.repositoryId) return false;
+    // First out, then in: 64 texts stay 64, and nobody's oldest one is pushed out.
+    this.drafts.delete(remoteDraftKey(from));
     this.set(to, own ? { text: [own.text, words.text].filter(text => text.trim()).join("\n\n"), files: [...own.files ?? [], ...words.files ?? []], choice: words.choice ?? own.choice } : words);
-    this.delete(from);
     return true;
   }
 

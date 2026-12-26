@@ -121,3 +121,10 @@ it("moves words with their files and model after a text that waits there, never 
   expect(drafts.all()).toEqual([{ text: "Fix the menu\n\nPlan it", files: [file("menu"), file("plan")], choice }]);
   expect(drafts.moveInto(from, to)).toBe(false);
 });
+
+it("pushes out nobody's text while it moves one", () => {
+  const drafts = new RemoteCreateDrafts();
+  for (let n = 0; n < 64; n++) drafts.set({ account: "me", hostId: "mac", repositoryId: `r${n}` }, { text: `Text ${n}` });
+  expect(drafts.moveInto({ account: "me", hostId: "mac", repositoryId: "r9" }, { account: "me", hostId: "mac", repositoryId: "new" })).toBe(true);
+  expect([drafts.size(), drafts.get({ account: "me", hostId: "mac", repositoryId: "r0" })?.text]).toEqual([64, "Text 0"]);
+});
