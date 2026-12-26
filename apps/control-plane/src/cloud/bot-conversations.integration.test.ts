@@ -49,11 +49,17 @@ database("private Bot conversations", () => {
     return base + "/" + (await response.json()).bot.id + "/messages";
   }
 
+  it("advertises model changes alongside agents with or without a project", async () => {
+    const options = `/v1/cloud-v2/organizations/${f.organizationId}/bots/options`;
+    expect(await (await f.call(options)).json()).toEqual({ agents: expect.any(Array), modelChange: true });
+    expect(await (await f.call(options + "?projectId=" + projectId)).json()).toMatchObject({
+      agents: expect.any(Array), modelChange: true, projectId,
+    });
+  });
+
   it("creates an empty parent, pins authorized project reads to its active turn and checks links again", async () => {
     const { creator, organizationId: org } = f;
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
-    const options = await f.call(base + "/options");
-    expect(await options.json()).toEqual({ agents: expect.any(Array) });
     const permitted = f.cp.routes.bots!.authorize;
     const auth = vi.spyOn(f.cp.routes.bots!, "authorize");
     const response = await f.call(base, "POST", {
