@@ -43,7 +43,8 @@ describe("the place of a card", () => {
     expect(glides(10, true)).toBe(false);
     expect(glides(20, false)).toBe(false);
     expect(glides(30, true)).toBe(true);
-    expect(glides(30, true)).toBe(false);
+    // Placed there again on its way, it goes on softly.
+    expect(glides(30, false)).toBe(true);
     expect(glides(40, true)).toBe(true);
     vi.advanceTimersByTime(400);
     expect(card.hasAttribute("data-gliding")).toBe(false);
