@@ -99,18 +99,23 @@ afterEach(() => {
 });
 
 it.each([["alpha", "install.sh", "https://raw.githubusercontent.com/Withso/zeros/main", ".local-zeros-alpha"], ["stable", "apps/web/public/install.sh", "https://zeros.build", ".local-zeros"]])(
-  "names in %s the one line that installs Zeros and sets the computer up", async (channel, script, from, folder) => {
+  "names in %s the one line for each system that installs Zeros and sets the computer up", async (channel, script, from, folder) => {
     vi.resetModules();
     vi.stubEnv("VITE_ZEROS_CHANNEL", channel);
     onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
     const { AddMachine } = await import("../machine-pairing");
     root = createRoot(document.body.appendChild(document.createElement("div")));
     await act(async () => root.render(createElement(AddMachine, { onClose: () => {} } as never)));
-    const line = [...document.querySelectorAll("code")].at(-1)!.textContent!;
-    expect(line).toBe(`curl -fsSL ${from}/install.sh | sh && ~/${folder}/install/zeros setup`);
+    const [unix, windows, ...more] = [...document.querySelectorAll("code")].map(line => line.textContent!);
+    expect(more).toEqual([]);
+    expect(unix).toBe(`curl -fsSL ${from}/install.sh | sh && ~/${folder}/install/zeros setup`);
+    expect(windows).toBe(`irm ${from}/install.ps1 | iex; if (!$LASTEXITCODE) { & "$env:USERPROFILE\\${folder}\\install\\zeros" setup }`);
     // The folder and the address are the installer's own.
-    expect(readFileSync(script, "utf8")).toContain(`${line.slice(0, line.indexOf(" && "))}\n`);
-    expect(readFileSync(script, "utf8")).toContain(`~/${folder}.\n`);
+    const powershell = script.replace(".sh", ".ps1");
+    for (const [file, first, place] of [[script, unix!.slice(0, unix!.indexOf(" && ")), `~/${folder}`], [powershell, windows!.slice(0, windows!.indexOf(";")), folder]] as const) {
+      expect(readFileSync(file, "utf8")).toContain(`${first}\n`);
+      expect(readFileSync(file, "utf8")).toContain(`The program lies in ${place}`);
+    }
   });
 
 it.each([true, false])("sends one invitation, handles the code before the IPC reply, and cancels while waiting, named %s", async wrapped => {
