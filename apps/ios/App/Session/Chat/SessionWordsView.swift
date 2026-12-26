@@ -129,6 +129,11 @@ struct SessionWordsMenu: View {
 
     private func selectText() {
         let text = SessionPlainText(words.blocks)
-        model.present("select-text") { SessionSelectText(text: text) }
+        model.present("select-text") {
+            SessionSelectText(text: text, add: model.canWrite ? { words in
+                model.sheet = nil
+                model.composer.addQuote(words)
+            } : nil)
+        }
     }
 }

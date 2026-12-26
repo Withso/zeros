@@ -3,8 +3,16 @@ import SwiftUI
 /// A chat that is being read for the first time: quiet bars where its messages will stand, nothing that moves. They come
 /// after half a second, so that a fast chat opens without them.
 struct SessionSkeleton: View {
-    var delay = Duration.milliseconds(500)
-    @State private var shown = false
+    private let delay: Duration
+    @State private var shown: Bool
+    /// The one of the screen that finds the chat gives way to the chat's own: that one stands at once, so nothing blinks.
+    private static var standing = 0
+    private static var left = Date.distantPast
+
+    init(delay: Duration = .milliseconds(500)) {
+        self.delay = delay
+        _shown = State(initialValue: Self.standing > 0 || Self.left.timeIntervalSinceNow > -0.4)
+    }
 
     var body: some View {
         ScrollView {
@@ -26,7 +34,14 @@ struct SessionSkeleton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading")
         .accessibilityIdentifier("session-skeleton")
+        .onChange(of: shown, initial: true) { _, shown in if shown { Self.standing += 1 } }
+        .onDisappear {
+            guard shown else { return }
+            Self.standing -= 1
+            Self.left = .now
+        }
         .task {
+            guard !shown else { return }
             try? await Task.sleep(for: delay)
             if !Task.isCancelled { shown = true }
         }
