@@ -52,5 +52,5 @@ it("shows both paths of a moved file", () => {
   const patch = [
     "diff --git a/src/before.ts b/src/after.ts", "similarity index 100%", "rename from src/before.ts", "rename to src/after.ts", "",
   ].join("\n");
-  expect(rows(patch)).toEqual([expect.stringMatching(/^src\/before\.ts → src\/after\.tsRenamed/)]);
+  expect(rows(patch)).toEqual([expect.stringMatching(/^src\/before\.ts\s*→\s*src\/after\.tsRenamed/)]);
 });

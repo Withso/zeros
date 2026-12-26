@@ -25,6 +25,7 @@ import {
   AvatarFallback,
   AvatarImage,
   Button,
+  TruncateStart,
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
@@ -209,15 +210,24 @@ export function ViewedToggle({
 
 // ── misc ─────────────────────────────────────────────────────
 
-/** Directory-muted path: "apps/desktop/src/renderer/shell/" in fg2 + "file.tsx" in fg1. */
-export function FilePathLabel({ path }: { path: string }) {
-  const idx = path.lastIndexOf("/");
-  const dir = idx >= 0 ? path.slice(0, idx + 1) : "";
-  const name = idx >= 0 ? path.slice(idx + 1) : path;
+function FilePath({ path }: { path: string }) {
+  const nameStart = path.lastIndexOf("/") + 1;
   return (
-    <span className="min-w-0 truncate font-mono text-xs">
-      {dir && <span className="text-fg2">{dir}</span>}
-      <span className="text-fg1">{name}</span>
+    <span className="flex min-w-0">
+      {nameStart > 0 && <TruncateStart>{path.slice(0, nameStart)}</TruncateStart>}
+      <span data-file-name="" className="text-fg1 max-w-full shrink-0 truncate">{path.slice(nameStart)}</span>
+    </span>
+  );
+}
+
+/** A file's path, its folder in the row's color and its name in fg1. The folder gives way first, from its start; a moved file shows both paths. */
+export function FilePathLabel({ path, oldPath }: { path: string; oldPath?: string | null }) {
+  if (!oldPath || oldPath === path) return <FilePath path={path} />;
+  return (
+    <span className="flex min-w-0">
+      <FilePath path={oldPath} />
+      <span className="shrink-0 px-1.5">→</span>
+      <FilePath path={path} />
     </span>
   );
 }
