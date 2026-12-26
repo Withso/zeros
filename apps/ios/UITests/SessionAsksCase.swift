@@ -61,21 +61,22 @@ class SessionAsksCase: SessionCase {
     // MARK: Accessibility
 
     /// Apple's audit, in the passes that `LaunchTests` found to be steady. Only what two rounds find fails the test: a slow
-    /// simulator can still be moving in the first one.
-    @MainActor func audit(_ app: XCUIApplication) throws {
-        let first = try findings(app)
+    /// simulator can still be moving in the first one. `card`: only it and what stands under it; the chat over it is
+    /// checked by the chat's own tests.
+    @MainActor func audit(_ app: XCUIApplication, from card: XCUIElement? = nil) throws {
+        let first = try findings(app, below: card?.frame.minY ?? 0)
         guard !first.isEmpty else { return }
         RunLoop.current.run(until: Date().addingTimeInterval(2))
-        for finding in try findings(app).intersection(first).sorted() { XCTFail("Audit: " + finding) }
+        for finding in try findings(app, below: card?.frame.minY ?? 0).intersection(first).sorted() { XCTFail("Audit: " + finding) }
     }
 
-    @MainActor private func findings(_ app: XCUIApplication) throws -> Set<String> {
+    @MainActor private func findings(_ app: XCUIApplication, below top: CGFloat) throws -> Set<String> {
         let bar = app.navigationBars.firstMatch.frame.maxY
         var found: Set<String> = []
         let passes: [XCUIAccessibilityAuditType] = [.all.subtracting([.dynamicType, .contrast]), .contrast, .dynamicType]
         for types in passes {
             try app.performAccessibilityAudit(for: types) { issue in
-                if !Self.isApples(issue, bar: bar) {
+                if !Self.isApples(issue, bar: bar), issue.element.map({ $0.frame.maxY > top }) ?? true {
                     let element = issue.element
                     let name = element.map { "'\($0.identifier)' '\($0.label)'" } ?? issue.detailedDescription
                     found.insert("\(issue.compactDescription) on \(name)")

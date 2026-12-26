@@ -487,7 +487,8 @@ final class SessionDesk {
     private func modelName(_ id: String?) -> String {
         let agent = store.savedAgent.flatMap { agentOptions?.agent($0) }
         guard let id = id ?? options?.model else { return String(localized: "The model") }
-        return agent?.models.first { $0.id == id }?.label ?? id
+        guard let agent, let model = agent.models.first(where: { $0.id == id }) else { return AgentNames.model(id: id) }
+        return AgentNames.model(model.label, agentName: agent.name)
     }
 
     /// The iPhone couldn't keep your message: it stays in the field, and `retry` sends it again.
@@ -565,7 +566,7 @@ final class SessionDesk {
         let agents = (agentOptions?.offeredAgents ?? []).filter { store.savedAgent == nil || $0.id == store.savedAgent }
         return SessionOffers(agents: agents.map { agent in
             SessionOffers.Agent(id: agent.id, name: agentName(agent.id), models: agent.models.map {
-                SessionOffers.Model(id: $0.id, name: $0.label)
+                SessionOffers.Model(id: $0.id, name: AgentNames.model($0.label, agentName: agent.name))
             })
         })
     }

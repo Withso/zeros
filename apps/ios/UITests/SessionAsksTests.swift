@@ -7,24 +7,27 @@ final class SessionAsksTests: SessionAsksCase {
 
     @MainActor func testQuestions() throws {
         var app = open("45", "ask-question", picture: "session-45-question")
-        try audit(app)
+        try audit(app, from: element(app, "ask-question"))
         press(option(app, "Agent mark"))
         press(app.buttons["ask-send"])
         goes(app, "ask-question")
 
         _ = open("46", "ask-question", picture: "session-46-several-answers")
 
-        app = open("48", "ask-next", picture: "session-48-several-questions")
+        app = open("48", "ask-next")
         press(option(app, "Agent mark"))
         press(app.buttons["ask-next"])
+        XCTAssertTrue(app.buttons["ask-back"].waitForExistence(timeout: 5))
+        shoot(app, "session-48-several-questions", settled: option(app, "Show no mark at all"))
         press(option(app, "Show no mark at all"))
         press(app.buttons["ask-next"])
         press(option(app, "No, leave them"))
         press(app.buttons["ask-send"])
         goes(app, "ask-question")
 
-        app = open("49", "ask-secret", picture: "session-49-secret")
+        app = open("49", "ask-secret")
         type("test-key", into: element(app, "ask-secret"))
+        shoot(app, "session-49-secret", settled: element(app, "ask-secret"))
         XCTAssertTrue(app.buttons["ask-send"].isHittable, "The card stands above the keyboard")
         press(app.buttons["ask-send"])
         goes(app, "ask-question")
@@ -45,7 +48,7 @@ final class SessionAsksTests: SessionAsksCase {
         XCTAssertTrue(option(app, "Agent mark").waitForExistence(timeout: 5), "A tap brings the answers")
 
         app = open("composer-84", "ask-approval-small", picture: "composer-84-small-approval")
-        try audit(app)
+        try audit(app, from: element(app, "ask-approval-small"))
         press(app.buttons["ask-answer"])
         press(app.buttons["ask-allow"])
         goes(app, "ask-approval")
@@ -55,7 +58,7 @@ final class SessionAsksTests: SessionAsksCase {
 
     @MainActor func testApprovals() throws {
         var app = open("52", "ask-approval", picture: "session-52-run-command")
-        try audit(app)
+        try audit(app, from: element(app, "ask-approval"))
         press(app.buttons["ask-allow"])
         goes(app, "ask-approval")
 
@@ -79,8 +82,12 @@ final class SessionAsksTests: SessionAsksCase {
 
     @MainActor func testPlans() throws {
         var app = open("58", "ask-plan", picture: "session-58-plan")
-        try audit(app)
+        try audit(app, from: element(app, "ask-plan"))
         XCTAssertFalse(app.buttons["stop"].exists, "A plan that waits is ended by its answer")
+        press(app.buttons["plan-approve"])
+        goes(app, "ask-plan")
+
+        app = open("59", "ask-plan")
         press(app.buttons["plan-open"])
         XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
         shoot(app, "session-59-plan-page")
@@ -108,7 +115,7 @@ final class SessionAsksTests: SessionAsksCase {
         press(app.buttons["queue-card"])
         XCTAssertTrue(row(app, third).waitForExistence(timeout: 5))
         shoot(app, "session-91-queue-open")
-        try audit(app)
+        try audit(app, from: element(app, "queue-card"))
         row(app, third).swipeLeft()
         press(app.buttons["Delete"])
         XCTAssertTrue(row(app, third).waitForNonExistence(timeout: 5))
@@ -135,7 +142,7 @@ final class SessionAsksTests: SessionAsksCase {
     @MainActor func testErrors() throws {
         for (sample, name) in [("116", "agent-stopped"), ("122", "answer-cut-off"), ("128", "work-was-lost")] {
             let app = open(sample, "trouble-act", picture: "session-\(sample)-\(name)")
-            if sample == "116" { try audit(app) }
+            if sample == "116" { try audit(app, from: element(app, "trouble-card")) }
             press(app.buttons["trouble-act"])
             goes(app, "trouble-card", within: 10)
         }
@@ -151,9 +158,10 @@ final class SessionAsksTests: SessionAsksCase {
 
         app = open("120", "trouble-act", picture: "session-120-model-not-available")
         press(app.buttons["trouble-act"])
-        XCTAssertTrue(app.buttons["Claude Sonnet 5.5"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Sonnet 5.5"].waitForExistence(timeout: 5))
         shoot(app, "session-120-models")
-        press(app.buttons["Claude Sonnet 5.5"])
+        XCTAssertFalse(app.buttons["Opus 5.5"].exists, "The one that can't run isn't offered")
+        press(app.buttons["Sonnet 5.5"])
         goes(app, "trouble-card")
 
         app = open("126", "trouble-act", picture: "session-126-tool-sign-in")

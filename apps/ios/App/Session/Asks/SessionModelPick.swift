@@ -14,6 +14,13 @@ nonisolated struct SessionOffers: Equatable {
     }
 
     var agents: [Agent] = []
+
+    /// Without the model that can't run now, unless it is the only one.
+    func without(_ model: String?) -> SessionOffers {
+        let left = agents.map { agent in Agent(id: agent.id, name: agent.name, models: agent.models.filter { $0.name != model }) }
+            .filter { !$0.models.isEmpty }
+        return left.isEmpty ? self : SessionOffers(agents: left)
+    }
 }
 
 /// The offers, and what a choice does.
@@ -24,8 +31,9 @@ struct SessionModelChoice {
     /// Reads the models once more, when there are none.
     let read: () -> Void
 
-    init(_ desk: SessionDesk, then go: @escaping () -> Void) {
-        offers = desk.offers
+    /// `missing`: the name of the model that can't run now.
+    init(_ desk: SessionDesk, without missing: String? = nil, then go: @escaping () -> Void) {
+        offers = desk.offers.without(missing)
         choose = { model, agent in
             desk.pick(model, of: agent)
             go()
@@ -55,7 +63,7 @@ struct SessionModelPick: View {
             SessionCardButtonLabel(title: title, small: true)
         }
         .menuOrder(.fixed)
-        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(ZerosColor.ink)
+        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(ZerosColor.quietButton)
         .fixedSize()
         .sessionCardTarget(small: true)
         .accessibilityIdentifier(id)

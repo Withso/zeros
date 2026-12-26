@@ -20,7 +20,7 @@ extension SessionSample {
         chat = ["permissionMode": .string(frame.mode)]
         if frame.agent.isEmpty { chat.merge(["agentId": nil, "agentName": nil, "model": nil]) { $1 } }
         workspace["state"] = .string(frame.workspace.rawValue)
-        if !frame.isYours { workspace["creatorUserId"] = "99999999-9999-4999-8999-999999999999" }
+        if !frame.isYours { workspace.merge(["creatorUserId": "99999999-9999-4999-8999-999999999999", "canExecute": true]) { $1 } }
         if frame.lostWork { workspace["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"] }
         if !frame.asks.isEmpty {
             frames = [["type": "AGENT_SESSION_LOADED", "executionId": "run"]] + frame.asks.compactMap { ask in
