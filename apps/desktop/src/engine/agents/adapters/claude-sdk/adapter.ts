@@ -4996,6 +4996,31 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             ],
           },
         ],
+        // Claude waits for this before it confirms the compaction. The
+        // translator ignores it after a Stop; `ownsActivity` would also drop
+        // it for a Compact now that follows one. A subagent's own compaction
+        // has no row here.
+        PostCompact: [
+          {
+            timeout: LISTENING_HOOK_LIMIT,
+            hooks: [
+              async (input) => {
+                if (
+                  input.hook_event_name === "PostCompact" &&
+                  !input.agent_id && !state.disposed &&
+                  state.abort === queryAbort && !queryAbort.signal.aborted
+                ) {
+                  try {
+                    state.translator.noteCompactionSummary(input.compact_summary);
+                  } catch {
+                    /* the compaction itself still stands */
+                  }
+                }
+                return {};
+              },
+            ],
+          },
+        ],
       },
       supportedDialogKinds: [
         "ask_user_question",
