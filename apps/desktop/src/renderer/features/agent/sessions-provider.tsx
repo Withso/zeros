@@ -63,7 +63,7 @@ import { refreshAgentModelCatalog } from "./refresh-agent-model-catalog";
 import { watchCloudAgentsChanged } from "./cloud-agents-changed";
 import { invalidateCloudAgentRegistry } from "./workspace-agent-registry";
 import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
-import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership, remoteUnavailableError } from "../../platform/bridge/cloud-runtime-wire";
@@ -6009,6 +6009,10 @@ export function AgentSessionsProvider({
         if (!remote) void getStore().hydrateChatPolicies(chatId);
 
         const slot = getStore().sessions[chatId];
+        // A cloud chat names its workspace from its first slot on. The message outbox publishes only into a slot of the
+        // message's own workspace, and the live session, which used to name it, waits until the machine is ready.
+        const cloudChat = parseCloudScopedId(chatId);
+        const cloudFolder = cloudChat && !slot?.cwd ? { cwd: cloudWorkspaceKey(cloudChat) } : {};
         const cache = transcriptCacheFor(chatId, slot?.cwd);
         const cacheEpoch = cache?.epoch;
         // Already populated — but it may be STALE: newer messages can land on
@@ -6035,7 +6039,7 @@ export function AgentSessionsProvider({
         }
         if (!localChat && !slot?.hasTranscript && !slot?.messages.some(message => message.kind !== "text" || !message.queued) &&
             consumeFreshCloudChat(chatId, slot?.cwd ?? useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.folder)) {
-          getStore().setSession(chatId, { ...BLANK, ...slot, transcriptState: "resident", hasTranscript: false });
+          getStore().setSession(chatId, { ...BLANK, ...slot, ...cloudFolder, transcriptState: "resident", hasTranscript: false });
           pendingHydratesRef.current.delete(chatId);
           return;
         }
@@ -6050,6 +6054,7 @@ export function AgentSessionsProvider({
         // never flash provenance/attach affordances for an evicted conversation.
         if (slot) {
           getStore().patchSession(chatId, {
+            ...cloudFolder,
             transcriptState: "loading",
             transcriptRetryAt: undefined,
             transcriptReadError: !localChat && rereads.shouldSurfaceFailure(chatId) ? slot.transcriptReadError : null,
@@ -6058,6 +6063,7 @@ export function AgentSessionsProvider({
         } else {
           getStore().setSession(chatId, {
             ...BLANK,
+            ...cloudFolder,
             transcriptState: "loading",
             transcriptReadError: null,
           });

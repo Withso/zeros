@@ -702,7 +702,16 @@ function AgentChatBody({
     () => parkedTurnRows.length > 0 ? [...parkedTurnRows, ...queuedMessages] : queuedMessages,
     [parkedTurnRows, queuedMessages],
   );
-  const parkedTurnNotSent = !readOnly && parkedTurnRows.length > 0 && !pendingAutoSend && parkedSendingId === null;
+  // The drain uses up the arm before React shows which row it sends; the ref covers that frame.
+  const parkedSending = parkedSendingId !== null || parkedDrainingRef.current;
+  const parkedTurnNotSent = !readOnly && parkedTurnRows.length > 0 && !pendingAutoSend && !parkedSending;
+  // The first message of a cloud workspace whose machine still starts: the outbox holds it, the transcript has nothing yet.
+  const firstCloudMessage = isCloudWorkspace(chatThread?.folder) && emptyStateReady && !session.hasTranscript && visibleMessages.length === 0;
+  const firstCloudMessageWaits = firstCloudMessage && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace";
+  // One heading from Create until the machine runs it, before and after the send. A file of the message goes up once
+  // the machine runs, and the message goes out right after it.
+  const waitingForWorkspace = !readOnly && (workspaceProvisioning && pendingAutoSend || firstCloudMessageWaits ||
+    firstCloudMessage && parkedSending && parkedTurnRows.length > 0);
   // Rebuilt per streamed chunk; the context sees a new list only when a
   // task's subject or state, or the latest task row, changes.
   const taskChecklistKey = useMemo(() => {
@@ -2278,7 +2287,7 @@ function AgentChatBody({
   // empty-chat row or the "+" picker. The menu warms it on pointer or focus.
   const transcriptRowLive =
     emptyStateReady &&
-    session.messages.length === 0 &&
+    (session.messages.length === 0 || firstCloudMessageWaits) &&
     !session.error &&
     !!chatThread?.folder;
   const historyFolder = chatThread?.folder ?? session.cwd;
@@ -5161,7 +5170,8 @@ function AgentChatBody({
             {sideChatSeed && <SideChatBranchBanner seed={sideChatSeed} active={surfaceActive} />}
             {!readOnly &&
               emptyStateReady &&
-              session.messages.length === 0 &&
+              // The workspace's rows stay while its first message waits; transcripts are offered only before it is sent.
+              (session.messages.length === 0 || firstCloudMessageWaits && hasTranscripts !== true) &&
               !session.error && (
                 <ChatProvenance
                   folder={chatThread?.folder}
@@ -5440,9 +5450,9 @@ function AgentChatBody({
               paused: session.queuePaused,
               pauseReason: session.queuePauseReason,
               waiting: isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending")),
-              waitingForWorkspace: !readOnly && pendingAutoSend && workspaceProvisioning,
+              waitingForWorkspace,
               notSent: parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed",
-              statusMessage: parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
+              statusMessage: waitingForWorkspace ? undefined : parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
                 : isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
                   ? session.cloudSendWait.message
                   : session.cloudSendWait?.phase === "starting-workspace" ? "Starting workspace…" : undefined : undefined,
