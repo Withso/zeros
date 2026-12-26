@@ -913,9 +913,17 @@ interface SdkSession {
 
 const SDK_SESSION_FILE = "claude-sdk.json";
 
+/** Another server's fault says nothing about Anthropic's own service. */
+function anthropicServes(env?: Record<string, string>): boolean {
+  const base = (env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL)?.trim();
+  return !base || /^https:\/\/api\.anthropic\.com\/?$/i.test(base);
+}
+
 function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
-  const normalized = normalizeProviderError("claude", error);
-  if (!claudeUsesBedrock(env?.CLAUDE_CODE_USE_BEDROCK)) return normalized;
+  const bedrock = claudeUsesBedrock(env?.CLAUDE_CODE_USE_BEDROCK);
+  const native = normalizeProviderError("claude", error);
+  const normalized = !bedrock && anthropicServes(env) ? native : { ...native, outage: undefined };
+  if (!bedrock) return normalized;
   // Bedrock's HTTP body may omit AWS and its exception name. Keep the route
   // with the failure so persisted history still offers the correct repair.
   return {

@@ -25,6 +25,7 @@ import {
   type SessionNotification,
 } from "../../../types";
 import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
@@ -8106,6 +8107,23 @@ describe("ClaudeSdkAdapter.steer", () => {
     } finally {
       await adapter.dispose();
     }
+  });
+
+  it.each([
+    [{}, PROVIDER_OUTAGE_CODE],
+    [{ ANTHROPIC_BASE_URL: "https://api.anthropic.com/" }, PROVIDER_OUTAGE_CODE],
+    [{ ANTHROPIC_BASE_URL: "https://gateway.example.test" }, undefined],
+    [{ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1" }, undefined],
+  ])("points to Anthropic only for a chat that Anthropic serves: %j", async (env, providerCode) => {
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-outage"),
+      { type: "result", subtype: "error_during_execution", is_error: true, errors: ["API Error: 529 Overloaded"] }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: env as Record<string, string> });
+      const error = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining("529 Overloaded") } });
+      expect((error as AgentFailureError).failure.providerCode).toBe(providerCode);
+    } finally { await adapter.dispose(); }
   });
 
   it("classifies provider throttling without immediately replaying the turn", async () => {

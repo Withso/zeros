@@ -341,6 +341,11 @@ function nativeModelProvider(raw: unknown): string | null {
   return typeof provider === "string" ? provider : null;
 }
 
+/** Another model provider's fault says nothing about OpenAI's own service. */
+function openAiServes(session: CodexSession): boolean {
+  return session.modelProvider === null || session.modelProvider === "openai";
+}
+
 function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
   const mode = session.env?.ZEROS_FAST_MODE;
   const tiers = session.modelState.models?.find(entry => entry.value === model)?.speedTiers;
@@ -1734,7 +1739,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const native = session.translator.terminalFailure ?? normalizeProviderError(
           "codex", acknowledgementError ?? { message: "Codex turn failed before confirming completion." },
         );
-        throw providerErrorFailure("codex", native, "prompt");
+        throw providerErrorFailure("codex", openAiServes(session) ? native : { ...native, outage: undefined }, "prompt");
       }
       // Collab subagents outlive the PARENT turn: codex ends the parent's
       // turn the moment its own tail message is done, while spawned agent
@@ -1792,7 +1797,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // user sees a hard "Agent error" toast instead of the muted
       // session-expired self-heal path. Already normalized failures retain
       // their identity and explanation through this catch.
-      throw classifyThreadFailure(err, "prompt");
+      throw classifyThreadFailure(err, "prompt", openAiServes(session));
     } finally {
       if (nativeWorkingTreeReview) session.notifications.endRootReview();
       const usage = opts.turnId ? settledUsage() : undefined;
@@ -4937,9 +4942,11 @@ function classifyBootFailure(
 export function classifyThreadFailure(
   err: unknown,
   stage: "newSession" | "loadSession" | "forkSession" | "prompt",
+  openAi = true,
 ): Error {
   if (err instanceof AgentFailureError) return err;
-  const classified = providerErrorFailure("codex", normalizeProviderError("codex", err), stage);
+  const native = normalizeProviderError("codex", err);
+  const classified = providerErrorFailure("codex", openAi ? native : { ...native, outage: undefined }, stage);
   const exit = err instanceof Error ? (err as { exit?: ProcessExit }).exit : undefined;
   if (exit) classified.failure.exit = { code: exit.code, signal: exit.signal, stderrTail: "" };
   return classified;

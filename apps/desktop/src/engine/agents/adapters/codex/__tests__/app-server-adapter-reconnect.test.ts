@@ -17,6 +17,7 @@
 // tests drive directly.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import type { AgentAdapterContext, ContentBlock } from "../../../types";
 import { AgentFailureError } from "../../../types";
 import type { CodexApprovalRequest } from "../app-server";
@@ -831,6 +832,27 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     ).rejects.toThrow("Selected model is at capacity.");
     await adapter.dispose();
   });
+
+  it.each([["openai", PROVIDER_OUTAGE_CODE], ["company-gateway", undefined]])(
+    "points to OpenAI only for a chat that OpenAI serves: %s", async (modelProvider, providerCode) => {
+      const { adapter } = makeAdapter();
+      const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+      (adapter as unknown as { sessions: Map<string, { modelProvider: string | null }> }).sessions.get(session.sessionId)!.modelProvider = modelProvider;
+      const failed = async (attempt: () => Promise<{ turnId: string; status: string; raw: object }>) => {
+        rt.runTurnImpl = async (_params, options) => { options.onTurnStarted?.("turn-1"); return attempt(); };
+        return adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }).catch((failure: unknown) => failure);
+      };
+      const error = { codexErrorInfo: "serverOverloaded", message: "Selected model is at capacity." };
+      try {
+        for (const result of [
+          await failed(async () => ({ turnId: "turn-1", status: "failed", raw: { turn: { error } } })),
+          await failed(async () => { throw Object.assign(new Error(error.message), { data: error }); }),
+        ]) {
+          expect(result).toMatchObject({ failure: { kind: "rate-limited", message: "Codex is temporarily unavailable: Selected model is at capacity." } });
+          expect((result as { failure: { providerCode?: string } }).failure.providerCode).toBe(providerCode);
+        }
+      } finally { await adapter.dispose(); }
+    });
 
   it.each([
     ["unauthorized", "The account credential expired.", "auth-required"],

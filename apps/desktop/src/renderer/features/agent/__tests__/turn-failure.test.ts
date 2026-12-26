@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
-import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay } from "../turn-failure";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
+import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay, type TurnFailure } from "../turn-failure";
 import { resetTimeLabel, TurnFailureCard } from "../turn-failure-card";
 import { AgentNoticeText } from "../agent-notice";
 import { metaForEvent } from "../renderers/event-meta";
@@ -324,6 +325,65 @@ it.each(["apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationS
     expect(html).not.toContain("Retry");
     expect(html).toContain(folder.startsWith("cloud:") ? "Ask your organization admin" : "Open Codex settings");
   }
+});
+
+describe("a company's outage", () => {
+  const outage = (extra: Partial<Extract<AgentMessage, { kind: "error_notice" }>> = {}): AgentMessage => ({
+    ...notice, message: "Codex is temporarily unavailable: Selected model is at capacity.", code: PROVIDER_OUTAGE_CODE,
+    turnFailure: { turnId: "u1", kind: "rate-limited" }, ...extra,
+  } as AgentMessage);
+  const card = (failure: TurnFailure, props = {}) => {
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), onRetryNewChat: vi.fn(), ...props }));
+    return { html, links: [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g)].map(([, href, label]) => [href, label.replace(/<[^>]*>/g, "").trim()]) };
+  };
+
+  it.each([
+    ["claude", "https://status.claude.com", "Check Claude’s status"],
+    ["codex", "https://status.openai.com", "Check OpenAI’s status"],
+    ["cursor", "https://status.cursor.com", "Check Cursor’s status"],
+  ] as const)("links the status page of %s after Retry, in Local and Cloud", (provider, href, label) => {
+    const local = turnFailureForCard({ events: JSON.parse(JSON.stringify([outage()])), turnId: "u1", provider, status: "failed" })!;
+    const cloud = turnFailureForCard({ events: [outage({ code: undefined, message: "The provider could not be reached or is temporarily unavailable. Try again later.",
+      cloud: { source: "provider", provider, reason: "provider-unavailable" }, turnFailure: { turnId: "u1", kind: "transport-closed" } })], turnId: "u1", status: "failed" })!;
+    expect(cloud.message).toBe(`${{ claude: "Claude", codex: "Codex", cursor: "Cursor" }[provider]} could not be reached or is temporarily unavailable. Try again later.`);
+    for (const [failure, folder] of [[local, "/repo"], [cloud, "cloud://org/ws"]] as const) {
+      const { html, links } = card(failure, { folder });
+      expect(links).toEqual([[href, label]]);
+      expect(html).toMatch(/target="_blank"/);
+      expect(html.indexOf("Retry")).toBeLessThan(html.indexOf(label));
+    }
+  });
+
+  it("offers the link before the saved notice arrives", () => {
+    const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "codex", status: "failed",
+      fallback: { kind: "rate-limited", stage: "prompt", message: "Codex is temporarily unavailable: busy", providerCode: PROVIDER_OUTAGE_CODE } })!;
+    expect(card(failure).links).toEqual([["https://status.openai.com", "Check OpenAI’s status"]]);
+  });
+
+  it("shows one link when Claude's own words already have it", () => {
+    const failure = turnFailureForCard({ events: [outage({
+      message: "Claude is temporarily unavailable: API Error: Repeated 529 Overloaded errors. If it persists, check https://status.claude.com",
+      turnFailure: { turnId: "u1", kind: "transport-closed" } })], turnId: "u1", provider: "claude", status: "failed" })!;
+    expect(card(failure).links).toEqual([["https://status.claude.com", "https://status.claude.com"]]);
+  });
+
+  it.each([
+    ["a usage limit", { kind: "rate-limited" }, undefined],
+    ["a sign-in", { kind: "auth-required" }, undefined],
+    ["a lost connection", { kind: "transport-closed" }, undefined],
+    ["a cloud usage limit", { kind: "rate-limited" }, "rate-limited"],
+    ["a cloud sign-in", { kind: "auth-required" }, "auth-required"],
+  ] as const)("shows no status link for %s", (_, turnFailure, reason) => {
+    const failure = turnFailureForCard({ events: [outage({ code: undefined, turnFailure: { turnId: "u1", ...turnFailure },
+      ...(reason ? { cloud: { source: "provider", provider: "claude", reason } } : {}) })], turnId: "u1", provider: "claude", status: "failed" })!;
+    expect(card(failure).links).toEqual([]);
+  });
+
+  it("shows no link in a transcript the viewer can't act in, or for an agent without a known page", () => {
+    const failure = turnFailureForCard({ events: [outage()], turnId: "u1", provider: "codex", status: "failed" })!;
+    expect(card(failure, { readOnly: true }).links).toEqual([]);
+    expect(card(turnFailureForCard({ events: [outage()], turnId: "u1", provider: "opencode", status: "failed" })!).links).toEqual([]);
+  });
 });
 
 describe("Cursor rate-limit card", () => {
