@@ -283,6 +283,7 @@ import { copyToClipboard } from "../../shared/lib/clipboard";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
 import { designRuntimeLayerLabel } from "./design-layer-label";
+import { designTextHasGround } from "./design-text-ground";
 import { useDesignWorkspaceDisclosure } from "./state/design-layer-disclosure";
 import { bringDesignPanelsBack, rememberDesignPanels, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import {
@@ -5479,7 +5480,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const box = designSelectionBox(details);
     const overlay = designSelectionOverlayFrame(box);
     if (newDesignTab) {
-      if (!workspaceId || activeTool !== "select" || designRuntimeLayerLabel(details) === "Text" || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
+      if (!workspaceId || activeTool !== "select" || designRuntimeLayerLabel(details) === "Text" && !designTextHasGround(details) || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
       return <DesignCornerPoints workspaceId={workspaceId} frame={frame.file} sourceVersion={frame.sourceVersion} nodeId={details.oid} wholeFrame={wholeFrame}
         box={box} overlay={overlay} styles={details.styles} zoom={view.zoom} active={active} liveZoom={liveDesignZoom} gestureCancelRef={gestureCancelRef}
         canPull={() => !spacePressedRef.current && !handToolRef.current} onCommit={styles => commitInlineSpacing(frame, details, styles)} />;

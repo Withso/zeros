@@ -78,6 +78,7 @@ import { designLayerHasMargin } from "./design-style-advanced";
 import { designStyleMixed, designValuesMixed } from "./design-style-mixed";
 import { useDesignLivePreviewStyles } from "./state/design-live-preview";
 import { designRuntimeLayerLabel } from "./design-layer-label";
+import { designTextHasGround } from "./design-text-ground";
 
 interface Props {
   details: DesignRuntimeNodeDetails;
@@ -729,7 +730,12 @@ export function DesignAutoLayoutControls({
       <>
         {boundSize?.x}
         {boundSize?.y}
-        {textLayer && only === "card" ? boundSize?.x ? null : resize("x", "Width") : boundSize?.x && boundSize?.y ? null : (
+        {textLayer && only === "card" ? (
+          <>
+            {boundSize?.x ? null : resize("x", "Width")}
+            {boundSize?.y || !designTextHasGround(details) ? null : resize("y", "Height")}
+          </>
+        ) : boundSize?.x && boundSize?.y ? null : (
           <DesignCardRow label="Size">
             {boundSize?.x ? null : resize("x")}
             {boundSize?.y ? null : resize("y")}

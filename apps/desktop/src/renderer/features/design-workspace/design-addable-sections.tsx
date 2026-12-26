@@ -24,11 +24,11 @@ import {
 } from "../../shared/ui/primitives";
 
 export type DesignAddableSectionId =
-  "typography" | "transform" | "fill" | "radius" | "stroke" | "shadow" | "blur" | "opacity";
+  "typography" | "transform" | "fill" | "background" | "radius" | "stroke" | "shadow" | "blur" | "opacity";
 
 /** The menu lists hidden sections in the inspector's own order. */
 const ORDER: readonly DesignAddableSectionId[] = [
-  "typography", "transform", "fill", "radius", "stroke", "shadow", "blur", "opacity",
+  "typography", "transform", "fill", "background", "radius", "stroke", "shadow", "blur", "opacity",
 ];
 
 export interface DesignAddableSection {
