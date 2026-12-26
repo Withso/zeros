@@ -19,7 +19,7 @@ nonisolated enum Route: Hashable, Codable {
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests {
+protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceActions {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse

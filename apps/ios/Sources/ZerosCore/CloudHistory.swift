@@ -6,6 +6,8 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
     case older(chatId: String, beforeMsgId: String, limit: Int? = nil)
     case range(chatId: String, fromIndex: Int, toIndex: Int)
     case since(chatId: String, revision: Int)
+    /// What people wrote in a chat, oldest first.
+    case prompts(chatId: String)
 
     public static let rangeLimit = 500
 
@@ -19,6 +21,7 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
     private enum Op: String, Codable {
         case chatsList = "chats.list", window = "messages.window"
         case older = "messages.windowOlder", range = "messages.range", since = "messages.since"
+        case prompts = "messages.prompts"
     }
 
     public init(from decoder: Decoder) throws {
@@ -36,6 +39,7 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
             self = try .older(chatId: chat, beforeMsgId: params.decode(String.self, forKey: .beforeMsgId),
                               limit: params.decodeIfPresent(Int.self, forKey: .limit))
         case .since: self = try .since(chatId: chat, revision: params.decode(Int.self, forKey: .revision))
+        case .prompts: self = .prompts(chatId: chat)
         case .range:
             self = try .range(chatId: chat, fromIndex: params.decode(Int.self, forKey: .fromIndex),
                               toIndex: params.decode(Int.self, forKey: .toIndex))
@@ -71,6 +75,9 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
             try body.encode(Op.since, forKey: .op)
             try params.encode(chat, forKey: .chatId)
             try params.encode(revision, forKey: .revision)
+        case let .prompts(chat):
+            try body.encode(Op.prompts, forKey: .op)
+            try params.encode(chat, forKey: .chatId)
         }
     }
 }

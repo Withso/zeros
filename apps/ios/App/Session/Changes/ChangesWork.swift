@@ -1,0 +1,104 @@
+import Foundation
+import Observation
+import ZerosCore
+
+/// A request to the open workspace itself: the operation, what it needs, and its answer.
+typealias WorkspaceAsk = @MainActor (_ op: String, _ params: [String: CloudJSONValue]) async throws -> CloudJSONValue
+
+/// The workspace's computer isn't running. Asking never starts it.
+nonisolated struct WorkspaceAsleep: Error {}
+
+/// The files a workspace changed, and the lines of each. They come from its computer, so it has to run.
+@MainActor @Observable
+final class ChangesWork {
+    @ObservationIgnored private let workspaceID: String
+    @ObservationIgnored private let ask: WorkspaceAsk
+    @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
+    let list = Resource<WorkspaceChanges>()
+    /// What each file's page shows, by path, until the list is read again.
+    private var pages: [String: Resource<FileChange>] = [:]
+    /// The last request found the workspace asleep.
+    private(set) var asleep = false
+
+    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping WorkspaceAsk) {
+        self.workspaceID = workspaceID
+        self.document = document
+        self.ask = ask
+    }
+
+    private struct Checkout {
+        let base: String
+        /// The repository and its folder, only in a workspace with several.
+        let repository: String?
+        let folder: String?
+    }
+
+    private var checkouts: [Checkout] {
+        guard let row = document() else { return [] }
+        guard let all = row.repositories, all.count > 1 else { return [Checkout(base: row.baseBranch, repository: nil, folder: nil)] }
+        return all.map { Checkout(base: $0.baseBranch, repository: $0.repository, folder: $0.checkoutPath.split(separator: "/").last.map(String.init)) }
+    }
+
+    func load(again: Bool = false) async {
+        guard again || list.value == nil else { return }
+        await list.load { [self] in
+            try await noticingSleep {
+                var files: [ChangedFile] = []
+                for checkout in checkouts {
+                    var common: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
+                    if let repository = checkout.repository { common["repository"] = .string(repository) }
+                    let diff = try await ask("git.diff", common.merging(
+                        ["mode": .string("worktree-vs-base"), "base": .string(checkout.base), "summaryLimit": .integer(0)]) { $1 })
+                    // Files git doesn't know yet are only in its status.
+                    let status = try await ask("git.status", common)
+                    files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: checkout.repository, prefix: checkout.folder)
+                }
+                pages = [:]
+                return WorkspaceChanges(files)
+            }
+        }
+    }
+
+    func page(_ file: ChangedFile) -> Resource<FileChange>? { pages[file.path] }
+
+    func load(_ file: ChangedFile, again: Bool = false) async {
+        let page = pages[file.path] ?? Resource()
+        pages[file.path] = page
+        guard again || page.value == nil else { return }
+        await page.load { [self] in
+            try await noticingSleep {
+                var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
+                if let repository = file.repository { params["repository"] = .string(repository) }
+                if file.untracked {
+                    params["path"] = .string(file.repositoryPath)
+                    return try FileChange(file: await ask("file.read", params))
+                }
+                let base = checkouts.first { $0.repository == file.repository }?.base ?? document()?.baseBranch ?? "main"
+                params.merge(["mode": .string("worktree-vs-base"), "base": .string(base), "filePath": .string(file.repositoryPath),
+                              "summaryLimit": .integer(1)]) { $1 }
+                if let old = file.oldPath { params["oldFilePath"] = .string(old) }
+                let change = try FileChange(diff: await ask("git.diff", params), binary: file.binary)
+                // Git has no lines for a picture; the file itself is one.
+                guard change == .binary, file.kind != .deleted, Self.isPicture(file.path) else { return change }
+                var read: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID), "path": .string(file.repositoryPath)]
+                if let repository = file.repository { read["repository"] = .string(repository) }
+                return try FileChange(file: await ask("file.read", read))
+            }
+        }
+    }
+
+    nonisolated static func isPicture(_ path: String) -> Bool {
+        ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "ico"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    private func noticingSleep<Answer>(_ read: () async throws -> Answer) async throws -> Answer {
+        do {
+            let answer = try await read()
+            asleep = false
+            return answer
+        } catch {
+            asleep = error is WorkspaceAsleep
+            throw error
+        }
+    }
+}
