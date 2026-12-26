@@ -15,6 +15,7 @@ import { readCanvas } from "./document-storage";
 import { assertDesignThemeName } from "./document";
 import { readDesignThemeCatalog } from "./themes";
 import { withDesignTheme } from "./source";
+import { WaitingLine } from "./waiting-line";
 
 const inherited = {
   url: process.env.ZEROS_DESIGN_CAPTURE_URL,
@@ -121,21 +122,41 @@ function waitForCapacity(ms: number, signal: AbortSignal | undefined): Promise<v
   });
 }
 
+/** Only one call at a time asks the host for its slot. A refused one pauses
+ * before it asks again, so newer ones would overtake it every time. */
+const askingForSlot = new WaitingLine(1);
+
 /** The host renders one capture at a time and refuses the rest. A canvas
  * preview may hold the slot for one render, so an explicit capture waits
  * for it, bounded by the longest render, instead of failing. */
-async function postWhenFree(post: () => Promise<Response>, signal: AbortSignal | undefined): Promise<Response> {
-  let response = await post();
-  for (
-    let delay = 100, deadline = Date.now() + DESIGN_CAPTURE_TIMEOUT_MS;
-    response.status === 429 && Date.now() + delay < deadline;
-    delay = Math.min(delay * 2, 1_000)
-  ) {
-    await response.body?.cancel();
-    await waitForCapacity(delay, signal);
-    response = await post();
+async function postWhenFree(post: () => Promise<Response>, signal: AbortSignal): Promise<Response> {
+  const deadline = Date.now() + DESIGN_CAPTURE_TIMEOUT_MS;
+  const late = AbortSignal.timeout(DESIGN_CAPTURE_TIMEOUT_MS);
+  let leave: () => void;
+  try {
+    leave = askingForSlot.take() ?? await askingForSlot.wait(AbortSignal.any([signal, late]));
+  } catch (error) {
+    if (error === late.reason) return new Response(null, { status: 429 });
+    throw error;
   }
-  return response;
+  // A call that is called off holds nobody up, also while its host is silent.
+  signal.addEventListener("abort", leave, { once: true });
+  try {
+    let response = await post();
+    for (
+      let delay = 100;
+      response.status === 429 && Date.now() + delay < deadline;
+      delay = Math.min(delay * 2, 1_000)
+    ) {
+      await response.body?.cancel();
+      await waitForCapacity(delay, signal);
+      response = await post();
+    }
+    return response;
+  } finally {
+    signal.removeEventListener("abort", leave);
+    leave();
+  }
 }
 
 export class DesignBrowserBusyError extends Error {
