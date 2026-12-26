@@ -4398,11 +4398,12 @@ export function AgentSessionsProvider({
         }
         if (signal.aborted || !current()) return false;
         let fresh = getStore().sessions[chatId];
-        if (!fresh?.agentId) throw new CloudSendWaitError("Choose an agent to send these messages.");
+        // The first slot of a new chat names no agent; until the chat is opened with its machine ready, only the chat does.
+        const agentId = fresh?.agentId ?? useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.agentId;
+        if (!fresh || !agentId) throw new CloudSendWaitError("Choose an agent to send these messages.");
         if (fresh.transcriptState !== "resident")
           throw new CloudSendWaitError("Couldn't load chat history. Retry to send your message.", "history_unavailable");
         phase = "admission";
-        const agentId = fresh.agentId;
         // A healthy-looking slot can belong to the connection that just
         // dropped. Re-adopt through normal ensureSession (never force-close a
         // provider turn) before dispatching the still-unsent message.
