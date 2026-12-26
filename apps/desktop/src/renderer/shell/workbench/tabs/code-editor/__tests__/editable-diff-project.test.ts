@@ -27,7 +27,7 @@ it.each([[key, "web/src/app.ts"], [`${key}/web`, "src/app.ts"]])("compares a cha
   root = createRoot(document.body.appendChild(document.createElement("div")));
   const review = { ownerKey: "o", commentsAvailable: false, workspaceCommentsAvailable: false, threads: [], drafts: { subscribe: () => () => {}, getSnapshot: () => 0, version: 0 }, loading: false, error: null, refresh: () => {}, operations: {} };
   flushSync(() => root!.render(h(EditableDiffEditor, { query: { workspaceId, path }, value: "after\n", savedContent: "after\n", isNewFile: false, revision: 0,
-    refreshKey: 0, active: true, onChange: () => {}, onSave: () => {}, scrollMemoryKey: "s", review: review as never })));
+    refreshKey: 0, active: true, onChange: () => {}, onSave: () => {}, onTurnOffDiffView: () => {}, scrollMemoryKey: "s", review: review as never })));
   expect(document.body.textContent).not.toContain("deleted");
   expect(drawn.items[0]!.fileDiff).toMatchObject({ name: path, deletionLines: ["before\n"] });
 });

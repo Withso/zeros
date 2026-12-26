@@ -79,6 +79,7 @@ interface SourceEditorProps {
   /** File options: annotate the source editor with each line's last commit. */
   gitBlameQuery?: WorkspaceFileBlameQuery;
   editableDiffQuery?: WorkspaceFileDiffQuery;
+  onDiffViewChange?: (diffView: boolean) => void;
   /** Diff view follows the shared unified/split preference. */
   diffStyle?: "unified" | "split";
   refreshKey?: number;
@@ -104,6 +105,7 @@ export function SourceEditor({
   keybindings = "default",
   gitBlameQuery,
   editableDiffQuery,
+  onDiffViewChange,
   diffStyle,
   refreshKey = 0,
   isNewFile = false,
@@ -181,11 +183,16 @@ export function SourceEditor({
     [editorReview.extensions, conflictBlocks, blameShown],
   );
   const reviewCreateView = editorReview.onCreateView;
+  const focusSourceOnCreate = useRef(false);
   const createView = useCallback((view: EditorView) => {
     viewRef.current = view;
     setEditorView(view);
     reviewCreateView?.(view);
-  }, [reviewCreateView]);
+    if (focusSourceOnCreate.current) {
+      focusSourceOnCreate.current = false;
+      if (active && !offscreen) view.focus();
+    }
+  }, [reviewCreateView, active, offscreen]);
 
   // Register the dirty transition in the same input event as the draft write.
   // React normally flushes the effect below before the next tab click, but this
@@ -484,10 +491,14 @@ export function SourceEditor({
         </MessageRow>
       )}
       <div className="min-h-0 flex-1">
-        {diffQuery ? (
+        {diffQuery && onDiffViewChange ? (
           <EditableDiffEditor query={diffQuery} value={draft} savedContent={content}
             revision={editRevision} refreshKey={refreshKey} isNewFile={isNewFile}
             active={!offscreen} onChange={changeDraft} onSave={save}
+            onTurnOffDiffView={() => {
+              focusSourceOnCreate.current = true;
+              onDiffViewChange(false);
+            }}
             lineNumbers={lineNumbers} wordWrap={wordWrap}
             diffStyle={diffStyle} review={review}
             scrollMemoryKey={JSON.stringify(["editable-diff", cwd, editorId, path])} />
