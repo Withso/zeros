@@ -337,10 +337,29 @@ database("private Bot conversations", () => {
     await expect(f.cp.store.get(f.workspace.id, f.creator.id)).resolves.toMatchObject({ id: f.workspace.id });
   });
 
+  it("distinguishes an unused Bot and a failed wake from a failed answer", async () => {
+    const list = async () => (await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0];
+    expect(await list()).toMatchObject({ hasRun: false, failureReason: null });
+    expect(await profile()).toMatchObject({ hasRun: false });
+    const { id, answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect(await list()).toMatchObject({ hasRun: true, activity: "sleeping", failureReason: null });
+    expect((await send("Wake up", randomUUID())).status).toBe(202);
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',access_epoch=access_epoch+1
+      WHERE id=$1`, [id]);
+    for (const result of [await list(), await profile(), await history()])
+      expect(result).toMatchObject({ activity: "failed", failureReason: "wake_failed", hasRun: true });
+    expect((await history()).messages.at(-1)).toMatchObject({ status: "failed", failureReason: "wake_failed" });
+    expect((await parent())[0].state).toBe("failed");
+  });
+
   it("offers no machine recovery for a failed turn on a healthy parent", async () => {
     const { finish } = await running();
     expect((await finish("failed")).status).toBe(200);
-    expect(await history()).toMatchObject({ activity: "failed", recovery: null, messages: [{ status: "failed" }] });
+    expect(await history()).toMatchObject({ activity: "failed", failureReason: null, hasRun: true, recovery: null, messages: [{ status: "failed" }] });
     expect((await control("recover")).status).toBe(409);
     expect((await parent())[0].state).toBe("running");
   });
