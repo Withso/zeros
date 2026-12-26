@@ -619,7 +619,9 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
       if (e.key === "Escape") {
         if (escapeBelongsElsewhere()) return;
         e.preventDefault();
-        close();
+        // A half-typed answer outlives the first Esc: Stop takes the card away.
+        if (onStop && inCardInput && inputRef.current?.value) inputRef.current.blur();
+        else close();
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {
@@ -663,7 +665,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [arming, chooseOther, close, ime, submit, toggleOption, request.blocking]);
+  }, [arming, chooseOther, close, ime, onStop, submit, toggleOption, request.blocking]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">

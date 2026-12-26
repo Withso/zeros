@@ -78,6 +78,23 @@ describe("an agent's question", () => {
     expect(onRespond).not.toHaveBeenCalled();
   });
 
+  it("leaves an answer field with text on the first Esc, and stops the agent on the next", async () => {
+    await show(question());
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true, cancelable: true })); });
+    const field = host.querySelector("textarea")!;
+    field.focus();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Half an answer");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(await escape(field)).toBe(true);
+    expect(onStop).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    expect(host.textContent! + (host.querySelector("textarea")?.value ?? "")).toContain("Half an answer");
+    expect(await escape()).toBe(true);
+    expect(onStop).toHaveBeenCalledOnce();
+  });
+
   it("lets the agent go on by itself with Skip", async () => {
     await show(question());
     const skip = named("Skip and let the agent decide")!;
