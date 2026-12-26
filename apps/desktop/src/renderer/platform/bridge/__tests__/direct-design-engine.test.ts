@@ -78,7 +78,19 @@ describe("a line that broke", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("under a request sends a read again, and never an edit, which may have arrived", async () => {
+  it("under a transaction sends the same one again, since the VM applies one id once", async () => {
+    line([{ open: true, instanceId, engine }, { open: false, again: 500 }], [{ unavailable: "closed" }]);
+    const transaction = { transactionId: "desktop:one", operations: [] };
+    const asked = requestCloudDesignEngine(request("design.transaction.apply", { workspaceId: key, frame: "home.html", transaction }), 10_000);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(asked).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    const frames = state.invoke.mock.calls.filter(([op]) => op === "cloud_design_engine_request").map(([, args]) => (args as { frame: unknown }).frame);
+    expect(frames).toHaveLength(2);
+    expect(frames[1]).toEqual(frames[0]);
+    expect(state.edit).toHaveBeenCalledTimes(1);
+  });
+
+  it("under a request sends a read again, and never another edit, which may have arrived", async () => {
     const lost = { unavailable: "closed" };
     line([], [lost, lost]);
     await expect(requestCloudDesignEngine(request(), 5_000)).resolves.toMatchObject({ type: "WORKSPACE_RESPONSE" });
