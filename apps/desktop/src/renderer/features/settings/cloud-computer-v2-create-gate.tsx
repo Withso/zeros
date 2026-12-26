@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
-import { useRecoveringRead } from "../../state/use-recovering-read";
+import { isFreshRead, useRecoveringRead } from "../../state/use-recovering-read";
 import { useWorkspaceDispatch } from "../../state/store";
 import { Button } from "../../shared/ui";
 import { getTeamStoreState, useActiveOrganization, useTeams } from "../team/team-store";
@@ -103,6 +103,8 @@ export function useCloudComputerV2CreateGate(active: boolean) {
     enabled,
     key,
     repositories: enabled ? read.data : undefined,
+    /** They were really read just now. */
+    fresh: enabled && isFreshRead(read, MAX_AGE_MS),
     required,
     canManage: organization?.role === "owner" || organization?.role === "admin",
     warm: () => {

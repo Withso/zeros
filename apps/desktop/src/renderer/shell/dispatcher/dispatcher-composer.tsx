@@ -24,6 +24,7 @@ import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { choiceIsOffered, createModelChoice, setCreateModelChoice } from "./create-model-choice";
 import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
 import { FolderInput, PenTool } from "lucide-react";
 
@@ -65,7 +66,7 @@ import {
 } from "./agent-model-picker";
 import { CreateBox } from "./create-box";
 import { toast } from "../../shared/ui/primitives/elements";
-import { createComposerDrafts, pendingCreateComposerDraftKey } from "../../state/create-composer-drafts";
+import { createComposerDrafts, pendingCreateComposerDraftKey, type CreateModelChoice } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource, supplyLegacyAttachmentBytes } from "../../features/agent/attachment-sources";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { textToDoc } from "../../features/agent/composer-editor/serialize";
@@ -211,16 +212,30 @@ export function DispatcherComposer({
     if (activeRef.current) onOpenAttachment?.(attachment);
   }, [onOpenAttachment]);
   const designMode = mode === "design" && design !== undefined;
-  const [selection, setSelection] = useState<AgentModelSelection | null>(initialConfiguration?.selection ?? null);
-  const [effort, setEffort] = useState<ChatEffort>(initialConfiguration?.effort ?? "high");
-  const [speed, setSpeed] = useState(chatSpeed(initialConfiguration?.speed, initialConfiguration?.fast));
+  // A text brings its own model. The page's choice counts where it was only left and opened again.
+  const choiceRef = useRef(initialDraft?.choice ?? createModelChoice());
+  const [start] = useState((): { from?: Partial<DispatcherComposerConfiguration>; unchecked?: boolean } => {
+    const kept = initialDraft?.choice ?? (initialConfiguration ? undefined : choiceRef.current);
+    if (!kept || (agents && !choiceIsOffered(agents, kept))) return { from: initialConfiguration };
+    const { effort, speed, ...selection } = kept;
+    const born = initialConfiguration?.selection.agentId === kept.agentId ? initialConfiguration : newChatBornDefaults(kept.agentId);
+    return { unchecked: !agents, from: { selection, effort, speed, permissionMode: born.permissionMode,
+      lastModeId: born.lastModeId ?? nativeModeIdForPosture(kept.agentId, born.permissionMode) } };
+  });
+  const uncheckedRef = useRef(!!start.unchecked);
+  useLayoutEffect(() => {
+    if (initialDraft?.choice) setCreateModelChoice(initialDraft.choice);
+  }, [initialDraft]);
+  const [selection, setSelection] = useState<AgentModelSelection | null>(start.from?.selection ?? null);
+  const [effort, setEffort] = useState<ChatEffort>(start.from?.effort ?? "high");
+  const [speed, setSpeed] = useState(chatSpeed(start.from?.speed, start.from?.fast));
   const fast = speed !== "off";
   const [permissionMode, setPermissionMode] =
-    useState<ChatPermissionMode>(initialConfiguration?.permissionMode ?? "auto");
+    useState<ChatPermissionMode>(start.from?.permissionMode ?? "auto");
   // The EXACT native mode id chosen (kept alongside the posture so a dispatcher
   // pick round-trips losslessly — see DispatcherCreatePayload.lastModeId). Seeded
   // from the born posture and updated on every Permissions-menu pick.
-  const [modeId, setModeId] = useState<string | null>(initialConfiguration?.lastModeId ?? null);
+  const [modeId, setModeId] = useState<string | null>(start.from?.lastModeId ?? null);
   const [linkedDirs, setLinkedDirs] = useState<string[]>(() => allowAdditionalDirectories ? initialDraft?.additionalDirectories ?? [] : []);
   const linkedDirsRef = useRef(linkedDirs);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
@@ -238,8 +253,13 @@ export function DispatcherComposer({
   // CREATES a chat, so it relaxes down the same tiers rather than refusing.
   // The strict picker returns null once every runnable agent is disabled, which
   // left this surface with a dead Create button and no explanation.
-  useEffect(() => {
-    if (selection || !agents) return;
+  // Before paint: an open model menu gets the models and their options at once.
+  useLayoutEffect(() => {
+    if (!agents) return;
+    // One that was kept from before the agents were known.
+    const gone = uncheckedRef.current && !!choiceRef.current && !choiceIsOffered(agents, choiceRef.current);
+    uncheckedRef.current = false;
+    if (selection && !gone) return;
     const agent = pickAgentForNewChat(agents);
     if (!agent) return;
     const born = newChatBornDefaults(agent.id);
@@ -256,6 +276,13 @@ export function DispatcherComposer({
     );
   }, [agents, selection]);
 
+  const keepChoice = (choice: CreateModelChoice) => {
+    uncheckedRef.current = false;
+    choiceRef.current = choice;
+    setCreateModelChoice(choice);
+    draftChangedRef.current();
+  };
+
   // Picking a model restores that exact model's own effort/Fast memory.
   const handleSelect = (next: AgentModelSelection) => {
     const agentChanged = selection?.agentId !== next.agentId;
@@ -266,8 +293,10 @@ export function DispatcherComposer({
       next.model,
       null,
     );
+    const speed = chatSpeed(configuration.speed, configuration.fast);
     setEffort(configuration.effort);
-    setSpeed(chatSpeed(configuration.speed, configuration.fast));
+    setSpeed(speed);
+    keepChoice({ ...next, effort: configuration.effort, speed });
     // A native mode id can't cross families (Claude "accept-edits" is meaningless
     // to Codex), so reset the permission to the new agent's born default when the
     // AGENT changes. A model swap WITHIN one agent keeps the user's pick.
@@ -347,6 +376,7 @@ export function DispatcherComposer({
     if (saved?.revision !== recovery.revision) return;
     const draft = structuredClone(saved.draft);
     setContent({ json: draft.json ?? textToDoc(draft.text), attachments: draft.attachments });
+    choiceRef.current = draft.choice;
     const configuration = recovery.configuration;
     if (configuration) {
       setSelection(configuration.selection);
@@ -375,7 +405,7 @@ export function DispatcherComposer({
       try {
         savingDraftRef.current = true;
         createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
-          additionalDirectories: linkedDirsRef.current });
+          additionalDirectories: linkedDirsRef.current, ...(choiceRef.current ? { choice: choiceRef.current } : {}) });
         draftWriteFailedRef.current = false;
       } catch (error) {
         draftWriteFailedRef.current = true;
@@ -396,6 +426,11 @@ export function DispatcherComposer({
         linkedDirsRef.current = [];
         setLinkedDirs([]);
         clear();
+        // Its workspace is made: the next one starts with the default model.
+        if (!createModelChoice()) {
+          choiceRef.current = undefined;
+          setSelection(null);
+        }
       }
     });
     const stopErrors = createComposerDrafts.onError(() => reportDraftError("Couldn't save the Create draft on this device. Keep Zeros open and try again."));
@@ -552,8 +587,10 @@ export function DispatcherComposer({
           effort={effort}
           fast={fast} speed={speed}
           onConfigure={(configuration) => {
+            const speed = chatSpeed(configuration.speed, configuration.fast);
             setEffort(configuration.effort);
-            setSpeed(chatSpeed(configuration.speed, configuration.fast));
+            setSpeed(speed);
+            if (selection) keepChoice({ ...selection, effort: configuration.effort, speed });
           }}
           onChange={handleSelect}
         />

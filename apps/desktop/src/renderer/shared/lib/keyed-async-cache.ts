@@ -217,6 +217,7 @@ export class KeyedAsyncCache<T> {
     }
 
     const generation = ++entry.generation;
+    const invalidated = entry.stale && entry.snapshot.data !== undefined;
     entry.stale = false;
     const pendingSnapshot: AsyncCacheSnapshot<T> = {
       ...entry.snapshot,
@@ -257,6 +258,9 @@ export class KeyedAsyncCache<T> {
         const active = this.pending.get(key);
         if (active?.generation === generation && active.promise === promise) {
           this.pending.delete(key);
+          // Only a read that arrives answers an invalidation. Set once nothing
+          // is pending, or a subscriber woken by the error would queue a retry.
+          if (invalidated && entry.generation === generation && entry.snapshot.error) entry.stale = true;
           // A burst can temporarily exceed the retention bound while every
           // candidate is request-owned. Return to the hard bound as soon as a
           // request releases ownership, even if no later cache call occurs.
