@@ -29,7 +29,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuPortal,
 } from "@/renderer/shared/ui/primitives";
-import { type Scope } from "./changes-scope";
+import { canChooseChangesScope, type Scope } from "./changes-scope";
 import { useWorkbenchStatusManaged } from "../tab-status";
 import { relTime } from "./review-model";
 
@@ -283,6 +283,7 @@ export function HistoryItems({
 }
 
 export function ChangesScopeMenu({
+  workspaceId,
   scope,
   commits,
   turns,
@@ -295,6 +296,7 @@ export function ChangesScopeMenu({
   turnsError,
   onRetry,
 }: {
+  workspaceId: string;
   scope: Scope;
   commits: Commit[];
   turns: TurnInfo[];
@@ -320,6 +322,14 @@ export function ChangesScopeMenu({
       })),
     [turns],
   );
+  if (!canChooseChangesScope(workspaceId)) {
+    return (
+      <span className="text-fg2 inline-flex items-center gap-1.5 px-1.5 text-xs">
+        <FileDiff className="size-3.5" />
+        Uncommitted
+      </span>
+    );
+  }
   const selected: Scope = legacyTurn
     ? { kind: "turn-range", from: legacyTurn, to: legacyTurn }
     : scope;

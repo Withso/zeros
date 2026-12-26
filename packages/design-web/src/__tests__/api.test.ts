@@ -763,6 +763,44 @@ main { animation: wash 18s ease-in-out infinite; }
     });
   });
 
+  it("keeps undo and redo steps while other documents are opened, and only as many of those as allowed", async () => {
+    const storage = new InMemoryDesignDocumentRepository(
+      ["document-1", "document-2", "document-3", "document-4"].map(
+        (documentId) => ({
+          documentId,
+          entryFile: "index.html",
+          files: { "index.html": FRAME_HTML, "styles.css": FRAME_CSS },
+          frames: {
+            "index.html": { x: 0, y: 0, width: 800, height: 600, z: 0 },
+          },
+        }),
+      ),
+    );
+    const api = trustedApi(storage, { maxSessions: 1 });
+    const change = async (documentId: string) =>
+      api.apply({
+        ...styleTransaction(),
+        documentId,
+        baseRevision: (await api.open(documentId)).revision,
+      });
+    await change("document-1");
+    await change("document-2");
+    await api.open("document-3");
+    await api.open("document-4");
+
+    expect(await api.undo("document-2")).not.toBeNull();
+    expect(await api.undo("document-1")).not.toBeNull();
+    await api.open("document-3");
+    await api.open("document-4");
+    expect(await api.redo("document-1")).not.toBeNull();
+    expect(await api.redo("document-2")).not.toBeNull();
+    expect(
+      [
+        ...(api as unknown as { sessions: Map<string, unknown> }).sessions.keys(),
+      ].sort(),
+    ).toEqual(["document-1", "document-2", "document-4"]);
+  });
+
   it("authorizes history actions and restores the session when denied", async () => {
     const api = new DesignApi(repository(), {
       authorization: {
