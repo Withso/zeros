@@ -17,6 +17,8 @@ vi.mock("../../../platform/cloud-bots", () => client);
 
 import type { BotSummary } from "../../../platform/cloud-bots";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import { AuthContext, type AuthContextValue } from "../../auth/auth-context";
+import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { clearBotsScope, scopeKey } from "../bots-data";
 import { forgetBotsScope, openBot } from "../bots-nav";
@@ -35,6 +37,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   clearBotsScope(scope);
   forgetBotsScope(scopeKey(scope));
   client.getBot.mockImplementation(async (_org: string, id: string) => ({
@@ -67,6 +70,22 @@ const open = async (bots: BotSummary[], selected?: string) => {
   await act(async () => { for (let turn = 0; turn < 10; turn++) await Promise.resolve(); });
 };
 const rows = () => [...slot.querySelectorAll("[data-sidebar-bot]")].map((row) => row.getAttribute("data-sidebar-bot"));
+
+describe("a membership that ended", () => {
+  it("hides the Bots at once and offers another organization", async () => {
+    client.listBots.mockRejectedValue(new ControlPlaneError(403, "forbidden", "No access"));
+    const auth = { status: "authenticated", accounts: [], refreshAccounts: vi.fn(async () => {}) } as unknown as AuthContextValue;
+    const page = createElement(BotsPageContent, { scope, organizationName: "Acme", active: true, sidebarSlot: slot, onReconnect: vi.fn() });
+    act(() => root.render(createElement(AuthContext.Provider, { value: auth }, createElement(TooltipProvider, null, page))));
+    await act(async () => { for (let turn = 0; turn < 10; turn++) await Promise.resolve(); });
+    const message = host.querySelector("[data-bots-message]")!;
+    expect(message.textContent).toContain("You’re no longer in Acme");
+    const button = [...message.querySelectorAll("button")].find((entry) => entry.textContent === "Switch organization")!;
+    expect(button).toBeDefined();
+    await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(document.querySelector("[data-organization-rows] [role='menuitem']")).not.toBeNull();
+  });
+});
 
 describe("the sidebar beside an archived Bot", () => {
   it("keeps the open archived Bot's Sessions, and its row out of the list", async () => {
