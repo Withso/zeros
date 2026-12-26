@@ -1,0 +1,163 @@
+import SwiftUI
+import UIKit
+import ZerosCore
+
+/// How the words and pills of the field look at one text size: letters of 17 on lines of 24 at the usual one. A pill is
+/// as high as its line and grows with it.
+nonisolated struct ComposerTextStyle: Sendable {
+    let traits: UITraitCollection
+    let font: UIFont
+    let line: CGFloat
+
+    init(_ traits: UITraitCollection) {
+        self.traits = traits
+        font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
+        line = UIFontMetrics(forTextStyle: .body).scaledValue(for: 24, compatibleWith: traits)
+    }
+
+    /// What every letter has.
+    var words: [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = line
+        paragraph.maximumLineHeight = line
+        // TextKit leaves what a line has over above its letters. This puts them in its middle.
+        return [.font: font, .foregroundColor: color("fg1"), .paragraphStyle: paragraph,
+                .baselineOffset: (line - font.lineHeight) / 2]
+    }
+
+    /// What a pill has. It fills its line already, so it isn't moved.
+    func pill(_ attachment: ComposerPillAttachment) -> [NSAttributedString.Key: Any] {
+        words.merging([.attachment: attachment, .baselineOffset: 0]) { $1 }
+    }
+
+    func color(_ name: String) -> UIColor { UIColor(Color(name)).resolvedColor(with: traits) }
+}
+
+/// A pill among the words. TextKit draws it as a picture, in the same pass as the letters: a view of its own would be
+/// made anew with every letter typed beside it, and flicker. So the selection, undo and an Asian keyboard's unfinished
+/// words treat it as any letter.
+nonisolated final class ComposerPillAttachment: NSTextAttachment {
+    let pill: ComposerPill
+    private let style: ComposerTextStyle
+
+    init(_ pill: ComposerPill, style: ComposerTextStyle) {
+        self.pill = pill
+        self.style = style
+        super.init(data: nil, ofType: nil)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Exactly as high as the line and as far below its letters as they reach themselves. Anything more would move the
+    /// words of the lines that have a pill. Never wider than the line.
+    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
+                                   textContainer: NSTextContainer?, proposedLineFragment: CGRect,
+                                   position: CGPoint) -> CGRect {
+        let width = max(style.line, min(style.width(of: pill), proposedLineFragment.width))
+        return CGRect(x: 0, y: style.font.descender, width: width, height: style.line)
+    }
+
+    override func image(for bounds: CGRect, attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
+                        textContainer: NSTextContainer?) -> UIImage? {
+        style.image(of: pill, width: bounds.width)
+    }
+}
+
+nonisolated extension ComposerTextStyle {
+    var pillCorner: CGFloat { 8 * scale }
+
+    private var scale: CGFloat { line / 24 }
+    private var pillFont: UIFont { .systemFont(ofSize: 15 * scale) }
+
+    /// How wide a pill is when nothing of its name is cut.
+    func width(of pill: ComposerPill) -> CGFloat {
+        let name = (pill.label as NSString).size(withAttributes: [.font: pillFont]).width.rounded(.up)
+        return (6 + ComposerPillIcon(pill).side + 5 + 8) * scale + name
+    }
+
+    /// Light with dark words when it is selected. A name that doesn't fit loses its middle: the beginning and the kind
+    /// of file stay.
+    func image(of pill: ComposerPill, width: CGFloat, selected: Bool = false) -> UIImage {
+        let ground = CGRect(x: 0, y: 0, width: width, height: line)
+        let ink = color("fg1"), dark = color("bg1")
+        let format = UIGraphicsImageRendererFormat(for: traits)
+        return UIGraphicsImageRenderer(size: ground.size, format: format).image { _ in
+            (selected ? ink : ink.withAlphaComponent(0.10)).setFill()
+            UIBezierPath(roundedRect: ground, cornerRadius: pillCorner).fill()
+            if !selected {
+                ink.withAlphaComponent(0.18).setStroke()
+                let inside = ground.insetBy(dx: 0.25, dy: 0.25)
+                let edge = UIBezierPath(roundedRect: inside, cornerRadius: pillCorner - 0.25)
+                edge.lineWidth = 0.5
+                edge.stroke()
+            }
+            let icon = ComposerPillIcon(pill)
+            let side = icon.side * scale
+            let square = CGRect(x: 6 * scale, y: (line - side) / 2, width: side, height: side)
+            draw(icon, in: square, over: selected ? dark : nil)
+
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingMiddle
+            let start = square.maxX + 5 * scale
+            let name = CGRect(x: start, y: (line - pillFont.lineHeight) / 2, width: width - 8 * scale - start,
+                              height: pillFont.lineHeight.rounded(.up))
+            (pill.label as NSString).draw(in: name, withAttributes: [
+                .font: pillFont, .foregroundColor: selected ? dark : ink, .paragraphStyle: paragraph,
+            ])
+        }
+    }
+
+    /// `over`: the colour of a symbol on the light ground of a selected pill. A file's letter keeps its own.
+    private func draw(_ icon: ComposerPillIcon, in square: CGRect, over dark: UIColor?) {
+        let tone = color(icon.tone)
+        switch icon.face {
+        case .letter(let letter):
+            tone.withAlphaComponent(0.13).setFill()
+            UIBezierPath(roundedRect: square, cornerRadius: 4 * scale).fill()
+            let words = NSAttributedString(string: letter, attributes: [
+                .font: UIFont.systemFont(ofSize: 10 * scale, weight: .bold), .foregroundColor: tone,
+            ])
+            let size = words.size()
+            words.draw(at: CGPoint(x: square.midX - size.width / 2, y: square.midY - size.height / 2))
+        case .symbol(let name):
+            // Our symbols are 1.06 times as large as their point size; semibold is the drawings' line of 1.8.
+            let size = UIImage.SymbolConfiguration(pointSize: square.width / 1.06, weight: .semibold)
+            guard let symbol = UIImage(named: name, in: nil, with: size)?
+                .withTintColor(dark ?? tone, renderingMode: .alwaysOriginal) else { return }
+            symbol.draw(at: CGPoint(x: square.midX - symbol.size.width / 2, y: square.midY - symbol.size.height / 2))
+        }
+    }
+}
+
+/// What stands before a pill's name: the letter of a kind of file, or a symbol.
+nonisolated struct ComposerPillIcon: Equatable {
+    enum Face: Equatable { case letter(String), symbol(String) }
+
+    let face: Face
+    /// The name of its colour.
+    let tone: String
+
+    var side: CGFloat { if case .letter = face { 15 } else { 14 } }
+
+    init(_ pill: ComposerPill) {
+        (face, tone) = switch pill.kind {
+        case .file: Self.file(pill.label)
+        case .folder: (.symbol("lucide-folder"), "fg2")
+        case .command: (.symbol("lucide-square-terminal"), "fg2")
+        case .skill: (.symbol("lucide-book"), "fg2")
+        case .pullRequest: (.symbol("lucide-git-pull-request"), "green-text")
+        }
+    }
+
+    private static func file(_ name: String) -> (Face, String) {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "swift": (.letter("S"), "orange-text")
+        case "ts", "tsx": (.letter("T"), "accent-text")
+        case "json": (.letter("{}"), "yellow-text")
+        case "md": (.letter("M"), "fg2")
+        case "yml", "yaml": (.letter("Y"), "red-text")
+        case "css": (.letter("#"), "violet-text")
+        default: (.symbol("lucide-file-text"), "fg2")
+        }
+    }
+}

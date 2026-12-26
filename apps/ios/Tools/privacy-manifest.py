@@ -15,7 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "App" / "PrivacyInfo.xcprivacy"
 # Code that ships in the app. Tests and tools never reach a user's phone.
-SHIPPED = [ROOT / "App", ROOT / "Sources" / "ZerosCore"]
+SHIPPED = [ROOT / "App", ROOT / "ShareExtension", ROOT / "Sources" / "ZerosCore"]
 
 # Apple's required-reason API list: https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api
 CATEGORIES = {

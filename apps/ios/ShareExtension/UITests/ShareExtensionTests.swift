@@ -1,0 +1,74 @@
+import XCTest
+
+/// The real way in: a picture from Apple's Photos, over Apple's share sheet, into the folder the app reads.
+final class ShareExtensionTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    @MainActor private func shoot(_ name: String, _ app: XCUIApplication) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "composer-" + name
+        shot.lifetime = .keepAlways
+        add(shot)
+        // Another app's names change with iOS; this says what they are now.
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "composer-" + name + "-tree"
+        tree.lifetime = .keepAlways
+        add(tree)
+    }
+
+    /// The app as it reads what was shared, after it left its last chats for the extension.
+    @MainActor private func inbox() -> XCUIElement {
+        let app = XCUIApplication()
+        app.launchArguments = ["-composer-lab", "share-inbox"]
+        app.launch()
+        let inbox = app.staticTexts["lab-inbox"]
+        let isReady = expectation(for: NSPredicate(format: "label BEGINSWITH 'ready'"), evaluatedWith: inbox)
+        wait(for: [isReady], timeout: 30)
+        return inbox
+    }
+
+    @MainActor func testAPictureFromPhotosReachesTheChatYouPick() {
+        _ = inbox()
+
+        let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
+        photos.launch()
+        let picture = photos.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        for _ in 0..<5 where !picture.waitForExistence(timeout: 5) || !picture.isHittable {
+            // What's new in Photos, and what it asks for the first time.
+            for title in ["Continue", "Not Now", "Don’t Allow"] where photos.buttons[title].exists {
+                photos.buttons[title].tap()
+            }
+        }
+        shoot("31-photos", photos)
+        picture.tap()
+        let share = photos.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        share.tap()
+
+        let zeros = photos.cells.matching(NSPredicate(format: "label == 'Zeros Alpha'")).firstMatch
+        let row = photos.cells
+            .matching(NSPredicate(format: "label IN {'Messages', 'Mail', 'Reminders', 'More'}")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        for _ in 0..<4 where !zeros.exists || !zeros.isHittable { row.swipeLeft() }
+        shoot("31-share-sheet", photos)
+        zeros.tap()
+
+        let chat = photos.buttons.matching(identifier: "share-chat")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Bottom bar'")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 20))
+        chat.tap()
+        let number = String(Int.random(in: 100_000...999_999))
+        let words = photos.descendants(matching: .any)["share-words"].firstMatch
+        words.tap()
+        words.typeText("look " + number)
+        shoot("32-over-photos", photos)
+        let send = photos.buttons["share-send"]
+        let isRead = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: send)
+        wait(for: [isRead], timeout: 30)
+        send.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 10))
+
+        let left = inbox().label
+        XCTAssertTrue(left.contains("Bottom bar:") && left.contains(number + ", 1 file"), left)
+    }
+}

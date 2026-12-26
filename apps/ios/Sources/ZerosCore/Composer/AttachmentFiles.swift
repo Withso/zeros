@@ -1,0 +1,334 @@
+import CryptoKit
+import Foundation
+
+public enum AttachmentFilesError: Error, Sendable, Equatable {
+    /// Nothing lies there, or only a link.
+    case notFound
+    /// A folder, or anything else that isn't one file.
+    case notAFile
+    case tooLarge
+    /// This iPhone couldn't read or keep it: no room left, for one.
+    case failed
+}
+
+/// A file opened once for reading. It is checked and read through that one descriptor, without following a link, so it
+/// can't be swapped between the check and the read. A read names its own place, so several can share it.
+public final class AttachmentFile: Sendable {
+    public let size: Int
+    fileprivate let descriptor: Int32
+
+    private init(descriptor: Int32, size: Int) {
+        self.descriptor = descriptor
+        self.size = size
+    }
+
+    convenience init(_ url: URL) throws {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw [ENOENT, ELOOP, ENOTDIR].contains(errno) ? AttachmentFilesError.notFound : .failed
+        }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            close(descriptor)
+            throw AttachmentFilesError.notAFile
+        }
+        self.init(descriptor: descriptor, size: Int(info.st_size))
+    }
+
+    deinit { close(descriptor) }
+
+    /// `count` bytes from `offset`; fewer only where the file ends.
+    public func read(at offset: Int, count: Int) throws -> Data {
+        guard count > 0 else { return Data() }
+        var piece = Data(count: count)
+        let read = try piece.withUnsafeMutableBytes { buffer in
+            guard let start = buffer.baseAddress else { return 0 }
+            var read = 0
+            while read < count {
+                let got = pread(descriptor, start + read, count - read, off_t(offset + read))
+                if got < 0, errno == EINTR { continue }
+                guard got >= 0 else { throw AttachmentFilesError.failed }
+                guard got > 0 else { break }
+                read += got
+            }
+            return read
+        }
+        return read == count ? piece : piece.prefix(read)
+    }
+}
+
+/// The composer's own folder on this iPhone: a copy of everything you bring with a message until it is sent, and what
+/// each chat's message says so far. It never goes into a backup. Each chat has a folder of its own, and a file in it is
+/// named by its item's id: the name you see never becomes a path. Access that ended is fenced as in the chat cache, so
+/// a late copy or save can't put anything back.
+public actor AttachmentFiles {
+    static let draftName = "draft.json"
+
+    private let directory: URL
+    private var purgedAccounts = Set<ChatCacheKey.Account>()
+    private var purgedWorkspaces = Set<URL>()
+    /// The folders of the organizations in each account's last complete membership list.
+    private var members: [ChatCacheKey.Account: Set<URL>] = [:]
+
+    public init() {
+        self.init(directory: URL.applicationSupportDirectory.appending(path: "Composer", directoryHint: .isDirectory))
+    }
+
+    public init(directory: URL) { self.directory = directory }
+
+    /// Copies a picked file in and says how large it is. Where the system can, the copy shares the original's blocks,
+    /// so a long video takes no time and no room; elsewhere it goes over a piece at a time. The file is there whole or
+    /// not at all.
+    @discardableResult
+    public func copy(_ source: URL, as id: String, in chat: ChatCacheKey,
+                     limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
+        let source = try AttachmentFile(source)
+        guard source.size <= limit else { throw AttachmentFilesError.tooLarge }
+        try place(id, in: chat) { copy in
+            #if canImport(Darwin)
+            if Self.clone(source, to: copy) { return }
+            #endif
+            let writing = try Self.create(copy)
+            var offset = 0
+            while offset < source.size {
+                let piece = try source.read(at: offset, count: min(AttachmentPolicy.pieceBytes, source.size - offset))
+                guard !piece.isEmpty else { throw AttachmentFilesError.failed }
+                try writing.write(contentsOf: piece)
+                offset += piece.count
+            }
+        }
+        return source.size
+    }
+
+    /// Keeps bytes the app made itself: a photo from the camera, a long pasted text.
+    public func write(_ data: Data, as id: String, in chat: ChatCacheKey) throws {
+        try place(id, in: chat) { try Self.create($0).write(contentsOf: data) }
+    }
+
+    public func open(_ name: String, in chat: ChatCacheKey) throws -> AttachmentFile {
+        try AttachmentFile(existing(name, in: chat))
+    }
+
+    /// Where a file lies, for a thumbnail or a preview; nil for a name that isn't an id.
+    public nonisolated func url(_ name: String, in chat: ChatCacheKey) -> URL? {
+        Self.isID(name) ? folder(chat).appending(path: name) : nil
+    }
+
+    public func delete(_ name: String, in chat: ChatCacheKey) throws {
+        try Self.remove(existing(name, in: chat))
+    }
+
+    /// The files a chat has here.
+    func names(in chat: ChatCacheKey) throws -> Set<String> {
+        try admit(chat.workspace)
+        return Set(try Self.contents(folder(chat)).map(\.lastPathComponent).filter(Self.isID))
+    }
+
+    /// Erases what no saved draft names: what an earlier launch copied and never kept. `others` are files something
+    /// else still needs, such as a message waiting to be sent. Anything put here since `date`, the start of this
+    /// launch, stays, because its draft may not be saved yet, and so does a chat whose draft can't be read.
+    public func sweep(_ account: ChatCacheKey.Account, keeping others: Set<String> = [], before date: Date) throws {
+        for folder in try chatFolders(of: account) {
+            let draft: ComposerDraft?
+            do { draft = try savedDraft(in: folder)?.draft } catch { continue }
+            let kept = Set(draft?.items.compactMap(\.file) ?? []).union(others)
+            for file in try Self.contents(folder) where !kept.contains(file.lastPathComponent) {
+                guard file.lastPathComponent != Self.draftName, let placed = Self.placed(file),
+                      placed < date else { continue }
+                try? Self.remove(file)
+            }
+        }
+    }
+
+    // MARK: Access
+
+    /// Access to the workspace ended. Until `activate` confirms it again nothing can be put back.
+    public func purge(_ scope: ChatCacheKey.Workspace) throws {
+        purgedWorkspaces.insert(folder(scope))
+        try Self.remove(folder(scope))
+    }
+
+    public func activate(_ scope: ChatCacheKey.Workspace) { purgedWorkspaces.remove(folder(scope)) }
+
+    /// Erases every organization of the account except these, its complete membership list, and refuses the others
+    /// until a later list names them.
+    public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
+        let kept = Set(organizationIDs.map { folder(account, organizationID: $0) })
+        members[account] = kept
+        let names = Set(kept.map(\.lastPathComponent))
+        for organization in try Self.contents(folder(account)) where !names.contains(organization.lastPathComponent) {
+            try Self.remove(organization)
+        }
+    }
+
+    /// Sign-out: refused until sign-in activates the account.
+    public func purge(_ scope: ChatCacheKey.Account) throws {
+        purgedAccounts.insert(scope)
+        members[scope] = nil
+        try Self.remove(folder(scope))
+    }
+
+    public func activate(_ account: ChatCacheKey.Account) throws {
+        guard purgedAccounts.contains(account) else { return }
+        // A sign-out that couldn't erase everything finishes first.
+        try Self.remove(folder(account))
+        purgedAccounts.remove(account)
+    }
+
+    private func admit(_ account: ChatCacheKey.Account) throws {
+        guard !purgedAccounts.contains(account) else { throw ChatCacheError.accountPurged }
+    }
+
+    func admit(_ workspace: ChatCacheKey.Workspace) throws {
+        try admit(workspace.account)
+        let organization = folder(workspace.account, organizationID: workspace.organizationID)
+        guard !purgedWorkspaces.contains(folder(workspace)),
+              members[workspace.account]?.contains(organization) ?? true else { throw ChatCacheError.workspacePurged }
+    }
+
+    // MARK: Folders
+
+    // Account, organization, workspace and chat, one inside the other. Ids are hashed: a server's id never becomes a
+    // path. An organization's and a workspace's match in any letter case, as everywhere else.
+    private nonisolated func folder(_ account: ChatCacheKey.Account) -> URL {
+        directory.appending(path: Self.hash([account.environment, account.accountID]), directoryHint: .isDirectory)
+    }
+
+    private nonisolated func folder(_ account: ChatCacheKey.Account, organizationID: String) -> URL {
+        folder(account).appending(path: Self.hash([organizationID.lowercased()]), directoryHint: .isDirectory)
+    }
+
+    private nonisolated func folder(_ workspace: ChatCacheKey.Workspace) -> URL {
+        folder(workspace.account, organizationID: workspace.organizationID)
+            .appending(path: Self.hash([workspace.workspaceID.lowercased()]), directoryHint: .isDirectory)
+    }
+
+    nonisolated func folder(_ chat: ChatCacheKey) -> URL {
+        folder(chat.workspace).appending(path: Self.hash([chat.chatID]), directoryHint: .isDirectory)
+    }
+
+    func chatFolders(of account: ChatCacheKey.Account) throws -> [URL] {
+        try admit(account)
+        return try Self.contents(folder(account)).flatMap(Self.contents).flatMap(Self.contents)
+    }
+
+    private static func hash(_ parts: [String]) -> String {
+        // Hashed as a list, not joined, so two different ids can't name the same folder.
+        let bytes = Data(parts.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func contents(_ folder: URL) throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    /// An item's id, as the workspace takes it too.
+    static func isID(_ name: String) -> Bool {
+        (1...128).contains(name.utf8.count) && name.utf8.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "_"), UInt8(ascii: "-"): true
+            default: false
+            }
+        }
+    }
+
+    // MARK: Files
+
+    private func existing(_ name: String, in chat: ChatCacheKey) throws -> URL {
+        try admit(chat.workspace)
+        guard let url = url(name, in: chat) else { throw AttachmentFilesError.notFound }
+        return url
+    }
+
+    private func place(_ id: String, in chat: ChatCacheKey, _ fill: (URL) throws -> Void) throws {
+        guard Self.isID(id) else { throw AttachmentFilesError.failed }
+        try put(id, in: chat, fill)
+    }
+
+    /// Fills a file under a name no id can have, then gives it its own, so a copy that was cut short never counts.
+    func put(_ name: String, in chat: ChatCacheKey, _ fill: (URL) throws -> Void) throws {
+        try admit(chat.workspace)
+        let folder = folder(chat)
+        try prepare(folder, of: chat.workspace.account)
+        let part = folder.appending(path: name + "." + UUID().uuidString)
+        do {
+            try fill(part)
+            guard rename(part.path, folder.appending(path: name).path) == 0 else { throw AttachmentFilesError.failed }
+        } catch {
+            unlink(part.path)
+            throw error is AttachmentFilesError ? error : AttachmentFilesError.failed
+        }
+    }
+
+    private func prepare(_ folder: URL, of account: ChatCacheKey.Account) throws {
+        guard !FileManager.default.fileExists(atPath: folder.path) else { return }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: Self.protection)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var top = self.folder(account)
+        try top.setResourceValues(values)
+    }
+
+    /// Readable from the first unlock on, so an upload goes on while the iPhone is locked. New files take it from their
+    /// folder.
+    private static var protection: [FileAttributeKey: Any] {
+        #if os(iOS)
+        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        #else
+        [:]
+        #endif
+    }
+
+    static func create(_ url: URL) throws -> FileHandle {
+        let descriptor = newFile(url)
+        guard descriptor >= 0 else { throw AttachmentFilesError.failed }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    #if canImport(Darwin)
+    /// False when it has to be copied: the system can't clone it, it grew since it was checked, or it can't take our
+    /// protection. A clone keeps the original's, which could leave it unreadable while the iPhone is locked.
+    private static func clone(_ source: AttachmentFile, to url: URL) -> Bool {
+        guard fclonefileat(source.descriptor, AT_FDCWD, url.path, 0) == 0 else { return false }
+        do {
+            try FileManager.default.setAttributes(protection, ofItemAtPath: url.path)
+            if try AttachmentFile(url).size == source.size { return true }
+        } catch {
+            // Copied instead.
+        }
+        unlink(url.path)
+        return false
+    }
+    #endif
+
+    static func remove(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+            // Gone already.
+        }
+    }
+
+    /// When the file came here. A copy can keep its original's own dates, so this is when its name was given.
+    private static func placed(_ url: URL) -> Date? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        #if canImport(Darwin)
+        let time = info.st_ctimespec
+        #else
+        let time = info.st_ctim
+        #endif
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
+    }
+}
+
+/// Outside the actor, whose own `open` would hide the system's.
+private func newFile(_ url: URL) -> Int32 {
+    open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+}
