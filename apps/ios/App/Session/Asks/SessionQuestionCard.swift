@@ -330,7 +330,7 @@ private struct SessionQuestionOption: View {
     private var words: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(name)
-            if let about { Text(verbatim: about).boardFont(14).foregroundStyle(ZerosColor.secondary) }
+            if let about { Text(verbatim: about).boardFont(14).foregroundStyle(ZerosColor.quietInRows) }
         }
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -346,7 +346,7 @@ private struct SessionQuestionOption: View {
         guard recommended else { return name }
         var mark = AttributedString(" " + String(localized: "Recommended"))
         mark.font = Font.footnote
-        mark.foregroundColor = ZerosColor.secondary
+        mark.foregroundColor = ZerosColor.quietInRows
         return name + mark
     }
 
@@ -398,7 +398,7 @@ struct SessionSecretField: View {
     }
 
     @ViewBuilder private var field: some View {
-        let prompt = placeholder.foregroundStyle(ZerosColor.secondary)
+        let prompt = placeholder.foregroundStyle(ZerosColor.quietInRows)
         if shown {
             TextField(text: $text, prompt: prompt) { label }.focused($focus, equals: .shown)
         } else {

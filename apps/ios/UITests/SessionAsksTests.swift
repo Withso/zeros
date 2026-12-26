@@ -81,7 +81,7 @@ final class SessionAsksTests: SessionAsksCase {
         try audit(app, from: element(app, "ask-question-small"))
 
         app = open("98", "queue-card")
-        write(app, "and check the dark icons")
+        write(app)
         XCTAssertFalse(app.buttons["composer-send"].isEnabled, "A full queue takes no other message")
         shoot(app, "session-98-queue-is-full", settled: element(app, "queue-card"))
 
@@ -92,17 +92,18 @@ final class SessionAsksTests: SessionAsksCase {
         let text = app.textViews["composer-text"]
         XCTAssertTrue(eventually { text.exists && text.value as? String == "then open a pull request" })
         text.typeText(" as a draft")
-        shoot(app, "session-93-change", settled: element(app, "queue-card"))
+        XCTAssertTrue(app.buttons["queue-card"].waitForNonExistence(timeout: 5), "Only the field shows the message you change")
+        shoot(app, "session-93-change", settled: text)
         press(app.buttons["composer-send"])
         XCTAssertTrue(eventually { !text.exists || (text.value as? String ?? "").isEmpty }, "The field is free again")
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5), "All three wait again")
     }
 
-    /// Puts the keyboard into the real message field, and types.
-    @MainActor private func write(_ app: XCUIApplication, _ words: String = "", line: UInt = #line) {
+    /// Puts the keyboard into the real message field, behind the words of the sample.
+    @MainActor private func write(_ app: XCUIApplication, line: UInt = #line) {
         press(app.buttons["composer-field"], line: line)
         let text = app.textViews["composer-text"]
         XCTAssertTrue(text.waitForExistence(timeout: 5) && eventually { app.showsKeyboard }, "No keyboard", line: line)
-        if !words.isEmpty { text.typeText(words) }
     }
 
     // MARK: Approvals and plans
