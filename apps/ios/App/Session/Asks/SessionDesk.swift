@@ -16,31 +16,23 @@ final class SessionDesk {
         var clear: @MainActor () -> Void = {}
         /// Opens a waiting message in the field to change it. `ChatSender.editing` names it until it is kept or left.
         var edit: @MainActor (CloudPromptRequest) -> Void = { _ in }
-        /// Shows the choice of agent and model, and calls back once you chose.
-        var choose: @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
         /// Opens a new chat of this workspace with this message sent in it. Nil where none can be started.
-        var newChat: (@MainActor (SendContent) -> Void)?
+        var newChat: (@MainActor (SendContent, SendOptions) -> Void)?
         /// Opens a web page.
         var open: @MainActor (URL) -> Void = { _ in }
-        /// Puts the keyboard away.
+        /// Puts the keyboard away and shows the cards whole, whatever stands in the field.
         var fold: @MainActor () -> Void = {}
     }
 
     let store: ChatStore
     let workspaces: WorkspaceStore
     @ObservationIgnored var hooks = Hooks()
-    /// Field focused, or words or files in it: the cards are small then.
-    var isWriting = false
-    /// The words in the field.
-    var words = ""
     /// Cards you put away, by id.
     private var closed: Set<String> = []
     /// What the button of the trouble's card asked for is under way.
     private(set) var acting = false
     /// The waiting message whose retry first starts the workspace again.
     private(set) var starting: String?
-    /// A plan's answer that couldn't be saved.
-    private(set) var planFailed = false
     /// The message you could not send because the iPhone couldn't keep it; the closure sends it again.
     private var unsaved: (@MainActor () -> Void)?
     /// Words that go to the agent once it has your answer to the plan before them, by the plan's ask.
@@ -71,6 +63,8 @@ final class SessionDesk {
     var key: ChatCacheKey.Workspace { store.key.workspace }
     var sender: ChatSender { store.sender }
     var asks: LiveAskConnection { store.asks }
+    /// The words in the field.
+    var words: String { store.draft }
 
     // MARK: The chat around it
 
@@ -121,16 +115,18 @@ final class SessionDesk {
 
     // MARK: Which cards
 
-    enum Card: Hashable { case ask, stop, trouble, queue }
+    /// What has something to show. The dock knows the order, and how many stand there at once.
+    var shown: Set<SessionDockPlan.Slot> {
+        var shown: Set<SessionDockPlan.Slot> = []
+        if front != nil { shown.insert(.ask) }
+        if asksAboutStop || trouble != nil { shown.insert(.error) }
+        if queue != nil { shown.insert(.queue) }
+        return shown
+    }
 
-    /// From the top down, what needs you first. At most two, so that the chat stays in sight.
-    var cards: [Card] {
-        var cards: [Card] = []
-        if front != nil { cards.append(.ask) }
-        if case .unconfirmed = sender.stop { cards.append(.stop) } else if sender.checkingStop { cards.append(.stop) }
-        if trouble != nil { cards.append(.trouble) }
-        if queue != nil { cards.append(.queue) }
-        return Array(cards.prefix(2))
+    /// A Stop has no answer. It stands before what went wrong: the turn may still run.
+    var asksAboutStop: Bool {
+        if case .unconfirmed = sender.stop { true } else { sender.checkingStop }
     }
 
     // MARK: Questions, approvals and plans
@@ -254,7 +250,6 @@ final class SessionDesk {
         let note = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // A late second tap, on a card that is fading away.
         guard front == .plan(plan) else { return giveBack(note) }
-        planFailed = false
         if answer == .approve { leavePlanMode() }
         switch plan.source {
         case .live(let approval):
@@ -284,7 +279,7 @@ final class SessionDesk {
             } catch SendError.inProgress {
                 giveBack(note)
             } catch {
-                planFailed = true
+                hooks.say(String(localized: "iPhone is full, not saved"))
                 giveBack(note)
             }
         }
@@ -309,21 +304,28 @@ final class SessionDesk {
     }
 
     /// After a yes the next messages do the work instead of planning again.
-    private func leavePlanMode() {
-        guard let options = agentOptions,
-              var choice = options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: store.savedAgent),
+    private func leavePlanMode() { if let choice = working { store.picked = choice } }
+
+    /// What this chat runs with, in a mode that does the work. Nil when it isn't planning.
+    private var working: AgentChoice? {
+        guard let options = agentOptions, var choice = choice(of: options),
               choice.permissionMode == CloudPromptPermissionMode.plan.rawValue,
-              let mode = options.permissionModes.first(where: { $0.id != choice.permissionMode }) else { return }
+              let mode = options.permissionModes.first(where: { $0.id != choice.permissionMode }) else { return nil }
         choice.permissionMode = mode.id
-        store.picked = choice
+        return choice
+    }
+
+    private func choice(of options: CloudAgentOptions) -> AgentChoice? {
+        options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: store.savedAgent)
     }
 
     /// Hands the plan to a new chat; nil where none can be started.
     var newChat: ((Plan) -> Void)? {
         guard let start = hooks.newChat else { return nil }
         return { [weak self] plan in
-            start(plan.plan.handoff())
-            if case .written(let id) = plan.source { self?.closePlan(id) }
+            guard let self else { return }
+            start(plan.plan.handoff(), working.flatMap { SendOptions($0) } ?? options ?? SendOptions(continuing: store.metadata))
+            if case .written(let id) = plan.source { closePlan(id) }
         }
     }
 
@@ -339,7 +341,15 @@ final class SessionDesk {
 
     // MARK: Words from the field
 
-    /// Whether what stands in the field answers the front card: then the placeholder says "Your answer".
+    /// What the empty field asks for: nil for its usual words, which also stand under a question until you write.
+    func placeholder(writing: Bool) -> String? {
+        guard takesWords, sender.editing == nil else { return nil }
+        guard case .question(let question) = front else { return String(localized: "Say what to change") }
+        let page = SessionQuestionWords.page(draft(for: question), of: question)
+        return writing || question.items[page].options.isEmpty ? String(localized: "Your answer") : nil
+    }
+
+    /// Whether what stands in the field answers the front card.
     var takesWords: Bool {
         switch front {
         case .question(let question): Self.takesWords(question, draft(for: question))
@@ -495,7 +505,8 @@ final class SessionDesk {
         case .tryAgain: perform { try await self.goOn(from: trouble) }
         case .goOn: perform { try await self.goOn(from: trouble, always: true) }
         case .continueThen(let time): perform { try await self.goOn(from: trouble, at: time) }
-        case .chooseModel: hooks.choose { [weak self] in self?.perform { try await self?.goOn(from: trouble) } }
+        // The button's menu has set the model before.
+        case .chooseModel: perform { try await self.goOn(from: trouble) }
         case .compact:
             perform {
                 guard await self.asks.compact() else { return self.hooks.say(String(localized: "Couldn’t compact this chat")) }
@@ -533,6 +544,29 @@ final class SessionDesk {
                                   options: options ?? SendOptions(continuing: store.metadata), at: time)
     }
 
+    // MARK: Another agent or model
+
+    /// What the next message may run with: the models of the chat's agent, or of every agent while it has none.
+    var offers: SessionOffers {
+        let agents = (agentOptions?.offeredAgents ?? []).filter { store.savedAgent == nil || $0.id == store.savedAgent }
+        return SessionOffers(agents: agents.map { agent in
+            SessionOffers.Agent(id: agent.id, name: agentName(agent.id), models: agent.models.map {
+                SessionOffers.Model(id: $0.id, name: $0.label)
+            })
+        })
+    }
+
+    /// Runs the next messages with this model, in the mode and with the effort of now where it has them.
+    func pick(_ model: String, of agent: String) {
+        guard let options = agentOptions else { return }
+        let now = choice(of: options)
+        store.picked = options.choice(preferring: AgentChoice(agent: agent, model: model, effort: now?.effort,
+                                                              permissionMode: now?.permissionMode ?? ""))
+    }
+
+    /// Reads what the workspace offers once more.
+    func readOffers() { Task { await workspaces.loadAgentOptions(key) } }
+
     // MARK: Messages that wait
 
     var queue: SendQueueFace? { SendQueueFace(sender.queue, surroundings) }
@@ -556,11 +590,9 @@ final class SessionDesk {
         case .resume: Task { await sender.resume() }
         case .check: Task { await sender.check() }
         case .retry(let id): retry(id)
+        // The button's menu has set the agent and its model before.
         case .chooseAgent(let id):
-            hooks.choose { [weak self] in
-                guard let self, let options else { return }
-                Task { await self.sender.retry(id, with: options) }
-            }
+            if let options { Task { await sender.retry(id, with: options) } }
         }
     }
 
@@ -601,10 +633,18 @@ final class SessionDesk {
 
     // MARK: Stopping
 
-    /// Beside Send while something can be stopped.
-    var showsStop: Bool { sender.canStop && canAct }
+    /// Beside Send while something can be stopped. Not beside a plan that waits: nothing works then, and Reject ends it.
+    var showsStop: Bool {
+        if case .plan = front { return false }
+        return sender.canStop && canAct
+    }
 
-    func stop() { Task { await sender.stopTurn() } }
+    func stop() {
+        Task {
+            await sender.stopTurn()
+            if let note = sender.stopNote { hooks.say(SessionStopNotice(note).text) }
+        }
+    }
 
     func checkStop() { Task { await sender.checkStop() } }
 }

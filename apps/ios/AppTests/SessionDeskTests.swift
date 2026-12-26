@@ -464,7 +464,7 @@ import ZerosCore
         worker.refuse("plan", "invalid-params", "Not now")
         try await sessionWait { screen.desk.state == .refused("Not now") }
         await sessionSettle()
-        #expect(await server.accepted.isEmpty && screen.desk.cards == [.ask, .queue])
+        #expect(await server.accepted.isEmpty && screen.cards == [.ask, .queue])
         screen.desk.again()
         try await sessionWait { worker.answers.count == 2 }
         worker.take("plan")
@@ -526,7 +526,7 @@ import ZerosCore
         worker.forget("plan")
         worker.drop()
         try await sessionWait { worker.sockets == 2 && screen.asks.session?.executionId != nil }
-        #expect(screen.sender.queue.entries.map(\.text) == ["Use the new form"] && screen.desk.cards == [.queue])
+        #expect(screen.sender.queue.entries.map(\.text) == ["Use the new form"] && screen.cards == [.queue])
         screen.sender.live = nil
         try await sessionWait { await server.accepted.count == 1 }
         await sessionSettle()
@@ -587,7 +587,7 @@ import ZerosCore
         await sessionSettle()
         #expect(await server.accepted.map(\.said) == ["Implement the approved plan."])
         #expect(await server.accepted[0].permissionMode == .bypass)
-        #expect(screen.store.picked?.permissionMode == "bypass" && screen.desk.front == nil && !screen.desk.planFailed)
+        #expect(screen.store.picked?.permissionMode == "bypass" && screen.desk.front == nil && screen.said.isEmpty)
     }
 
     /// Without a note there is nothing to bring back: the field may hold other words by now.
@@ -650,7 +650,7 @@ import ZerosCore
         await server.refuseNext(503, "agent_credentials_unavailable")
         try await screen.sender.send("Hello", options: SendOptions(agent: .codex))
         try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
-        #expect(screen.desk.front == nil && screen.desk.cards == [.queue])
+        #expect(screen.desk.front == nil && screen.cards == [.queue])
     }
 
     /// The agent is done with your go-ahead before the phone has read the chat again.
@@ -665,19 +665,22 @@ import ZerosCore
         let screen = try await codex()
         await screen.journal.fill(true)
         screen.desk.answer(try plan(screen), .approve, note: "Keep the old API")
-        try await sessionWait { screen.desk.planFailed }
+        try await sessionWait { screen.said == ["iPhone is full, not saved"] }
         #expect(screen.restored == ["Keep the old API"] && screen.desk.front != nil && screen.sender.queue.isEmpty)
         await screen.journal.fill(false)
         screen.desk.answer(try plan(screen), .approve)
-        #expect(!screen.desk.planFailed)
         try await sessionWait { await server.accepted.count == 1 }
+        #expect(screen.said.count == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func aNewChatGetsThePlanAsAFileAndTheCardGoes() async throws {
         let screen = try await codex()
         #expect(screen.desk.newChat == nil)
         var started: [SendContent] = []
-        screen.desk.hooks.newChat = { started.append($0) }
+        screen.desk.hooks.newChat = { content, options in
+            started.append(content)
+            #expect(options.agent == .codex && options.permissionMode == .bypass, "The new chat plans again")
+        }
         screen.desk.newChat?(try plan(screen))
         #expect(started.map(\.text) == ["Implement the attached approved plan."] && started.first?.names == ["plan.md"])
         #expect(screen.desk.front == nil)
@@ -738,7 +741,7 @@ import ZerosCore
         let screen = try await setAside()
         await screen.journal.fill(true)
         screen.desk.answer(try plan(screen), .approve, note: "Keep the old API")
-        try await sessionWait { screen.desk.planFailed }
+        try await sessionWait { screen.said == ["iPhone is full, not saved"] }
         #expect(screen.restored == ["Keep the old API"] && screen.desk.front != nil && screen.sender.queue.isEmpty)
     }
 
@@ -747,13 +750,13 @@ import ZerosCore
     @Test(.timeLimit(.minutes(1))) func tryAgainSendsTheMessageOnceHoweverOftenItIsTapped() async throws {
         let screen = try await screen([.failed("Fix the login page")])
         let card = try trouble(screen)
-        #expect(card.kind == .stopped && screen.desk.cards == [.trouble])
+        #expect(card.kind == .stopped && screen.cards == [.error])
         screen.desk.act(.tryAgain, on: card)
         screen.desk.act(.tryAgain, on: card)
         #expect(screen.desk.acting)
         try await sessionWait { await server.accepted.count == 1 && !screen.desk.acting }
         // It is on its way, so the card is gone.
-        #expect(screen.desk.trouble == nil && screen.desk.cards.isEmpty)
+        #expect(screen.desk.trouble == nil && screen.cards.isEmpty)
         await sessionSettle()
         #expect(await server.accepted.map(\.said) == ["Fix the login page"])
         #expect(screen.said.isEmpty)
@@ -793,13 +796,13 @@ import ZerosCore
         #expect(card.kind == .limit(until: nil))
         screen.desk.act(.continueThen(time), on: card)
         screen.desk.act(.continueThen(time), on: card)
-        try await sessionWait { screen.desk.cards == [.queue] && !screen.desk.acting }
+        try await sessionWait { screen.cards == [.queue] && !screen.desk.acting }
         #expect(screen.desk.queue?.wait == .until(time) && screen.desk.queue?.count == 1 && screen.desk.trouble == nil)
         await sessionSettle()
         #expect(await server.accepted.isEmpty)
         // Deleted again, nothing is on its way any more: the card says once more what stopped the agent.
         screen.desk.act(.delete(try #require(screen.desk.queue?.first)))
-        try await sessionWait { screen.desk.cards == [.trouble] }
+        try await sessionWait { screen.cards == [.error] }
     }
 
     @Test(.timeLimit(.minutes(1))) func theCardIsAwayWhileTheAgentWorksAndAfterYourNextMessage() async throws {
@@ -832,7 +835,7 @@ import ZerosCore
         await server.refuseNext(429, "rate_limited")
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { screen.desk.queue?.wait == .refused("rate_limited") }
-        #expect(screen.desk.cards == [.queue] && screen.desk.why == "Too many messages at once")
+        #expect(screen.cards == [.queue] && screen.desk.why == "Too many messages at once")
     }
 
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedSaysSoAndKeepsTheCard() async throws {
@@ -841,7 +844,7 @@ import ZerosCore
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { !screen.said.isEmpty }
         #expect(screen.said == ["iPhone is full, not saved"] && !screen.desk.acting)
-        #expect(screen.desk.cards == [.trouble] && screen.sender.queue.isEmpty)
+        #expect(screen.cards == [.error] && screen.sender.queue.isEmpty)
         await screen.journal.fill(false)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { await server.accepted.count == 1 }
@@ -855,7 +858,7 @@ import ZerosCore
         try await screen.sender.send("two", options: SendOptions())
         await server.end(try #require(screen.sender.queue.delivered?.id), "failed", ["begun": true])
         await screen.sender.refreshDelivered()
-        #expect(screen.desk.cards == [.trouble, .queue] && screen.desk.queue?.wait == .pausedByError)
+        #expect(screen.cards == [.error, .queue] && screen.desk.queue?.wait == .pausedByError)
         await screen.journal.fill(true)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { !screen.said.isEmpty }
@@ -865,14 +868,14 @@ import ZerosCore
     @Test(.timeLimit(.minutes(1))) func anotherModelIsChosenFirstAndThenItGoesOnce() async throws {
         let screen = try await screen([.failed("Fix the login page"), .notice("model-unavailable")])
         #expect(try trouble(screen).kind == .modelUnavailable("Claude Opus 5.5"))
-        screen.desk.act(.chooseModel, on: try trouble(screen))
-        #expect(screen.choices.count == 1 && !screen.desk.acting)
-        await sessionSettle()
-        #expect(await server.accepted.isEmpty)
-        screen.store.picked = AgentChoice(agent: "claude", model: "sonnet", permissionMode: "bypass")
-        // Chosen twice before the sheet has closed.
-        screen.choices[0]()
-        screen.choices[0]()
+        let card = try trouble(screen)
+        #expect(screen.desk.offers.agents.map(\.id) == ["claude"], "A chat keeps its agent")
+        #expect(screen.desk.offers.agents[0].models.map(\.name) == ["Claude Opus 5.5", "Claude Sonnet 5.5"])
+        // Chosen twice before the menu has closed.
+        for _ in 0..<2 {
+            screen.desk.pick("sonnet", of: "claude")
+            screen.desk.act(.chooseModel, on: card)
+        }
         try await sessionWait { await server.accepted.count == 1 && !screen.desk.acting }
         await sessionSettle()
         #expect(await server.accepted.map(\.model) == ["sonnet"])
@@ -924,7 +927,7 @@ import ZerosCore
         screen.sender.live = .working
         #expect(screen.desk.trouble == card)
         screen.desk.close(card)
-        #expect(screen.desk.trouble == nil && screen.desk.cards.isEmpty)
+        #expect(screen.desk.trouble == nil && screen.cards.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1))) func lostWorkGoesOnceTheServerKnowsThatYouSawIt() async throws {
@@ -948,7 +951,7 @@ import ZerosCore
         var tries = 0
         screen.desk.couldNotSave { tries += 1 }
         let card = try trouble(screen)
-        #expect(card.kind == .notSaved && screen.desk.cards == [.trouble] && !screen.desk.canClose(card))
+        #expect(card.kind == .notSaved && screen.cards == [.error] && !screen.desk.canClose(card))
         screen.desk.act(.tryAgain, on: card)
         screen.desk.act(.tryAgain, on: card)
         #expect(tries == 1 && screen.desk.trouble == nil)
@@ -961,31 +964,31 @@ import ZerosCore
         screen.sender.live = .working
         try await screen.listen()
         try await screen.sender.send("later", options: SendOptions())
-        #expect(screen.desk.cards == [.trouble, .queue])
+        #expect(screen.cards == [.error, .queue])
         await server.loseNextStop()
         await screen.sender.stopTurn()
-        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.desk.cards == [.stop, .trouble])
+        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error, .queue])
         worker.ask(.approval("a"))
         try await sessionWait { screen.desk.front != nil }
-        #expect(screen.desk.cards == [.ask, .stop])
+        #expect(screen.cards == [.ask, .error])
         worker.settle("a", nil)
         try await sessionWait { screen.desk.front == nil }
         screen.desk.checkStop()
         try await sessionWait { screen.sender.stop == .idle && !screen.sender.checkingStop }
-        #expect(screen.desk.cards == [.trouble, .queue])
+        #expect(screen.cards == [.error, .queue])
         screen.desk.close(try trouble(screen))
-        #expect(screen.desk.cards == [.queue])
+        #expect(screen.cards == [.queue])
     }
 
     @Test(.timeLimit(.minutes(1))) func whoMayOnlyReadSeesNoAskNoTroubleAndNoStop() async throws {
         let screen = try await screen([.failed("Fix the login page")], writes: false)
-        #expect(!screen.desk.canAct && screen.desk.trouble == nil && screen.desk.cards.isEmpty)
+        #expect(!screen.desk.canAct && screen.desk.trouble == nil && screen.cards.isEmpty)
         screen.sender.live = .waiting
         #expect(!screen.desk.showsStop && screen.desk.listening == nil)
         try await screen.listen()
         worker.ask(.question("q", .item("route")))
         try await sessionWait { !screen.asks.asks.isEmpty }
-        #expect(screen.desk.front == nil && !screen.desk.takesWords && !screen.desk.take("the coast") && screen.desk.cards.isEmpty)
+        #expect(screen.desk.front == nil && !screen.desk.takesWords && !screen.desk.take("the coast") && screen.cards.isEmpty)
         #expect(try await codex(writes: false).desk.front == nil)
     }
 
@@ -1068,10 +1071,12 @@ import ZerosCore
         try await sessionWait { screen.desk.queue?.wait == .refused("agent_credentials_unavailable") }
         #expect(screen.desk.why == "Cursor isn’t set up")
         guard case .chooseAgent? = screen.desk.queue?.action else { Issue.record("No choice of agent"); return }
-        screen.desk.act(try #require(screen.desk.queue?.action))
-        screen.store.picked = AgentChoice(agent: "codex", model: "gpt", permissionMode: "bypass")
-        screen.choices[0]()
-        screen.choices[0]()
+        let action = try #require(screen.desk.queue?.action)
+        #expect(screen.desk.offers.agents.map(\.id) == ["claude", "codex"])
+        for _ in 0..<2 {
+            screen.desk.pick("gpt", of: "codex")
+            screen.desk.act(action)
+        }
         try await sessionWait { await server.accepted.count == 1 }
         await sessionSettle()
         #expect(await server.accepted.map(\.agentId) == [.codex])
@@ -1154,7 +1159,6 @@ private extension SessionTestItem {
     private(set) var restored: [String] = []
     private(set) var opened: [URL] = []
     private(set) var edited: [CloudPromptRequest] = []
-    private(set) var choices: [@MainActor () -> Void] = []
     private var shown: SessionDesk?
     private var run: Task<Void, Never>?
 
@@ -1176,12 +1180,13 @@ private extension SessionTestItem {
         desk.hooks.restore = { [weak self] words, _ in self?.restored.append(words) }
         desk.hooks.open = { [weak self] in self?.opened.append($0) }
         desk.hooks.edit = { [weak self] in self?.edited.append($0) }
-        desk.hooks.choose = { [weak self] in self?.choices.append($0) }
     }
 
     deinit { run?.cancel() }
 
     var desk: SessionDesk { shown! }
+    /// The desk's cards from the top down, as the dock puts them.
+    var cards: [SessionDockPlan.Slot] { SessionDockPlan(shown: desk.shown, writing: false).items.map(\.slot) }
     var sender: ChatSender { store.sender }
     var asks: LiveAskConnection { store.asks }
 
@@ -1252,8 +1257,10 @@ nonisolated struct SessionTestRow: Sendable {
     }
 }
 
+extension SessionTestServer: ShellTransport {}
+
 /// The control plane's part: the workspace, its chat's history, and receipts by id for the messages it saves.
-actor SessionTestServer: ShellTransport {
+actor SessionTestServer {
     static let owner = OrganizationKey(account: .init(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111"),
                                        organizationID: "22222222-2222-4222-8222-222222222222")
     static let key = ChatCacheKey(workspace: owner.workspace("44444444-4444-4444-8444-444444444444"), chatID: "chat")

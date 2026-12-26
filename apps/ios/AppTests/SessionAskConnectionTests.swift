@@ -84,7 +84,7 @@ import ZerosCore
         #expect(connection.asks.map(\.id) == ["p:b"] && connection.waiting.isEmpty)
         #expect(worker.answers[1].ask == "b" && worker.answers[1].option == "always")
         worker.take("b")
-        try await sessionWait { connection.asks.isEmpty }
+        try await sessionWait { connection.asks.isEmpty && heard.endings.count == 2 }
         #expect(heard.endings == [.answeredHere, .answeredHere])
         run.cancel()
     }

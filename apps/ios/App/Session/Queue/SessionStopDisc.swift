@@ -4,13 +4,14 @@ import SwiftUI
 /// loader takes the square's place until the agent has really stopped.
 struct SessionStopDisc: View {
     let state: ChatSender.StopState
+    var side: CGFloat = 42
     let action: () -> Void
 
     var body: some View {
         let stopping = state == .stopping
         Button(action: action) {
             mark(stopping)
-                .frame(width: 42, height: 42)
+                .frame(width: side, height: side)
                 .background(ZerosColor.ink.opacity(0.10), in: .circle)
                 .frame(width: 44, height: 44)
                 .contentShape(.circle)

@@ -154,10 +154,10 @@ private struct SessionLabBar: View {
     var body: some View {
         VStack(spacing: 8) {
             if room.sample.isSettingUp { settingUp }
-            SessionDeskCards(desk: room.desk, maxHeight: hasKeyboard ? 260 : 380)
+            SessionLabCards(room: room)
             if !room.sample.isClosed { SessionLabField(room: room) }
         }
-        .padding(.horizontal, room.desk.isWriting ? 10 : 14)
+        .padding(.horizontal, room.isWriting ? 10 : 14)
         // The field stands 24 points above the screen's edge, lower than the safe area lets it.
         .padding(.bottom, hasKeyboard ? 8 : -10)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -173,6 +173,38 @@ private struct SessionLabBar: View {
             room.say(String(localized: "Setting up the workspace…"))
         }
     }
+}
+
+/// The cards as the Session screen's dock orders them, over the lab's desk.
+private struct SessionLabCards: View {
+    let room: SessionAsksRoom
+    @Environment(\.scenePhase) private var scene
+
+    var body: some View {
+        let desk = room.desk, plan = desk.plan(writing: room.isWriting)
+        VStack(spacing: 8) {
+            ForEach(plan.items) { item in
+                Group {
+                    switch item.slot {
+                    case .ask: SessionAskCards(desk: desk)
+                    case .error: SessionErrorCard(desk: desk)
+                    default: SessionQueueCard(desk: desk)
+                    }
+                }
+                .environment(\.sessionCardForm, item.form)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.snappy, value: plan)
+        .task(id: scene == .background ? nil : desk.listening) {
+            if scene != .background, let agent = desk.listening { await desk.asks.run(desk.store.key, agentId: agent) }
+        }
+    }
+}
+
+extension SessionDesk {
+    /// The dock's plan with only the desk's own cards.
+    func plan(writing: Bool) -> SessionDockPlan { SessionDockPlan(shown: shown, writing: writing) }
 }
 
 private struct SessionLabField: View {
@@ -210,9 +242,7 @@ private struct SessionLabField: View {
     }
 
     private var prompt: Text {
-        guard room.desk.takesWords else { return Text("Send follow up") }
-        if case .plan = room.desk.front { return Text("Say what to change") }
-        return Text("Your answer")
+        room.desk.placeholder(writing: room.isWriting).map { Text(verbatim: $0) } ?? Text("Send follow up")
     }
 
     private var send: some View {

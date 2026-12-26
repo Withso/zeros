@@ -190,6 +190,8 @@ struct SessionQuestionSmall: View {
     let draft: LiveAskDraft
     /// What the message field holds: a question without ready answers says where to write until you do.
     let words: String
+    /// Puts the keyboard away and shows the whole card.
+    let open: () -> Void
 
     var body: some View {
         let page = SessionQuestionWords.page(draft, of: question)
@@ -201,6 +203,9 @@ struct SessionQuestionSmall: View {
                     .lineLimit(1).padding(.horizontal, 2)
             }
         }
+        .contentShape(.rect(cornerRadius: SessionCardMetrics.radius))
+        .onTapGesture(perform: open)
+        .accessibilityAction(named: Text("Show the answers"), open)
         .accessibilityIdentifier("ask-question-small")
     }
 }
