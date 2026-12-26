@@ -639,3 +639,68 @@ describe("Local fast-path flush ordering", () => {
     expect(slot(placement.chat).messages[0]?.kind === "text" && (slot(placement.chat).messages[0] as { modelFallback?: unknown }).modelFallback).toBeTruthy();
   });
 });
+
+it.each(["cold", "loading", "evicted during read"] as const)(
+  "keeps a %s transcript inactive and catches up a stale loading window during the turn", async phase => {
+    const local = placements[0];
+    open(local, "codex");
+    const store = useSessionsStore.getState();
+    const h = start();
+    const event = (update: object) => ({
+      agentId: "codex", chatId: local.chat, notification: { sessionId: local.route, update: { toolCallId: "a", ...update } },
+    });
+    store.patchSession(local.chat, { transcriptState: "resident" });
+    h.emit("AGENT_SESSION_UPDATE", event({ sessionUpdate: "tool_call", title: "Inspect", status: "in_progress" }));
+    h.frame();
+    const captured = slot(local.chat).messages;
+    const completed = { ...captured[0], status: "completed", rawOutput: "full" };
+    h.readLocalTool.mockResolvedValue(completed);
+    if (phase !== "evicted during read") store.patchSession(local.chat, {
+      transcriptState: phase, messages: [], transcriptDirty: false,
+    });
+    h.emit("AGENT_SESSION_UPDATE", { ...event({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: "fallback" }),
+      localToolResult: "tool-a" });
+    if (phase === "evicted during read") store.evictTranscript(local.chat);
+    h.frame();
+    await Promise.resolve();
+    expect(slot(local.chat).messages).toEqual([]);
+    if (phase === "evicted during read") {
+      expect(h.readLocalTool).toHaveBeenCalledOnce();
+      expect(slot(local.chat).transcriptState).toBe("cold");
+      return;
+    }
+    expect(h.readLocalTool).not.toHaveBeenCalled();
+    expect(slot(local.chat).transcriptDirty).toBe(true);
+    if (phase === "loading") {
+      store.patchSession(local.chat, { transcriptState: "resident", transcriptDirty: false, messages: captured });
+      await Promise.resolve();
+      expect(slot(local.chat).status).toBe("streaming");
+      expect(slot(local.chat).messages).toEqual([completed]);
+      expect(h.readLocalTool).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it("publishes one compact tool start after both reads fail and completes that row normally", async () => {
+  const local = placements[0];
+  open(local, "codex");
+  useSessionsStore.getState().patchSession(local.chat, { transcriptState: "resident" });
+  const h = start();
+  const content = [{ type: "content", content: { type: "text", text: "This result is too large." } }];
+  h.readLocalTool.mockRejectedValue(new Error("offline"));
+  h.emit("AGENT_SESSION_UPDATE", {
+    agentId: "codex", chatId: local.chat, localToolResult: "tool-a",
+    notification: { sessionId: local.route, update: { sessionUpdate: "tool_call", toolCallId: "a", status: "in_progress", content } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  h.frame();
+  expect(h.readLocalTool).toHaveBeenCalledTimes(2);
+  expect(slot(local.chat).messages).toMatchObject([{ id: "tool-a", status: "in_progress", content }]);
+  h.emit("AGENT_SESSION_UPDATE", {
+    agentId: "codex", chatId: local.chat, notification: { sessionId: local.route, update: {
+      sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed", rawOutput: "finished",
+    } },
+  });
+  h.frame();
+  expect(slot(local.chat).messages).toMatchObject([{ id: "tool-a", status: "completed", rawOutput: "finished" }]);
+});

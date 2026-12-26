@@ -942,7 +942,7 @@ export function AgentSessionsProvider({
     const readTool = (bridge as Partial<Pick<WorkspaceRuntimeClient, "readLocalTool">>).readLocalTool?.bind(bridge);
     const localTools = readTool ? new LocalToolResults(getStore,
       chatId => document.visibilityState !== "hidden" && chatInView(chatId),
-      readTool) : null;
+      readTool, useSessionsStore.subscribe) : null;
     const offTools = localTools && subscribeChatsInView(localTools.shown);
     if (localTools) document.addEventListener("visibilitychange", localTools.shown);
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {

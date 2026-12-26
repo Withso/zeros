@@ -28,7 +28,7 @@ it("keeps hidden chats quiet, repairs several tools in place and preserves a lat
   let visible = false;
   const held = pending();
   const read = vi.fn(async (_chat: string, id: string) => id === "a" ? held.promise : tool(id, "second"));
-  const results = new LocalToolResults(store, () => visible, read);
+  const results = new LocalToolResults(store, () => visible, read, useSessionsStore.subscribe);
   notice(results);
   notice(results, "b");
   expect(read).not.toHaveBeenCalled();
@@ -44,7 +44,7 @@ it("keeps hidden chats quiet, repairs several tools in place and preserves a lat
 it("replaces a pending read with a later notice for the same result", async () => {
   const held = pending();
   const read = vi.fn().mockReturnValueOnce(held.promise).mockResolvedValueOnce(tool("a", "newer"));
-  const results = new LocalToolResults(store, () => true, read);
+  const results = new LocalToolResults(store, () => true, read, useSessionsStore.subscribe);
   notice(results);
   notice(results);
   held.done(tool("a", "older"));
@@ -54,7 +54,7 @@ it("replaces a pending read with a later notice for the same result", async () =
 it("does not replace a newer live result, or publish after the execution changes", async () => {
   for (const executionId of ["run", "next"]) {
     const held = pending();
-    const results = new LocalToolResults(store, () => true, () => held.promise);
+    const results = new LocalToolResults(store, () => true, () => held.promise, useSessionsStore.subscribe);
     notice(results);
     store().patchSession("chat", { executionId, ...(executionId === "run" && { messages: [tool("a", "live")] }) });
     held.done(tool("a", "late"));
@@ -66,7 +66,7 @@ it("does not replace a newer live result, or publish after the execution changes
 it("recovers after one failure, then stops with the supplied fallback if the result stays unavailable", async () => {
   const read = vi.fn().mockRejectedValue(new Error("disconnected"))
     .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(tool("a", "ready"));
-  const results = new LocalToolResults(store, () => true, read);
+  const results = new LocalToolResults(store, () => true, read, useSessionsStore.subscribe);
   notice(results);
   notice(results, "b");
   await vi.waitFor(() => expect(messages()[1]).toMatchObject({ status: "completed", rawOutput: "too large" }));
@@ -78,7 +78,7 @@ it("cancels remaining pieces when switching away and resumes when shown", async 
   const held = pending();
   let visible = true;
   const read = vi.fn().mockReturnValueOnce(held.promise).mockResolvedValueOnce(tool("a", "current"));
-  const results = new LocalToolResults(store, () => visible, read);
+  const results = new LocalToolResults(store, () => visible, read, useSessionsStore.subscribe);
   notice(results);
   visible = false;
   results.shown();
@@ -89,4 +89,73 @@ it("cancels remaining pieces when switching away and resumes when shown", async 
   visible = true;
   results.shown();
   await vi.waitFor(() => expect(messages()[0]).toEqual(tool("a", "current")));
+});
+
+it.each(["saved", "fallback"])("keeps late parent and title changes with the %s result", async source => {
+  const held = pending();
+  const read = vi.fn().mockRejectedValue(new Error("offline")).mockReturnValueOnce(
+    held.promise.then(row => {
+      if (source === "fallback") throw new Error("offline");
+      return row;
+    }),
+  );
+  const results = new LocalToolResults(store, () => true, read, useSessionsStore.subscribe);
+  notice(results);
+  store().applyBridgeUpdate({ sessionId: "run", update: {
+    sessionUpdate: "message_parent_update", messageIds: ["a"], parentToolId: "parent",
+  } });
+  store().applyBridgeUpdate({ sessionId: "run", update: {
+    sessionUpdate: "tool_call_update", toolCallId: "a", title: "Inspect file",
+  } });
+  held.done(tool("a", "full"));
+  await vi.waitFor(() => expect(messages()[0]).toMatchObject({
+    parentToolId: "parent", title: "Inspect file", status: "completed", rawOutput: source === "saved" ? "full" : "too large",
+  }));
+  expect(read).toHaveBeenCalledTimes(source === "saved" ? 1 : 2);
+});
+
+it.each(["hidden", "queued"])("discards a %s notice superseded by a live result before its read", async state => {
+  const held = pending();
+  let visible = state === "queued";
+  const read = vi.fn(async (_chat: string, id: string) => id === "a" ? held.promise : tool(id, "stale"));
+  const results = new LocalToolResults(store, () => visible, read, useSessionsStore.subscribe);
+  notice(results);
+  notice(results, "b");
+  store().applyBridgeUpdate({ sessionId: "run", update: {
+    sessionUpdate: "tool_call_update", toolCallId: "b", status: "completed", rawOutput: "live",
+  } });
+  visible = true;
+  results.shown();
+  held.done(tool("a", "first"));
+  await vi.waitFor(() => expect(messages()[0]).toEqual(tool("a", "first")));
+  expect(messages()[1]).toMatchObject({ rawOutput: "live" });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("does not restore a retracted tool result", async () => {
+  const held = pending();
+  const results = new LocalToolResults(store, () => true, () => held.promise, useSessionsStore.subscribe);
+  notice(results);
+  store().applyBridgeUpdate({ sessionId: "run", update: {
+    sessionUpdate: "tool_result_retraction", toolCallIds: ["a"],
+  } });
+  held.done(tool("a", "late"));
+  await held.promise;
+  expect(messages()[0]).toMatchObject({ resultRetracted: true, rawOutput: undefined });
+});
+
+it("does not publish a fallback over a small result arriving during the second read", async () => {
+  const held = pending();
+  const failure = held.promise.then(() => { throw new Error("offline"); });
+  const read = vi.fn().mockRejectedValueOnce(new Error("offline")).mockReturnValueOnce(failure);
+  const results = new LocalToolResults(store, () => true, read, useSessionsStore.subscribe);
+  notice(results);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  store().applyBridgeUpdate({ sessionId: "run", update: {
+    sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed", rawOutput: "small",
+  } });
+  held.done(tool("a"));
+  await expect(failure).rejects.toThrow("offline");
+  expect(messages()[0]).toMatchObject({ status: "completed", rawOutput: "small" });
+  expect(read).toHaveBeenCalledTimes(2);
 });
