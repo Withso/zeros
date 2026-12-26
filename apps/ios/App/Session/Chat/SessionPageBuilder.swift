@@ -277,8 +277,7 @@ nonisolated struct SessionPageBuilder {
         // The line in the chat says it already.
         if let newest, SessionLineReader.isCompaction(newest), newest.isOpen { return nil }
         if place.writing != nil { return SessionLive(text: SessionStepWords.writing, since: start) }
-        let work = feed.work()
-        if work != nil { feed.hand() }
+        let work = feed.hand()
         // A command that was sent to the background goes on beside the agent's own steps.
         if let running = work?.steps.last(where: { $0.state == .running && $0.row.toolKind != "background_task" }) {
             return SessionLive(text: running.doing, since: work?.startedAt ?? start, work: work)

@@ -8,7 +8,8 @@ nonisolated struct SessionFeed {
     private(set) var pending: [SessionStep] = []
     /// A row's own id that a group or card already goes by.
     private let known: Set<String>
-    private(set) var used: Set<String> = []
+    /// The group that the live line has.
+    private var handed: SessionWork?
 
     init(known: Set<String>) { self.known = known }
 
@@ -29,14 +30,17 @@ nonisolated struct SessionFeed {
     /// The steps that wait for your answer stand above the field, so they aren't in the chat yet.
     mutating func leaveOutRunning() { pending.removeAll { $0.state == .running } }
 
-    /// The group is the live line's now.
-    mutating func hand() { pending = [] }
+    /// Gives the group to the live line, in place of the chat.
+    mutating func hand() -> SessionWork? {
+        handed = work()
+        pending = []
+        return handed
+    }
 
     /// The group as it is now. Its id is its first step's. When older rows come in front of it, it keeps the one it had.
-    mutating func work() -> SessionWork? {
+    private func work() -> SessionWork? {
         guard let first = pending.first else { return nil }
         let id = pending.first { known.contains($0.id) }?.id ?? first.id
-        used.insert(id)
         return SessionWork(id: id, steps: pending, title: SessionWorkTitle.make(pending))
     }
 
@@ -50,10 +54,20 @@ nonisolated struct SessionFeed {
         }
     }
 
-    private mutating func id(of helpers: [SessionHelper]) -> String {
-        let id = helpers.first { known.contains($0.id) }?.id ?? helpers[0].id
-        used.insert(id)
-        return id
+    private func id(of helpers: [SessionHelper]) -> String { helpers.first { known.contains($0.id) }?.id ?? helpers[0].id }
+
+    /// The ids that its groups and cards go by.
+    var used: Set<String> {
+        var ids: Set<String> = []
+        for item in items {
+            switch item {
+            case .work(let work): ids.insert(work.id)
+            case .helpers(let card): ids.insert(card.id)
+            default: break
+            }
+        }
+        if let handed { ids.insert(handed.id) }
+        return ids
     }
 }
 
