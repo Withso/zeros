@@ -704,3 +704,107 @@ it("publishes one compact tool start after both reads fail and completes that ro
   h.frame();
   expect(slot(local.chat).messages).toMatchObject([{ id: "tool-a", status: "completed", rawOutput: "finished" }]);
 });
+
+function streamingLoad() {
+  const local = placements[0];
+  open(local, "codex");
+  const store = useSessionsStore.getState();
+  store.patchSession(local.chat, { transcriptState: "loading" });
+  const h = start();
+  const emit = (update: object, large = false) => {
+    h.emit("AGENT_SESSION_UPDATE", {
+      agentId: "codex", chatId: local.chat, ...(large && { localToolResult: "tool-a" }),
+      notification: { sessionId: local.route, update: { toolCallId: "a", ...update } },
+    });
+    h.frame();
+  };
+  const earlier = { kind: "text", id: "earlier", role: "agent", text: "Earlier", createdAt: 1 } as const;
+  const first = { kind: "tool", toolKind: "read", id: "tool-a", toolCallId: "a", title: "Inspect", status: "in_progress", createdAt: 2, updatedAt: 2 } as const;
+  const last = { ...first, status: "completed", rawOutput: "full" };
+  const finish = (hasStart = false) => store.patchSession(local.chat, {
+    transcriptState: "resident", transcriptDirty: false, messages: hasStart ? [earlier, first] : [earlier],
+  });
+  const begin = () => emit({ sessionUpdate: "tool_call", title: "Inspect", status: "in_progress" });
+  const settle = (large: boolean) => emit({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: large ? "fallback" : "full" }, large);
+  return { h, local, store, emit, earlier, first, last, finish, begin, settle, rows: () => slot(local.chat).messages };
+}
+
+for (const large of [true, false]) {
+  it.each([true, false])(`recovers a ${large ? "large" : "small"} tool before later live text when the snapshot included its start: %s`, async hasStart => {
+    const { h, local, last, begin, settle, finish, earlier, rows } = streamingLoad();
+    if (!hasStart) begin();
+    settle(large);
+    expect(slot(local.chat).transcriptDirty).toBe(true);
+    expect(h.readLocalTool).not.toHaveBeenCalled();
+    h.readLocalTool.mockResolvedValue(last);
+    finish(hasStart);
+    h.emit("AGENT_SESSION_UPDATE", chunk(local, "Goodbye"));
+    h.frame();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rows()).toMatchObject([earlier, last, { text: "Goodbye" }]);
+    expect(h.readLocalTool).toHaveBeenCalledOnce();
+    expect(slot(local.chat).status).toBe("streaming");
+  });
+}
+
+it("waits for visibility and recovers only the tools started during this load in order", async () => {
+  const { h, begin, settle, emit, finish, earlier, last, rows } = streamingLoad();
+  h.visibility("hidden");
+  begin();
+  emit({ sessionUpdate: "tool_call", toolCallId: "b", title: "Second", status: "in_progress" });
+  settle(true);
+  emit({ sessionUpdate: "tool_call_update", toolCallId: "older", status: "completed" });
+  const second = { ...last, id: "tool-b", toolCallId: "b" };
+  h.readLocalTool.mockImplementation(async (_chat, id) => id === "a" ? last : second);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.readLocalTool).not.toHaveBeenCalled();
+  h.visibility("visible");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(rows()).toEqual([earlier, last, second]);
+  expect(h.readLocalTool).toHaveBeenCalledTimes(2);
+});
+
+it.each(["empty", "failed", "retracted", "new execution", "evicted"] as const)(
+  "never inserts an unconfirmed start from a load (%s)", async state => {
+    const { h, local, store, begin, settle, emit, finish, last, earlier, rows } = streamingLoad();
+    begin();
+    settle(true);
+    if (state === "failed") h.readLocalTool.mockRejectedValue(new Error("offline"));
+    else h.readLocalTool.mockResolvedValue(state === "empty" ? undefined : last);
+    finish();
+    if (state === "retracted") emit({ sessionUpdate: "tool_result_retraction", toolCallIds: ["a"] });
+    if (state === "new execution") store.patchSession(local.chat, { executionId: "next" });
+    if (state === "evicted") store.evictTranscript(local.chat);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rows()).toEqual(state === "evicted" ? [] : [earlier]);
+    expect(h.readLocalTool).toHaveBeenCalledTimes(state === "empty" || state === "failed" ? 2 : 1);
+  },
+);
+
+it.each([true, false])("keeps a completion arriving after the load while the missing start is being read (large %s)", async large => {
+  const { h, begin, finish, settle, first, last, earlier, rows } = streamingLoad();
+  begin();
+  h.readLocalTool.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+  finish();
+  settle(large);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(rows()).toEqual([earlier, last]);
+  expect(h.readLocalTool).toHaveBeenCalledTimes(2);
+});
+
+it("does not replay a buffered Local start after the catch-up has already confirmed it", async () => {
+  const { h, local, finish, last, earlier, rows } = streamingLoad();
+  h.readLocalTool.mockResolvedValue(last);
+  for (const sessionUpdate of ["tool_call", "tool_call_update"]) {
+    h.emit("AGENT_SESSION_UPDATE", {
+      agentId: "codex", chatId: local.chat, notification: { sessionId: local.route, update: {
+        toolCallId: "a", sessionUpdate, status: sessionUpdate === "tool_call" ? "in_progress" : "completed",
+      } },
+    });
+  }
+  finish();
+  await Promise.resolve();
+  h.frame();
+  expect(rows()).toEqual([earlier, last]);
+});

@@ -2,8 +2,9 @@ import type { AgentToolMessage } from "@zeros/protocol/agent-messages";
 import type { AgentSessionUpdateMessage } from "@zeros/protocol/messages";
 import type { SessionsStoreState } from "./sessions-store";
 
-type Notice = { chatId: string; execution: string; id: string; tool: string; fallback: AgentSessionUpdateMessage["notification"] };
-type Pending = Notice & { before: AgentToolMessage };
+type Notice = { chatId: string; execution: string; id: string; tool: string; fallback?: AgentSessionUpdateMessage["notification"] };
+type Pending = Notice & ({ before: AgentToolMessage; cursor?: never } | { before?: never; cursor: { after?: string } });
+type Load = { execution: string; tools: Map<string, boolean> };
 
 // A late parent or title changes the row object without replacing the result.
 // Compare against delivery, even if this read starts much later.
@@ -26,8 +27,9 @@ function withLiveMetadata(result: AgentToolMessage, before: AgentToolMessage, li
  * not a tail that could miss it or replace the text arriving after it. */
 export class LocalToolResults {
   private pending = new Map<string, Pending>();
-  private loading = new Map<string, () => void>();
-  private active?: { notice: Notice; controller: AbortController };
+  private loading = new Map<string, Load>();
+  private unsubscribe?: () => void;
+  private active?: { notice: Pending; controller: AbortController };
 
   constructor(
     private store: () => Pick<SessionsStoreState, "sessions" | "setSession" | "applyBridgeUpdate">,
@@ -36,36 +38,78 @@ export class LocalToolResults {
     private subscribe: (listener: () => void) => () => void,
   ) {}
 
-  changed(chatId: string, execution: string, id: string, tool: string, fallback: Notice["fallback"]) {
-    const key = JSON.stringify([chatId, id]);
+  // The engine can append new tools while an earlier row is still arriving
+  // in pieces. Only a start seen during this load proves a missing row belongs
+  // here. An update alone might refer to a tool far above this window.
+  duringLoad(chatId: string, execution: string, tool: string, started: boolean) {
+    const slot = this.store().sessions[chatId];
+    if (slot?.transcriptState !== "loading" || (slot.executionId ?? slot.sessionId) !== execution) return;
+    let load = this.loading.get(chatId);
+    if (!load) {
+      load = { execution, tools: new Map() };
+      this.loading.set(chatId, load);
+      this.unsubscribe ??= this.subscribe(this.checkLoads);
+    }
+    load.tools.set(tool, started || !!load.tools.get(tool));
+  }
+
+  // A result can arrive after hydration but before its missing start
+  // returns. A queued read will see it. Restart only an already active read.
+  completed(chatId: string, execution: string, tool: string) {
+    const notice = this.active?.notice;
+    if (notice?.cursor && notice.chatId === chatId && notice.execution === execution && notice.tool === tool)
+      this.active?.controller.abort();
+  }
+
+  retract(chatId: string, execution: string, tools: string[]) {
+    const load = this.loading.get(chatId);
+    for (const tool of tools) {
+      if (load?.execution === execution) load.tools.delete(tool);
+      const key = JSON.stringify([chatId, "tool-" + tool]);
+      if (this.pending.get(key)?.execution === execution) this.cancel(key);
+    }
+  }
+
+  private checkLoads = () => {
+    const { sessions } = this.store();
+    for (const [key, notice] of this.pending) {
+      const slot = sessions[notice.chatId];
+      if (slot?.transcriptState !== "resident" || (slot.executionId ?? slot.sessionId) !== notice.execution) this.cancel(key);
+    }
+    for (const [chatId, { execution, tools }] of this.loading) {
+      const slot = sessions[chatId];
+      const same = slot && (slot.executionId ?? slot.sessionId) === execution;
+      if (same && slot.transcriptState === "loading") continue;
+      this.loading.delete(chatId);
+      if (!same || slot.transcriptState !== "resident" || slot.status !== "streaming") continue;
+      // Serial reads advance one cursor. Text arriving after this snapshot stays after the tools.
+      const cursor = { after: slot.messages.at(-1)?.id };
+      for (const [tool, started] of tools) {
+        const id = "tool-" + tool;
+        const row = slot.messages.find(m => m.id === id);
+        const notice = { chatId, execution, id, tool };
+        const key = JSON.stringify([chatId, id]);
+        if (!row && started) this.pending.set(key, { ...notice, cursor });
+        if (row?.kind === "tool" && !row.resultRetracted && row.status !== "completed" && row.status !== "failed")
+          this.pending.set(key, { ...notice, before: row });
+      }
+    }
+    this.shown();
+  };
+
+  private cancel(key: string) {
     if (this.active && this.pending.get(key) === this.active.notice) this.active.controller.abort();
     this.pending.delete(key);
-    this.loading.get(key)?.();
-    this.loading.delete(key);
+  }
+
+  changed(chatId: string, execution: string, id: string, tool: string, fallback: Notice["fallback"]) {
+    const key = JSON.stringify([chatId, id]);
     const notice = { chatId, execution, id, tool, fallback };
     const slot = this.store().sessions[chatId];
-    if (!slot || (slot.executionId ?? slot.sessionId) !== execution) return;
-    if (slot.transcriptState !== "resident") {
-      // Keep the normal dirty signal. Local streaming skips a tail reconcile,
-      // so a load that captured just the start still needs this saved row.
-      this.applyFallback(notice);
-      if (slot.transcriptState === "loading") {
-        const unsubscribe = this.subscribe(() => {
-          const current = this.store().sessions[chatId];
-          if (current?.transcriptState === "loading" && (current.executionId ?? current.sessionId) === execution) return;
-          unsubscribe();
-          this.loading.delete(key);
-          const row = this.current(notice);
-          if (!row || row.resultRetracted || row.status === "completed" || row.status === "failed") return;
-          this.pending.set(key, { ...notice, before: row });
-          this.shown();
-        });
-        this.loading.set(key, unsubscribe);
-      }
-      return;
-    }
-    const before = this.current(notice);
-    if (!before) return;
+    if (slot?.transcriptState !== "resident" || (slot.executionId ?? slot.sessionId) !== execution) return;
+    const before = slot.messages.find(m => m.id === id);
+    if (before?.kind !== "tool") return;
+    this.cancel(key);
     this.pending.set(key, { ...notice, before });
     this.shown();
   }
@@ -76,9 +120,8 @@ export class LocalToolResults {
       return;
     }
     for (const [key, notice] of this.pending) {
-      const live = this.current(notice);
-      if (!live || !sameResult(notice.before, live)) { this.pending.delete(key); continue; }
       if (!this.visible(notice.chatId)) continue;
+      if (!this.current(notice)) { this.pending.delete(key); continue; }
       const controller = new AbortController();
       this.active = { notice, controller };
       void this.recover(key, notice, controller.signal).finally(() => {
@@ -87,26 +130,38 @@ export class LocalToolResults {
       });
       break;
     }
+    if (!this.loading.size && !this.pending.size) {
+      this.unsubscribe?.();
+      this.unsubscribe = undefined;
+    }
   };
 
   stop() {
-    for (const unsubscribe of this.loading.values()) unsubscribe();
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     this.loading.clear();
     this.pending.clear();
     this.active?.controller.abort();
   }
 
-  private current({ chatId, execution, id }: Notice) {
+  private current({ chatId, execution, id, before, cursor }: Pending) {
     const slot = this.store().sessions[chatId];
     if (slot?.transcriptState !== "resident" || (slot.executionId ?? slot.sessionId) !== execution) return;
-    const row = slot.messages.find(m => m.id === id);
-    return row?.kind === "tool" ? row : undefined;
+    const at = slot.messages.findIndex(m => m.id === id);
+    if (cursor) {
+      if (at >= 0) return;
+      const index = cursor.after ? slot.messages.findIndex(m => m.id === cursor.after) + 1 : 0;
+      if (!index && cursor.after) return;
+      return { slot, index, cursor };
+    }
+    const row = slot.messages[at];
+    if (row?.kind === "tool" && sameResult(before, row)) return { slot, index: at, before, row };
   }
 
   private applyFallback({ chatId, fallback }: Notice) {
     // The listener already published a compact tool_call before the read.
-    if (fallback.update.sessionUpdate === "tool_call_update") {
-      this.store().applyBridgeUpdate({ ...fallback, chatId } as Notice["fallback"]);
+    if (fallback?.update.sessionUpdate === "tool_call_update") {
+      this.store().applyBridgeUpdate({ ...fallback, chatId } as typeof fallback);
     }
   }
 
@@ -121,16 +176,21 @@ export class LocalToolResults {
         // carries a terminal status and explanation if both reads fail.
       }
       if (signal.aborted || this.pending.get(key) !== notice || !this.visible(chatId)) return;
-      const live = this.current(notice);
-      if (!live || !sameResult(notice.before, live)) { this.pending.delete(key); return; }
+      const target = this.current(notice);
+      if (!target) { this.pending.delete(key); return; }
       if (!result && attempt === 0) continue;
       this.pending.delete(key);
       if (!result) return this.applyFallback(notice);
-      const merged = withLiveMetadata(result, notice.before, live);
-      const store = this.store();
-      const slot = store.sessions[chatId];
-      store.setSession(chatId, { ...slot, transcriptPresentation: null,
-        messages: slot.messages.map(m => m === live ? merged : m) });
+      const { slot } = target;
+      const messages = slot.messages.slice();
+      if (target.cursor) {
+        if (result.resultRetracted) return;
+        messages.splice(target.index, 0, result);
+        target.cursor.after = result.id;
+      } else {
+        messages[target.index] = withLiveMetadata(result, target.before, target.row);
+      }
+      this.store().setSession(chatId, { ...slot, transcriptPresentation: null, messages });
       return;
     }
   }

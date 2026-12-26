@@ -1113,15 +1113,28 @@ export function AgentSessionsProvider({
         )
           turnProducedOutputRef.current.set(chatId, true);
       }
-      if (localTools && msg.localToolResult && chatId && !parseCloudScopedId(chatId) &&
-          !isCloudWorkspace(state.sessions[chatId]?.cwd ?? "") && !isRemoteSession(chatId, sourceExecution, ...slotIdentities(state.sessions[chatId]))) {
-        const update = msg.notification.update;
-        if ((update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "tool_call") &&
-            msg.localToolResult === `tool-${update.toolCallId}`) {
-          // Publish the start first, even if both frames arrived in one paint.
-          if (update.sessionUpdate === "tool_call") updateBuffer.push({ ...msg.notification, chatId } as SessionNotification);
+      const update = msg.notification.update;
+      if (localTools && chatId && (update.sessionUpdate === "tool_result_retraction" || update.sessionUpdate === "message_retraction")) {
+        localTools.retract(chatId, sourceExecution,
+          update.sessionUpdate === "tool_result_retraction" ? update.toolCallIds : update.messageIds);
+      }
+      if (localTools && chatId && (update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "tool_call")) {
+        const start = update.sessionUpdate === "tool_call";
+        const settled = update.status === "completed" || update.status === "failed";
+        if (settled) localTools.completed(chatId, sourceExecution, update.toolCallId);
+        const slot = state.sessions[chatId];
+        const loading = slot?.transcriptState === "loading" && (start || settled);
+        const compact = msg.localToolResult === `tool-${update.toolCallId}`;
+        if ((compact || loading) && !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd ?? "") &&
+            !isRemoteSession(chatId, sourceExecution, ...slotIdentities(slot))) {
+          if (loading) localTools.duringLoad(chatId, sourceExecution, update.toolCallId, start);
+          // Mark a cold/loading transcript dirty before hydration can finish.
+          // A resident start must likewise precede its saved result.
+          const resident = slot?.transcriptState === "resident";
+          if (!resident || start) updateBuffer.push({ ...msg.notification, chatId } as SessionNotification);
           scheduler.flushNow();
-          localTools.changed(chatId, sourceExecution, msg.localToolResult, update.toolCallId, msg.notification);
+          if (resident && msg.localToolResult)
+            localTools.changed(chatId, sourceExecution, msg.localToolResult, update.toolCallId, msg.notification);
           return;
         }
       }
@@ -1132,7 +1145,6 @@ export function AgentSessionsProvider({
           ? ({ ...msg.notification, chatId: msg.chatId } as SessionNotification)
           : msg.notification,
       );
-      const update = msg.notification.update;
       const tail = chatId ? state.sessions[chatId]?.messages.at(-1) : undefined;
       const firstLocalText = update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" &&
         !!update.content.text && (tail?.kind !== "text" || tail.role !== "agent" || !tail.text ||
