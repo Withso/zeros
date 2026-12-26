@@ -264,6 +264,8 @@ export interface ComposerEditorApi {
   clear: () => void;
   /** Replace the document from a draft/edit seed. */
   setContent: (content: ComposerInitialContent) => void;
+  /** The same with the caret at the end, and no menu opening at the last word. */
+  showContent: (content: ComposerInitialContent) => void;
   /** Replace the document with plain text (no pills). */
   setText: (text: string) => void;
   /** Append plain text at the end (⌥-click element context, etc.); focuses
@@ -1509,6 +1511,12 @@ export function useComposerEditor(
     ed.view.focus();
   }, []);
 
+  const showContent = useCallback((content: ComposerInitialContent) => store.place(() => {
+    setContent(content);
+    focus();
+    return editorRef.current?.state.doc ?? null;
+  }), [focus, setContent, store]);
+
   // setEditable emits an update without changing the document; publish that
   // boolean once for every pill action.
   const editable = useSyncExternalStore(
@@ -1620,6 +1628,7 @@ export function useComposerEditor(
     stagedSourceKeys,
     clear,
     setContent,
+    showContent,
     setText,
     appendText,
     focus,

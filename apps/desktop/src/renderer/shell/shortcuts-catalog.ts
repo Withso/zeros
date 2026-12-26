@@ -305,6 +305,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["permission", "plan", "mode", "approval", "bypass"],
       },
       {
+        id: "recall-prompts",
+        label: "Bring back earlier prompts (in empty composer)",
+        keys: ["↑", "↓"],
+        keywords: ["history", "last", "previous", "message", "resend", "again"],
+      },
+      {
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],
