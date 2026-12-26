@@ -53,6 +53,22 @@ describe("owner Bot requests", () => {
     expect((await getBot(org, id)).projectId).toBeNull();
   });
 
+  it("reads why a Bot failed and whether it ever ran, and accepts a service that says neither", async () => {
+    const page = { messages: [{ id: "t", role: "user", text: "Hi", createdAt: new Date().toISOString(), status: "failed", failureReason: "wake_failed" }],
+      nextAfter: null, queue: [], activity: "failed", lifecycle: "active", hasRun: true, failureReason: "wake_failed" };
+    respond(page);
+    const read = await getBotMessages(org, id);
+    expect(read).toMatchObject({ hasRun: true, failureReason: "wake_failed" });
+    expect(read.messages[0]).toMatchObject({ status: "failed", failureReason: "wake_failed" });
+    // A reason this version doesn't know must not hide the Bot.
+    respond({ bot: { ...profileOf(null), hasRun: false, failureReason: "something_newer" } });
+    expect(await getBot(org, id)).toMatchObject({ hasRun: false, failureReason: "something_newer" });
+    respond({ bot: profileOf(null) });
+    const old = await getBot(org, id);
+    expect(old.hasRun).toBeUndefined();
+    expect(old.failureReason).toBeUndefined();
+  });
+
   it("keeps profile and conversation reads scoped to their destination", async () => {
     respond({ bot: { id: randomUUID() } });
     await expect(getBot(org, id)).rejects.toThrow();

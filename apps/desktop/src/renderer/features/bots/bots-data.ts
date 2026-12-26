@@ -179,6 +179,7 @@ export function publishProfile(scope: BotsScope, profile: BotProfile): void {
     const summary: BotSummary = {
       id: profile.id, name: profile.name, avatar: profile.avatar, revision: profile.revision,
       updatedAt: profile.updatedAt, lifecycle: profile.lifecycle, activity: profile.activity,
+      hasRun: profile.hasRun, failureReason: profile.failureReason,
     };
     const known = list.some((bot) => bot.id === profile.id);
     botsListCache.setData(key, known ? list.map((bot) => (bot.id === profile.id ? summary : bot)) : [summary, ...list]);

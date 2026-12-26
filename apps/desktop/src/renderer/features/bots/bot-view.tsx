@@ -4,7 +4,7 @@
 // and refetch everything they affect.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ServerCrash, Settings } from "lucide-react";
+import { ServerCrash, Settings, TriangleAlert } from "lucide-react";
 
 import {
   getBotFile,
@@ -48,10 +48,13 @@ import {
   profileModelSummary,
   queueAction,
   queueCountLabel,
+  wakeFailed,
   type SendBlocker,
 } from "./bots-model";
 import { botHistoryCache, botKey, readWholeHistory, refreshBot, useBotHistory, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, setBotDraft } from "./bots-nav";
+
+const NO_MESSAGES: BotMessage[] = [];
 
 export interface BotViewProps {
   scope: BotsScope;
@@ -89,12 +92,14 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   // Lifecycle writes carry the confirmed profile revision, never a guess at a newer one.
   const revision = profile.data?.revision ?? summary.revision;
   const queue = history.data?.queue ?? [];
-  const messages = history.data?.messages ?? [];
+  const messages = history.data?.messages ?? NO_MESSAGES;
   const archived = lifecycle === "archived";
   const recovery = recoveryOf(history.data);
-  // A paused Bot and a lost machine refuse new sends: the draft stays editable until Resume or Recover.
+  // The same machine may still come up. One that is gone needs a new one, so Recover says that instead.
+  const didntWake = lifecycle === "active" && recovery !== "replace" && wakeFailed(history.data);
+  // A paused Bot, a lost machine and one that didn't wake refuse new sends: the draft stays editable until Resume, Recover or Retry.
   const refusesSendRef = useRef(false);
-  refusesSendRef.current = lifecycle === "paused" || recovery !== null;
+  refusesSendRef.current = lifecycle === "paused" || recovery !== null || didntWake;
 
   const readError = profile.readError ?? history.readError;
   useEffect(() => {
@@ -257,7 +262,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, queueLength: queue.length });
+  const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = editing ? "Finish editing first" : undefined;
   // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
@@ -295,6 +300,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     },
     onDelete: (rowId: string) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId)),
   };
+  // The message the Bot didn't wake for waits in the card, not in the conversation. The service holds it:
+  // waking the machine lets it go on, once, so it can be neither edited nor sent again here.
+  const last = messages[messages.length - 1];
+  const waiting = didntWake && last?.role === "user" && wakeFailed(last) ? last : null;
+  const shownMessages = useMemo(() => (waiting ? messages.slice(0, -1) : messages), [messages, waiting]);
   let dock: ReactNode = null;
   if (kind === "restore") {
     dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
@@ -311,6 +321,24 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           reconnect: onReconnect,
           review: onOpenGeneral,
         })}
+        {...keptRowHandlers}
+      />
+    );
+  } else if (kind === "wake") {
+    dock = (
+      <PendingCard
+        kind="wake"
+        title={`${name} didn’t wake`}
+        lead={<TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
+        rows={waiting ? [{ id: waiting.id, text: waiting.text, editable: false }, ...keptRows] : keptRows}
+        // Starting this machine again is Recover. Without it nothing here can help, so nothing is offered.
+        action={recovery ? {
+          label: "Retry",
+          icon: "retry",
+          busy: busy === "recover",
+          disabledReason: editingReason,
+          onClick: () => void runAction("recover"),
+        } : null}
         {...keptRowHandlers}
       />
     );
@@ -374,9 +402,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // A turn that ended without an answer on a healthy machine: its outcome note
   // in the thread carries Retry, which sends the request again as a new send.
-  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending });
+  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
 
-  const recoverHint = recovery ? "Recover to send" : undefined;
+  const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
+  const wakeReason = didntWake ? `${name} didn’t wake.${recovery ? " Retry to send." : ""}` : undefined;
   const firstLoad = history.data === undefined;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-bot-view={id} data-bot-lifecycle={lifecycle}>
@@ -404,7 +433,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         <BotThread
           name={name}
           avatar={avatar}
-          messages={messages}
+          messages={shownMessages}
           pending={pending}
           live={live}
           emptyHint={archived ? undefined : `What should ${name} look into?`}
@@ -436,7 +465,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
             disabledReason={editing ? undefined
               : lifecycle === "paused" ? `${name} is paused. Resume to send.`
-                : recoverHint ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
+                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
             hint={recoverHint}
           />
         )}
