@@ -5,7 +5,7 @@ import ZerosCore
 nonisolated struct SessionFeed {
     private(set) var items: [SessionItem] = []
     /// The steps since the last thing that stands in the chat.
-    private(set) var pending: [SessionStep] = []
+    private var pending: [SessionStep] = []
     /// A row's own id that a group or card already goes by.
     private let known: Set<String>
     /// The group that the live line has.
@@ -75,7 +75,7 @@ nonisolated struct SessionFeed {
 nonisolated struct SessionPageMemory {
     private var steps: [String: SessionStep?] = [:]
     /// The ids that groups and cards of helpers go by.
-    fileprivate(set) var groups: Set<String> = []
+    private(set) var groups: Set<String> = []
 
     mutating func step(_ row: SessionRow) -> SessionStep? {
         if let step = steps[row.id], let step, step.row == row { return step }
@@ -84,5 +84,11 @@ nonisolated struct SessionPageMemory {
         return step
     }
 
-    mutating func keep(groups: Set<String>) { self.groups = groups }
+    /// Takes over the ids of the page that was just made, and lets go of rows that are no longer in the chat.
+    mutating func keep(groups: Set<String>, rows: [SessionRow]) {
+        self.groups = groups
+        guard steps.count > rows.count else { return }
+        let ids = Set(rows.map(\.id))
+        steps = steps.filter { ids.contains($0.key) }
+    }
 }

@@ -13,7 +13,7 @@ final class SessionChat {
     /// The agent has answered and stays only for its background tasks, as the workspace says with their list.
     var waitsForTasks = false
     /// Who wrote a message that isn't yours, by the message's id.
-    private(set) var senders: [String: String] = [:]
+    var senders: [String: String] = [:]
 
     @ObservationIgnored private let maker = SessionPageMaker()
     @ObservationIgnored private var senderBook: SessionSenderBook?

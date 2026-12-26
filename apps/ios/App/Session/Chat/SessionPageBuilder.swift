@@ -17,6 +17,7 @@ nonisolated extension SessionPage {
             var page = builder.build()
             page.startsHere = startsHere
             memory = builder.memory
+            memory.keep(groups: builder.groups, rows: rows)
             return page
         }
     }
@@ -30,7 +31,8 @@ nonisolated struct SessionPageBuilder {
     let blocks: (String, String) -> [SessionBlock]
 
     private var page = SessionPage()
-    private var groups: Set<String> = []
+    /// The ids that the groups and cards of this page go by.
+    private(set) var groups: Set<String> = []
     /// The helpers whose rows are being read, from the outermost on: broken rows could name each other as parents.
     private var opened: Set<String> = []
 
@@ -80,7 +82,6 @@ nonisolated struct SessionPageBuilder {
         // Your message has left this phone and isn't in the chat yet: the turn at work is its own.
         page.live = isComing ? SessionLive(text: SessionStepWords.thinking, since: inputs.deliveredAt) : live
         groups.formUnion(feed.used)
-        memory.keep(groups: groups)
         return page
     }
 
