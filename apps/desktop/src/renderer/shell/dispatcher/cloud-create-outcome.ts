@@ -14,7 +14,7 @@ import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
 import { forgetSectionWorkspaces, type OwnSectionId } from "../../state/sidebar-sections";
 import { rememberCreatePlacement } from "./create-placement";
-import { chooseCreateSection, restoreCreateSection } from "./create-section";
+import { openCreateSection, restoreCreateSection } from "./create-section";
 import type { DispatcherComposerConfiguration, DispatcherCreatePayload } from "./dispatcher-composer";
 
 export function showCloudCreateFailure(
@@ -190,12 +190,11 @@ export function watchCloudCreateOutcome({
               removeFailedWorkspace();
             },
           });
+          restoreCreateSection(draftKey, sectionId);
           if (showingAnotherDraft) {
             removeFailedWorkspace();
             return;
           }
-          // Its prompt is back in Create, which may be on screen already.
-          if (!showingFailedWorkspace) restoreCreateSection(sectionId);
         } catch {
           retained("Couldn't restore the Create draft on this device. Your prompt is still in the failed chat.");
           return;
@@ -203,7 +202,7 @@ export function watchCloudCreateOutcome({
         retained("Your prompt is still in the failed chat while Create loads.");
         if (showingFailedWorkspace) {
           rememberCreatePlacement("cloud");
-          chooseCreateSection(sectionId);
+          openCreateSection();
           state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
         }
         for (const listener of recoveryListeners) listener();
@@ -212,7 +211,7 @@ export function watchCloudCreateOutcome({
       } else {
         if (showingFailedWorkspace) {
           rememberCreatePlacement("cloud");
-          chooseCreateSection(sectionId);
+          openCreateSection(sectionId);
           state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
         }
         removeFailedWorkspace();

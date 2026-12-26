@@ -57,7 +57,7 @@ import {
 import { toast } from "../shared/ui/primitives/elements";
 import { useNativeRuntime } from "../platform/runtime";
 import type { OwnSectionId } from "../state/sidebar-sections";
-import { chooseCreateSection } from "./dispatcher/create-section";
+import { openCreateSection } from "./dispatcher/create-section";
 import { QuickStartDialog } from "./dialogs/quick-start";
 import { OpenGithubProjectDialog } from "./dialogs/open-github-project";
 import { AddLocalProjectDialog } from "./dialogs/add-local-project";
@@ -99,8 +99,8 @@ export interface AddProjectActions {
   /** Open the "Start from scratch" new-repo dialog. */
   quickStart: (options?: AddProjectOptions) => void;
   /** Open the new-workspace dispatcher — the unified "+ Create" launcher
-   *  (pick a project, type a task, pick the agent/model, Create), for one of
-   *  the person's sidebar sections or, without one, for none. */
+   *  (pick a project, type a task, pick the agent/model, Create). A + in
+   *  the sidebar names the section it stands in, null for none of the person's. */
   openDispatcher: (initialProjectId?: string, sectionId?: OwnSectionId | null) => void;
   /** Open the "Publish to GitHub" dialog for a LOCAL project — create a private
    *  repo, add origin, push. `defaultName` prefills the repo name (the project's
@@ -471,8 +471,8 @@ export function AddProjectProvider({
   }, []);
 
   const openDispatcher = useCallback(
-    (initialProjectId?: string, sectionId: OwnSectionId | null = null) => {
-      chooseCreateSection(sectionId);
+    (initialProjectId?: string, sectionId?: OwnSectionId | null) => {
+      openCreateSection(sectionId);
       dispatch({
         type: "OPEN_CREATE_PAGE",
         projectId: initialProjectId ?? null,

@@ -527,8 +527,9 @@ it("puts a new Local workspace in its section, and gives the section back with t
   const label = () => container.querySelector("[data-create-section-trigger]")?.getAttribute("aria-label");
   let refuse!: (error: Error) => void;
   s.createLocal.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
-  choice.chooseCreateSection(week);
+  choice.openCreateSection(week);
   await show();
+  await write("Fix the menu");
   expect(label()).toBe("Section: This week");
   await create();
   expect(placed()).toEqual(["ws"]);
@@ -540,6 +541,7 @@ it("puts a new Local workspace in its section, and gives the section back with t
   await act(async () => refuse(new Error("Refused")));
   await settle();
   expect([placed(), pending.usePendingWorkspacesStore.getState().creates]).toEqual([[], []]);
+  expect(label()).toBe("Section: This week");
   leave();
   await show();
   expect(label()).toBe("Section: This week");

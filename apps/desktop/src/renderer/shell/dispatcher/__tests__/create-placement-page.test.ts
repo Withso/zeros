@@ -173,7 +173,7 @@ import { peekCreateLinkRequest, requestCreateLink, resetCreateLinkRequestForTest
 import { useWorkspaceStore } from "../../../state/store";
 import type { DispatcherCreatePayload } from "../dispatcher-composer";
 import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
-import { chooseCreateSection } from "../create-section";
+import { openCreateSection, resetCreateSectionForTests } from "../create-section";
 import { setShownSections } from "../../../state/sidebar-section-actions";
 import { createOwnSection, deleteOwnSection, ownSections, resetOwnSectionsForTests, type OwnSection } from "../../../state/sidebar-sections";
 
@@ -238,7 +238,7 @@ beforeEach(() => {
   s.cloudSource = null;
   s.cloudTarget = null;
   resetCreateFromSourceRequestForTests();
-  chooseCreateSection(null);
+  resetCreateSectionForTests();
   resetOwnSectionsForTests();
   setShownSections({ owner: "local", onPage: true, onScreen: true });
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
@@ -635,7 +635,7 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
 
   it("puts the workspace in the section chosen in Create, for the owner that was shown then", async () => {
     const week = make("This week");
-    chooseCreateSection(week.id);
+    openCreateSection(week.id);
     const confirm = submit();
     const section = s.createCloud.mock.calls[0]![2] as { id: string; place(key: string): void };
     expect(section.id).toBe(week.id);
@@ -690,15 +690,15 @@ describe("Create's Section", () => {
 
   it("follows the + it was opened from, also while it is open, and is still there after a look at Settings", () => {
     const week = make("This week"), waiting = make("Waiting");
-    chooseCreateSection(week.id);
+    openCreateSection(week.id);
     render("local-zeros");
     expect(picker()?.getAttribute("aria-label")).toBe("Section: This week");
-    act(() => chooseCreateSection(waiting.id));
+    act(() => openCreateSection(waiting.id));
     expect(picker()?.getAttribute("aria-label")).toBe("Section: Waiting");
     // A repository's own + outside the sections.
-    act(() => chooseCreateSection(null));
+    act(() => openCreateSection(null));
     expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
-    act(() => chooseCreateSection(week.id));
+    act(() => openCreateSection(week.id));
     act(() => root!.unmount());
     root = createRoot(container);
     render("local-zeros");
@@ -708,7 +708,7 @@ describe("Create's Section", () => {
   it("reads None for a section that is deleted, and offers only the shown owner's", () => {
     const week = make("This week");
     make("Launch", "other");
-    chooseCreateSection(week.id);
+    openCreateSection(week.id);
     render();
     act(() => setShownSections({ owner: "other", onPage: true, onScreen: true }));
     expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
@@ -722,7 +722,7 @@ describe("Create's Section", () => {
   it("keeps the choice over a look at another computer, which has no sections", () => {
     s.machines = [{ hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true }];
     s.owners = { "host-a": ORG };
-    chooseCreateSection(make("This week").id);
+    openCreateSection(make("This week").id);
     render();
     const runOn = (name: string) => {
       act(() => { container.querySelector('[aria-label="Run on"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });

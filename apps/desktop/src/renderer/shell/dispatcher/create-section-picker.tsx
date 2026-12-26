@@ -33,11 +33,15 @@ export function CreateSectionPicker({ choice: { sections, value }, active, disab
       <Tooltip label={label} disabled={open}>
         <DropdownMenuTrigger asChild>
           <Button type="button" variant="ghost" disabled={disabled} aria-label={label} data-create-section-trigger=""
-            className="text-fg2 h-7 min-w-9 shrink-[99999] gap-1.5 px-2 text-sm font-normal hover:bg-transparent">
-            {/* It gives way before the project and the branches: to its name alone, then to an icon. */}
-            <LayoutList className={cn("hidden size-3.5 shrink-0", value ? "@max-[400px]/create-context:block" : "@max-[560px]/create-context:block")} />
-            <span className="text-fg3 shrink-0 @max-[560px]/create-context:hidden">Section</span>
-            <span className={cn("max-w-[140px] truncate", value ? "@max-[400px]/create-context:hidden" : "@max-[560px]/create-context:hidden")}>{name}</span>
+            className="text-fg2 h-7 min-w-32 shrink-[99999] gap-1.5 px-2 text-sm font-normal hover:bg-transparent @max-[600px]/create-context:min-w-14">
+            {/* It gives way before the project and the branches: an icon for the word, then a shorter name. */}
+            <LayoutList className={cn("hidden size-3.5 shrink-0 @max-[600px]/create-context:block", value && "text-fg1")} />
+            <span className="text-fg3 shrink-0 @max-[600px]/create-context:hidden">Section</span>
+            {/* A name with no room for a few letters wraps out of sight. */}
+            <span className="flex h-5 min-w-0 flex-wrap overflow-hidden leading-5">
+              <span className="h-5" />
+              <span className="max-w-[140px] flex-[1_0_36px] truncate text-left">{name}</span>
+            </span>
             <ChevronDown className="text-fg2 size-3 shrink-0" />
           </Button>
         </DropdownMenuTrigger>

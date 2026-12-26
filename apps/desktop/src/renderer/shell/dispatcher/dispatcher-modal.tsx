@@ -132,7 +132,7 @@ import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { CreatePage } from "./create-page";
-import { restoreCreateSection, settleCreateSection, useCreateSection } from "./create-section";
+import { carryCreateSection, restoreCreateSection, settleCreateSection, useCreateSection } from "./create-section";
 import { CreateSectionPicker } from "./create-section-picker";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
@@ -238,7 +238,6 @@ function ActiveDispatcherPage({
   onOpenGithubProject,
   onQuickStart,
 }: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, written: CreateComposerDraft | undefined): void }) {
-  const section = useCreateSection();
   const { projects: ownerProjects } = useOrganizationProjects();
   // unified-workspaces lists cloud repositories under an organization too; the
   // This Mac side shows local projects only.
@@ -431,10 +430,14 @@ function ActiveDispatcherPage({
   };
   const draftOwner = draftOwnerFor(placement);
   const draftKey = draftKeyFor(placement);
+  // One render before the repository that Create was opened for is selected.
+  const retargeting = placement === "local" && initialProjectId !== selectedProjectId && projects.some(project => project.id === initialProjectId);
+  const section = useCreateSection(retargeting ? null : draftKey);
   const choosePlacement = (next: CreatePlacement) => {
     if (next === placement || busy) return;
     const destination = draftKeyFor(next);
     const carried = !!draftKey && !!destination && createComposerDrafts.carry(draftKey, destination), to = carried && next === "cloud" ? parseCreateComposerDraftKey(destination) : null;
+    if (carried) carryCreateSection(draftKey, destination);
     if (to) removed.brought(to, createComposerDrafts.selectedProject(to.owner, "cloud"));
     rememberCreatePlacement(next);
     // The route's project hint named the side the user just left.
@@ -513,9 +516,9 @@ function ActiveDispatcherPage({
     try {
       const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode,
         place ? { id: place.sectionId, place: key => placeNewWorkspace(place, key) } : undefined);
-      // Unless the person came back to Create since, for the next one.
+      // A person who came back to Create since is at the next one already.
       const { activePage, navigationVersion } = useWorkspaceStore.getState();
-      if (activePage !== "create" || navigationVersion === submittedNavigation) settleCreateSection(place);
+      settleCreateSection(draftKey, activePage !== "create" || navigationVersion === submittedNavigation);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
       const target = { organizationId: document.organizationId, workspaceId: document.id };
       const folder = cloudWorkspaceKey(target);
@@ -728,7 +731,7 @@ function ActiveDispatcherPage({
       return;
     }
     if (place) placeNewWorkspace(place, prepared.workspaceId);
-    settleCreateSection(place);
+    settleCreateSection(draftKey, stillShowingCreate() || useWorkspaceStore.getState().activePage !== "create");
     const pendingToken = beginPendingCreate({
       repoRoot: project.repoRoot,
       repoSlug: project.repoSlug,
@@ -775,8 +778,7 @@ function ActiveDispatcherPage({
       }
       // An interrupted create can still finish after a restart, in its section.
       if (reason !== "interrupted") forgetSectionWorkspaces([prepared.workspaceId]);
-      // The prompt is still in Create, and so is its section.
-      if (place && useWorkspaceStore.getState().activePage !== "create") restoreCreateSection(place.sectionId);
+      restoreCreateSection(draftKey, place?.sectionId ?? null);
       finishPendingCreate(pendingToken);
     };
     const settleArchivedOptimisticChat = () => {

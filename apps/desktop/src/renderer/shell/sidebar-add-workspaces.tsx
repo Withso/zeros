@@ -11,7 +11,7 @@
 import { useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
-import { addToSection } from "../state/sidebar-section-actions";
+import { addToSection, useShownSections } from "../state/sidebar-section-actions";
 import type { OwnSection } from "../state/sidebar-sections";
 import { cn } from "../shared/ui/cn";
 import { getLastInputModality } from "../shared/ui/overlay-focus";
@@ -37,6 +37,7 @@ export function SidebarAddWorkspaces({ anchor, open, onOpenChange, ...props }: A
   onOpenChange: (open: boolean) => void;
 }) {
   const title = useId();
+  const { onPage } = useShownSections();
   return (
     // Modal, as the menu it comes from: the rows under it stay still, without
     // their cards.
@@ -56,7 +57,9 @@ export function SidebarAddWorkspaces({ anchor, open, onOpenChange, ...props }: A
           // It has no trigger of its own: back to the header, unless the mouse
           // closed it or something else took the focus, like ⌘K.
           event.preventDefault();
-          if (getLastInputModality() === "keyboard" && document.activeElement === document.body) anchor.current?.querySelector("button")?.focus();
+          if (getLastInputModality() !== "keyboard" || document.activeElement !== document.body) return;
+          // Home and Customize have only a peek of the sidebar, which goes now.
+          (onPage ? anchor.current?.querySelector("button") : document.querySelector<HTMLElement>("[data-rail-workspaces]"))?.focus();
         }}
       >
         <AddWorkspacesList {...props} title={title} onDone={() => onOpenChange(false)} />

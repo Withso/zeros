@@ -43,7 +43,7 @@ import { useOpenWorkspace } from "../state/use-open-workspace";
 import { useLatestCallback } from "../shared/lib/use-latest-callback";
 import { navigateCloudWorkspaceLink } from "./cloud-workspace-link-navigation";
 import { requestCreateLink } from "./dispatcher/create-link-request";
-import { chooseCreateSection } from "./dispatcher/create-section";
+import { openCreateSection } from "./dispatcher/create-section";
 
 type ReadChat = (row: ChatRowWire) => ChatThread;
 type WorkspaceNavigationLink = Exclude<NavigationLink, CreateLink | RemoteNavigationLink>;
@@ -51,7 +51,7 @@ type WorkspaceNavigationLink = Exclude<NavigationLink, CreateLink | RemoteNaviga
 /** Create in the selected owner, pre-filled; only the Create button creates. */
 export function openCreateLink(link: CreateLink): void {
   requestCreateLink({ repository: link.repository, branch: link.branch });
-  chooseCreateSection(null);
+  openCreateSection();
   useWorkspaceStore.getState().dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
 }
 

@@ -159,6 +159,11 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   await page.mouse.click(900, 700);
   await expect(list).toHaveCount(0);
   await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
+  await peekAndAdd();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
+  await expect(page.locator("[data-rail-workspaces]")).toBeFocused();
   check("Add workspaces keeps the sidebar beside it, docked where the page has a list and peeking on Home", true);
 
   await page.evaluate(() => window.appSidebarNavigate("create"));
@@ -197,8 +202,37 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   await section("This week").hover();
   await section("This week").getByRole("button", { name: "Create workspace in This week" }).click();
   await expect(picker).toHaveAccessibleName("Section: This week");
-  await page.getByRole("button", { name: "New tab", exact: true }).click();
+  const newTab = page.getByRole("button", { name: "New tab", exact: true });
+  await newTab.click();
   await expect(picker).toHaveAccessibleName("Section: None");
+
+  // A prompt that isn't sent yet keeps its section, and gives it to no other one.
+  const prompt = page.locator("[data-dispatcher-composer] .ProseMirror");
+  await headerPlus("own-week", "To-do app").hover();
+  await headerPlus("own-week", "To-do app").getByRole("button", { name: /Create workspace/ }).click();
+  await prompt.click();
+  await page.keyboard.type("Fix the menu");
+  await newTab.click();
+  await expect(prompt).toHaveText("Fix the menu");
+  await expect(picker).toHaveAccessibleName("Section: This week");
+  await headerPlus("mine", "0kit").hover();
+  await headerPlus("mine", "0kit").getByRole("button", { name: /Create workspace/ }).click();
+  await expect(prompt).not.toHaveText("Fix the menu");
+  await expect(picker).toHaveAccessibleName("Section: None");
+  await row("ws-seville").click();
+  await expect(picker).toHaveCount(0);
+  await page.evaluate(() => window.appSidebarNavigate("create"));
+  await page.getByRole("button", { name: "Choose project" }).click();
+  await item("To-do app").click();
+  await expect(prompt).toHaveText("Fix the menu");
+  await expect(picker).toHaveAccessibleName("Section: This week");
+  await prompt.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await newTab.click();
+  await expect(picker).toHaveAccessibleName("Section: None");
+  check("An unsent prompt keeps its section in Create, and an empty one starts at None", true);
+
   await picker.click();
   await page.getByRole("menuitemradio", { name: "Waiting" }).click();
   await expect(picker).toHaveAccessibleName("Section: Waiting");
