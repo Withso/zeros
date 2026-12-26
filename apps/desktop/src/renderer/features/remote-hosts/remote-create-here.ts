@@ -112,6 +112,8 @@ export function startCreate({ agentId, begins, ...first }: Omit<First, "draft"> 
   if (!flow) return;
   firsts.set(flow, { ...first, draft });
   flow.subscribe(changed);
+  // It tells of its steps only once the first one is over.
+  changed();
   void settle(flow, flow.run());
 }
 

@@ -366,6 +366,20 @@ it("asks for the agents when it is shown and when somebody comes back to the win
   expect(refresh).toHaveBeenCalledTimes(2);
 });
 
+it("is busy from the press on, not only once the computer has answered", async () => {
+  let answer!: () => void;
+  const agents = c.bridge.agents;
+  Object.assign(c.bridge, { agents: async (...given: Parameters<typeof agents>) => { await new Promise<void>(resolve => { answer = resolve; }); return agents(...given); } });
+  await show();
+  await write("Fix the menu");
+  await click("Create");
+  const submit = document.querySelector<HTMLButtonElement>("[data-create-submit]")!;
+  expect([submit.disabled, submit.textContent, c.calls]).toEqual([true, "", []]);
+  answer();
+  await settle();
+  expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
+});
+
 it("isn't busy for good when somebody leaves it while it asks for the agents", async () => {
   const answers: (() => void)[] = [], list = c.bridge.agentLists.view(), submit = () => document.querySelector<HTMLButtonElement>("button[type=submit], [data-create-submit]")!;
   let known = false;
