@@ -575,6 +575,72 @@ describe("host agent sessions", () => {
       expect((await failed(failure("disconnected", { exit: { code: null, signal: "SIGKILL", stderrTail: "" } }))).said).toEqual(["Claude stopped before it answered."]);
     });
 
+    describe("a session that is gone when the message comes", () => {
+      const gone = () => failure("unknown session: 21827c98", { kind: "session-expired" });
+      const known = () => { const bindings = bindingStore(); bindings.set("chat-1", "claude", binding("native-1")); return bindings; };
+
+      it("is opened again, and gets the same message once more", async () => {
+        const h = harness({ bindings: known() }), { turnId } = h.start({ prompt: "go on" }), lost = await h.session();
+        h.gateway.fail(lost, gone());
+        const again = await h.session(1);
+        expect(h.gateway.sessions[1]!.loaded).toMatchObject({ resumeId: "native-1" });
+        expect([h.gateway.calls.filter(call => call.startsWith("prompt:")), h.gateway.given.get(turnId)]).toEqual([[`prompt:${lost}:${turnId}`, `prompt:${again}:${turnId}`], ["go on"]]);
+        expect(h.gateway.calls).toContain(`end:${lost}`);
+        // What the lost one still says belongs to nobody.
+        h.gateway.text(lost, "late");
+        h.gateway.text(again, "Done.");
+        h.gateway.finish(again);
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+        expect(h.texts(turnId)).toEqual(["Done."]);
+      });
+
+      it("is a new one that says so, once the agent has the old one no longer", async () => {
+        const bindings = known(), h = harness({ bindings }), { turnId } = h.start();
+        h.gateway.newBinding = () => binding("native-2");
+        for (const index of [0, 1]) h.gateway.fail(await h.session(index), gone());
+        const fresh = await h.session(2);
+        expect([h.gateway.sessions[2]!.loaded, bindings.rows.get("chat-1")?.binding.resumeId]).toEqual([undefined, "native-2"]);
+        h.gateway.fail(fresh, gone());
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+        expect(h.texts(turnId)).toEqual([HOST_RESUME_FAILED_TEXT, "unknown session: 21827c98"]);
+        expect(h.gateway.sessions).toHaveLength(3);
+      });
+
+      it("keeps what is sent into the turn meanwhile waiting, and gives the one that is gone nothing", async () => {
+        const h = harness({ bindings: known() }), { turnId } = h.start(), lost = await h.session();
+        const load = h.gateway.loadSession.bind(h.gateway), steer = vi.fn(async () => { throw gone(); });
+        let open: (() => void) | undefined;
+        h.gateway.loadSession = async (...given) => { await new Promise<void>(resolve => { open = resolve; }); return load(...given); };
+        Object.assign(h.gateway, { steer });
+        h.gateway.fail(lost, gone());
+        await vi.waitFor(() => expect(open).toBeDefined());
+        expect(await h.sessions.steer("chat-1", turnId, "and this", () => true)).toBe("queued");
+        expect(steer).not.toHaveBeenCalled();
+        open!();
+        h.gateway.finish(await h.session(1));
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+      });
+
+      it("ends only the one that runs at a Stop", async () => {
+        const h = harness({ bindings: known() }), { turnId } = h.start(), lost = await h.session();
+        h.gateway.fail(lost, gone());
+        const again = await h.session(1);
+        h.sessions.cancel("chat-1", turnId);
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+        expect(h.gateway.calls.filter(call => call.startsWith("cancel:"))).toEqual([`cancel:${again}`]);
+      });
+
+      it.each(["answered", "ran a tool", "was stopped"])("isn't opened again once the agent %s", async how => {
+        const h = harness({ bindings: known() }), { turnId } = h.start(), sessionId = await h.session();
+        if (how === "answered") h.gateway.text(sessionId, "Half");
+        if (how === "ran a tool") h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "t", title: "Bash", kind: "execute", status: "completed" } as SessionUpdate);
+        if (how === "was stopped") { h.gateway.stopsOnCancel = false; h.sessions.cancel("chat-1", turnId); }
+        h.gateway.fail(sessionId, gone());
+        await h.done(turnId);
+        expect(h.gateway.sessions).toHaveLength(1);
+      });
+    });
+
     it("waits for the exit of a process whose stream closed first", async () => {
       const h = harness(), { turnId } = h.start({ provider: "opencode" }), sessionId = await h.session();
       h.gateway.endSession = async (agentId, id) => { h.gateway.calls.push(`end:${id}`); h.gateway.events.onAgentExit(agentId, 7, null, id); };
