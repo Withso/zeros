@@ -105,6 +105,8 @@ public sealed interface TileContent {
     @SerialName("text")
     public data class PastedText(
         val text: String,
+        /** Of the file in the workspace. */
+        val name: String = "Pasted text.txt",
     ) : TileContent
 
     @Serializable
@@ -155,6 +157,8 @@ public sealed interface TileState {
     public data class Ready(
         /** The file in the workspace, from the top of the repository. Null for a tile that is no file. */
         val path: String? = null,
+        /** The same from the top of the machine. An agent may start in another folder than the repository. */
+        val absolutePath: String? = null,
     ) : TileState
 
     /** It could still arrive, so the message waits until a person tries again or takes it away. */
