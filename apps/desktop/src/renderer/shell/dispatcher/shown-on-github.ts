@@ -20,6 +20,7 @@ const DEEP = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+){100}/m;
 export const roomToRead = () => ({ left: 12_000 });
 
 type Page = ReturnType<typeof fromMarkdown>;
+type Node = Page | Page["children"][number];
 /** What to leave out of a text, or to write in its place. */
 type Edit = [from: number, to: number, instead?: string];
 
@@ -37,37 +38,56 @@ function placesOf(value: string, written: string, from: number): number[] {
 /** For GitHub, `<!` in a text begins HTML only before a capital, so the parser gets something else there. */
 const NO_HTML = "\uE000\uE001";
 
+/** What makes the words of a link of `[^1]`, right before it. */
+const LINKED = /^\(\s*(?:<[^>\n]*>|\S*)\s*(?:[)"'(]|$)/;
+
+// A link made of a plain address has no position, and hides nothing.
+const start = (node: Node) => node.position?.start.offset ?? -1, end = (node: Node) => node.position?.end.offset ?? -1;
+
 function edits(source: string): Edit[] {
-  const left: (Page | Page["children"][number])[] = [fromMarkdown(source.replace(/<!(?=[a-z])/g, NO_HTML), MARKDOWN)], nodes: typeof left = [];
+  const found: Edit[] = [], nodes: Node[] = [];
+  const left: Node[] = [fromMarkdown(source.replace(/<!(?=[a-z])/g, NO_HTML), MARKDOWN)];
   for (let node = left.pop(); node; node = left.pop()) {
     nodes.push(node);
     if ("children" in node) for (const child of [...node.children].reverse()) left.push(child);
   }
-  const used = new Set(nodes.map(node => node.type === "footnoteReference" ? `footnoteDefinition ${node.identifier}`
-    : node.type === "linkReference" || node.type === "imageReference" ? `definition ${node.identifier}` : ""));
-  const found: Edit[] = [];
+
+  // Footnotes stand at the end of the page, wherever they are written. One shows only
+  // through what refers to it, and only the first of its name, or the one inside it.
+  const body: Node[] = [], notes: Node[] = [], used = new Set<string>(), shown = new Set<Node>();
+  let noted = 0;
+  nodes.forEach((node, at) => {
+    if (node.type === "footnoteDefinition") noted = Math.max(noted, end(node));
+    (start(node) < noted ? notes : body).push(node);
+    if (node.type !== "footnoteReference" || LINKED.test(source.slice(end(node), end(node) + 1_000))) return;
+    if (nodes[at + 1]?.type !== "linkReference" || start(nodes[at + 1]!) !== end(node)) used.add(node.identifier);
+  });
+  for (const node of [...notes].reverse().sort((a, b) => end(a) - end(b))) if (node.type === "footnoteDefinition" && used.delete(node.identifier)) shown.add(node);
+
   // Where a comment began that its HTML didn't end: all of the page is in it until some later HTML does.
-  let open = -1, skipped = 0;
-  for (const node of nodes) {
-    // A link made of a plain address has no position, and hides nothing.
-    const from = node.position?.start.offset ?? -1, to = node.position?.end.offset ?? -1, written = source.slice(from, to);
+  let open = -1, skipped = 0, inNote = false;
+  for (const node of [...body, ...notes]) {
+    const from = start(node), to = end(node), written = source.slice(from, to);
+    if (node.type === "footnoteDefinition") {
+      if (open >= 0) break;
+      inNote = true;
+    }
     if (from < skipped) continue;
     switch (node.type) {
       case "html": {
-        const value = node.value.replaceAll(NO_HTML, "<!"), places = placesOf(value, written, from), end = open < 0 ? 0 : value.indexOf("-->") + 3;
-        if (open >= 0 && end < 3) break;
-        if (open >= 0) found.push([open, places[end]!]);
+        const value = node.value.replaceAll(NO_HTML, "<!"), places = placesOf(value, written, from), closed = open < 0 ? 0 : value.indexOf("-->") + 3;
+        // Behind other words, GitHub takes a comment that ends in `--->` for text, so it ends nothing.
+        if (open >= 0 && (closed < 3 || /^<!--[^]+--->$/.test(value) && /[^\s>]/.test(source.slice(source.lastIndexOf("\n", from - 1) + 1, from)))) break;
+        if (open >= 0) found.push([open, places[closed]!]);
         open = -1;
-        for (const { 0: unseen, index } of value.slice(end).matchAll(UNSEEN_HTML)) {
-          if (unseen.startsWith("<!--") && !/--!?>$/.test(unseen)) open = places[end + index]!;
-          else found.push([places[end + index]!, places[end + index + unseen.length]!]);
+        for (const { 0: unseen, index } of value.slice(closed).matchAll(UNSEEN_HTML)) {
+          if (unseen.startsWith("<!--") && !/--!?>$/.test(unseen)) open = places[closed + index]!;
+          else found.push([places[closed + index]!, places[closed + index + unseen.length]!]);
         }
         break;
       }
-      // An address or a footnote shows only through what refers to it, and only the first of its name.
-      case "definition": case "footnoteDefinition":
-        if (!used.delete(`${node.type} ${node.identifier}`)) found.push([from, skipped = to]);
-        else if (node.type === "definition" && node.title) found.push([from, to, `[${node.label}]: <${node.url}>`]);
+      case "footnoteDefinition":
+        if (!shown.has(node)) found.push([from, skipped = to]);
         break;
       // What stands behind a fence means its language.
       case "code": {
@@ -75,13 +95,26 @@ function edits(source: string): Edit[] {
         if (language !== undefined) found.push([from + fence!.length, from + /^.*/.exec(written)![0].length]);
         break;
       }
-      case "table": for (const { children: cells, position } of node.children.slice(1)) {
-        const [first] = cells.slice(node.children[0]!.children.length);
-        if (first) found.push([first.position!.start.offset!, position!.end.offset!]);
+      case "table": for (const row of node.children.slice(1)) {
+        const [first] = row.children.slice(node.children[0]!.children.length);
+        if (first) found.push([start(first), end(row)]);
       }
     }
   }
-  if (open >= 0) found.push([open, source.length]);
+  if (open >= 0) {
+    if (!inNote) found.push([open, source.length]);
+    // The footnotes are in that comment too, or may be.
+    for (const node of notes) if (node.type === "footnoteDefinition") found.push([start(node), end(node)]);
+  }
+
+  // An address shows through links that show, and only the first of its name.
+  const linked = new Set<string>();
+  for (const node of nodes) if ((node.type === "linkReference" || node.type === "imageReference") && !linked.has(node.identifier)
+    && !found.some(([from, to]) => from <= start(node) && start(node) < to)) linked.add(node.identifier);
+  for (const node of nodes) if (node.type === "definition") {
+    if (!linked.delete(node.identifier)) found.push([start(node), end(node)]);
+    else if (node.title) found.push([start(node), end(node), `[${node.label}]: <${node.url}>`]);
+  }
   return found.sort((a, b) => a[0] - b[0]);
 }
 

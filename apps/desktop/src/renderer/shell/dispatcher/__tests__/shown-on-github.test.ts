@@ -16,6 +16,10 @@ describe("the text that GitHub shows of an issue", () => {
   it("goes on where a comment ends, and to the end where one is left open", () => shown([
     ["It fails.\n\n<!-- hidden\n\nhidden", "It fails."],
     ["> Said\n> <!-- hidden\n\nhidden too", "> Said\n>"],
+    ["Text[^1]\n\n[^1]: hidden\n\n<div><!--", "Text[^1]\n\n\n\n<div>"],
+    ["Text[^1]\n\n<div><!--\n\n[^1]: <p>-->\n\nhidden", "Text[^1]\n\n<div>"],
+    ["<div><!--\n\nText <!--a---> hidden", "<div>"],
+    ["<details>\n<!--- hidden\n\nhidden\n\n<!--- hidden --->\n\nText", "<details>\n\n\nText"],
     ["Typing <!-- breaks it.\n\nSee above.", "Typing <!-- breaks it.\n\nSee above."],
     ["<details>\n<!-- hidden\n\nhidden -->\n\n### Steps <!-- required -->\n\n1. Open it", "<details>\n\n\n1. Open it"],
   ]));
@@ -31,6 +35,11 @@ describe("the text that GitHub shows of an issue", () => {
     ["Text\n\n[^1]: hidden\n\n    hidden", "Text"],
     ["See [the log][Log].\n\n[log]: https://example.com/log \"hidden\"", "See [the log][Log].\n\n[log]: <https://example.com/log>"],
     ["[a]\n\n[a]: https://example.com\n[a]: hidden", "[a]\n\n[a]: https://example.com"],
+    ["[a] [^1]\n\n[^1]: Note\n\n    [a]: https://example.com\n\n[a]: hidden", "[a] [^1]\n\n[^1]: Note\n\n    [a]: https://example.com"],
+    ["Text\n\n[a]: <hidden>\n\n[^1]: hidden [a]", "Text"],
+    ["Text\n\n[b]: https://example.com\n\n[^1]: hidden [^1](x) [^1][b]", "Text"],
+    ["Text[^1]\n\n[^1]: hidden\n\n    [^1]: hidden too", "Text[^1]"],
+    ["Text[^1](see below)\n\n[^1]: Shown", "Text[^1](see below)\n\n[^1]: Shown"],
     ["```js hidden words\ncode\n```", "```js\ncode\n```"],
   ]));
   it("isn't fooled by what only looks like code", () => shown([
