@@ -137,6 +137,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       await tx.query("UPDATE cloud_v2_bots SET name='Changed' WHERE id=$1", [path.split("/").at(-1)]);
     })).rejects.toMatchObject({ code: "42501" });
   });
+  it("shows a refused late answer as failed and never auto-sends on replay after renewal", async () => {
+    const path = await make();
+    const { answer, finish } = await running(path);
+    expect((await send(path)).status).toBe(202);
+    await expire();
+    expect((await answer()).ok).toBe(false);
+    expect((await finish()).status).toBe(200);
+    expect(await history(path)).toMatchObject({ messages: [{ status: "failed" }], queue: [{ text: "Hello" }] });
+    await renew();
+    expect((await finish()).status).toBe(200);
+    expect(await history(path)).toMatchObject({ messages: [{ status: "failed" }], queue: [{ text: "Hello" }] });
+  });
+
   it.each(["completed", "failed", "stop"])("keeps queued work manual across mid-turn expiry and %s", async state => {
     const path = await make();
     const { answer, finish, batch } = await running(path);

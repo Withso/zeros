@@ -7,7 +7,7 @@ import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
 import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
-import { botActivitySql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
+import { botActivitySql, botStoppedSql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
 import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
 import { mapBounded } from "./source-authority.js";
@@ -335,7 +335,7 @@ export class CloudBotConversations {
     const selection = await this.select(org, user, id);
     const { page, sources } = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false, "history");
-      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN p.cancel_requested THEN 'cancelled' ELSE p.state END AS state,w.state AS machine,
+      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN ${botStoppedSql} THEN 'cancelled' ELSE p.state END AS state,w.state AS machine,
           $3::boolean AND EXISTS (SELECT 1 FROM cloud_v2_bot_turns prior
             WHERE prior.bot_id=t.bot_id AND prior.workspace_id=t.workspace_id AND prior.ordinal<=t.ordinal
               AND jsonb_array_length(prior.source_reads)>0) AS protected

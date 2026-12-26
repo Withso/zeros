@@ -160,6 +160,19 @@ database("private Cloud Bot identity", () => {
     }
   });
 
+  it.each(["account", "organization"])("cascades a hard %s deletion to the Bot, turns and queue", async target => {
+    const { projectId: _id, ...settings } = input;
+    const { id } = await bots.create(elsewhere, member, key, settings);
+    await pool.query(`INSERT INTO cloud_v2_bot_turns (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message)
+      VALUES ($1,1,'first',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),1,'Question')`, [id]);
+    await pool.query(`INSERT INTO cloud_v2_bot_queue (bot_id,id,request_id,request_hash,message)
+      VALUES ($1,gen_random_uuid(),'second',repeat('a',64),'Waiting')`, [id]);
+    if (target === "account") await pool.query("DELETE FROM users WHERE id=$1", [member]);
+    else await pool.query("DELETE FROM organizations WHERE id=$1", [elsewhere]);
+    expect((await pool.query(`SELECT id FROM cloud_v2_bots WHERE id=$1 UNION ALL
+      SELECT id FROM cloud_v2_bot_turns WHERE bot_id=$1 UNION ALL SELECT id FROM cloud_v2_bot_queue WHERE bot_id=$1`, [id])).rowCount).toBe(0);
+  });
+
   it("refuses invalid writes before reserving a request or changing a revision", async () => {
     for (const requestId of ["", "x".repeat(129)]) {
       await expect(bots.create(org, member, requestId, input, project)).rejects.toMatchObject({ status: 422 });

@@ -75,13 +75,17 @@ type Row = {
   name: string; instructions: string | null; avatar: CloudBotAvatar; agent: CloudBot["agent"];
   model: string; effort: string | null; fast: boolean; revision: number; created_at: Date; updated_at: Date;
 };
+// An expired completion cancels only the queued continuation. A real Stop
+// records its cause even when the outstanding turn later reports completion.
+export const botStoppedSql = "p.cancel_requested AND (p.state<>'completed' OR p.cancel_cause IS NOT NULL)";
+
 // After recovery the latest turn may still belong to a previous workspace.
 export const botActivitySql = `coalesce((
   SELECT CASE
     WHEN w.id IS NULL AND (b.parent_workspace_id IS NOT NULL OR t.id IS NOT NULL) THEN 'failed'
     WHEN w.state IN ('failed','deleting','deleted') OR w.archived_at IS NOT NULL THEN 'failed'
     WHEN w.state IN ('creating','starting') THEN 'waking'
-    WHEN p.cancel_requested THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
+    WHEN ${botStoppedSql} THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
     WHEN p.state IN ('queued','inboxed','dispatching','accepted') THEN CASE WHEN w.state='running' THEN 'working' ELSE 'waking' END
     WHEN t.workspace_id=w.id AND NOT t.answered AND (p.state IS NULL OR p.state IN ('failed','interrupted','completed')) THEN 'failed'
     WHEN w.state IN ('stopping','stopped') THEN 'sleeping'
