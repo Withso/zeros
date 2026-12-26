@@ -157,7 +157,7 @@ import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remote
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
-import { sidebarKey } from "./sidebar-key";
+import { sideKey } from "./side-key";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
@@ -1006,7 +1006,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // them here; the unmodified primary R chord emits run-shortcut instead.
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
-    if (sidebarKey(input) === "held") return event.preventDefault();
+    if (sideKey(input)?.held) return event.preventDefault();
     const key = input.key.toLowerCase();
     const reloadKey = key === "r" && (input.meta || input.control);
     const f5Key = input.key === "F5";
@@ -1357,7 +1357,7 @@ app.whenReady().then(async () => {
     // Settles the provider's pending Browser approval, as the Browser tab's
     // own Stop does.
     onUserStoppedAgent: (stop) => emitEvent("browser-agent-stopped", stop),
-    onSidebarKey: () => emitEvent("menu-app-command", { command: "toggle-sidebar", fromKey: true }),
+    onSideKey: (command) => emitEvent("menu-app-command", { command }),
     onConfirmationRequest: (request) => {
       const confirmationWindow = getMainWindow();
       const confirmationEpoch = browserRendererEpoch;

@@ -12,6 +12,12 @@ export function matchesShortcutLetter(event: Pick<KeyboardEvent, "key" | "code">
     : SINGLE_UNICODE_LETTER.test(event.key) && event.code === `Key${letter.toUpperCase()}`;
 }
 
+/** The full stop of the layout, or its physical key where that types a letter (Russian ю). */
+export function matchesShortcutPeriod(event: Pick<KeyboardEvent, "key" | "code">): boolean {
+  return event.key === "." ||
+    (event.code === "Period" && SINGLE_UNICODE_LETTER.test(event.key) && !LATIN_LETTER.test(event.key));
+}
+
 const layoutByEvent = new WeakMap<KeyboardEvent, { map: Promise<LayoutMap>; handled: boolean }>();
 
 export function handleShortcutLetter(

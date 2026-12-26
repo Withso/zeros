@@ -521,6 +521,7 @@ if (withBridge) {
 const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
+const { useBothSidesToggle } = await import("../shell/both-sides");
 const { ShellFrame } = await import("../shell/shell-frame");
 const { sidebarPeekShown, useSidebarPeekPhase } = await import("../shell/sidebar-peek");
 const { ShellTabStrip } = await import("../shell/shell-tab-strip");
@@ -901,6 +902,11 @@ function Harness() {
   // Home and Customize have no sidebar, as in MainShellBody.
   const sidebarAvailable = page !== "customize" && page !== "dashboard" && !(page === "repo" && !repoProject);
   const peeking = sidebarPeekShown(useSidebarPeekPhase());
+  const revealWorkbench = useCallback(() => setWorkbenchCollapsed(false), []);
+  useBothSidesToggle({
+    available: { sidebar: sidebarAvailable, panel: page === "workspace" && !!WorkbenchPane },
+    workbenchCollapsed, toggleWorkbench, revealWorkbench,
+  });
   return (
     <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
