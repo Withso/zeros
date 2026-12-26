@@ -16,7 +16,7 @@ struct SessionJumpButton: View {
                 .frame(width: 44, height: 44).contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .glassEffect(.board.interactive(), in: .circle)
         // Bar buttons don't grow with the text size either.
         .dynamicTypeSize(...DynamicTypeSize.large)
         .padding(.trailing, 16).padding(.bottom, 6)
@@ -34,7 +34,7 @@ struct SessionJumpButton: View {
             .foregroundStyle(ZerosColor.ink)
             .padding(.horizontal, 18)
             .frame(minHeight: 36)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffect(.board.interactive(), in: .capsule)
             // Lower than a touch target by itself.
             .padding(.vertical, 4).contentShape(.rect)
         }

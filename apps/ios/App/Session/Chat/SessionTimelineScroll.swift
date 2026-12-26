@@ -18,8 +18,8 @@ struct SessionTimelineScroll: View {
     /// Something came while you read further up.
     @State private var unseen = false
     /// The chat is longer than its screen, or was. Only then its top says when it began: a chat that fits begins with
-    /// your words.
-    @State private var isLong = false
+    /// your words. Nil until it was laid out once.
+    @State private var isLong: Bool?
     @State private var width: CGFloat = 0
     @State private var extras = SessionTimelineExtras()
     @State private var news = News.hidden
@@ -42,7 +42,9 @@ struct SessionTimelineScroll: View {
         _position = State(initialValue: place.map { ScrollPosition(id: $0, anchor: .top) } ?? ScrollPosition(idType: String.self))
         _openedAt = State(initialValue: place)
         _targetsOn = State(initialValue: place != nil)
-        _isLazy = State(initialValue: items.count > 40 || model.store.transcript.value?.read.nextRangeRequest != nil)
+        let isLazy = items.count > 40 || model.store.transcript.value?.read.nextRangeRequest != nil
+        _isLazy = State(initialValue: isLazy)
+        _isLong = State(initialValue: isLazy ? true : nil)
     }
 
     private var store: ChatStore { model.store }
@@ -76,8 +78,7 @@ struct SessionTimelineScroll: View {
 
     private func chat(_ page: SessionPage, _ rows: [SessionTimelineRow]) -> some View {
         ScrollView {
-            stack {
-                top(page)
+            stack(page) {
                 ForEach(rows) { row in SessionItemView(row: row, model: model).equatable() }
                 if let live = page.live { SessionLiveLine(live: live, model: model) }
                 if news == .loading {
@@ -130,13 +131,21 @@ struct SessionTimelineScroll: View {
         .animation(.easeOut(duration: 0.2), value: shown)
     }
 
-    @ViewBuilder private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    @ViewBuilder private func stack<Content: View>(_ page: SessionPage, @ViewBuilder _ content: () -> Content) -> some View {
         let gap = typeSize.isAccessibilitySize ? SessionChatMetrics.gapLarge : SessionChatMetrics.gap
         // Each stack is itself the scroll target layout, so its rows' ids are what the chat scrolls to.
         if isLazy {
-            LazyVStack(alignment: .leading, spacing: gap, content: content).scrollTargetLayout(isEnabled: targetsOn)
+            LazyVStack(alignment: .leading, spacing: gap) {
+                top(page)
+                content()
+            }
+            .scrollTargetLayout(isEnabled: targetsOn)
         } else {
-            VStack(alignment: .leading, spacing: gap, content: content).scrollTargetLayout()
+            SessionStartLayout(gap: gap, isLong: hasEarlier ? true : isLong) {
+                VStack(spacing: 0) { top(page) }
+                Color.clear.frame(width: 0).containerRelativeFrame(.vertical).allowsHitTesting(false).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: gap, content: content).scrollTargetLayout()
+            }
         }
     }
 
@@ -148,7 +157,7 @@ struct SessionTimelineScroll: View {
                 .accessibilityHidden(!isLoadingEarlier)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 6).padding(.bottom, 8)
-        } else if page.startsHere, isLong {
+        } else if page.startsHere, isLong != false {
             SessionChatStart(model: model, page: page)
         }
     }
@@ -245,7 +254,13 @@ struct SessionTimelineScroll: View {
 
     private func moved(from old: SessionTimelineEnd?, to new: SessionTimelineEnd) {
         track.end = new
-        if new.needsScroll, !isLong { isLong = true }
+        track.tallest = max(track.tallest, new.room)
+        if isLong == nil {
+            isLong = new.needsScroll
+        } else if isLong == false, new.content > track.tallest, model.atEnd {
+            // It comes in out of sight, as the chat goes along with its end.
+            isLong = true
+        }
         guard placed || track.byHand else { return }
         // Words that are written at the end, and a message field that grows, keep the chat at its end.
         switch new.step(from: old, wasAtEnd: model.atEnd, isHeld: editing == nil && !track.isLeaving) {

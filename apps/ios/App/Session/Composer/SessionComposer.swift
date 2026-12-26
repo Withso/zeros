@@ -94,7 +94,7 @@ struct SessionComposer: View {
             Group {
                 if model.fieldIsOpen { open } else { closed }
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
+            .glassEffect(.board, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
                                              style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer")

@@ -52,3 +52,39 @@ struct SessionChatStart: View {
                      model: SessionNames.model(turn?.model ?? store.lastRun?.model, of: agent, in: options))
     }
 }
+
+/// The chat's start over its rows. Whether the chat is longer than its room, and so says when it began, is worked out with
+/// the rows: a line that came a moment later would push them down.
+nonisolated struct SessionStartLayout: Layout {
+    let gap: CGFloat
+    /// Whether the chat is a long one, once that is known.
+    let isLong: Bool?
+
+    /// What the start and the space under it take above the rows.
+    static func above(start: CGFloat, rows: CGFloat, room: CGFloat, gap: CGFloat, isLong: Bool?) -> CGFloat {
+        start > 0 && isLong ?? (rows > room) ? start + gap : 0
+    }
+
+    /// The parts: the start, one as high as the chat's room, and the rows.
+    private func above(_ parts: Subviews, _ rows: CGFloat, _ width: CGFloat?) -> CGFloat {
+        guard parts.count == 3 else { return 0 }
+        return Self.above(start: parts[0].sizeThatFits(ProposedViewSize(width: width, height: nil)).height, rows: rows,
+                          room: parts[1].sizeThatFits(.unspecified).height, gap: gap, isLong: isLong)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let rows = subviews.last?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) else { return .zero }
+        return CGSize(width: proposal.width ?? rows.width, height: rows.height + above(subviews, rows.height, proposal.width))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let rows = subviews.last else { return }
+        let free = ProposedViewSize(width: bounds.width, height: nil)
+        let above = above(subviews, rows.sizeThatFits(free).height, bounds.width)
+        for part in subviews.dropLast() {
+            // A start that isn't shown stays out of sight until the chat knows that it needs none.
+            part.place(at: CGPoint(x: bounds.minX, y: above > 0 ? bounds.minY : bounds.minY - 10_000), proposal: free)
+        }
+        rows.place(at: CGPoint(x: bounds.minX, y: bounds.minY + above), proposal: free)
+    }
+}

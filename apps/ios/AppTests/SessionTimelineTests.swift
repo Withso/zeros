@@ -147,6 +147,16 @@ struct SessionTimelineTests {
         return said
     }
 
+    @Test func onlyAChatLongerThanItsRoomSaysWhenItBegan() {
+        func above(_ rows: CGFloat, _ isLong: Bool? = nil, start: CGFloat = 50) -> CGFloat {
+            SessionStartLayout.above(start: start, rows: rows, room: 600, gap: 16, isLong: isLong)
+        }
+        #expect(above(590) == 0 && above(610) == 66)
+        #expect(above(590, true) == 66, "One that was long keeps it")
+        #expect(above(610, false) == 0, "One that fits doesn't get it while the keyboard is up")
+        #expect(above(610, start: 0) == 0, "Without a start nothing is kept free")
+    }
+
     @Test func theArrowBackComesAndGoesWithTheEnd() {
         // Two screens long: up, back down, and a jump to the end.
         #expect(walk([end(600, content: 1_200), end(500, content: 1_200), end(200, content: 1_200), end(590, content: 1_200)], byHand: true) == "E--E")
