@@ -237,7 +237,9 @@ struct ComposerTextInputTests {
         #expect(UIPasteboard.general.string == "change App/ActivityLead.swift now")
 
         let other = try Page(ComposerText("and "))
-        #expect(other.input.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        let takesWords = other.input.canPerformAction(
+            #selector(UIResponderStandardEditActions.paste(_:)), withSender: nil)
+        #expect(takesWords)
         other.input.paste(nil)
         #expect(other.text == ComposerText("and change \(mark) now", pills: [file]))
         #expect(other.selection == NSRange(location: 16, length: 0))
@@ -248,7 +250,9 @@ struct ComposerTextInputTests {
         UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image {
             $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
         }
-        #expect(page.input.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        let takesPictures = page.input.canPerformAction(
+            #selector(UIResponderStandardEditActions.paste(_:)), withSender: nil)
+        #expect(takesPictures)
         page.input.paste(nil)
         #expect(page.pasted.count == 1)
 

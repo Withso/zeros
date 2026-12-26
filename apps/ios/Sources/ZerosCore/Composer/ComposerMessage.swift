@@ -148,9 +148,9 @@ public struct ComposerMessage: Sendable {
     }
 }
 
-private extension ComposerItem {
+extension ComposerItem {
     /// The item as a message names it. Nil until it is in the workspace.
-    var reference: PromptAttachment? {
+    fileprivate var reference: PromptAttachment? {
         guard case .uploaded(let path, let absolutePath) = state else { return nil }
         let sent: CloudPromptAttachmentKind = switch kind {
         case .pastedText, .chat, .quote, .comment: .text
@@ -161,7 +161,7 @@ private extension ComposerItem {
     }
 
     /// A file a saved message names, as a tile again. Only its size is known by then, so that is what the tile says.
-    init?(_ attachment: PromptAttachment, group: CloudPromptSegmentGroupName?) {
+    public init?(_ attachment: PromptAttachment, group: CloudPromptSegmentGroupName? = nil) {
         guard case .reference(let path, let absolutePath, let mimeType, let size, let sent) = attachment.content
         else { return nil }
         let kind: Kind = switch sent {
@@ -175,7 +175,7 @@ private extension ComposerItem {
     }
 
     /// What a text the app wrote holds. The message doesn't say it, but this app and the Mac give each kind its own name.
-    static func kind(ofText name: String) -> Kind {
+    fileprivate static func kind(ofText name: String) -> Kind {
         if name.hasPrefix("Pasted text ") { return .pastedText }
         if name.hasPrefix("chat-selection-") || name.hasPrefix("chat-reply-") { return .quote }
         if name.contains(/^pr[0-9]+-.+\.md$/) { return .comment }

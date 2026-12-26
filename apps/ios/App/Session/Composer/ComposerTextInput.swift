@@ -115,9 +115,6 @@ final class ComposerTextInput: UITextView {
     func selectionChanged() {
         // Behind a pill UIKit would go on with the pill's.
         if markedTextRange == nil { typingAttributes = style.words }
-        // The light pill says what is selected; UIKit's blue ground and handles go.
-        let tint = selectedPill == nil ? Self.tint : .clear
-        if tintColor != tint { tintColor = tint }
         setNeedsLayout()
         report()
     }
@@ -240,7 +237,9 @@ final class ComposerTextInput: UITextView {
         let space = CGSize(width: width, height: .greatestFiniteMagnitude)
         let hinted = CGSize(width: width - 2 * ComposerTextView.margin, height: space.height)
         let words = hint.isHidden ? sizeThatFits(space).height : hint.sizeThatFits(hinted).height
-        let height = max(1, (words / style.line).rounded()) * style.line
+        let lines = max(1, (words / style.line).rounded()) * style.line
+        // Another keyboard's letters may need more than their line, and every line has to be seen.
+        let height = words > lines + 1 ? words.rounded(.up) : lines
         measured = (width, height)
         return height
     }
@@ -276,7 +275,17 @@ final class ComposerTextInput: UITextView {
         }
     }
 
+    /// The light pill says what is selected, so UIKit's blue ground and handles go.
+    private func showSelection(_ shows: Bool) {
+        for case let selection as UITextSelectionDisplayInteraction in interactions where selection.isActivated != shows {
+            selection.isActivated = shows
+            // On iOS 26.5 the handles stay away without this.
+            if shows { selection.setNeedsSelectionUpdate() }
+        }
+    }
+
     private func layOutSelectedPill() {
+        if isFirstResponder { showSelection(selectedPill == nil) }
         guard isFirstResponder, let pill = selectedPill, let frame = frame(ofPillAt: selectedRange.location) else {
             light.isHidden = true
             return

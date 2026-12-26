@@ -154,10 +154,11 @@ struct ComposerDropLab: View {
         return CGRect(x: row.minX + CGFloat(index) * 72, y: row.maxY - 64, width: 64, height: 64)
     }
 
-    private func land(_ id: String) {
+    private func land(_ id: String, _ look: UIImage?) {
         guard let index = tiles.firstIndex(where: { $0.id == id }), !tiles[index].isThere else { return }
+        if tiles[index].picture == nil { tiles[index].picture = look }
         tiles[index].isThere = true
-        say("landed \(index)")
+        say("landed \(index)\(look == nil ? " unseen" : "")")
     }
 }
 
@@ -176,6 +177,10 @@ private struct LabSource: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIImageView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(names: names) }
 

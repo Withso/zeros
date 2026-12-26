@@ -22,8 +22,6 @@ struct SessionEditing: Equatable {
     }
 
     let message: Message
-    /// What stood in the field before. It comes back when you stop editing.
-    let before: String
 }
 
 /// What the parts of one open session share. Each part reads the store by itself; only what two parts need stands here.
@@ -36,10 +34,11 @@ final class SessionModel {
 
     /// The message field has the keyboard.
     var fieldFocused = false
-    var dictating = false
+    let field = SessionField()
+    var dictating: Bool { field.voice.active }
     private(set) var editing: SessionEditing?
     /// A picture or file is being dragged over the chat.
-    var dropping = false
+    var dropping: Bool { field.hover != nil }
     /// The chat shows its newest message.
     var atEnd = true
     /// The id of a message the chat should go to. The timeline clears it once it is there.
@@ -84,7 +83,7 @@ final class SessionModel {
     var isWorking: Bool { store.sender.atWork }
 
     /// The cards above the field fold while this is true.
-    var isWriting: Bool { fieldFocused || !store.draft.isEmpty || !store.attachments.isEmpty }
+    var isWriting: Bool { fieldFocused || !composer.isEmpty }
 
     /// The agent to listen to for live questions, while a turn runs or the chat ends in one.
     var listensTo: String? {
@@ -95,23 +94,30 @@ final class SessionModel {
 
     // MARK: The message field
 
+    /// The message you are writing here.
+    var composer: ComposerModel { store.composer }
+
     /// Puts words and files back into the field, before what is written there.
-    func restore(_ text: String, _ attachments: [PromptAttachment] = []) {
-        if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
-        if !attachments.isEmpty { store.restore(attachments) }
+    func restore(_ text: String, _ attachments: [PromptAttachment] = []) { composer.restore(text, attachments) }
+
+    /// Puts a waiting message into the field with its pills and files. What stands there comes back afterwards.
+    func edit(queued id: String, _ request: CloudPromptRequest) {
+        editing = SessionEditing(message: .queued(id: id))
+        fieldFocused = true
+        Task { await composer.beginEditing(request) }
     }
 
     func edit(_ message: SessionEditing.Message, text: String) {
-        editing = SessionEditing(message: message, before: editing?.before ?? store.draft)
-        store.draft = text
+        editing = SessionEditing(message: message)
+        composer.beginEditing(text)
         fieldFocused = true
     }
 
-    /// `sent`: the changed words went out, so they leave the field too.
+    /// The message was changed, or it stays as it was.
     func endEditing() {
-        guard let editing else { return }
-        self.editing = nil
-        store.draft = editing.before
+        guard editing != nil else { return }
+        editing = nil
+        composer.endEditing()
     }
 
     // MARK: Moving

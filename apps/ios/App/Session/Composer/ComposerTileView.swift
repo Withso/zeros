@@ -86,6 +86,8 @@ private struct ComposerTileVoice: ViewModifier {
     func body(content: Content) -> some View {
         content
             .accessibilityElement(children: .ignore)
+            // A tall picture reaches past its tile, and only the tile counts.
+            .contentShape(.accessibility, .rect)
             .accessibilityLabel(Text(verbatim: face.spokenName))
             .accessibilityValue(Text(verbatim: face.spokenWords))
             .accessibilityAddTraits(face.canOpen || face.explains ? .isButton : [])
@@ -146,7 +148,9 @@ private struct ComposerTilePicture: View {
     var body: some View {
         Color.white.opacity(0.07)
             .overlay {
-                if let picture { Image(uiImage: picture).resizable().scaledToFill() }
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFill().accessibilityHidden(true)
+                }
             }
             .clipShape(.rect(cornerRadius: corner))
             .overlay { RoundedRectangle(cornerRadius: corner).strokeBorder(.white.opacity(0.18), lineWidth: 0.5) }

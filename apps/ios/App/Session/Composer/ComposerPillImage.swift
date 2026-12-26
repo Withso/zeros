@@ -25,9 +25,10 @@ nonisolated struct ComposerTextStyle: Sendable {
                 .baselineOffset: (line - font.lineHeight) / 2]
     }
 
-    /// What a pill has. It fills its line already, so it isn't moved.
+    /// What a pill has: raised as far as the words, so that both have the same line of 24 around them. Were it not, the
+    /// line would be as much higher as they are apart, and the last one would no longer fit into the field.
     func pill(_ attachment: ComposerPillAttachment) -> [NSAttributedString.Key: Any] {
-        words.merging([.attachment: attachment, .baselineOffset: 0]) { $1 }
+        words.merging([.attachment: attachment]) { $1 }
     }
 
     func color(_ name: String) -> UIColor { UIColor(Color(name)).resolvedColor(with: traits) }

@@ -86,6 +86,11 @@ public protocol ComposerDraftJournal: Sendable {
     func drafts(of account: ChatCacheKey.Account) async throws -> [ChatCacheKey: ComposerDraft]
 }
 
+/// Holds the composer's files next to what it saves itself. Whatever ends access to one ends it to the other.
+public protocol AttachmentJournal: Sendable {
+    nonisolated var attachments: AttachmentFiles { get }
+}
+
 /// One small file for each chat, beside the files its message brings, so both go together when access ends.
 extension AttachmentFiles: ComposerDraftJournal {
     /// The folder's name says nothing about its chat, so the draft does.
