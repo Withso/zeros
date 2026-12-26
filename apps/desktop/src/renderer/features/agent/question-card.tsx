@@ -57,7 +57,7 @@ import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { isInFocusedPane } from "./pane-focus";
-import { enterSends, useSendKeyNames } from "../settings/send-key";
+import { enterSends, getSendKey, useSendKeyNames } from "../settings/send-key";
 import { cachedBrowserFavicon } from "../browser/browser-session-activity-store";
 import type {
   QuestionAnswer,
@@ -995,7 +995,8 @@ function OneClickApprovalCard({
         return;
       }
       if (event.key !== "Enter") return;
-      const persistent = allowAlways ?? allowSession;
+      // The press may have been meant to send a message (permission-card.tsx).
+      const persistent = getSendKey() === "enter" ? allowAlways ?? allowSession : undefined;
       const choice = event.metaKey || event.ctrlKey ? persistent : allowOnce;
       if (!choice) return;
       event.preventDefault();
