@@ -243,6 +243,62 @@ export async function runDesignAbandonedReplacementSmoke({ page, check }) {
     })).toBe("a".repeat(24));
     check(`an undo that overtakes a ${replacement} replacement also takes back an edit that was ${edit}`, reached);
   }
+  // A document that has to load again: the undo went back to one that doesn't
+  // answer, or the next generation couldn't be read the first time.
+  for (const [name, unanswered] of [["one that doesn't answer", true], ["one whose replacement failed once", false]]) {
+    const result = await page.evaluate(async (unanswered) => {
+      const id = "ws_design_harness", file = "home.html", base = "/apps/desktop/src/renderer/";
+      const { designFrameDocumentCache, designWorkspaceSnapshotCache } = await import(`${base}features/design-workspace/state/design-workspace-cache.ts`);
+      const { designFrameRuntime } = await import(`${base}platform/bridge/design-frame-runtime.ts`);
+      const { getActiveBridge } = await import(`${base}platform/bridge/active-bridge.ts`);
+      const documents = `[data-design-frame="${file}"] iframe`;
+      const shown = () => document.querySelector(`${documents}[data-design-document-ready]`);
+      const before = designWorkspaceSnapshotCache.peekSnapshot(id).data;
+      const { sourceVersion } = before.frames.find((frame) => frame.file === file);
+      const next = (unanswered ? "d" : "e").repeat(24);
+      const key = [...designFrameDocumentCache.keys()].find((entry) => entry.includes(file) && entry.includes(sourceVersion));
+      const authored = designFrameDocumentCache.peekSnapshot(key).data;
+      const changed = { ...authored, sourceVersion: next, srcDoc: authored.srcDoc.replaceAll(sourceVersion, next) };
+      const generation = (value) => designWorkspaceSnapshotCache.setData(id, { ...before, frames: before.frames.map((frame) => frame.file === file ? { ...frame, sourceVersion: value } : frame) });
+      const runtime = designFrameRuntime(id, file), first = shown();
+      const bridge = getActiveBridge(), request = bridge.request;
+      const until = performance.now() + 15_000;
+      let failed = 0;
+      try {
+        if (unanswered) {
+          designFrameDocumentCache.setData(key.replace(sourceVersion, next), changed);
+          runtime.restoreGeneration = runtime.getSnapshot = () => Promise.reject(new Error("The document does not answer."));
+        } else bridge.request = async (message, ...args) => {
+          if (message.op === "design.snapshot") return { type: "WORKSPACE_RESPONSE", result: { snapshot: designWorkspaceSnapshotCache.peekSnapshot(id).data } };
+          if (message.op !== "design.frame" || message.params.frame !== file) return request.call(bridge, message, ...args);
+          if (failed) return { type: "WORKSPACE_RESPONSE", result: { frame: changed } };
+          failed += 1;
+          throw new Error("Frame is temporarily unavailable.");
+        };
+        generation(next);
+        if (unanswered) {
+          while (!document.querySelector(`${documents}[data-design-document-buffer="incoming"]`) && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 0));
+          generation(sourceVersion);
+        }
+        let blank = 0;
+        while ((shown() === first || !shown()) && performance.now() < until) {
+          if (!shown()) blank += 1;
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+        return { blank, failed, replaced: first !== null && shown() !== null && shown() !== first && designFrameRuntime(id, file) !== runtime,
+          sourceVersion: designFrameRuntime(id, file)?.sourceVersion === (unanswered ? sourceVersion : next), documents: document.querySelectorAll(documents).length };
+      } finally {
+        bridge.request = request;
+        generation(sourceVersion);
+      }
+    }, unanswered);
+    check(`a frame stays on the canvas while its document loads again: ${name}`,
+      result.blank === 0 && result.replaced && result.sourceVersion && result.documents === 1 && (unanswered || result.failed > 0), JSON.stringify(result));
+    await expect.poll(() => page.evaluate(async () => {
+      const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
+      return designFrameRuntime("ws_design_harness", "home.html")?.sourceVersion;
+    })).toBe("a".repeat(24));
+  }
 }
 
 /** A field paints its frame before the save; the undo arrives with the save. */
