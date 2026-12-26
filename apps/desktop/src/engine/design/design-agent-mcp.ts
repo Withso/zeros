@@ -14,6 +14,7 @@ import {
 import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import type { McpServerRegistration } from "../agents/types";
 import { DesignAgentCapabilityManager } from "./design-agent-capability";
+import { WaitingLine } from "./waiting-line";
 
 export const DESIGN_AGENT_CAPABILITY_ENV =
   "ZEROS_DESIGN_AGENT_CAPABILITY" as const;
@@ -275,9 +276,7 @@ export class DesignAgentMcpServer {
   private port = 0;
   private httpServer: http.Server | null = null;
   private activeRequests = 0;
-  private activeToolCalls = 0;
-  /** Calls that wait for a place, in the order in which they came. */
-  private readonly waitingToolCalls: (() => void)[] = [];
+  private readonly toolPlaces = new WaitingLine(MAX_CONCURRENT_REQUESTS);
   private readonly sessions = new Map<string, StreamableHTTPServerTransport>();
   private readonly initializing = new Set<StreamableHTTPServerTransport>();
   private listed = false;
@@ -397,7 +396,9 @@ export class DesignAgentMcpServer {
       return { tools };
     });
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      await this.takeToolPlace(request.params.name, extra.signal);
+      const leave =
+        this.toolPlaces.take() ??
+        (await this.waitForToolPlace(request.params.name, extra.signal));
       try {
         this.assertActive();
         if (this.options.handler) {
@@ -524,45 +525,23 @@ export class DesignAgentMcpServer {
             throw new Error("Unknown Design tool.");
         }
       } finally {
-        this.leaveToolPlace();
+        leave();
       }
     });
     return server;
   }
 
-  private async takeToolPlace(name: string, signal: AbortSignal): Promise<void> {
-    if (this.activeToolCalls < MAX_CONCURRENT_REQUESTS) {
-      this.activeToolCalls += 1;
-      return;
-    }
-    const waiting = this.waitingToolCalls;
+  private waitForToolPlace(
+    name: string,
+    signal: AbortSignal,
+  ): Promise<() => void> {
     const ended = this.options.handler?.waitForPlace?.(name);
-    if (!ended || waiting.length >= MAX_WAITING_TOOL_CALLS) {
+    if (!ended || this.toolPlaces.length >= MAX_WAITING_TOOL_CALLS) {
       throw new Error(
         "Design tool capacity reached; wait for an active request to settle.",
       );
     }
-    signal = AbortSignal.any([signal, ended]);
-    signal.throwIfAborted();
-    await new Promise<void>((resolve, reject) => {
-      const take = () => {
-        signal.removeEventListener("abort", leave);
-        resolve();
-      };
-      const leave = () => {
-        waiting.splice(waiting.indexOf(take), 1);
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", leave, { once: true });
-      waiting.push(take);
-    });
-  }
-
-  /** The place goes to the call that waits longest, before any new one. */
-  private leaveToolPlace(): void {
-    const next = this.waitingToolCalls.shift();
-    if (next) next();
-    else this.activeToolCalls -= 1;
+    return this.toolPlaces.wait(AbortSignal.any([signal, ended]));
   }
 
   private allowedRequest(
@@ -623,7 +602,7 @@ export class DesignAgentMcpServer {
     }
     if (
       this.activeRequests >= MAX_CONCURRENT_REQUESTS ||
-      this.activeToolCalls >= MAX_CONCURRENT_REQUESTS
+      this.toolPlaces.full
     ) {
       request.resume();
       endStatus(response, 429);
@@ -652,10 +631,6 @@ export class DesignAgentMcpServer {
       endStatus(response, 400);
       return;
     }
-    if (this.activeToolCalls >= MAX_CONCURRENT_REQUESTS) {
-      endStatus(response, 429);
-      return;
-    }
     // Reading the body yields; the capability may have been revoked meanwhile.
     try {
       this.assertActive();
@@ -663,12 +638,16 @@ export class DesignAgentMcpServer {
       endStatus(response, 401);
       return;
     }
+    const leave = this.toolPlaces.take();
+    if (!leave) {
+      endStatus(response, 429);
+      return;
+    }
     const abort = new AbortController();
     const onClose = () => {
       if (!response.writableFinished) abort.abort();
     };
     response.on("close", onClose);
-    this.activeToolCalls += 1;
     try {
       const result = await handler.callTool(call.name, args, abort.signal);
       if (response.writableEnded) return;
@@ -677,7 +656,7 @@ export class DesignAgentMcpServer {
       response.setHeader("Cache-Control", "no-store");
       response.end(JSON.stringify(result));
     } finally {
-      this.leaveToolPlace();
+      leave();
       response.off("close", onClose);
     }
   }
