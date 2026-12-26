@@ -7,11 +7,14 @@ import ZerosCore
 @MainActor @Observable
 final class SessionChat {
     private(set) var page: SessionPage?
-    private(set) var tasks: [SessionTask] = []
+    /// What the workspace says goes on in the background. `followTasks` keeps it.
+    var tasks: [SessionTask] = []
     /// The run that background tasks belong to, for their output and their stop.
-    @ObservationIgnored private(set) var executionID: String?
+    @ObservationIgnored var executionID: String?
     /// The agent has answered and stays only for its background tasks, as the workspace says with their list.
     var waitsForTasks = false
+    /// What else is known of the background work, and how you left its card.
+    var background = SessionBackground()
     /// Who wrote a message that isn't yours, by the message's id.
     var senders: [String: String] = [:]
 

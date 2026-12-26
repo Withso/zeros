@@ -1,0 +1,287 @@
+import XCTest
+
+/// The chat itself: how it loads and where it stands, your messages, and the answers with their menus and details.
+final class SessionTimelineTests: SessionCase {
+    @MainActor private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
+    }
+
+    @MainActor private func text(_ app: XCUIApplication, _ words: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    @MainActor private func wait(_ element: XCUIElement, _ message: String, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), message, line: line)
+    }
+
+    /// The menu that Apple opens when you hold something.
+    @MainActor private func hold(_ element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)).press(forDuration: 1)
+    }
+
+    // MARK: How it loads
+
+    @MainActor func testTheSavedChatShowsAtOnceWhileTheNewsAreRead() {
+        let app = launch("saved-3")
+        wait(element(app, "answer"), "The chat didn’t show")
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
+        wait(row, "The workspace doesn’t list the chat")
+        row.tap()
+        wait(element(app, "news-loader"), "Nothing says that the news are read")
+        XCTAssertTrue(element(app, "answer").exists, "The saved chat didn’t show")
+        shoot(app, "session-03-saved")
+    }
+
+    @MainActor func testAFirstReadShowsRestingLines() {
+        let app = launch("loading-2")
+        wait(element(app, "session-skeleton"), "The first read shows nothing")
+        shoot(app, "session-02-loading")
+    }
+
+    @MainActor func testAChatThatDidntLoadTriesAgain() {
+        let app = launch("failed-4")
+        wait(app.staticTexts["Couldn’t load this chat"], "The failure has no words")
+        XCTAssertTrue(app.buttons["Try again"].isHittable)
+        shoot(app, "session-04-failed")
+    }
+
+    @MainActor func testOfflineWithoutASavedChat() {
+        let app = launch("offline-5")
+        wait(app.staticTexts["You’re offline"], "Being offline has no words")
+        XCTAssertTrue(app.buttons["Try again"].isHittable)
+        shoot(app, "session-05-offline")
+    }
+
+    @MainActor func testADeletedChatLeadsHome() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-new-session", "-session-sample", "gone-6"]
+        app.launch()
+        wait(app.staticTexts["This chat is no longer available"], "A deleted chat has no words")
+        shoot(app, "session-06-gone")
+        app.buttons["Back to Home"].tap()
+        XCTAssertTrue(app.staticTexts["This chat is no longer available"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testANewChatIsEmpty() {
+        let app = launch("new-7")
+        XCTAssertFalse(element(app, "session-skeleton").waitForExistence(timeout: 2), "Nothing is loading")
+        XCTAssertFalse(element(app, "session-timeline").exists)
+        shoot(app, "session-07-new")
+    }
+
+    // MARK: Where it stands
+
+    @MainActor func testTheTopSaysWhenTheChatBegan() {
+        let app = launch("start-8")
+        wait(element(app, "session-timeline"), "The chat didn’t show")
+        let start = element(app, "chat-start")
+        for _ in 0..<6 where !start.exists || !start.isHittable { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(start.exists, "The top doesn’t say when the chat began")
+        shoot(app, "session-08-start", settled: start)
+    }
+
+    @MainActor func testEarlierMessagesComeWhileYouScrollUpAndNothingJumps() {
+        let app = launch("long-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        for _ in 0..<3 { app.swipeDown(velocity: .fast) }
+        XCTAssertFalse(text(app, "Row 250 now").isHittable)
+        let read = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'You said: move row'")).allElementsBoundByIndex
+            .first { $0.isHittable }
+        guard let read else { return XCTFail("No message is in sight") }
+        let label = read.label, place = read.frame.minY
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(app.staticTexts[label].firstMatch.frame.minY, place, accuracy: 1, "What you read moved by itself")
+    }
+
+    @MainActor func testEarlierMessagesThatDontComeSaySo() {
+        let app = launch("earlier-failed-10")
+        wait(element(app, "session-timeline"), "The chat didn’t show")
+        let words = text(app, "Couldn’t load more")
+        for _ in 0..<60 where !words.exists { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(words.waitForExistence(timeout: 5), "Nothing says that it failed")
+        XCTAssertTrue(app.buttons["Try again"].exists)
+        shoot(app, "session-10-earlier-failed")
+    }
+
+    @MainActor func testOneButtonBringsYouBackToTheEnd() {
+        let app = launch("reading-11")
+        let end = text(app, "start with the row on Home"), jump = app.buttons["jump-latest"]
+        wait(end, "The chat didn’t open at its end")
+        XCTAssertFalse(jump.exists, "At the end there is nothing to go back to")
+        app.swipeDown()
+        wait(jump, "Nothing brings you back")
+        XCTAssertEqual(jump.frame.width, 44, accuracy: 1)
+        shoot(app, "session-11-reading", settled: jump)
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 5), "The button stayed")
+        XCTAssertTrue(end.isHittable, "The chat isn’t at its end")
+    }
+
+    @MainActor func testTheChatSaysThatSomethingIsNewAndDoesntPullYouDown() {
+        let app = launch("activity-12")
+        wait(text(app, "start with the row on Home"), "The chat didn’t show")
+        app.swipeDown()
+        wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
+        // Coming back to the app reads the news.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        let news = app.buttons["new-activity"]
+        wait(news, "Nothing says that something is new")
+        XCTAssertFalse(text(app, "Home is done").isHittable, "The chat pulled you down")
+        shoot(app, "session-12-activity", settled: news)
+        news.tap()
+        XCTAssertTrue(news.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(text(app, "Home is done").isHittable)
+    }
+
+    @MainActor func testTheChatOpensAgainWhereYouLeftIt() {
+        let app = launch("reading-11")
+        wait(text(app, "start with the row on Home"), "The chat didn’t show")
+        app.swipeDown()
+        wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
+        wait(row, "The workspace doesn’t list the chat")
+        row.tap()
+        wait(app.buttons["jump-latest"], "The chat opened at its end, not where you left it")
+    }
+
+    @MainActor func testTheLargestText() {
+        let app = launch("large-14", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        wait(element(app, "message"), "The chat didn’t show")
+        let bubble = element(app, "message-text")
+        XCTAssertLessThanOrEqual(bubble.frame.maxX, app.frame.maxX - 20)
+        shoot(app, "session-14-largest")
+    }
+
+    // MARK: Your messages
+
+    @MainActor func testALongMessageFoldsAndOpensInPlace() {
+        let app = launch("folded-19")
+        let fold = app.buttons["message-fold"]
+        wait(fold, "A long message isn’t folded")
+        shoot(app, "session-19-folded", settled: fold)
+        let folded = element(app, "message").frame.height
+        XCTAssertEqual(fold.label, "Show more")
+        fold.tap()
+        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(element(app, "message").frame.height, folded + 40)
+    }
+
+    @MainActor func testATeammatesMessageHasTheirName() {
+        let app = launch("teammate-23")
+        wait(element(app, "message-sender"), "Nobody is named")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "message-sender").count, 1, "Yours has no name")
+        shoot(app, "session-23-teammate")
+    }
+
+    @MainActor func testHoldingYourMessageOpensItsMenu() {
+        let app = launch("answer-24")
+        let message = element(app, "message-text")
+        wait(message, "The chat didn’t show")
+        hold(message)
+        wait(app.buttons["Edit and send again"], "A sent message can’t be changed")
+        for name in ["Copy", "Select text", "Share…"] { XCTAssertTrue(app.buttons[name].exists, "\(name) is missing") }
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sent '")).firstMatch.exists)
+        shoot(app, "session-25-message-menu")
+    }
+
+    // MARK: Answers
+
+    @MainActor func testAnAnswerIsCopiedAndItsButtonsAreLargeEnough() {
+        let app = launch("answer-24")
+        let copy = app.buttons["copy-answer"], share = app.buttons["share-answer"]
+        wait(copy, "The answer can’t be copied")
+        for button in [copy, share] {
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        copy.tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 2), "Nothing says that it was copied")
+        XCTAssertTrue(app.buttons["Copy answer"].waitForExistence(timeout: 5), "The tick stayed")
+    }
+
+    @MainActor private func answerMenu() -> XCUIApplication {
+        let app = launch("answer-24")
+        let words = text(app, "already draws it")
+        wait(words, "The answer didn’t show")
+        hold(words)
+        wait(app.buttons["Side chat from here"], "The answer has no menu")
+        return app
+    }
+
+    @MainActor func testHoldingAnAnswerOpensItsMenu() {
+        let app = answerMenu()
+        for name in ["Copy", "Select text", "Share…", "Details"] { XCTAssertTrue(app.buttons[name].exists, "\(name) is missing") }
+        shoot(app, "session-24-answer-menu")
+    }
+
+    @MainActor func testAnAnswersTextIsSelected() {
+        let app = answerMenu()
+        app.buttons["Select text"].tap()
+        let text = app.textViews["select-text"]
+        wait(text, "The plain text didn’t open")
+        XCTAssertTrue((text.value as? String)?.contains("a new row starts every 95 ms") == true)
+        shoot(app, "session-26-select-text", settled: text)
+    }
+
+    @MainActor func testAnAnswersDetails() {
+        let app = answerMenu()
+        app.buttons["Details"].tap()
+        wait(text(app, "Worked for"), "The details didn’t open")
+        for words in ["Opus 5.6, High", "41,000", "$0.09"] { XCTAssertTrue(text(app, words).exists, "\(words) is missing") }
+        shoot(app, "session-28-details", settled: text(app, "Worked for"))
+    }
+
+    @MainActor func testASideChatOpensEmpty() {
+        let app = answerMenu()
+        app.buttons["Side chat from here"].tap()
+        XCTAssertTrue(element(app, "answer").waitForNonExistence(timeout: 5), "The first chat is still there")
+        XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    // MARK: While the agent works, and what changed about it
+
+    @MainActor func testTheAgentThinks() {
+        let app = launch("thinking-29")
+        wait(element(app, "message"), "The chat didn’t show")
+        XCTAssertFalse(app.buttons["copy-answer"].exists)
+        shoot(app, "session-29-thinking")
+    }
+
+    @MainActor func testGroupsAndInBetweenMessages() {
+        let app = launch("groups-30")
+        wait(text(app, "Both use one view now"), "What the agent said in between isn’t there")
+        XCTAssertFalse(app.buttons["copy-answer"].exists, "Only an answer has buttons")
+        shoot(app, "session-30-groups")
+    }
+
+    @MainActor func testTheAnswerIsBeingWritten() {
+        let app = launch("writing-31")
+        wait(text(app, "The tests pass on both sizes"), "The words don’t show")
+        XCTAssertFalse(app.buttons["copy-answer"].exists, "It isn’t finished yet")
+        shoot(app, "session-31-writing")
+    }
+
+    @MainActor func testMakingRoomIsOneLine() {
+        let app = launch("compacting-43")
+        wait(text(app, "Compacting the chat…"), "Nothing says that room is made")
+        XCTAssertTrue(text(app, "Context compacted").exists)
+        shoot(app, "session-43-compacting")
+    }
+
+    @MainActor func testSwitchesStandAsThinLines() {
+        let app = launch("switched-44")
+        wait(text(app, "Now with Sonnet 5.6"), "The other model has no line")
+        for words in ["Switched to Plan", "Switched to Full access"] { XCTAssertTrue(text(app, words).exists, "\(words) is missing") }
+        shoot(app, "session-44-switched")
+    }
+
+    @MainActor func testAMessageOfANewerVersionSaysSo() {
+        let app = launch("unknown-146")
+        wait(text(app, "Update Zeros to see this message"), "A message this version doesn’t know has no line")
+        XCTAssertTrue(text(app, "I can change them if you like").exists, "The rest of the chat is missing")
+        shoot(app, "session-146-unknown")
+    }
+}

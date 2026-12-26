@@ -1,0 +1,83 @@
+import Foundation
+import ZerosCore
+
+/// One thing in the chat with what only the screen knows about it.
+nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
+    let item: SessionItem
+    /// Your message, which the agent doesn't have yet.
+    var isOnItsWay = false
+    /// The quiet line under it: "Stopped by you".
+    var stopped: String?
+    /// What an answer took, for its details.
+    var turn: SessionTurn?
+
+    var id: String { item.id }
+
+    /// The chat's rows and, after them, your messages that it doesn't have yet. A message keeps its id on the way into
+    /// the chat, so its bubble stays the same one. `files`: what this iPhone sent along, which it can show at once.
+    static func all(_ items: [SessionItem], turns: [String: SessionTurn] = [:], outgoing: [OutgoingMessage],
+                    files: [String: [SessionAttachment]] = [:], stopped: [String: String] = [:]) -> [SessionTimelineRow] {
+        var rows = items.map { item -> SessionTimelineRow in
+            var row = SessionTimelineRow(item: item)
+            if !stopped.isEmpty { row.stopped = stopped[item.id] }
+            switch item {
+            case .words(let words) where words.isAnswer: row.turn = words.turn.flatMap { turns[$0] }
+            case .message(let message) where !files.isEmpty:
+                if let sent = files[message.id] { row = SessionTimelineRow(item: .message(message.showing(sent)), stopped: row.stopped) }
+            default: break
+            }
+            return row
+        }
+        guard !outgoing.isEmpty else { return rows }
+        let ids = Set(items.map(\.id))
+        for message in outgoing where !ids.contains(message.id) {
+            let sent = SessionMessage(id: message.id, text: message.text, attachments: files[message.id] ?? [], sentAt: nil,
+                                      canEdit: false)
+            if !sent.text.isEmpty || !sent.attachments.isEmpty {
+                rows.append(SessionTimelineRow(item: .message(sent), isOnItsWay: message.sending))
+            }
+        }
+        return rows
+    }
+}
+
+private nonisolated extension SessionMessage {
+    /// With the pictures this iPhone still has, so that they don't go and come again as the message arrives.
+    func showing(_ sent: [SessionAttachment]) -> SessionMessage {
+        guard sent.count == attachments.count else { return self }
+        let shown = zip(attachments, sent).map { own, sent in
+            SessionAttachment(id: own.id, name: own.name, mimeType: own.mimeType, isImage: own.isImage, bytes: own.bytes,
+                              path: own.path, thumbnail: own.thumbnail ?? sent.thumbnail)
+        }
+        return SessionMessage(id: id, text: text, attachments: shown, sentAt: sentAt, canEdit: canEdit)
+    }
+}
+
+/// Your messages on their way to the chat.
+enum SessionOutgoing {
+    static func messages(_ model: SessionModel) -> [OutgoingMessage] {
+        let sender = model.store.sender
+        let delivered = sender.queue.delivered?.id
+        let inChat = delivered.map { id in model.chat.page?.items.contains { $0.id == id } == true } ?? false
+        return SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: inChat, running: !model.isAsleep))
+    }
+
+    /// What was sent along with the messages on their way, by their id. It is read out of the saved requests, away from
+    /// the screen, because one can hold several photos.
+    static func bodies(_ queue: ChatSendQueue, of ids: [String]) -> [String: Data] {
+        var bodies: [String: Data] = [:]
+        for entry in queue.entries where ids.contains(entry.id) && !entry.attachments.isEmpty { bodies[entry.id] = entry.body }
+        if let sent = queue.delivered, ids.contains(sent.id), sent.attachments?.isEmpty == false { bodies[sent.id] = sent.body }
+        return bodies
+    }
+
+    @concurrent nonisolated static func files(_ body: Data) async -> [SessionAttachment] {
+        guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return [] }
+        return PromptAttachment.recover(request).attachments.map { file in
+            var picture: String?
+            if case .image(let data, let type) = file.content { picture = "data:\(type);base64,\(data.base64EncodedString())" }
+            return SessionAttachment(id: file.id, name: file.name, mimeType: file.mimeType, isImage: picture != nil,
+                                     bytes: file.size, path: nil, thumbnail: picture)
+        }
+    }
+}
