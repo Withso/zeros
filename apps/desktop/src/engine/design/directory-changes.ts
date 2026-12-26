@@ -23,7 +23,7 @@ import {
 } from "./directory-registry";
 import { discoverFrameFiles, readCanvas } from "./document-storage";
 import { initializeDesignDocumentUnlocked, recoverPendingDesignTransactionUnlocked } from "./document-transactions";
-import { assertDesignFilesNotIgnored, DesignFilesIgnoredError, designGitignoreSource } from "./gitignore";
+import { DesignFilesIgnoredError, plannedDesignGitignore } from "./gitignore";
 import { opSettingsPreviewWrite, opSettingsResolve, opSettingsWrite } from "./host/settings-ops";
 import { editParsedJsonPreservingFormat } from "./json-format-edit";
 import {
@@ -117,16 +117,13 @@ async function settleLayout(root: string, directory: string): Promise<void> {
 /** The repository's ignore rules once these are its Design folders, or null when Git would still ignore one of the files. */
 function plannedIgnoreRules(
   root: string, directories: readonly string[], files: string[], renamed?: { from: string; to: string },
-): { before: string | null; after: string } | null {
-  const before = readDesignStorageFile(root, ".gitignore");
-  const after = designGitignoreSource(before, [...directories]);
+): { before: string | null; after: string | null } | null {
   try {
-    assertDesignFilesNotIgnored(root, files, after, renamed);
+    return plannedDesignGitignore(root, [...directories], files, renamed);
   } catch (error) {
     if (error instanceof DesignFilesIgnoredError) return null;
     throw error;
   }
-  return { before, after };
 }
 
 function designFilesOf(directory: string, frames: readonly string[] = []): string[] {
@@ -144,8 +141,8 @@ function runTogether(run: (did: (undo: () => void) => void) => void): void {
   }
 }
 
-function writeSource(root: string, file: string, before: string | null, after: string, did: (undo: () => void) => void): void {
-  if (before === after) return;
+function writeSource(root: string, file: string, before: string | null, after: string | null, did: (undo: () => void) => void): void {
+  if (after === null || before === after) return;
   atomicWriteDesignStorageFile(root, file, after);
   // A file this change created stays: an ignore rule for a folder that kept its name does no harm.
   if (before !== null) did(() => atomicWriteDesignStorageFile(root, file, before));
