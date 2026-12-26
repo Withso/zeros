@@ -382,7 +382,7 @@ final class ChatRegistry {
         recent.removeAll()
         live.removeAll()
         places.removeAll()
-        lastShown.removeAll()
         bridges.close()
+        lastShown.removeAll()
     }
 }
