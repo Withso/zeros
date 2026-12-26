@@ -82,6 +82,25 @@ nonisolated struct SendContent: Sendable {
     }
 }
 
+private nonisolated extension CloudPromptRequest {
+    /// What goes unseen before the words of a side chat's first message.
+    var preamble: String? {
+        guard case .text(let text, _)? = prompt.first else { return nil }
+        return SessionSideChat.prefix(of: text)
+    }
+
+    /// The message as the field shows it.
+    var withoutPreamble: CloudPromptRequest {
+        guard let preamble, case .text(let text, let annotations)? = prompt.first else { return self }
+        let words = String(text.dropFirst(preamble.count))
+        let parts = (words.isEmpty ? [] : [CloudPromptContent.text(text: words, annotations: annotations)]) + prompt.dropFirst()
+        return CloudPromptRequest(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort,
+                                  mode: mode, permissionMode: permissionMode, planReview: planReview, prompt: parts,
+                                  startedAt: startedAt,
+                                  bubble: CloudPromptBubble(retryText: words, displayText: words, attachments: bubble?.attachments))
+    }
+}
+
 nonisolated enum SendError: Error, Equatable {
     case empty, notSaved
     /// The message and its attachments are over the server's request limit.
@@ -138,6 +157,9 @@ final class ChatSender {
     /// What waits behind a turn that ended with an error waits for Resume, as on the Mac. Off for the earlier screen,
     /// whose card has no words for it.
     @ObservationIgnored var pausesAfterError = false
+    /// What the first message takes along unseen, such as the chat a side chat was started from. It goes with the next
+    /// message, once.
+    @ObservationIgnored var preamble: String?
     /// The phone has a network path.
     var pathOnline = true
     private(set) var checking = false
@@ -270,7 +292,8 @@ final class ChatSender {
         if !loaded { await load() }
         guard loaded, valid else { throw SendError.notSaved }
         let id = uuid().uuidString.lowercased()
-        let created = now()
+        let created = now(), carried = preamble
+        let content = carried.map { content.continued($0, shown: content.text) } ?? content
         // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
                                          effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
@@ -295,6 +318,7 @@ final class ChatSender {
             posting = Task { await drain() }
             return
         }
+        if preamble == carried { preamble = nil }
         // Saved: the composer can clear now, while posting goes on without it.
         posting = Task { await drain() }
     }
@@ -570,7 +594,7 @@ final class ChatSender {
         guard valid, loaded, let entry = queue.entries.first(where: { $0.id == id }), entry.changeable,
               let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
         editing = id
-        return request
+        return request.withoutPreamble
     }
 
     /// Leaves the message as it was.
@@ -589,6 +613,7 @@ final class ChatSender {
               let old = try? JSONDecoder().decode(CloudPromptRequest.self, from: before.plainBody) else { throw SendError.gone }
         submitting = true
         defer { submitting = false }
+        let content = old.preamble.map { content.continued($0, shown: content.text) } ?? content
         let body: Data
         do {
             body = try CloudPendingSend(Self.changed(old, to: content, options: options)).body
@@ -673,7 +698,9 @@ final class ChatSender {
         // The drain can wait on a send; if access ended meanwhile, nothing goes back into the cleared composer.
         guard valid else { return nil }
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: removed.body) else { return (removed.text, []) }
-        return PromptAttachment.recover(request)
+        // Sent again from the field, it takes along what it did.
+        if let carried = request.preamble { preamble = carried }
+        return PromptAttachment.recover(request.withoutPreamble)
     }
 
     /// A turn is running that a Send now can join.
