@@ -183,6 +183,19 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     write("cd ..");
     write('echo kept>"%TEMP%\\note" & type "%TEMP%\\note"');
     await expect.poll(seen, { timeout: 5000 }).toMatch(/\nkept *\n/);
+    // Somewhere else these commands mean that other folder, never the workspace.
+    writeFileSync(join(root, "kept.txt"), "kept");
+    for (const folder of ["%SystemRoot%", "%TEMP%"]) {
+      write(`cd /d "${folder}"`);
+      write("del kept.txt");
+      write(`cd /d "${root}"`);
+      write(`echo after ${folder}>after.txt`);
+      await expect.poll(() => existsSync(join(root, "after.txt")), { timeout: 5000 }).toBe(true);
+      expect(existsSync(join(root, "kept.txt")), folder).toBe(true);
+      rmSync(join(root, "after.txt"));
+    }
+    write("del kept.txt");
+    await expect.poll(() => existsSync(join(root, "kept.txt")), { timeout: 5000 }).toBe(false);
     write("del .git");
     write("dir ..\\..");
     write("erase list.txt");
