@@ -68,6 +68,7 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await page.goto(origin);
     await runDesignCopyChecks({ page, check });
     await runDesignCopyOrderChecks({ page, check });
+    await runDesignCopyAfterPaddingChecks({ page, check });
     await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
@@ -641,4 +642,47 @@ async function runDesignCopyOrderChecks({ page, check }) {
     await undo(frame);
   }
   check("a copy close to its original stays beside it", true);
+}
+
+/** A padding drag leaves nothing behind that keeps the next copy away. */
+async function runDesignCopyAfterPaddingChecks({ page, check }) {
+  const sides = ["top", "right", "bottom", "left"].map(side => `padding-${side}`);
+  const paddings = (frame) => frame.locator('[data-oid="home-hero"]').evaluate(
+    (node, names) => names.map(name => Math.round(parseFloat(getComputedStyle(node).getPropertyValue(name)))), sides);
+  for (const [name, keys, during] of [
+    ["one side", [], undefined],
+    ["the opposite side, let go again", ["Alt"], "release"],
+  ]) {
+    const frame = await load(page, "home-hero", "layoutGestures");
+    const handle = page.locator(`[data-design-frame] button[data-design-inline-spacing="padding-top"]`).first();
+    await expect(handle).toBeVisible();
+    const before = await paddings(frame), grip = await handle.boundingBox();
+    const from = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (const key of keys) await page.keyboard.down(key);
+    await page.mouse.move(from.x, from.y + 12, { steps: 6 });
+    if (during) {
+      await expect.poll(async () => (await paddings(frame))[2]).toBeGreaterThan(before[2]);
+      for (const key of keys) await page.keyboard.up(key);
+      await expect.poll(async () => (await paddings(frame))[2]).toBe(before[2]);
+    }
+    await page.mouse.up();
+    await settled(page);
+    const after = await paddings(frame);
+    expect(after[0]).toBeGreaterThan(before[0]);
+    expect(after.slice(1)).toEqual(before.slice(1));
+
+    const box = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-hero"]'));
+    await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.8);
+    await page.keyboard.down("Alt");
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.9 + 20, box.y + box.height * 0.8 + 60, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up("Alt");
+    await settled(page);
+    await expect.poll(() => selection(page)).toMatch(/^copy-/);
+    await expect(frame.locator('[data-oid^="copy-"]').first()).toBeAttached();
+    check(`Option-drag makes a copy after the padding was dragged: ${name}`, true);
+  }
 }

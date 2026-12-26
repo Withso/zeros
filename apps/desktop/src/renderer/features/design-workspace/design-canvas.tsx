@@ -5114,21 +5114,21 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             : mirror === "opposite" && control.opposite
               ? [control.opposite]
               : [];
+      // Sides a modifier borrowed so far: releasing it restores them. The
+      // others are never previewed, because the save would not confirm them.
+      const borrowed = new Set<string>();
       const stylesFor = (
         value: number,
         mirror: "none" | "opposite" | "all",
       ) => {
         const css = `${value}px`;
         const commit: Record<string, string> = { [control.property]: css };
-        // Padding previews name all four sides, so releasing a modifier
-        // restores the side it had borrowed.
-        const preview: Record<string, string> = padding
-          ? Object.fromEntries(
-              paddingSides.map((side) => [side, `${paddingOriginal[side]}px`]),
-            )
-          : {};
+        const preview: Record<string, string> = Object.fromEntries(
+          [...borrowed].map((side) => [side, `${paddingOriginal[side]}px`]),
+        );
         preview[control.property] = css;
         for (const side of mirroredSides(mirror)) {
+          borrowed.add(side);
           commit[side] = css;
           preview[side] = css;
         }
@@ -5320,6 +5320,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           frame,
           nodeId: details.oid,
           styles: latest.commit,
+        }).then(async () => {
+          if (gestureCancelRef.current === null && [...borrowed].some((side) => !(side in latest.commit)))
+            await clearDesignNodeStylePreviewTransient(previewInput).catch(() => {});
         }).catch((spacingError: unknown) => {
           restore();
           toast.error("Couldn’t update canvas spacing", {
