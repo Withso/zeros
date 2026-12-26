@@ -17,8 +17,11 @@ describe("requests on a workspace of several repositories", () => {
   });
 
   it("sends a file path in a repository's folder to that repository, relative to it", () => {
-    expect(cloudRepositoryRoute("file.read", { workspaceId: key, path: "web/src/app.ts" }, several))
-      .toEqual({ kind: "one", params: { workspaceId: key, repository: "withso/web", path: "src/app.ts" } });
+    const route = cloudRepositoryRoute("file.read", { workspaceId: key, path: "web/src/app.ts" }, several);
+    if (route.kind !== "each") throw new Error("expected a reply to put back");
+    expect(route.requests).toEqual([{ folder: "web", params: { workspaceId: key, repository: "withso/web", path: "src/app.ts" } }]);
+    expect(route.merge([{ kind: "text", path: "src/app.ts", bytes: 1, content: "x" }])).toEqual({ kind: "text", path: "web/src/app.ts", bytes: 1, content: "x" });
+    expect(route.merge([{ base64: "eA==", bytes: 1 }])).toEqual({ base64: "eA==", bytes: 1 });
     expect(cloudRepositoryRoute("file.write", { workspaceId: `${key}/api`, path: "README.md", content: "x" }, several))
       .toEqual({ kind: "one", params: { workspaceId: key, repository: "withso/api", path: "README.md", content: "x" } });
     for (const path of ["AGENTS.md", "docs/x.md", "web"])

@@ -34,6 +34,7 @@ import { combinedPullRequest, pullRequestTarget } from "../../state/workspace-re
 import { planDiscard } from "../../shell/workbench/tabs/discard-file";
 import { buildUntrackedFiles } from "../../shell/workbench/tabs/changes-untracked-files";
 import { loadChangesDiffData } from "../../shell/workbench/tabs/changes-diff-data";
+import { loadWorkspaceFileRead } from "../../shell/workspace-file-data-cache";
 
 const root = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const web = `${root}/web`;
@@ -188,6 +189,20 @@ describe("the routing choke point for a workspace of several repositories", () =
     expect(file).toMatchObject({ additions: 1, lineCountsKnown: true });
     const shown = await loadChangesDiffData("k", { workspaceId: web, path: file!.path, diffScope: "all", baseBranch: "main" }, file!, web);
     expect(shown.copyText).toBe("<p>new\n");
+  });
+
+  it("answers for a file of the project folder under the path that was asked for", async () => {
+    const svg = "<svg/>", asked: string[] = [];
+    f.bridge.mockImplementation(async (message: { op: string; params: { repository?: string; path: string } }) => {
+      asked.push(`${message.op} ${message.params.repository} ${message.params.path}`);
+      return { type: "WORKSPACE_RESPONSE", result: message.op === "file.readRange" ? { base64: btoa(svg), bytes: svg.length }
+        : message.params.path.endsWith(".svg") ? { kind: "image", path: message.params.path, bytes: svg.length, media: { mimeType: "image/svg+xml", version: "1:6" } }
+        : { kind: "text", path: message.params.path, bytes: 3, content: "one" } };
+    });
+    expect(await files.readWorkspaceFile(root, "web/home/one.txt")).toMatchObject({ path: "web/home/one.txt", content: "one" });
+    // An SVG's source is read by the path in the first answer.
+    expect(await loadWorkspaceFileRead({ cwd: root, path: "web/logo.svg", source: true })).toMatchObject({ kind: "text", path: "web/logo.svg", content: svg });
+    expect(asked).toEqual(["file.read withso/web home/one.txt", "file.read withso/web logo.svg", "file.readRange withso/web logo.svg"]);
   });
 
   it("lists one repository's files for its key, and every repository's for the project folder", async () => {
