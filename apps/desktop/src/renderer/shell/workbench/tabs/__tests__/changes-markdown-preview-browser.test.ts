@@ -132,7 +132,7 @@ it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, whil
     Object.assign(window, { seenFrames: seen });
     const look = () => {
       seen.add(JSON.stringify([
-        document.querySelectorAll("[data-testid='changes-image-diff'] img").length > 0,
+        atob(document.querySelector<HTMLImageElement>("[data-testid='changes-image-diff'] img")?.src.split(",")[1] ?? "").match(/fill="(\w+)"/)?.[1] ?? null,
         Array.from(document.querySelectorAll("[data-testid='changes-diff-header']"), header => header.getBoundingClientRect().top),
       ]));
       requestAnimationFrame(look);
@@ -165,7 +165,8 @@ it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, whil
   await fixture("release()");
   await expect.poll(source, { timeout: 10_000 }).toContain("orchid");
   expect(await settled()).toEqual(before);
-  expect(await seenFrames()).toEqual([JSON.stringify([true, before.map(header => header.top)])]);
+  const tops = before.map(header => header.top);
+  expect(await seenFrames()).toEqual([JSON.stringify(["seagreen", tops]), JSON.stringify(["orchid", tops])]);
 
   // One that changed and can't be read must not show the old picture as new.
   await fixture("refresh({ fill: 'tomato', failing: true })");
