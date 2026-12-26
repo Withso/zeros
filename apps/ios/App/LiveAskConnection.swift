@@ -48,7 +48,7 @@ final class LiveAskConnection {
     @ObservationIgnored private var interrupted: Set<String> = []
     /// Requests about the session itself, by frame id: how each ended.
     @ObservationIgnored private var requests: [String: CheckedContinuation<Bool, Never>] = [:]
-    /// An ask left the screen by itself or by an answer.
+    /// An ask left the screen by itself or by an answer. What you wrote on its card is still kept while this runs.
     @ObservationIgnored var ended: @MainActor (LiveAskSession.Ending) -> Void = { _ in }
     /// An answer the agent didn't wait on also goes out as the next message.
     @ObservationIgnored var says: @MainActor (String) -> Void = { _ in }
@@ -198,7 +198,6 @@ final class LiveAskConnection {
             if case let .settled(chat, askID, _) = frame, chat == nil || chat == session?.chatId {
                 drafts[askID] = nil
                 seen[askID] = nil
-                kept[askID] = nil
                 last[askID] = nil
                 quiet.remove(askID)
             }
@@ -215,6 +214,7 @@ final class LiveAskConnection {
         for ending in session?.takeEndings() ?? [] {
             if let text = followUps.removeValue(forKey: ending.ask.id), ending.how == .answeredHere { says(text) }
             ended(ending)
+            kept[ending.ask.id] = nil
         }
         // Taken, and its end is still to come: the message goes now.
         guard let session else { return }

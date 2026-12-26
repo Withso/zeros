@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import ZerosCore
 
 enum SessionPlanAnswer {
@@ -107,7 +106,7 @@ struct SessionPlanButtons: View {
     }
 
     private func copy() {
-        UIPasteboard.general.setItems([["public.utf8-plain-text": plan.markdown]], options: [.localOnly: true])
+        SessionClipboard.copy(plan.markdown)
     }
 }
 

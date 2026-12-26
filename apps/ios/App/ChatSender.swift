@@ -262,7 +262,9 @@ final class ChatSender {
     }
 
     /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
-    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil) async throws {
+    /// `joins`: it goes to the agent at work, as Send now does. Returns the message's id.
+    @discardableResult
+    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false) async throws -> String {
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
         submitting = true
@@ -293,10 +295,13 @@ final class ChatSender {
             }
             // Something began posting it since, so it is on its way after all.
             posting = Task { await drain() }
-            return
+            return id
         }
         // Saved: the composer can clear now, while posting goes on without it.
-        posting = Task { await drain() }
+        posting = Task {
+            if joins, canSteer { await sendNow(id) } else { await drain() }
+        }
+        return id
     }
 
     /// Sends what can go now, one message at a time.
@@ -641,8 +646,10 @@ final class ChatSender {
         } else {
             content = SendContent(text: original ?? end?.text ?? "")
         }
+        // A message that was a continuation itself stays one, also when only the chat still has its words.
+        let goesOn = continuing || content.text.hasPrefix(Self.continuation)
         do {
-            try await send(continuing ? content.continued(Self.continuation, shown: String(localized: "Continue")) : content,
+            try await send(goesOn ? content.continued(Self.continuation, shown: String(localized: "Continue")) : content,
                            options: options, at: time)
         } catch {
             if let end { queue.bringBack(end) }
