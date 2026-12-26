@@ -80,7 +80,8 @@ struct ComposerDropCatcher: UIViewRepresentable {
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
-            !session.items.isEmpty
+            // A tile that changes its place stays in its row.
+            !session.items.isEmpty && !ComposerTileDrag.isIn(session)
         }
 
         func dropInteraction(_ interaction: UIDropInteraction,

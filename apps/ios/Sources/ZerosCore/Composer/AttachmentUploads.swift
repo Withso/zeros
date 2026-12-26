@@ -32,11 +32,6 @@ public struct AttachmentUpdate: Sendable, Equatable, Identifiable {
 /// the order you added them, each a piece at a time. It goes on when you leave the chat. A connection that drops costs
 /// no more than the piece on its way: the workspace keeps an unfinished file for five minutes.
 public actor AttachmentUploads {
-    /// One WORKSPACE_REQUEST over the live connection. It throws an `AttachmentRequestError`; any other error counts as
-    /// `closed`.
-    public typealias Request = @Sendable (_ op: String, _ params: [String: CloudJSONValue],
-                                          _ timeout: Duration) async throws -> CloudJSONValue
-
     /// How long the Mac waits for an answer too.
     static let timeout: Duration = .seconds(60)
     /// Before the second try and before the third.
@@ -45,7 +40,8 @@ public actor AttachmentUploads {
 
     private let chat: ChatCacheKey
     private let files: AttachmentFiles
-    private let request: Request
+    private let request: @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                                 _ timeout: Duration) async throws -> CloudJSONValue
     private let updated: @Sendable (AttachmentUpdate) async -> Void
     private let now: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -84,8 +80,11 @@ public actor AttachmentUploads {
     /// Another try can't change this.
     private struct Final: Error { let state: ComposerItem.State }
 
-    /// `updated` gets every change, one at a time and in order.
-    public init(chat: ChatCacheKey, files: AttachmentFiles, request: @escaping Request,
+    /// `request` is one WORKSPACE_REQUEST over the live connection. It throws an `AttachmentRequestError`; any other
+    /// error counts as `closed`. `updated` gets every change, one at a time and in order.
+    public init(chat: ChatCacheKey, files: AttachmentFiles,
+                request: @escaping @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                                     _ timeout: Duration) async throws -> CloudJSONValue,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 updated: @escaping @Sendable (AttachmentUpdate) async -> Void) {

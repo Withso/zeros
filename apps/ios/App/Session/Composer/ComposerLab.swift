@@ -16,6 +16,13 @@ struct ComposerLab: View {
     var body: some View {
         let name = Self.name ?? ""
         switch name.prefix(while: { $0 != "-" }) {
+        case "words": ComposerWordsLab(name: name)
+        case "tiles": ComposerTilesLab(name: name)
+        case "list": ComposerListLab(name: name)
+        case "menu": ComposerMenuLab(name: name)
+        case "voice": ComposerVoiceLab(name: name)
+        case "add": ComposerAddLab(name: name)
+        case "share": ComposerShareLab(name: name)
         default: ComposerDropLab(showsPhotos: name == "drop-photos")
         }
     }

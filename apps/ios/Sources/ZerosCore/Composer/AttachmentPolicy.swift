@@ -24,7 +24,8 @@ public enum AttachmentPolicy {
         // A Word or Excel document is a zip inside, and some apps say so.
         let document = documents.contains(kind) && zipTypes.contains(type)
         // A library with its version behind it: "libssl.so.1.2".
-        let library = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains(/\.so(\.[0-9]+)+$/)
+        let library = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .range(of: #"\.so(\.[0-9]+)+$"#, options: .regularExpression) != nil
         return size < 0 || refusedExtensions.contains(kind) || library || (refusedTypes.contains(type) && !document)
             ? .notAllowed : .allowed
     }

@@ -22,13 +22,6 @@ public struct WorkspaceRefusal: Error, Sendable, Equatable {
 /// Files, skills and tools come from the running workspace and fail while it sleeps; nothing here wakes it. Pull
 /// requests come from the server.
 public final class ComposerListLoader: Sendable {
-    /// One WORKSPACE_REQUEST over this workspace's live connection. It throws a `WorkspaceRefusal` when the workspace
-    /// says no, and anything else when there is no answer.
-    public typealias Live = @Sendable (_ op: String, _ params: [String: CloudJSONValue],
-                                       _ timeout: Duration) async throws -> CloudJSONValue
-    /// One signed request to the server. It throws for every status but a 2xx.
-    public typealias Fetch = @Sendable (URLRequest) async throws -> Data
-
     private struct Repository { let name: String, folder: String }
     private struct ToolsQuestion: Hashable { let agent: String, execution: String }
 
@@ -38,7 +31,13 @@ public final class ComposerListLoader: Sendable {
     private let tools: ListLane<ToolsQuestion, SessionToolList, SessionToolList>
     private let firstRepository: String
 
-    public init(api: URL, workspace: CloudWorkspaceDocument, live: @escaping Live, fetch: @escaping Fetch,
+    /// `live` is one WORKSPACE_REQUEST over this workspace's live connection. It throws a `WorkspaceRefusal` when the
+    /// workspace says no, and anything else when there is no answer. `fetch` is one signed request to the server, which
+    /// throws for every status but a 2xx.
+    public init(api: URL, workspace: CloudWorkspaceDocument,
+                live: @escaping @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                                  _ timeout: Duration) async throws -> CloudJSONValue,
+                fetch: @escaping @Sendable (URLRequest) async throws -> Data,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         let (id, organization) = (workspace.id, workspace.organizationId)
@@ -144,7 +143,9 @@ public final class ComposerListLoader: Sendable {
 
     /// The best 64 files. The workspace looks through one repository at a time, so for several it is asked once for
     /// each, and their files get the folder they are in.
-    private static func paths(_ query: String, workspace: String, _ repositories: [Repository], _ live: @escaping Live)
+    private static func paths(_ query: String, workspace: String, _ repositories: [Repository],
+                              _ live: @escaping @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                                                _ timeout: Duration) async throws -> CloudJSONValue)
         async throws -> [String] {
         let limit = 64
         let params: [String: CloudJSONValue] = ["workspaceId": .string(workspace), "limit": .integer(Int64(limit)),
@@ -169,10 +170,14 @@ public final class ComposerListLoader: Sendable {
 
 /// Asks for a chat's tools by the newest name the workspace's runtime knows, and remembers which one that is.
 private actor ToolsReader {
-    private let live: ComposerListLoader.Live
+    private let live: @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                             _ timeout: Duration) async throws -> CloudJSONValue
     private var known = 0
 
-    init(live: @escaping ComposerListLoader.Live) { self.live = live }
+    init(live: @escaping @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                               _ timeout: Duration) async throws -> CloudJSONValue) {
+        self.live = live
+    }
 
     func read(_ params: [String: CloudJSONValue]) async throws -> SessionToolList {
         for index in known..<SessionToolList.operations.count {
