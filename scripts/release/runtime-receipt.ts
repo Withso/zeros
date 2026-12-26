@@ -9,7 +9,7 @@ import { RuntimeBuildSchema, RuntimePublication, RuntimeReleaseReceiptSchema } f
 import { assertRuntimePublication, Jobs, runtimeJson, runtimeJsonSha256, runtimePublicationAttempt, WorkflowRun } from "./runtime-proof";
 
 const missing = "No verified Alpha receipt from the last 90 days for this commit. Release a commit that Alpha served successfully.";
-const latest = "The latest attempt of this Alpha run must succeed. Rerun the entire Alpha workflow and check again.";
+const latest = "The latest attempt of this Alpha run must succeed. Release a later commit that passed Alpha. Only if Alpha still serves this commit, rerun the entire Alpha workflow and check again.";
 const buildMissing = "The Alpha build proof is missing or expired. GitHub keeps it for 30 days. Publish and qualify a fresh Alpha build.";
 const trusted = "The receipt must come from this repository's Alpha release on main for the exact commit.";
 const runs = z.object({ total_count: z.number().int().max(100), workflow_runs: z.array(WorkflowRun) });

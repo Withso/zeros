@@ -68,6 +68,10 @@ const invalidRuns = [
 ] as const;
 
 describe.each([false, true])("the release commit's Alpha receipt (kept %s)", kept => {
+  it("recommends a later commit first after a failed attempt", async () => {
+    const f = fixture(kept); f.run.conclusion = "failure";
+    await expect(f.check()).rejects.toThrow(/Release a later commit.*Only if Alpha still serves this commit.*rerun the entire Alpha workflow/);
+  });
   it("selects the verified producer", async () => {
     const f = fixture(kept), result = await f.check();
     expect(result.release).toEqual(f.receipt.runtime);
