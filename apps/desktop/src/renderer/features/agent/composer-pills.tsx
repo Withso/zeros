@@ -97,6 +97,7 @@ export function ModelPill({
   offered,
   onManageOffered,
   agentsPending = false,
+  agentsFailed = false,
   organizationLocal = false,
   agentId,
   iconUrl,
@@ -107,6 +108,8 @@ export function ModelPill({
   onChange,
   onConfigure,
   onRefreshModels,
+  onReadAgents,
+  place,
   onSelectAgentModel,
   redirectCrossAgent,
   onCloseFocus,
@@ -122,6 +125,7 @@ export function ModelPill({
   onManageOffered?: () => void;
   /** The workspace's registry has not answered yet, so an empty list is not "no agents". */
   agentsPending?: boolean;
+  agentsFailed?: boolean;
   organizationLocal?: boolean;
   agentId: string | null;
   /** Optional brand-logo URL fallback. Usually unset — AgentIcon prefers
@@ -138,6 +142,10 @@ export function ModelPill({
   speed?: ChatSpeed;
   onChange: (next: string | null) => void;
   onConfigure: (configuration: ModelConfiguration, changed: Partial<ModelConfiguration>) => void;
+  /** Called on opening, so that agents that couldn't be read are asked for again. */
+  onReadAgents?: () => void;
+  /** The chat and its workspace, see AgentModelMenu. */
+  place?: string;
   /** Optional cloud metadata revalidation. Opens immediately with the retained
    * snapshot; the worker and control plane bound provider discovery. */
   onRefreshModels?: () => void;
@@ -213,13 +221,16 @@ export function ModelPill({
       offered={offered}
       onManageOffered={onManageOffered}
       agentsPending={agentsPending}
+      agentsFailed={agentsFailed}
+      onReadAgents={onReadAgents}
+      place={place}
       organizationLocal={organizationLocal}
       initialize={initialize}
       value={{ agentId, model: activeValue, effort, fast, speed }}
       liveModel={liveModel}
       discoveryCwd={discoveryCwd}
       open={open && !concealed && active && !(offered && disabled)}
-      onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) onRefreshModels?.(); setOpen(nextOpen); }}
+      onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) { onReadAgents?.(); onRefreshModels?.(); } setOpen(nextOpen); }}
       redirectCrossAgent={redirectCrossAgent}
       onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}

@@ -45,7 +45,10 @@ class OkHttpStreamsTest {
 
     private fun events(body: String) = MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(body)
 
-    private fun messages(outgoing: Channel<String> = Channel()) = transport.messages(request(), "protocol", outgoing)
+    private fun messages(
+        outgoing: Channel<String> = Channel(),
+        subprotocol: String = "protocol",
+    ) = transport.messages(request(), subprotocol, outgoing)
 
     @Test
     fun `gives the lines of a stream until the server ends it`() =
@@ -110,6 +113,18 @@ class OkHttpStreamsTest {
         }
 
     @Test
+    fun `offers several subprotocols, of which the server takes one`() =
+        run {
+            server.enqueue(socket(onOpen = { send("open") }, takes = "protocol.quiet"))
+            assertEquals("open", messages(subprotocol = "protocol, ticket.a-b_c, protocol.quiet").first())
+            val asked = server.takeRequest()
+            assertEquals(
+                listOf("protocol, ticket.a-b_c, protocol.quiet"),
+                asked.headers.values("Sec-WebSocket-Protocol"),
+            )
+        }
+
+    @Test
     fun `a refused socket keeps the answer, and a lost one is a broken connection`() =
         run {
             server.enqueue(MockResponse(code = 426, body = "{\"error\":1}"))
@@ -139,6 +154,7 @@ class OkHttpStreamsTest {
         onOpen: WebSocket.() -> Unit = {},
         onMessage: WebSocket.(String) -> Unit = {},
         onClosing: (Int) -> Unit = {},
+        takes: String? = null,
     ): MockResponse {
         val listener =
             object : WebSocketListener() {
@@ -161,6 +177,8 @@ class OkHttpStreamsTest {
                     webSocket.close(code, reason)
                 }
             }
-        return MockResponse.Builder().webSocketUpgrade(listener).build()
+        val answer = MockResponse.Builder().webSocketUpgrade(listener)
+        takes?.let { answer.addHeader("Sec-WebSocket-Protocol", it) }
+        return answer.build()
     }
 }

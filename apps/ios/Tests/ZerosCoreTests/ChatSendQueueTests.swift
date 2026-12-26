@@ -406,7 +406,8 @@ struct ChatSendQueueTests {
         (429, "prompt_outbox_full", .refused("prompt_outbox_full")),
         (404, nil, .refused("http_404")),
         (503, "agent_credentials_unavailable", .refused("agent_credentials_unavailable")),
-        (503, "maintenance", .neverLeft),
+        (503, "maintenance", .maintenance),
+        (409, "prompt_conflict", .lost),
         (401, "session_revoked", .neverLeft),
         (500, nil, .lost), (502, nil, .lost), (504, nil, .lost), (408, nil, .lost),
     ] as [(Int, String?, CloudSendOutcome)])

@@ -73,6 +73,9 @@ describe("loadChangesImages", () => {
     vi.mocked(readWorkspaceFile).mockResolvedValue({ kind: "too-large", path: "assets/logo.png", bytes: 9e6 });
     expect(await loadChangesImages("/repo", file({ status: "untracked", binary: false }), { workspaceId: "w", path: "assets/logo.png" }, ""))
       .toEqual({ after: { unavailable: "This image is too large to show." } });
+    vi.mocked(readWorkspaceFile).mockResolvedValue({ kind: "error", path: "assets/logo.png", bytes: 0, error: "file no longer exists on disk" });
+    expect(await loadChangesImages("/repo", file({ status: "untracked", binary: false }), { workspaceId: "w", path: "assets/logo.png" }, ""))
+      .toEqual({ after: { unavailable: "This file no longer exists on disk." } });
     expect(readWorkspaceBlobImage).not.toHaveBeenCalled();
   });
 });

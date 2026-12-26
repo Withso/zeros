@@ -13,6 +13,10 @@ import build.zeros.core.WorkspaceListResponse
 import build.zeros.core.WorkspaceResponse
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.exception
+import build.zeros.core.chat.FakeHistory
+import build.zeros.core.chat.FakeSavedChats
+import build.zeros.core.chat.KeptChats
+import build.zeros.core.link.FakeWorkspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +38,9 @@ internal class HomePhone(
 ) {
     val account = AccountKey("alpha", "me")
     val saved = FakeSavedReads()
+    val savedChats = FakeSavedChats()
+    val history = FakeHistory()
+    val machine = FakeWorkspace()
     var now: Instant = Instant.ofEpochSecond(1_766_000_000)
     val clock =
         object : Clock() {
@@ -69,6 +76,7 @@ internal class HomePhone(
                 account = account,
                 organizationId = ORGANIZATION,
                 client = CloudClient("https://api.example.com", ::send),
+                streams = machine.streams,
                 accountPictures = {
                     askedPictures += it
                     if (!isOnline) throw IOException()
@@ -76,6 +84,7 @@ internal class HomePhone(
                 },
                 preferences = HomePreferences(account, saved, saves, scope),
                 saved = saved,
+                keptChats = KeptChats(account, savedChats, test.backgroundScope),
                 saves = saves,
                 scope = scope,
                 clock = clock,
@@ -84,8 +93,10 @@ internal class HomePhone(
         return home
     }
 
-    private fun send(request: HttpRequest): HttpResponse {
+    private suspend fun send(request: HttpRequest): HttpResponse {
         if (!isOnline) throw IOException()
+        if (request.url.endsWith("/history")) return history.send(request)
+        if ("/connect?" in request.url) return machine.send(request)
         val uri = URI(request.url)
         val path = uri.path.removePrefix("/v1/cloud-v2/")
         val isArchived = "archived=${ArchivedFilter.Only.wireName}" in uri.query.orEmpty()

@@ -2462,6 +2462,19 @@ export class CloudV2Store {
     });
   }
 
+  /** The creator's own pin: one person's, so it is no activity on the workspace. Its trigger hints their account stream.
+   * A workspace that stays listed after Pro ended can be unpinned there too. */
+  async setPinned(id: string, userId: string, pinned: boolean): Promise<void> {
+    await withSystemTx(this.pool, async tx => {
+      const { rows } = await tx.query<{ org_id: string }>(`SELECT w.org_id FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.bot_parent IS NULL
+        AND w.creator_user_id=$2 AND w.state<>'deleted' AND (${CLOUD_V2_CREATOR_ACCESS_SQL.text} OR ${CLOUD_V2_PERSONAL_PRO_ENDED})`, [id, userId]);
+      if (!rows[0]) return denyCreatorAccess(tx, id, userId);
+      if (pinned) await tx.query(`INSERT INTO cloud_v2_workspace_pins(workspace_id,org_id,user_id) VALUES($1,$2,$3)
+        ON CONFLICT(workspace_id,user_id) DO NOTHING`, [id, rows[0].org_id, userId]);
+      else await tx.query("DELETE FROM cloud_v2_workspace_pins WHERE workspace_id=$1 AND user_id=$2", [id, userId]);
+    });
+  }
+
   /** Retention S3: the 30-day clock starts the first time retention applies to a workspace, never from
    * its history. Bounded per call; a later start only ever archives later. */
   async startRetentionClocks(limit: number): Promise<number> {

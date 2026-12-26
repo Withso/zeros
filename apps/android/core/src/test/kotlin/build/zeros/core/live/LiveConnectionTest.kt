@@ -69,6 +69,7 @@ class LiveConnectionTest {
             live.follow(listOf(ONE.uppercase(), TWO))
             run()
             ready()
+            assertEquals("zeros.cloud.v2.account-stream.v1", socket.subprotocol)
             frame("""{"type":"ready","state":"live","features":[$features]}""")
         }
 
@@ -525,6 +526,7 @@ class LiveConnectionTest {
             val app = app()
             app.follow()
             app.answer("1", answer(ONE, chat("a", "working")), refused = "\"$TWO\"")
+            app.notices.clear()
             app.frame("""{"type":"removed","workspaceId":"${ONE.uppercase()}"}""")
             assertEquals(emptyMap(), app.live.turns.value)
             assertEquals(listOf<LiveNotice>(LiveNotice.WorkspaceRemoved(ONE.uppercase())), app.notices)
@@ -534,6 +536,30 @@ class LiveConnectionTest {
             advanceTimeBy(3.seconds)
             val request = app.socket.received().single()
             assertEquals(JsonArray(listOf(JsonPrimitive(TWO))), request["workspaces"])
+        }
+
+    @Test
+    fun `it says how far the sessions of the followed workspaces are`() =
+        runTest {
+            val app = app()
+            app.follow()
+            app.answer("1", answer(ONE, chat("a")), more = true)
+            app.answer("1", answer(ONE, chat("b")), answer(TWO, null))
+            app.frame("""{"type":"messages","workspaceId":"$ONE","chatId":"a","revision":5}""")
+            assertEquals(
+                listOf<LiveNotice>(
+                    LiveNotice.ChatsChanged(ONE, mapOf("a" to 4L)),
+                    LiveNotice.ChatsChanged(ONE, mapOf("b" to 4L)),
+                    LiveNotice.ChatsChanged(TWO, null),
+                    LiveNotice.ChatsChanged(ONE, mapOf("a" to 5L)),
+                ),
+                app.notices,
+            )
+
+            app.notices.clear()
+            app.answer("7", answer(ONE, chat("a")))
+            app.answer("1", answer(TWO, chat("a")).replace("\"history\":true", "\"history\":false"))
+            assertEquals(emptyList(), app.notices, "an answer to nothing, and sessions that can't be read")
         }
 
     @Test

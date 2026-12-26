@@ -5,12 +5,16 @@ import build.zeros.core.CloudClient
 import build.zeros.core.OrderedSaves
 import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
+import build.zeros.core.StreamTransport
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceList
 import build.zeros.core.WorkspaceLists
 import build.zeros.core.WorkspaceListsState
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.Chats
+import build.zeros.core.chat.KeptChats
+import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -37,9 +42,11 @@ public class OrganizationHome internal constructor(
     private val account: AccountKey,
     public val organizationId: String,
     client: CloudClient,
+    streams: StreamTransport,
     accountPictures: AccountPictures,
     private val preferences: HomePreferences,
     private val saved: SavedReads,
+    keptChats: KeptChats,
     private val saves: OrderedSaves,
     private val scope: CoroutineScope,
     clock: Clock,
@@ -77,6 +84,10 @@ public class OrganizationHome internal constructor(
     public val icons: RepositoryIcons =
         RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)
 
+    public val chats: Chats = Chats(organizationId, client, keptChats, scope, clock)
+
+    public val links: WorkspaceLinks = WorkspaceLinks(client, streams, scope, clock)
+
     public val state: StateFlow<HomeState> =
         combine(lists.state, preferences.view, agents, unread, ::home)
             .stateIn(scope, SharingStarted.Eagerly, HomeState(organizationId))
@@ -105,6 +116,13 @@ public class OrganizationHome internal constructor(
             // From now on every refresh reads it as well.
             lists.load(ArchivedFilter.Only)
         }
+        scope.launch {
+            lists.state
+                .mapNotNull { lists -> lists.active.takeUnless { it.isSaved }?.workspaces }
+                .map { active -> active.mapTo(mutableSetOf()) { it.id.lowercase() } }
+                .distinctUntilChanged()
+                .collect(chats::keepOnly)
+        }
     }
 
     /** Reads everything again. False when the server didn't answer. */
@@ -120,6 +138,8 @@ public class OrganizationHome internal constructor(
     internal fun catchUp() {
         scope.launch {
             launch { icons.catchUp() }
+            chats.askAgain()
+            links.retry()
             if (state.value.isMissed) lists.refresh()
         }
     }
@@ -147,6 +167,11 @@ public class OrganizationHome internal constructor(
         when (notice) {
             LiveNotice.Everything -> {
                 scope.launch { lists.refresh() }
+                chats.askAgain()
+            }
+
+            is LiveNotice.ChatsChanged -> {
+                chats.heard(notice)
             }
 
             is LiveNotice.WorkspaceChanged -> {
@@ -158,6 +183,8 @@ public class OrganizationHome internal constructor(
                 gone += id
                 lists.remove(id)
                 agents.value -= id
+                chats.remove(id)
+                links.remove(id)
                 note(unread.value.forget(id))
             }
         }

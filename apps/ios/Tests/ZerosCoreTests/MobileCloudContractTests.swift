@@ -21,9 +21,15 @@ struct MobileCloudContractTests {
         #expect(page.teamSharing == 1)
         #expect(archived.continuation(after: try fixture("workspaces-list-empty-response", as: CloudWorkspaceListResponse.self)) == nil)
         let endpoint = try #require(URL(string: "https://example.test/v1/cloud-v2/workspaces"))
-        for request in try [next.request(to: endpoint), CloudPromptListQuery(chatId: "chat-42").request(to: endpoint)] {
+        // Reading the chat's messages also asks why one ended.
+        let title = "workspace-title-code-points"
+        for (request, features) in try [
+            (next.request(to: endpoint), title),
+            (CloudPromptListQuery(chatId: "chat-42").request(to: endpoint),
+             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"),
+        ] {
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-            #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points")
+            #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Ownership") == nil)
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Chat-Cache") == nil)
         }
