@@ -16,7 +16,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { setSidebarCollapsed } from "./sidebar-collapsed";
+import { setSidebarCollapsed, toggleSidebarCollapsed } from "./sidebar-collapsed";
 
 export type SidebarPeekPhase = "closed" | "entering" | "open" | "closing" | "docking-start" | "docking";
 
@@ -160,6 +160,17 @@ export function dockSidebarPeek(): boolean {
   return true;
 }
 
+let onPage = true;
+/** ShellFrame says whether the page on screen has a sidebar. */
+export function setSidebarOnPage(next: boolean): void {
+  onPage = next;
+}
+
+/** ⌘B and View › Toggle Sidebar. On a page without a sidebar nothing changes, also not for the next page. */
+export function toggleSidebar(): void {
+  if (onPage && !dockSidebarPeek()) toggleSidebarCollapsed();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -173,5 +184,6 @@ export function resetSidebarPeekForTests(): void {
   clearTimers();
   overIcon = overPanel = false;
   phase = "closed";
+  onPage = true;
   listeners.clear();
 }

@@ -46,9 +46,9 @@ function appCommandItem(
   return {
     label,
     accelerator,
-    // The window owns this key (it skips text fields and lets the Design
-    // canvas bold text); the menu only shows it. macOS ignores this option, so
-    // `fromKey` lets the renderer apply the same rule there.
+    // The window owns this key (the Design canvas can bold text with it); the
+    // menu only shows it. macOS ignores this option and sends the presses the
+    // window's page doesn't see, so `fromKey` lets the renderer apply its rule.
     ...(options.windowOwnsKey ? { registerAccelerator: false } : {}),
     click: (_item, _window, event) => {
       emitEvent("menu-app-command", {
