@@ -204,18 +204,20 @@ export async function runDesignCanvasCursorSmoke({ page, check }) {
   await expect(group).toHaveCount(1);
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("r");
-  const groupBefore = await group.boundingBox();
+  const sizes = () => page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').contentFrame()
+    .locator('[data-oid="home-hero"], [data-oid="home-panel"]').evaluateAll((layers) => layers.map((layer) => [layer.offsetWidth, layer.offsetHeight].join()));
+  const before = await sizes();
   const corner = centre(await group.locator('.zd-design-selection-handle[aria-label$=" from se"]').boundingBox());
   await page.mouse.move(corner.x, corner.y);
   await page.mouse.down();
   await page.mouse.move(corner.x + 40, corner.y + 40, { steps: 4 });
   await page.mouse.up();
   await settle();
-  const groupAfter = (await group.count()) ? await group.boundingBox() : null;
+  const after = await sizes();
   await page.keyboard.press("Escape");
   check(
     "a drawing tool's press on a group handle leaves the selected layers' size alone",
-    !!groupAfter && Math.abs(groupAfter.width - groupBefore.width) < 1 && Math.abs(groupAfter.height - groupBefore.height) < 1,
-    JSON.stringify({ groupBefore, groupAfter }),
+    before.length === 2 && before.join() === after.join(),
+    JSON.stringify({ before, after }),
   );
 }

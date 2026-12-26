@@ -1,8 +1,8 @@
 // Keeps the computer awake until released, on external power only. The
 // display may still sleep. Each platform's helper ends with this process, even
 // after a crash: caffeinate watches its PID, the others read a pipe from it.
-import { spawn, type ChildProcess } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createPrivateDirectory } from "./env/private-directory";
 
@@ -16,6 +16,7 @@ interface Deps {
   supplies?: string;
   /** Linux's systemd-inhibit. */
   inhibitor?: string;
+  gnome?: { bus: string; helper: string; busctl: string };
   /** How often Linux's power source is read. */
   pollMs?: number;
 }
@@ -106,8 +107,51 @@ function hold(file: string, args: string[], env: NodeJS.ProcessEnv, ended: () =>
   };
 }
 
+// GNOME checks its own inhibitors before requesting sleep. Older logind
+// ignores a sleep block held by the same user making that request.
+function gnomeSuspend(deps: Deps) {
+  const { bus, helper, busctl } = deps.gnome ?? {
+    bus: `/run/user/${process.getuid?.()}/bus`, helper: "/usr/bin/gnome-session-inhibit", busctl: "/usr/bin/busctl",
+  };
+  const address = `unix:path=${bus}`;
+  const env = { PATH: "/usr/bin:/bin", DBUS_SESSION_BUS_ADDRESS: address };
+  let held: { owner: string; assertion: PowerAssertion } | undefined;
+  let pending: ChildProcess | undefined;
+  const release = () => {
+    pending?.kill();
+    pending = undefined;
+    held?.assertion.release();
+    held = undefined;
+  };
+  return (plugged: boolean) => {
+    if (!plugged || !existsSync(helper) || !existsSync(bus) || !existsSync(busctl)) return release();
+    if (pending) return;
+    // A lingering user service can outlive the session. Ask the bus itself
+    // without activating GNOME and reacquire if the session was replaced.
+    const probe = execFile(busctl, [
+      `--address=${address}`, "--timeout=2s", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "GetNameOwner", "s", "org.gnome.SessionManager",
+    ], { env }, (error, stdout) => {
+      if (pending !== probe) return;
+      pending = undefined;
+      const owner = error ? "" : stdout.trim();
+      if (held?.owner === owner) return;
+      release();
+      if (!owner || !onExternalPower(deps.supplies)) return;
+      const assertion = hold(helper, [
+        "--app-id", "Zeros", "--reason", "Serving this computer's projects", "--inhibit", "suspend", "/usr/bin/cat",
+      ], env, () => { held = undefined; });
+      held = { owner, assertion };
+    });
+    pending = probe;
+    probe.unref();
+    for (const pipe of probe.stdio) (pipe as { unref?(): void } | null)?.unref?.();
+  };
+}
+
 /** logind's inhibitors ignore the power source, so this one is held only while the computer is plugged in. */
 function holdLinux(log: (line: string) => void, deps: Deps): PowerAssertion {
+  const gnome = gnomeSuspend(deps);
   let held: PowerAssertion | undefined;
   // Outside a login session logind lets a user block only idle sleep.
   const kinds = ["sleep:idle", "idle"];
@@ -117,13 +161,13 @@ function holdLinux(log: (line: string) => void, deps: Deps): PowerAssertion {
         held = undefined;
         kinds.shift();
         if (kinds.length) return check();
-        clearInterval(timer);
         log(UNAVAILABLE);
       });
   };
   const check = () => {
     const plugged = onExternalPower(deps.supplies);
-    if (plugged && !held) take();
+    gnome(plugged);
+    if (plugged && !held && kinds.length) take();
     else if (!plugged && held) {
       held.release();
       held = undefined;
@@ -135,6 +179,7 @@ function holdLinux(log: (line: string) => void, deps: Deps): PowerAssertion {
   return {
     release() {
       clearInterval(timer);
+      gnome(false);
       held?.release();
       held = undefined;
     },

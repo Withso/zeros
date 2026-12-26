@@ -33,11 +33,20 @@ class ZerosColorsTest {
                 "selected-bg" to selectedBg,
                 "primary-button-fg" to primaryButtonFg,
                 "accent" to accent,
+                "accent-text" to accentText,
+                "accent-bg" to accentBg,
+                "green-text" to greenText,
+                "green-bg" to greenBg,
+                "yellow-text" to yellowText,
+                "yellow-bg" to yellowBg,
                 "orange-text" to orangeText,
                 "violet-text" to violetText,
+                "violet-bg" to violetBg,
                 "red-text" to redText,
                 "red-bg" to redBg,
                 "red-on-bg" to redOnBg,
+                "diff-addition" to diffAddition,
+                "diff-deletion" to diffDeletion,
             )
         }
 

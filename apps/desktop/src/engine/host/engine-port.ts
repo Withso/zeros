@@ -1176,6 +1176,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
   get terminalsEnabled() { return this.terminals.hasIsolatedShell; }
+  terminalConnection(id: string, connected: boolean) { this.terminals.connectionChanged(id, connected); }
   recheckTerminals() { this.terminals.recheck(); }
   readonly fullTerminalsEnabled = true;
   /** Zeros' own copies of the agents follow the versions it comes with. */

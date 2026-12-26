@@ -7,6 +7,10 @@ import { useReadRecovery } from "./use-read-recovery";
 const namespaces = new WeakMap<object, number>();
 let nextNamespace = 0;
 
+/** The value is the answer itself: not an older copy, one that is being read again, or what a failed read left. */
+export const isFreshRead = (read: { data: unknown; refreshing: boolean; readError: Error | null; updatedAt: number }, maxAgeMs: number): boolean =>
+  read.data !== undefined && !read.refreshing && !read.readError && Date.now() - read.updatedAt < maxAgeMs;
+
 /** Passive reads outside a WorkbenchTabFrame. Keep exact-key content, recover
  * once before publishing a failure, and stop observing while hidden. Writes
  * and explicit action outcomes continue to report their own failures. */

@@ -1,5 +1,6 @@
 package build.zeros.cloud
 
+import androidx.room3.AutoMigration
 import androidx.room3.Dao
 import androidx.room3.Database
 import androidx.room3.Delete
@@ -9,9 +10,15 @@ import androidx.room3.RoomDatabase
 import androidx.room3.Transaction
 import androidx.room3.Upsert
 
-@Database(entities = [SavedReadRow::class], version = 1)
+@Database(
+    entities = [SavedReadRow::class, ChatRow::class, MessageRow::class],
+    version = 2,
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
+)
 internal abstract class AccountDatabase : RoomDatabase() {
     abstract fun savedReads(): SavedReadDao
+
+    abstract fun chats(): ChatDao
 }
 
 /** Ids are in lowercase, because the server's live updates write them that way. An empty one means none. */

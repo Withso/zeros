@@ -97,7 +97,7 @@ export function DesignPagePicker({
     if (remote) return remote.visit(id);
     useDesignWorkspaceUiStore
       .getState()
-      .setActivePage(workspaceId, id, directoryId, { user: true });
+      .setActivePage(workspaceId, id, directoryId, { user: true, again: id !== page.id });
   };
   const create = async () => {
     if (submitting.current || !active) return;

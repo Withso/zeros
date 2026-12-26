@@ -69,6 +69,8 @@ internal sealed interface StreamFrame {
     @Serializable
     class Answer(
         val workspaceId: String,
+        /** Without it this account can't read the sessions. */
+        val history: Boolean,
         /** Without it the answer says nothing about live states. */
         val receipts: Boolean,
         /** Null when there are more than the answer can name. */
@@ -78,6 +80,8 @@ internal sealed interface StreamFrame {
     @Serializable
     class Chat(
         val chatId: String,
+        /** How far its history is. */
+        val revision: Long,
         /** Absent for a session that is idle. */
         val live: Turn?,
     )
@@ -92,6 +96,14 @@ internal sealed interface StreamFrame {
     @Serializable
     class Removed(
         val workspaceId: String,
+    ) : StreamFrame
+
+    /** The history of a session got as far as [revision]. */
+    @Serializable
+    class Messages(
+        val workspaceId: String,
+        val chatId: String,
+        val revision: Long,
     ) : StreamFrame
 
     @Serializable
@@ -118,6 +130,7 @@ internal sealed interface StreamFrame {
                     "state" -> State.serializer()
                     "subscribed" -> Subscribed.serializer()
                     "removed" -> Removed.serializer()
+                    "messages" -> Messages.serializer()
                     "live" -> Live.serializer()
                     "expiring" -> return Expiring
                     null -> throw IllegalArgumentException("frame without a type")
