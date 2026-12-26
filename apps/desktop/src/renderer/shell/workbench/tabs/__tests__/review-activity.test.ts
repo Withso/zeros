@@ -61,6 +61,58 @@ describe("Review writes", () => {
   });
 });
 
+describe("Review of a check list the GitHub token can't read in full", () => {
+  it("polls it less often, and reads GitHub's verdict as soon as nothing it shows is running", async () => {
+    const id = "personal-workspace", partial = { refused: [], unseen: [] };
+    vi.mocked(provider.getChecks).mockResolvedValue({ ...pending, partial });
+    await review.prefetchReviewLiveData(provider, id, 42);
+    Fixture(id);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(provider.getPr).mockClear(); vi.mocked(provider.getChecks).mockClear();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(provider.getChecks).not.toHaveBeenCalled();
+    vi.mocked(provider.getChecks).mockResolvedValue({ ...settled, partial });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(provider.getPr).toHaveBeenCalledOnce();
+  });
+
+  it("never shows a finished list beside the verdict from before it finished", async () => {
+    const id = "personal-workspace", partial = { refused: [], unseen: [] };
+    const pr = { number: 42, state: "ready", title: "t", mergeableState: "unstable" } as PR;
+    const running = () => review.peekReviewLiveData(provider, id, 42).checks?.pending;
+    vi.mocked(provider.getPr).mockResolvedValue(pr);
+    vi.mocked(provider.getChecks).mockResolvedValue({ ...pending, partial });
+    await review.prefetchReviewLiveData(provider, id, 42);
+    Fixture(id);
+    await vi.advanceTimersByTimeAsync(0);
+    let answer!: (value: PR) => void;
+    vi.mocked(provider.getPr).mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValue(new Promise(resolve => { answer = resolve; }));
+    vi.mocked(provider.getChecks).mockResolvedValue({ ...settled, partial });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(running()).toBe(1);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(running()).toBe(1);
+    answer({ ...pr, mergeableState: "clean" });
+    await vi.advanceTimersByTimeAsync(0);
+    const shown = review.peekReviewLiveData(provider, id, 42);
+    expect([shown.pr?.mergeableState, shown.checks?.pending]).toEqual(["clean", 0]);
+  });
+
+  it("starts no full read when the window lost focus while the list was being read", async () => {
+    const id = "personal-workspace", partial = { refused: [], unseen: [] };
+    vi.mocked(provider.getChecks).mockResolvedValue({ ...pending, partial });
+    await review.prefetchReviewLiveData(provider, id, 42);
+    Fixture(id);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(provider.getPr).mockClear();
+    vi.mocked(provider.getChecks).mockImplementation(async () => { focused = false; return { ...settled, partial }; });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(provider.getPr).not.toHaveBeenCalled();
+    expect(review.peekReviewLiveData(provider, id, 42).stale).toBe(true);
+  });
+});
+
 describe("Local Review observation activity", () => {
   it.each(["personal-workspace", "organization-workspace", "cloud://org/workspace"])(
     "refreshes %s immediately on a ref hint while retaining its confirmed PR", async id => {

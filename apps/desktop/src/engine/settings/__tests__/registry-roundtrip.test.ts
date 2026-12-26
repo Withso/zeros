@@ -124,6 +124,9 @@ PLAIN = "1"
 [providers.claude]
 bedrock = true
 aws_region = "us-east-1"
+vertex = false
+vertex_project = "fixture-project"
+vertex_region = "global"
 
 [[mcp.servers]]
 name = "docs"
