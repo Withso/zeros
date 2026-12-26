@@ -36,6 +36,7 @@ struct SessionHelperPage: View {
         .navigationDestination(item: $next) { $0.content() }
         // The chat under this page has disappeared, and its own listening with it.
         .sessionFollowsTasks(model)
+        .task { await model.chat.follow(model) }
     }
 
     @ViewBuilder private func items(_ helper: SessionHelper) -> some View {

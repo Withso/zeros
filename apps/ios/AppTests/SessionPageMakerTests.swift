@@ -67,7 +67,7 @@ struct SessionPageMakerTests {
         }
         let maker = SessionPageMaker()
         let clock = ContinuousClock()
-        let whole = await clock.measure { _ = await maker.make(snapshot(stored), .init(working: true)) }
+        _ = await maker.make(snapshot(stored), .init(working: true))
         var slowest = Duration.zero
         for turn in 0..<5 {
             stored[999] = .agent("Done, and this grows \(turn).")
@@ -75,7 +75,6 @@ struct SessionPageMakerTests {
             slowest = await max(slowest, clock.measure { _ = await maker.make(changed, .init(working: true)) })
         }
         #expect(await maker.reads == 1_005)
-        print("1,000 rows: \(whole), one changed: \(slowest)")
         #expect(slowest < .milliseconds(250))
     }
 

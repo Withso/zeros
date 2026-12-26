@@ -25,7 +25,10 @@ struct SessionScreen: View {
             .scrollEdgeEffectHidden(true, for: .bottom)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom.background(alignment: .bottom) { fade } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // A chat that can't be shown has nothing to write to.
+                if !SessionTimelineState.current(model).isQuiet { bottom.background(alignment: .bottom) { fade } }
+            }
             .readsBottomInset(into: $safeBottom)
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
