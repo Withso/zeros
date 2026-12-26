@@ -544,6 +544,7 @@ const WorkbenchPane = shortcutHarness
 const { selectWorkbench } = await import("../state/workspace-store");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
+const { useArchiveWorkspaceHotkey } = await import("../shell/use-archive-workspace-hotkey");
 const { DispatcherPage } = await import("../shell/dispatcher/dispatcher-modal");
 // The real Settings page is opt-in (?settings) so navigation checks stay light.
 const SettingsPage = params.has("settings")
@@ -905,6 +906,7 @@ function Harness() {
   const folder = useWorkspaceStore((state) => state.lastWorkspaceFolder);
   const repoProject = registered.find((row) => row.id === activeRepoId);
   const { workspace: activeWorkspace } = useActiveWorkspace();
+  useArchiveWorkspaceHotkey(activeWorkspace, page === "workspace");
   // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
   // Home and Customize have no sidebar, as in MainShellBody.

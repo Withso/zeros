@@ -95,6 +95,13 @@ export function useCloudFolderIsReader(folder: string | null | undefined): boole
   const read = () => cloudFolderIsReader(folder);
   return useSyncExternalStore(subscribeCloudWorkspaces, read, read);
 }
+/** Team sharing: only people who can manage a cloud workspace archive or
+ * restore it, as in its right-click menu. Other rows are the account's own. */
+export function workspaceCanManage(workspace: Pick<Workspace, "path">): boolean {
+  const target = parseCloudWorkspaceKey(workspace.path);
+  const document = target ? cloudWorkspaceDocument(target) : undefined;
+  return !document?.sharing || document.capabilities.canManage;
+}
 /** One reader predicate per catalog snapshot, for lists of folders. */
 export function useCloudReaderLookup(): (folder: string) => boolean {
   const documents = useSyncExternalStore(subscribeCloudWorkspaces, getCloudWorkspaceDocuments, getCloudWorkspaceDocuments);
