@@ -50,6 +50,7 @@ struct SessionGone: View {
 
     var body: some View {
         QuietScreen(line: "This chat is no longer available", button: "Back to Home", action: leave)
+            .background(ZerosColor.canvas)
             .accessibilityIdentifier("session-gone")
     }
 }
