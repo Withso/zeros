@@ -8,13 +8,13 @@ import { handleLayoutKey, shortcutPressTaken } from "../shared/lib/shortcut-lett
 type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
 /** A command's keys as text, for its tooltip or menu row. */
-export function shortcutKeys(id: ShortcutId): string {
+export function shortcutText(id: ShortcutId): string {
   return shortcutById(id).keys[0];
 }
 
 /** A command's keys as `aria-keyshortcuts`. */
 export function shortcutAriaKeys(id: ShortcutId): string {
-  return shortcutAria(shortcutKeys(id));
+  return shortcutAria(shortcutText(id));
 }
 
 function answerOf(event: ShortcutEvent, id: ShortcutId, layoutKey?: string): ShortcutAnswer {

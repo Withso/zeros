@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { shortcutAccelerator, shortcutAria } from "../../../../shared/shortcut-keys";
 import { SHORTCUT_CATEGORIES, type ShortcutId } from "../../../../shared/shortcut-table";
-import { handleShortcut, isShortcut, shortcutAriaKeys, shortcutKeys } from "../shortcuts";
+import { handleShortcut, isShortcut, shortcutAriaKeys, shortcutText } from "../shortcuts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -121,6 +121,18 @@ describe("handleShortcut", () => {
     expect(actions.theme).not.toHaveBeenCalled();
   });
 
+  it.each<[ShortcutId, Press]>([
+    ["send-feedback", press("ƒ", "KeyF", { altKey: true })],
+    ["toggle-theme", press("ˇ", "KeyT", { altKey: true, shiftKey: true })],
+  ])("runs %s with Command, and with Control in its place", async (id, own) => {
+    const map = layout({ KeyF: "f", KeyT: "t" });
+    const action = vi.fn();
+    handleShortcut(keydown(own), id, action);
+    handleShortcut(keydown({ ...own, metaKey: false, ctrlKey: true }), id, action);
+    await map;
+    expect(action).toHaveBeenCalledTimes(2);
+  });
+
   it("drops a press whose listener went away before the layout answered", async () => {
     const map = layout({ KeyF: "f" });
     const action = vi.fn();
@@ -134,7 +146,7 @@ describe("handleShortcut", () => {
 
 describe("the keys as text", () => {
   it("are written for tooltips, the Mac menu and assistive technology", () => {
-    expect(shortcutKeys("toggle-right-panel")).toBe("⌥⌘B");
+    expect(shortcutText("toggle-right-panel")).toBe("⌥⌘B");
     expect(shortcutAriaKeys("command-palette")).toBe("Meta+K");
     expect(shortcutAria("⌥⌘←")).toBe("Alt+Meta+ArrowLeft");
     expect(shortcutAria("⌃`")).toBe("Control+`");

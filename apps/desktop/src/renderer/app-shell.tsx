@@ -744,8 +744,8 @@ function ShellRouter() {
   );
   useGitShortcutKeys(gitShortcutTarget);
 
-  // Toggle theme flips the resolved variant, not the stored mode: with the OS in dark
-  // mode, "system" and "dark" look identical, so cycling modes could look dead.
+  // Toggle theme flips the resolved variant, not the stored mode: with the OS in
+  // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       // Skipped inside editable surfaces, but pass through a focused
@@ -759,8 +759,8 @@ function ShellRouter() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // Its key opens the app's single feedback dialog; other surfaces summon it through
-  // feedback-controller. It fires inside editable surfaces too: the chord types
+  // Send feedback opens the app's single feedback dialog; other surfaces summon it
+  // through feedback-controller. Its key fires inside editable surfaces too: the chord types
   // nothing, and feedback often follows a composer problem.
   const [feedbackOpen, setFeedbackOpen] = React.useState(false);
   React.useEffect(

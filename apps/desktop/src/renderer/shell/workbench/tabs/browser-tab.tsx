@@ -138,7 +138,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
-import { handleShortcut, shortcutKeys } from "../../../state/shortcuts";
+import { handleShortcut, shortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -1587,7 +1587,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     webview.state.title,
   ]);
 
-  // Its key toggles Design Mode here for the active tab. With focus inside the
+  // The Design Mode key toggles it here for the active tab. With focus inside the
   // iframe, the picker forwards the chord as `zeros:picker:toggle-request` to
   // that tab's own listener (use-iframe-webview.ts).
   useEffect(() => {
@@ -2152,7 +2152,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
             ? "Fork timed out — the page may be large. Reload the tab and try again."
             : reason === "capture-failed" || reason === "capture-error"
               ? "Capture failed. Reload the browser tab, re-enter design mode, and select the element again."
-              : `Reload the browser tab, enter design mode (${shortcutKeys("browser-design-mode")}), and select the element again.`;
+              : `Reload the browser tab, enter design mode (${shortcutText("browser-design-mode")}), and select the element again.`;
       toast.error("Could not fork this element.", { description });
       return;
     }

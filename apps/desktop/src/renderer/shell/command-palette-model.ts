@@ -15,7 +15,7 @@ import {
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
 import { projectDisplayName } from "../state/project-identity";
-import { shortcutKeys } from "../state/shortcuts";
+import { shortcutText } from "../state/shortcuts";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
@@ -253,7 +253,7 @@ const ACTIONS = [
     label: "Open Settings",
     group: "Navigation",
     icon: "settings",
-    shortcut: shortcutKeys("open-settings"),
+    shortcut: shortcutText("open-settings"),
   },
   {
     id: "customize",
@@ -268,14 +268,14 @@ const ACTIONS = [
     label: "Keyboard shortcuts",
     group: "Navigation",
     icon: "keyboard",
-    shortcut: shortcutKeys("show-shortcuts"),
+    shortcut: shortcutText("show-shortcuts"),
   },
   {
     id: "feedback",
     label: "Send feedback",
     group: "Navigation",
     icon: "feedback",
-    shortcut: shortcutKeys("send-feedback"),
+    shortcut: shortcutText("send-feedback"),
     when: "feedback",
   },
   {
@@ -298,7 +298,7 @@ const ACTIONS = [
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
-    shortcut: shortcutKeys("open-folder"),
+    shortcut: shortcutText("open-folder"),
     when: "localNative",
     keywords: ["add project", "import", "repository"],
   },
@@ -392,7 +392,7 @@ const ACTIONS = [
     label: "Open browser",
     group: "Workspace actions",
     icon: "browser",
-    shortcut: shortcutKeys("open-browser"),
+    shortcut: shortcutText("open-browser"),
     when: "browser",
   },
   {
@@ -529,7 +529,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
-    shortcut: shortcutKeys("toggle-sidebar"),
+    shortcut: shortcutText("toggle-sidebar"),
     when: "sidebar",
   },
   {
@@ -537,7 +537,7 @@ const ACTIONS = [
     label: "Toggle workbench",
     group: "View",
     icon: "workbench",
-    shortcut: shortcutKeys("toggle-right-panel"),
+    shortcut: shortcutText("toggle-right-panel"),
     when: "workspace",
   },
   {
@@ -545,7 +545,7 @@ const ACTIONS = [
     label: "Toggle sidebar and right panel",
     group: "View",
     icon: "workbench",
-    shortcut: shortcutKeys("toggle-both-sides"),
+    shortcut: shortcutText("toggle-both-sides"),
     when: "workspace",
     keywords: ["both", "sides", "hide", "focus", "zen", "full width"],
   },

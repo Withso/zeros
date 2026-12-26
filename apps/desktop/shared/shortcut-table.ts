@@ -1,6 +1,6 @@
 // Every shortcut Zeros lists under ⌥⌘/ and the keys it has by default. The list
 // renders this in order, and the window and the main process ask it which keys a
-// command answers to, so General's and View's keys are written nowhere else.
+// command answers to. A key of General or View written elsewhere would go stale.
 //
 // Keys are written the macOS way, modifiers first: ⌃⌥⇧⌘, then the key (↵ Return,
 // ← → ↑ ↓ arrows).

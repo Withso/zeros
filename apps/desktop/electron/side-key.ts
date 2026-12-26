@@ -15,10 +15,8 @@ export function sideKey(input: Key, platform: NodeJS.Platform = process.platform
   return command ? { command, held: input.isAutoRepeat } : null;
 }
 
-/** The main process can't read the keyboard layout, so a letter Option hides goes by its place on the keyboard. */
+/** The main process can't read the keyboard layout, so a press that types no Latin letter goes by its place on the keyboard. */
 function answers(keys: string, press: ShortcutPress): boolean {
-  const answer = shortcutAnswers(keys, press);
-  return answer === "layout"
-    ? shortcutAnswers(keys, { ...press, layoutKey: press.code.replace(/^Key/, "") }) === "yes"
-    : answer === "yes";
+  const layoutKey = /^[a-z]$/i.test(press.key) ? press.key : press.code.replace(/^Key/, "");
+  return shortcutAnswers(keys, { ...press, layoutKey }) === "yes";
 }

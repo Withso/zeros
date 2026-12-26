@@ -11,7 +11,7 @@ export interface ShortcutPress {
   meta: boolean;
 }
 
-export interface ShortcutChord {
+interface ShortcutChord {
   control: boolean;
   alt: boolean;
   shift: boolean;
@@ -21,7 +21,7 @@ export interface ShortcutChord {
 
 const MODIFIERS = { "⌃": "control", "⌥": "alt", "⇧": "shift", "⌘": "meta" } as const;
 
-export function parseShortcut(keys: string): ShortcutChord {
+function parseShortcut(keys: string): ShortcutChord {
   const chord: ShortcutChord = { control: false, alt: false, shift: false, meta: false, key: "" };
   let index = 0;
   for (; index < keys.length - 1 && keys[index] in MODIFIERS; index += 1) {
