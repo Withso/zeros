@@ -49,6 +49,7 @@ function profile(bot: CloudBot) {
 
 export function createBotRoutes(deps: BotRouteDeps): Hono {
   const app = new Hono();
+  const conversations = deps.conversations;
   const root = "/v1/cloud-v2/organizations/:org/bots";
   const read = rateLimit("cloud-bots-read", 120, 60_000);
   const write = rateLimit("cloud-bots-write", 30, 60_000);
@@ -75,9 +76,10 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
   app.get(`${root}/options`, read, async c => {
     const org = parse(uuid, c.req.param("org")), user = c.get("user").id;
     const id = c.req.query("projectId");
-    if (id === undefined) return c.json({ agents: await deps.options(org, user) });
-    const { options } = await choices(org, user, parse(uuid, id));
-    return c.json(options);
+    const options = id === undefined
+      ? { agents: await deps.options(org, user) }
+      : (await choices(org, user, parse(uuid, id))).options;
+    return c.json({ ...options, ...(conversations ? { modelChange: true } : {}) });
   });
 
   app.post(root, write, limit, async c => {
@@ -103,7 +105,6 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     const bot = deps.conversations ? await deps.conversations.editProfile(org, user, id, input) : await deps.store.update(org, user.id, id, input);
     return c.json({ bot: profile(bot) });
   });
-  const conversations = deps.conversations;
   if (conversations) {
     app.patch(`${root}/:id/model`, write, limit, async c => {
       const change = parse(BotModelChangeSchema, await c.req.json().catch(() => null));
