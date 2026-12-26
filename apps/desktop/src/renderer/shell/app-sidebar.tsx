@@ -695,8 +695,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     if (!placesMachines) return remoteRows;
     if (groupingId !== "repository") return NO_MACHINE_WORKSPACES;
     const placed = new Set(listedItems.flatMap(item => item.kind === "machine" ? [item.row.key] : []));
-    return remoteRows.filter(row => !placed.has(row.key));
-  }, [groupingId, listedItems, placesMachines, remoteRows]);
+    const hiddenProjects = new Set(view.hiddenGroups.repository), groupOf = unifiedPlacements ? projectGroupLookup(projects) : null;
+    return remoteRows.filter(row => !placed.has(row.key) && !(row.projectId && hiddenProjects.has(groupOf?.(row.projectId)?.[0]?.id ?? row.projectId)));
+  }, [groupingId, listedItems, placesMachines, projects, remoteRows, unifiedPlacements, view.hiddenGroups]);
   const navigableWorkspaces = useMemo(
     () => listedItems.flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [listedItems],

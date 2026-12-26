@@ -16,7 +16,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { parseRemoteScopedId, parseRemoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -277,13 +277,15 @@ export function useRemoteWorkspaceUnread(key: string): boolean {
   );
 }
 
-/** The same, read now. */
+let elsewhere: { of: ReadonlySet<string>; workspaces: ReadonlySet<string> } | null = null;
+/** The same, read now. The sidebar asks for all its rows each time it draws, so the chats are gone through once for each change. */
 export function remoteWorkspaceUnread(key: string): boolean {
-  const at = parseRemoteWorkspaceKey(key);
-  return at !== null && [...current()].some((id) => {
+  const of = current(), at = parseRemoteWorkspaceKey(key);
+  if (elsewhere?.of !== of) elsewhere = { of, workspaces: new Set([...of].flatMap((id) => {
     const chat = parseRemoteScopedId(id);
-    return chat?.hostId === at.hostId && chat.workspaceId === at.workspaceId;
-  });
+    return chat ? [remoteWorkspaceKey(chat)] : [];
+  })) };
+  return at !== null && elsewhere.workspaces.has(remoteWorkspaceKey(at));
 }
 
 /** Test-only reset for the module state. */

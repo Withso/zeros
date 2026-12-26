@@ -4,6 +4,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { RemoteActivity } from "../../platform/bridge/remote-host-stream";
 import type { MachineWorkspaceList } from "../sidebar-machine-workspace";
 
@@ -34,6 +35,7 @@ const { useWorkspaceStore } = await import("../../state/store");
 const initial = useWorkspaceStore.getState();
 const { AppSidebar } = await import("../app-sidebar");
 const { ShellSlotsProvider } = await import("../shell-frame");
+const { noteChatsFinished, resetChatUnreadForTests, setChatsInView } = await import("../../features/agent/chat-unread");
 
 const local = (name: string, hoursAgo: number) => ({ id: name, path: `/repo/.zeros/worktrees/app/${name}`, repoRoot: "/repo", repoSlug: "app", title: name, branch: name, baseBranch: "main",
   placement: "local", present: true, archivedAt: null, createdAt: now - hoursAgo * hour, lastActiveAt: null, kind: "code", organizationId: null, status: "in-progress", prNumber: null, prState: null, prUrl: null });
@@ -58,7 +60,7 @@ beforeEach(() => {
   document.body.appendChild(document.createElement("div")).id = "rail";
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
-afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; io.activity.clear(); io.badge.length = 0; opened.length = 0; localStorage.clear(); resetDockBadgeForTests();
+afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; io.activity.clear(); io.badge.length = 0; opened.length = 0; localStorage.clear(); resetDockBadgeForTests(); resetChatUnreadForTests();
   resetSidebarListPreferencesForTests(); useWorkspaceStore.setState(initial, true); notifyProjectsChanged(); vi.unstubAllGlobals(); });
 
 const lists = (filter: "grouped" | "status" | "ungrouped") => act(async () => { useWorkspaceStore.getState().dispatch({ type: "SET_WORKSPACE_LIST_FILTER", filter }); });
@@ -110,6 +112,16 @@ describe("the place of a computer's row", () => {
     expect(drawn()).toEqual(["there-1", "one-hour", "day", "week", "there-2"]);
   });
 
+  it("is hidden with its project, unless it's the open one", async () => {
+    const rows = [there(1, "waits", 0), there(2, "elsewhere", 0, null)];
+    await show(list(...rows));
+    await views({ hiddenGroups: { repository: ["app"] } });
+    expect(drawn()).toEqual(["there-2"]);
+    await act(async () => { useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: key(1), repoRoot: key(1), chatId: null }); });
+    await show({ ...list(...rows), activeKey: key(1) });
+    expect(drawn()).toEqual(["there-1", "there-2"]);
+  });
+
   it("stays after the groups that nobody can put it in", async () => {
     await show(list(there(1, "waits", 0)));
     await views({ grouping: "placement" });
@@ -140,6 +152,16 @@ describe("a computer's agent that waits for the person", () => {
     expect(io.badge.at(-1)).toBe(1);
     await says(1, "working");
     expect(io.badge.at(-1)).toBe(0);
+  });
+
+  it("counts one that finished until it's read, also while its computer is offline: its chat is kept here", async () => {
+    const chat = remoteScopedId({ hostId, workspaceId: key(1).split("/").at(-1)! }, "55555555-5555-4555-8555-555555555555");
+    await show(list(there(1, "finished", 5), there(2, "rests", 5)));
+    await act(async () => { noteChatsFinished([chat]); });
+    expect(io.badge.at(-1)).toBe(1);
+    await act(async () => { setChatsInView([chat]); });
+    expect(io.badge.at(-1)).toBe(0);
+    await act(async () => { setChatsInView([]); });
   });
 
   it("marks Workspaces on the rail while the list is closed", async () => {
