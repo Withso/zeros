@@ -32,10 +32,11 @@ describe("setup agent briefs", () => {
     const text = buildWriteSetupPrompt({ cloud });
     expect(text).toContain("scripts/setup.sh");
     expect(text).toMatch(/idempotent/);
-    expect(text).toMatch(/Start each one, check that it comes up, then stop it/);
-    expect(text).toMatch(/^- Scripts, Setup: /m);
+    expect(text).toMatch(/Start each one, check that it comes up, then stop only what you started/);
+    expect(text).toMatch(/^- Setup: /m);
     expect(text).toMatch(/^- Run actions: /m);
     expect(text).toMatch(/say what is missing/);
+    expect(text).toMatch(/Never put a secret in the script/);
     expect(text).toMatch(/Don't edit Zeros settings files/);
   });
 
@@ -44,9 +45,12 @@ describe("setup agent briefs", () => {
     expect(local).toMatch(/^- Files to copy: /m);
     expect(local).toContain("git worktree list");
     expect(local).toContain(".worktreeinclude");
-    expect(local).toMatch(/never what is in them/);
+    // A pattern without a leading slash also matches inside node_modules.
+    expect(local).toContain("starting with `/`");
+    expect(local).toMatch(/don't open files that may hold secrets/);
     const cloud = buildWriteSetupPrompt({ cloud: true });
     expect(cloud).not.toMatch(/files to copy|main checkout|worktree/i);
+    expect(cloud).toMatch(/say which repository each line is for/);
   });
 
   it("carries the command and only the plain last 200 lines of the log", () => {
