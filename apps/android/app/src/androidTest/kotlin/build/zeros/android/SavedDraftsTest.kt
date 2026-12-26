@@ -45,7 +45,7 @@ class SavedDraftsTest {
     fun aLaterStartOfTheAppHasTheDraft() =
         runBlocking {
             val store = store()
-            val words = Words("see \uE000 😀", mapOf('\uE000' to Pill.File("apps/ios/App/Row.swift")))
+            val words = Words("see \uE000 😀", mapOf('\uE000' to Pill.File("phone/App/Row.swift")))
             val draft = Draft(words, listOf(Tile("chat", TileContent.Chat("w", "c", "Easing"), TileState.Ready())))
             val drafts = Drafts(dana, store, this)
             drafts.change(chat) { draft }

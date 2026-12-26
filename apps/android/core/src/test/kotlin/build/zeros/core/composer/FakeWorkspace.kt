@@ -25,7 +25,7 @@ import java.util.Base64
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 
-/** Takes files as `apps/cloud-worker/src/workspace/attachments.ts` does, and can lose requests and answers. */
+/** Takes files as the worker of a workspace does, and can lose requests and answers. */
 internal class FakeWorkspace(
     private val scope: CoroutineScope,
 ) : WorkspaceLink {

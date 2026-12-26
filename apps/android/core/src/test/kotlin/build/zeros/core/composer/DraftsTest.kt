@@ -31,7 +31,7 @@ class DraftsTest {
             val phone = Phone(this)
             val pills =
                 mapOf(
-                    '\uE000' to Pill.File("apps/ios/App/Row.swift"),
+                    '\uE000' to Pill.File("phone/App/Row.swift"),
                     '\uE001' to Pill.Folder("apps/ios"),
                     '\uE002' to Pill.Command("compact"),
                     '\uE003' to Pill.Skill("zstack", "zstack", ".agents/skills/zstack/SKILL.md"),
@@ -152,7 +152,7 @@ class DraftsTest {
             )
             val pills =
                 mapOf(
-                    '\uE000' to Pill.File("apps/ios/App/Row.swift"),
+                    '\uE000' to Pill.File("phone/App/Row.swift"),
                     '\uE001' to Pill.Folder("apps/ios"),
                     '\uE002' to Pill.Command("compact"),
                     '\uE003' to Pill.Skill("zeros:ui", "zeros-ui", null),
