@@ -88,15 +88,16 @@ export class CloudBotConversations {
       await checkUser(tx, user);
       if (state.revision !== change.expectedRevision) throw revisionConflict();
       const { parent } = await parentState(tx, bot, state);
-      if (state.lifecycle !== "active" || !["idle", "sleeping"].includes(bot.activity) ||
-          (parent && (parent.archived || !["running", "stopped"].includes(parent.state))) ||
-          (await pending(tx, id)).length || (parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox
-            WHERE workspace_id=$1 AND state IN ('queued','inboxed','dispatching','accepted') LIMIT 1`, [parent.workspace])).rowCount))
+      const unavailable = parent && (parent.state === "failed" || parent.state === "deleted");
+      const moving = parent && !unavailable && (parent.archived || !["running", "stopped"].includes(parent.state));
+      const open = parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox
+        WHERE workspace_id=$1 AND state IN ('queued','inboxed','dispatching','accepted') LIMIT 1`, [parent.workspace])).rowCount;
+      if (state.lifecycle !== "active" || moving || open || (await pending(tx, id)).length)
         throw new HttpError(409, "bot_busy", "Wait for the Bot to finish and clear its queue.");
       const updated = await saveBotModel(tx, bot, change);
       // Fast is pinned in the worker's boot configuration. The next explicit
       // send wakes this same machine with the new binding and native session.
-      if (parent && bot.fast !== change.fast) {
+      if (parent && parent.state !== "deleted" && bot.fast !== change.fast) {
         if (parent.state === "running") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
         await tx.query(`UPDATE cloud_v2_workspaces SET bot_parent=jsonb_set(bot_parent,'{fast}',to_jsonb($2::boolean))
           WHERE id=$1`, [parent.workspace, change.fast]);

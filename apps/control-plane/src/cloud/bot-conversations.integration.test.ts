@@ -252,6 +252,22 @@ database("private Bot conversations", () => {
     expect(await parent()).toMatchObject([{ id, state: "starting" }]);
   });
 
+  it.each(["failed", "deleted", "missing"])("allows an owner to select a replacement model on a %s machine without starting it", async state => {
+    const { id, finish, answer } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const before = await profile();
+    if (state === "missing") await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=gen_random_uuid() WHERE id=$1", [before.id]);
+    else await pool.query("UPDATE cloud_v2_workspaces SET state=$2,error_code='sandbox_missing' WHERE id=$1", [id, state]);
+    await pool.query(`UPDATE cloud_agent_organization_connections SET models=ARRAY['grok-4.7']
+      WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id]);
+    expect((await control("recover")).status).toBe(422);
+    expect((await modelChange(before.revision, { model: "grok-4.7" })).status).toBe(200);
+    expect((await profile()).model).toBe("grok-4.7");
+    expect((await history()).recovery).toBe("replace");
+    expect(await parent()).toHaveLength(1);
+  });
+
   it("uses the new model and effort on the next request in the same private chat", async () => {
     const { id, answer, finish, worker } = await running();
     expect((await answer()).status).toBe(200);
