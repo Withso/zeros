@@ -4,6 +4,8 @@ import ZerosCore
 /// What a workspace says goes on in the background of one chat. Each word of it replaces the one before.
 nonisolated struct SessionTaskList: Equatable, Sendable {
     var tasks: [SessionTask] = []
+    /// The agent has nothing else to do than wait for them.
+    var waiting = false
 
     init(tasks: [SessionTask] = []) { self.tasks = tasks }
 
@@ -13,6 +15,7 @@ nonisolated struct SessionTaskList: Equatable, Sendable {
         guard case .array(let items)? = value?.objectValue?["tasks"] else { return }
         var seen = Set<String>()
         tasks = items.compactMap(SessionTask.init).filter { seen.insert($0.id).inserted }
+        waiting = value?.objectValue?["waiting"] == .bool(true) && !tasks.isEmpty
     }
 
     /// The new list, when this update of a session is about its background tasks.

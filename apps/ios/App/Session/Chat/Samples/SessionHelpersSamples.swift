@@ -10,7 +10,7 @@ extension SessionSample {
         case "helpers-39": SessionSample(messages: severalHelpers, live: .working)
         case "background-agents-40": SessionSample(messages: backgroundAgents, answers: running(agents))
         case "background-tasks-41", "task-42":
-            SessionSample(messages: backgroundCommands, live: .working, answers: running(commands).merging(output) { $1 })
+            SessionSample(messages: backgroundCommands, live: .working, answers: running(commands, waiting: true).merging(output) { $1 })
         case "background-both":
             SessionSample(messages: backgroundAgents + commands.map(record),
                           answers: running(agents + commands).merging(output) { $1 })
@@ -24,7 +24,8 @@ extension SessionSample {
     private nonisolated static func helper(_ id: String, _ name: String, asked: String, ago: Double, took: Double? = nil,
                                            status: String = "in_progress", input: [String: CloudJSONValue] = [:],
                                            output: CloudJSONValue = .null) -> Message {
-        var more: [String: CloudJSONValue] = ["createdAt": .integer(Int64(time(ago: ago))), "updatedAt": .integer(Int64(time(ago: ago - (took ?? 0))))]
+        var more: [String: CloudJSONValue] = ["createdAt": .integer(Int64(time(ago: ago))),
+                                              "updatedAt": .integer(Int64(time(ago: ago - (took ?? 0))))]
         if let took { more["settledAt"] = .integer(Int64(time(ago: ago - took))) }
         let asking: [String: CloudJSONValue] = ["description": .string(name), "prompt": .string(asked), "subagent_type": "general-purpose"]
         return .tool(name, kind: "subagent", input: asking.merging(input) { $1 }, output: output, status: status, id: id, ago: ago, more)
@@ -117,14 +118,15 @@ extension SessionSample {
         .tool("Background Task", kind: "background_task", input: task.fields, status: "in_progress", ago: task.ago)
     }
 
-    private nonisolated static func running(_ tasks: [Background]) -> [String: CloudJSONValue] {
+    /// `waiting`: the agent stays for them, as in the frame with the commands, or has answered and gone.
+    private nonisolated static func running(_ tasks: [Background], waiting: Bool = false) -> [String: CloudJSONValue] {
         let list = tasks.map { task in
             CloudJSONValue.object(task.fields.merging(["startedAt": .integer(Int64(time(ago: task.ago))),
                                                        "updatedAt": .integer(Int64(time(ago: 1)))]) { $1 })
         }
         return ["AGENT_LOAD_SESSION": ["agentId": "claude", "sessionId": "run", "executionId": "run", "promptActive": false,
                                        "response": ["sessionId": "run", "executionId": "run",
-                                                    "backgroundTasks": ["tasks": .array(list), "waiting": true]]]]
+                                                    "backgroundTasks": ["tasks": .array(list), "waiting": .bool(waiting)]]]]
     }
 
     private nonisolated static let backgroundAgents: [Message] = [

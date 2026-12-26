@@ -65,6 +65,8 @@ struct SessionTaskListTests {
         #expect(SessionTaskList(update: ["sessionUpdate": "agent_message_chunk"]) == nil)
         #expect(SessionTaskList(update: ["sessionUpdate": "background_tasks_update", "tasks": []])?.tasks == [])
         #expect(SessionTaskList(nil).tasks.isEmpty)
+        // Nobody waits for nothing.
+        #expect(SessionTaskList(["tasks": [["taskId": "a"]], "waiting": true]).waiting && !SessionTaskList(["tasks": [], "waiting": true]).waiting)
     }
 
     @Test func aShortCommandIsTheTitle() {
@@ -148,10 +150,12 @@ struct SessionTaskWatchTests {
         let asked = await line.script.asked
         #expect(asked == [WorkspaceCall(load, ["agentId": "claude", "chatId": "chat", "adoptOnly": true], reads: true)])
         line.say(listed("c"), chat: "another")
-        line.say(listed("b"))
+        line.say(["tasks": [["taskId": "b"]], "waiting": true])
         try await line.until { line.chat.tasks.map(\.id) == ["b"] }
+        #expect(line.chat.waitsForTasks)
         line.say(listed())
         try await line.until { line.chat.tasks.isEmpty }
+        #expect(!line.chat.waitsForTasks)
         line.following.cancel()
     }
 

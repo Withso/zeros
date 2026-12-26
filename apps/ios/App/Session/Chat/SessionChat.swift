@@ -11,6 +11,8 @@ final class SessionChat {
     var tasks: [SessionTask] = []
     /// The run that background tasks belong to, for their output and their stop.
     @ObservationIgnored var executionID: String?
+    /// The agent has answered and stays only for its background tasks, as the workspace says with their list.
+    var waitsForTasks = false
     /// What else is known of the background work, and how you left its card.
     var background = SessionBackground()
 }

@@ -145,6 +145,7 @@ extension SessionChat {
 
     private func take(_ list: SessionTaskList, _ run: SessionBackground.Run, stored: () -> Set<String>) {
         if tasks != list.tasks { tasks = list.tasks }
+        if waitsForTasks != list.waiting { waitsForTasks = list.waiting }
         var next = background
         next.run = run
         next.owed = false
@@ -158,6 +159,7 @@ extension SessionChat {
         next.owed = run == .unknown && (background.owed || !tasks.isEmpty)
         if background != next { background = next }
         if !tasks.isEmpty { tasks = [] }
+        if waitsForTasks { waitsForTasks = false }
         executionID = nil
     }
 }
