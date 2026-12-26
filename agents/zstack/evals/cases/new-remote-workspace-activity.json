@@ -1,0 +1,9 @@
+{
+  "id": "new-remote-workspace-activity",
+  "kind": "replay",
+  "area": "renderer-state",
+  "fixedBy": "pr:3343",
+  "symptom": "A new workspace on another computer appeared last while waiting for approval because its first message preceded its listing.",
+  "rule": "Exercise the real event before the workspace appears in the list. Preserve its time through a concurrent refresh and verify the first visible row and saved order.",
+  "check": "pnpm exec vitest run apps/desktop/src/renderer/platform/bridge/__tests__/remote-workspace-rows.test.ts -t 'shows and keeps the first work since the snapshot'"
+}
