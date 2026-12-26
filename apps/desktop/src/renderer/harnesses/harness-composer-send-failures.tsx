@@ -125,6 +125,8 @@ for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...B
 const cloudRuntime = durableCloud ? new CloudPromptRuntime() : null;
 const stopRuntime = cloudRuntime?.start();
 const planDecisions: Array<{ chatId: string; reviewId: string; choice: string }> = [];
+// What a question card asked for: the stopped chat, or the outcome it sent.
+const questionEnds: string[] = [];
 
 const actions = {
   getSession: (chatId: string) => useSessionsStore.getState().sessions[chatId],
@@ -150,7 +152,11 @@ const actions = {
   setModel: (chatId, model) => { controls.push({ chatId, model }); },
   updateConfig: () => {},
   holdQueue: () => {}, releaseQueue: () => {},
-  cancel: async chatId => { await cloudRuntime?.stop(chatId); },
+  cancel: async chatId => { questionEnds.push(`stop ${chatId}`); await cloudRuntime?.stop(chatId); },
+  respondToQuestion: (chatId, response) => {
+    questionEnds.push(response.outcome.outcome);
+    useSessionsStore.getState().patchSession(chatId, { pendingQuestions: [] });
+  },
   resolveCloudPlanReview: (chatId, reviewId, choice) => { planDecisions.push({ chatId, reviewId, choice }); },
   sendPrompt: async (chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction, onAccepted, _cloudQueue, _wakeIntent, followUpBehavior, onCommitted) => {
     sends++;
@@ -190,6 +196,7 @@ Object.assign(window, { composerSendFailureFixture: {
   get cloudChatId() { return chats[0].id; },
   get cloudSession() { return useSessionsStore.getState().sessions[chats[0].id]; },
   planDecisions,
+  questionEnds,
   stopRuntime,
   finishSetup: () => finishSetup(),
   parked: (index: number) => useWorkspaceStore.getState().parkedTurns[chats[index].id]?.map(row => row.text) ?? [],

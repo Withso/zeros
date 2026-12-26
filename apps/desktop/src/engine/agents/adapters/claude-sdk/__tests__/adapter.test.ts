@@ -7122,6 +7122,37 @@ describe("ClaudeSdkAdapter AskUserQuestion", () => {
     await t.adapter.dispose();
   });
 
+  it("stops with an open question: the interrupt first, then a refusal that doesn't tell Claude to go on", async () => {
+    const order: string[] = [];
+    const emitted: SessionNotification[] = [];
+    const settles: SettleCapture[] = [];
+    const live = makePushableQuery({ interrupt: async () => { order.push("interrupt"); } });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, [], { questions: [], settles }), { queryFn: live.queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] });
+    await tick();
+    live.push(initMsg("sdk-1"), { type: "assistant", message: { content: [
+      { type: "tool_use", id: "toolu_stop", name: "AskUserQuestion", input: QUESTION_INPUT }] } });
+    await tick();
+    const decision = (live.captured[0]!.canUseTool as CanUseTool)("AskUserQuestion", QUESTION_INPUT,
+      { signal: new AbortController().signal, toolUseID: "toolu_stop" });
+    void decision.then(() => order.push("refusal"));
+    await tick();
+    expect(order).toEqual([]);
+
+    await adapter.cancel({ sessionId: session.sessionId });
+
+    const result = await decision;
+    expect(order).toEqual(["interrupt", "refusal"]);
+    expect(result).toMatchObject({ behavior: "deny", interrupt: true });
+    expect(result.message).not.toMatch(/proceed|judgment/);
+    expect(settles.map(({ outcome }) => outcome)).toEqual([{ outcome: "dismissed", stopped: true }]);
+    expect(emitted.map(({ update }) => (update as { rawOutput?: { zerosQuestion?: object } }).rawOutput?.zerosQuestion).filter(Boolean))
+      .toEqual([{ outcome: "skipped", stopped: true }]);
+    await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+    await adapter.dispose();
+  });
+
   it("an engine-side abort settles the question and notifies the renderer (timeout path)", async () => {
     // The 30-min response timeout and the turn-abort both route through
     // settleQuestion(dismissed) — abort is the testable twin (no fake

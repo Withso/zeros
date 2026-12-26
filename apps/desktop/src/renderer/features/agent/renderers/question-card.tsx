@@ -3,7 +3,7 @@
 // ──────────────────────────────────────────────────────────
 //
 // Claude AskUserQuestion (and future ask-user tools) still emit a tool_call
-// into the timeline. This card is the READ-ONLY record of it, with three
+// into the timeline. This card is the READ-ONLY record of it, with four
 // states:
 //
 //   • AWAITING RESPONSE — the question is still queued (matched through
@@ -16,6 +16,8 @@
 //   • SKIPPED — dismissed or timed out; the agent proceeded with its default.
 //     Expandable; the body shows the questions + their options so the record
 //     of what was asked survives, with no phantom answer.
+//   • STOPPED — the agent was stopped with the question open. Expands as
+//     SKIPPED does.
 //
 // Rendered ON TOP OF EventRow (2026-07-04 consistency pass): same 12px icon
 // cell with the hover +/- swap, same 14px label tier, same expanded-detail
@@ -28,7 +30,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { memo, useMemo } from "react";
-import { CircleX, Clock, MessageSquare, SkipForward } from "lucide-react";
+import { CircleX, Clock, MessageSquare, SkipForward, Square } from "lucide-react";
 import { Badge } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { DETAIL_BODY_CLS } from "./tool-detail-surface";
@@ -104,6 +106,10 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
     ) : stamp?.outcome === "declined" ? (
       <StatusChip icon={<CircleX className="size-2.5" aria-hidden="true" />}>
         Declined
+      </StatusChip>
+    ) : stamp?.stopped ? (
+      <StatusChip icon={<Square className="size-2.5" aria-hidden="true" />}>
+        Stopped
       </StatusChip>
     ) : stamp?.outcome === "skipped" ? (
       <StatusChip

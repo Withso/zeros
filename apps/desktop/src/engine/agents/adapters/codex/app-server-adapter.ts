@@ -1937,10 +1937,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session.cancelRequested = true;
     session.notifications.endAgentActivity();
     session.postCancelInterruptUntil = Date.now() + POST_CANCEL_INTERRUPT_MS;
-    // Release approval RPCs as part of Stop itself. Interrupting the turn does
-    // not guarantee the app-server will settle every server→client request.
-    this.drainPendingApprovals(session, session.runtimeAlive);
-    this.drainPendingQuestions(session, session.runtimeAlive);
     // Sweep EVERY live turn, not just the parent's. turn/interrupt is
     // per-(thread, turn), and collab subagent threads keep running —
     // streaming tool calls into the timeline — if only the parent turn
@@ -1951,11 +1947,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (session.activeTurnId) {
       targets.set(session.threadId, session.activeTurnId);
     }
-    await Promise.all(
+    const interrupted = Promise.all(
       [...targets].map(([threadId, turnId]) =>
         session.runtime.interruptTurn(threadId, turnId),
       ),
     );
+    // Release approval RPCs as part of Stop itself. Interrupting the turn does
+    // not guarantee the app-server will settle every server→client request.
+    // The interrupts are on their way first: Codex takes the empty answer that
+    // releases a question for leave to go on.
+    this.drainPendingApprovals(session, session.runtimeAlive);
+    this.drainPendingQuestions(session, session.runtimeAlive, true, true);
+    await interrupted;
   }
 
   /** Stop exactly one session-owned Codex background terminal. The renderer's
@@ -4006,8 +4009,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     resolveRuntime: boolean,
     includeAsync = true,
+    stopped = false,
   ): void {
-    const outcome = { outcome: "dismissed" } as const;
+    const outcome: QuestionResponse["outcome"] = { outcome: "dismissed", ...(stopped && { stopped }) };
     if (includeAsync) {
       for (const request of session.pendingAsyncQuestions.values()) this.settleQuestionRecord(session, request.questionId, request, outcome);
       session.pendingAsyncQuestions.clear();
