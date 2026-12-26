@@ -21,6 +21,7 @@ import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { StatusIcon } from "@/renderer/shared/ui/primitives/status-icon";
 import { Tooltip } from "./primitives/tooltip";
+import { WorkspaceSectionMenu } from "./workspace-section-menu";
 import { useWorkspaceArchiving } from "@/renderer/state/pending-workspaces";
 import {
   ContextMenu,
@@ -125,7 +126,8 @@ export function WorkspaceContextMenu({
 
   // Timestamp of the most recent menu close, used to eat the phantom click above.
   const menuClosedAtRef = useRef(0);
-  const renameRequested = useRef(false);
+  // An item that opens a field waits for the menu to close and give up focus.
+  const afterClose = useRef<(() => void) | null>(null);
   // Clone the trigger to intercept its click in the CAPTURE phase — this runs
   // before the trigger's own onClick (Dashboard/Repo) and before any inner
   // "open" button's onClick (top-bar tab), so a single stopPropagation cancels
@@ -177,10 +179,11 @@ export function WorkspaceContextMenu({
       </ContextMenuTrigger>
       <ContextMenuContent
         onCloseAutoFocus={(event) => {
-          if (!renameRequested.current) return;
-          renameRequested.current = false;
+          const action = afterClose.current;
+          if (!action) return;
+          afterClose.current = null;
           event.preventDefault();
-          onRename?.();
+          action();
         }}
       >
         {openInTab && (
@@ -193,7 +196,7 @@ export function WorkspaceContextMenu({
           </>
         )}
         {!folderWorkspace && (onRename || renameDisabledReason) && (
-          <ContextMenuItem disabledReason={renameDisabledReason} onSelect={() => { renameRequested.current = true; }}>
+          <ContextMenuItem disabledReason={renameDisabledReason} onSelect={() => { afterClose.current = onRename ?? null; }}>
             <Pencil />
             <span>Rename…</span>
           </ContextMenuItem>
@@ -273,6 +276,8 @@ export function WorkspaceContextMenu({
             <span>{pinned ? "Unpin" : "Pin"}</span>
           </ContextMenuItem>
         )}
+
+        <WorkspaceSectionMenu workspace={workspace} afterClose={(action) => { afterClose.current = action; }} />
 
         {/* 3B: the Creator or an admin, on an activated workspace with team ownership. */}
         {shared?.sharing?.ownership?.canReassign && sharedTarget && (
