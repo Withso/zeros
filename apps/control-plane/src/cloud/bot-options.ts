@@ -18,13 +18,31 @@ export function requireBotModel(agents: readonly BotAgent[], input: Pick<CloudBo
   return input.agent;
 }
 
-export function botAgentChoices({ agentLogins, agentModels }: Presentation) {
+const claude56 = new Set(["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]);
+
+// A project-bound Bot can still wake on the previous pin. The immutable
+// archives, not a particular running worker, must support the saved choice.
+export function botClaude56Ready(runtime: { sha256: string; previousSha256?: string },
+  features: (pin: string) => Promise<readonly string[] | undefined>) {
+  const pins = runtime.previousSha256 ? [runtime.sha256, runtime.previousSha256] : [runtime.sha256];
+  let pending: Promise<boolean> | undefined;
+  return () => pending ??= Promise.all(pins.map(pin => features(pin))).then(records => {
+    if (records.some(record => !record)) pending = undefined;
+    return records.every(record => record?.includes("bot-claude-56-v1") === true);
+  }).catch(() => {
+    pending = undefined;
+    return false;
+  });
+}
+
+export function botAgentChoices({ agentLogins, agentModels }: Presentation, ready = false) {
   return CLOUD_V2_AGENTS.flatMap(id => {
     const family = cloudAgentPickerCatalog().find(f => f.agent === id);
     if (id === "codex" || !family || !agentLogins[id]) return [];
     // The parent has no worker yet. Only offer catalog models authorized by this owner's connection.
     const allowed = new Set(agentModels[id]);
-    const models = family.models.filter(m => !m.liveRequired && !m.newRuntime && allowed.has(m.id)).map(m => ({
+    const models = family.models.filter(m => !m.liveRequired && allowed.has(m.id) &&
+      (!m.newRuntime || (ready && id === "claude" && claude56.has(m.id)))).map(m => ({
       id: m.id, label: m.label, effortLevels: m.effortLevels ?? [], defaultEffort: m.defaultEffort ?? null,
       supportsFast: m.supportsFast === true,
     }));
@@ -34,11 +52,13 @@ export function botAgentChoices({ agentLogins, agentModels }: Presentation) {
   });
 }
 
-export async function readBotAgents(pool: pg.Pool, org: string, user: string): Promise<BotAgent[]> {
-  return withSystemTx(pool, async tx => {
+export async function readBotAgents(pool: pg.Pool, org: string, user: string, ready?: () => Promise<boolean>): Promise<BotAgent[]> {
+  const presentation = await withSystemTx(pool, async tx => {
     await authorizeCloudBotOwner(tx, org, user, false);
     const selection = await selectedAgentPresentation(tx, org, user);
     const current = await withoutExpired(tx, { mode: "active", ...selection }, org, user);
-    return botAgentChoices({ ...selection, agentLogins: current.agentLogins });
+    return { ...selection, agentLogins: current.agentLogins };
   }, { consistentRead: true });
+  const needsCheck = presentation.agentLogins.claude && presentation.agentModels.claude?.some(id => claude56.has(id));
+  return botAgentChoices(presentation, needsCheck && await ready?.());
 }
