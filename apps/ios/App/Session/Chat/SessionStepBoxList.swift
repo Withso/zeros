@@ -179,7 +179,8 @@ private struct SessionStepChangeLine: View {
     var body: some View {
         HStack(spacing: 0) {
             if numbered {
-                Text(verbatim: line.number.map(String.init) ?? "").foregroundStyle(ZerosColor.quiet)
+                // On the red and the green the quiet grey would be too weak to read.
+                Text(verbatim: line.number.map(String.init) ?? "").foregroundStyle(changed ? ZerosColor.secondary : ZerosColor.quiet)
                     .frame(minWidth: numbers, alignment: .trailing).padding(.trailing, 8)
             }
             Text(verbatim: mark).foregroundStyle(tone)
