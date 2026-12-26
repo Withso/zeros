@@ -4299,6 +4299,14 @@ export class ZerosEngine {
     }
   }
 
+  private setExecutionOwner(executionId: string, clientId: string): void {
+    // A reconnect can replay its journal before adopting the live session.
+    // Never carry the previous owner's deadline across that handoff.
+    if (this.localRuntimeClocks && this.router.ownerOf(executionId) !== clientId)
+      this.localRuntimeClocks.changed(executionId);
+    this.router.setOwner(executionId, clientId);
+  }
+
   /** Register the route fields needed by stream routing and persistence. For a
    * resume this runs before adapter.loadSession, closing the window where an
    * adapter update had no owner/chat/workspace and therefore broadcast. */
@@ -4310,7 +4318,7 @@ export class ZerosEngine {
     workspaceId?: string | null;
   }): void {
     this.sessionUpdateBatcher?.flush(input.executionId);
-    this.router.setOwner(input.executionId, input.ownerId);
+    this.setExecutionOwner(input.executionId, input.ownerId);
     this.sessionAgent.set(input.executionId, input.agentId);
     if (input.chatId) {
       this.sessionChat.set(input.executionId, input.chatId);
@@ -5649,7 +5657,7 @@ export class ZerosEngine {
             }
           }
           this.sessionUpdateBatcher.flush(msg.sessionId);
-          this.router.setOwner(msg.sessionId, client.id);
+          this.setExecutionOwner(msg.sessionId, client.id);
           const promptReceivedAt = Date.now();
           // Everything from here to the `agents.prompt` handoff below is Zeros'
           // own work, and FirstTokenLatency deliberately does not cover it.
@@ -7052,7 +7060,7 @@ export class ZerosEngine {
               }
             }
             this.sessionUpdateBatcher.flush(liveExecution);
-            this.router.setOwner(liveExecution, client.id);
+            this.setExecutionOwner(liveExecution, client.id);
             this.sessionAgent.set(liveExecution, msg.agentId);
             if (msg.chatId) {
               this.sessionChat.set(liveExecution, msg.chatId);
@@ -10311,16 +10319,20 @@ export class ZerosEngine {
    *  other devices (see the note at the end of this method). */
   private handleDisconnect(client: TransportClient): void {
     this.workspace.retireDesignCatalog(client.id);
-    // A second window may still hold an empty snapshot from before this
-    // window queued work. Require a new journal read or replay to clear it.
+    // Another window's empty snapshot may predate the owner's last journal
+    // write, even if the owner disconnected before announcing it. Require a replay.
     const departing = this.localQueues.get(client.id);
     this.localQueues.delete(client.id);
-    if (departing) for (const [chat, pending] of departing) {
-      if (pending) for (const snapshot of this.localQueues.values()) {
-        if (snapshot.get(chat) === false) snapshot.delete(chat);
-      }
-    }
     const owned = this.router.sessionsOwnedBy(client.id);
+    const invalidate = (chat: string) => {
+      for (const snapshot of this.localQueues.values())
+        if (snapshot.get(chat) === false) snapshot.delete(chat);
+    };
+    if (departing) for (const [chat, pending] of departing) if (pending) invalidate(chat);
+    if (this.localRuntimeClocks && client.kind === "local") for (const id of owned) {
+      const chat = this.sessionChat.get(id);
+      if (chat) invalidate(chat);
+    }
     const hostRelay = this.isHostRelayClient(client);
     // A remote client that drops must not leave its agent sessions running —
     // they'd keep streaming updates and raising permission prompts to nobody.
@@ -10460,11 +10472,11 @@ export class ZerosEngine {
     const chat = this.sessionChat.get(id);
     if (!chat || this.conversationExecution.get(chat) !== id || this.conversationCloseFlights.has(chat)) return false;
     const owner = this.router.ownerOf(id);
-    if (this.conversationBindTokens.has(chat) || (owner && !this.localQueues.has(owner))) return false;
+    if (this.conversationBindTokens.has(chat) || !owner || this.router.getClient(owner)?.kind !== "local" ||
+        this.localQueues.get(owner)?.get(chat) !== false) return false;
+    for (const snapshot of this.localQueues.values()) if (snapshot.get(chat)) return false;
     const binding = this.sessionLoadResponses.get(id)?.providerBinding;
-    const queues = [...this.localQueues.values()].map(snapshot => snapshot.get(chat));
-    return queues.includes(false) && !queues.includes(true) &&
-      binding?.kind === "native" && binding.resumeId === resumeId && binding.providerId === this.sessionAgent.get(id) &&
+    return binding?.kind === "native" && binding.resumeId === resumeId && binding.providerId === this.sessionAgent.get(id) &&
       !this.activeAgentExecutions().has(id) && !this.activePromptContexts.has(id) &&
       !this.hasPendingAgentInteraction(id) &&
       ![...this.pendingQuestionRequests.values()].some(q => q.request.sessionId === id) &&
