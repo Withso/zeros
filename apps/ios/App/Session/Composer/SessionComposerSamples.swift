@@ -59,7 +59,7 @@ extension SessionSample {
         let arguments = ProcessInfo.processInfo.arguments
         guard let flag = arguments.firstIndex(of: "-session-sample"), arguments.indices.contains(flag + 1) else { return }
         // What an earlier test copied would offer itself above the field.
-        UIPasteboard.general.items = []
+        await ComposerPasteOffer.forget()
         ComposerPasteOffer.shared.look()
         guard let number = composerNumber(arguments[flag + 1]) else { return }
         let composer = model.composer
