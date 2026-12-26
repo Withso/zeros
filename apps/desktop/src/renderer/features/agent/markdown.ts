@@ -251,7 +251,7 @@ function wrapTablesInScroller(html: string): string {
   if (!html.includes("<table")) return html;
   return html
     .replace(TABLE_TAG, (_tag, source: string = "", attributes: string) =>
-      `<div class="zeros-md-table-wrap" data-table-source="${source.replace(/</g, "&lt;").replace(/>/g, "&gt;")}"><table${attributes}>`)
+      `<div class="zeros-md-table-wrap" data-table-source="${source.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}"><table${attributes}>`)
     .replace(/<\/table>/g, "</table></div>");
 }
 
