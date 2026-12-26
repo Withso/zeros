@@ -664,20 +664,27 @@ describe("workspace file data cache", () => {
     await expect(loadWorkspaceFileBlame(query, { force: true })).resolves.toEqual(blame("Grace"));
   });
 
-  it("retains a confirmed diff when revalidation loses the transport", async () => {
+  it.each([
+    ["Local", "workspace-a"],
+    ["Cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("retains a confirmed diff when revalidation loses the transport, and reads it again next time in %s", async (_label, workspaceId) => {
     const query = {
-      workspaceId: "workspace-a",
+      workspaceId,
       path: "src/a.ts",
       diffScope: "all" as const,
     };
     primeWorkspaceFileDiff(query, "confirmed patch");
-    invalidateWorkspaceFileData("/repo/a", "workspace-a");
+    invalidateWorkspaceFileData("/repo/a", workspaceId);
     diffFile.mockRejectedValueOnce(new Error("engine disconnected"));
 
     await expect(loadWorkspaceFileDiff(query)).rejects.toThrow(
       "engine disconnected",
     );
     expect(peekWorkspaceFileDiff(query)).toBe("confirmed patch");
+
+    // The old patch is recent, but the change that made it old was never read.
+    diffFile.mockResolvedValueOnce({ patch: "changed patch" } as never);
+    await expect(loadWorkspaceFileDiff(query, { maxAgeMs: 15_000 })).resolves.toBe("changed patch");
   });
 
   it("maps staged and unstaged viewer keys to the two sides of the index", async () => {
