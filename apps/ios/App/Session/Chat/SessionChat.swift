@@ -15,6 +15,8 @@ final class SessionChat {
     var waitsForTasks = false
     /// What else is known of the background work, and how you left its card.
     var background = SessionBackground()
+    /// The newest rows as the running workspace has them. `followRows` keeps them.
+    var newest = SessionNewestRows()
     /// Who wrote a message that isn't yours, by the message's id.
     var senders: [String: String] = [:]
 
@@ -100,7 +102,7 @@ extension SessionPageSource {
             showsNotes: chat.showsNotes, tasks: chat.tasks, waitsForTasks: chat.waitsForTasks,
             waitsForYou: sender.shownLive == .waiting)
         guard let snapshot = model.store.transcript.value?.read.snapshot else { return nil }
-        self.init(snapshot: snapshot, inputs: inputs)
+        self.init(snapshot: chat.newest.over(snapshot), inputs: inputs)
     }
 }
 

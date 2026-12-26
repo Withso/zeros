@@ -58,8 +58,11 @@ enum SessionOutgoing {
     static func messages(_ model: SessionModel) -> [OutgoingMessage] {
         let sender = model.store.sender
         let delivered = sender.queue.delivered?.id
-        let inChat = delivered.map { id in model.chat.page?.items.contains { $0.id == id } == true } ?? false
-        return SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: inChat, running: !model.isAsleep))
+        let items = model.chat.page?.items ?? []
+        let inChat = delivered.map { id in items.contains { $0.id == id } } ?? false
+        let outgoing = SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: inChat, running: !model.isAsleep))
+        // The workspace can have one before the server said that it took it.
+        return outgoing.filter { message in !items.contains { $0.id == message.id } }
     }
 
     /// What was sent along with the messages on their way, by their id. It is read out of the saved requests, away from
