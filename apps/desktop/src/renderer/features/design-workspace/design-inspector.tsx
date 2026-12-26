@@ -253,6 +253,7 @@ import {
   hasPendingDesignRootSizing,
   trackDesignRootSizing,
   applyDesignHistoryCached,
+  designHistoryRunning,
   designHistoryGroupStep,
   designWorkspaceSnapshotCache,
   saveDesigns,
@@ -1941,7 +1942,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
   const playback = useDesignFramePlayback(workspaceId);
   const tokenCatalog = useDesignFrameTokenCatalog(workspaceId, frame?.file);
-  // Cloud workspaces have no Design preview; the control stays visible and inert.
+  // Cloud workspaces have no Design preview yet, so they don't offer one.
   const previewAllowed = !isCloudWorkspace(workspaceId);
   const previewDirectoryId = useDesignWorkspaceUiStore(state =>
     workspaceId ? state.byWorkspace[workspaceId]?.directoryId : undefined,
@@ -2240,6 +2241,10 @@ export const DesignInspector = React.memo(function DesignInspector({
         // in place; the canvas wraps any other layer selection.
         const view = designWorkspaceView(workspaceId);
         const context = styleEditContextRef.current;
+        // The canvas waits for the layers that a running undo brings back.
+        if (!view.selectedTargets.length && designHistoryRunning(workspaceId)) return;
+        // This panel may still be drawn for a layer that was just deleted.
+        if (!view.selectedNodeId && !view.frameSelected && context.selectedNodeId) return;
         if (view.selectedNodeId && (view.selectedNodeIds.length > 1 || context.selectedNodeId !== view.selectedNodeId ||
           !designShiftAConvertsInPlace([context.elementDetails]))) return;
         event.preventDefault();
@@ -4107,15 +4112,19 @@ export const DesignInspector = React.memo(function DesignInspector({
             {frameAction === "export" ? "Exporting…" : "Save PNG"}
           </Button>
         </DesignCardRow>
-        <DesignCardRow label="Preview">
-          <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={openingPreview || !active || !previewAllowed} aria-label="Open preview" onClick={() => void openPreview()}>Open</Button>
-        </DesignCardRow>
+        {previewAllowed ? (
+          <DesignCardRow label="Preview">
+            <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={openingPreview || !active} aria-label="Open preview" onClick={() => void openPreview()}>Open</Button>
+          </DesignCardRow>
+        ) : null}
       </DesignPanelGroup>
     ) : (
       <InspectorSection title="Export" data-design-export-section="">
-        <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active || !previewAllowed} onClick={() => void openPreview()}>
-          <ExternalLink /> Open preview
-        </Button>
+        {previewAllowed ? (
+          <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active} onClick={() => void openPreview()}>
+            <ExternalLink /> Open preview
+          </Button>
+        ) : null}
         <div className="grid grid-cols-[76px_minmax(0,1fr)] gap-2">
           {exportScaleSelect}
           <Button

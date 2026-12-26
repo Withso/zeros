@@ -64,12 +64,14 @@ export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
   const groupOf = (grouping: SidebarExtraGrouping | "status", item: SidebarWorkspaceItem) =>
     item.kind === "pending"
       ? pendingGroupOf(grouping, item.pending.placement === "cloud")
-      : extraGroupOf(grouping, item.workspace, {
-          signal: ctx.signalOf(item.workspace),
-          activeAt: ctx.activeAt(item.workspace),
-          owner: ctx.ownerOf(item.workspace),
-          island: ctx.islandOf(item.workspace),
-        });
+      : workspaceGroupOf(grouping, item.kind === "machine" ? item.row.workspace : item.workspace);
+  const workspaceGroupOf = (grouping: SidebarExtraGrouping | "status", workspace: Workspace) =>
+    extraGroupOf(grouping, workspace, {
+      signal: ctx.signalOf(workspace),
+      activeAt: ctx.activeAt(workspace),
+      owner: ctx.ownerOf(workspace),
+      island: ctx.islandOf(workspace),
+    });
   const grouping = groupingId === "repository" ? null : groupingId;
   const thenBy = view.thenBy && view.thenBy !== groupingId && groupingId !== null ? view.thenBy : null;
   const projectRank = new Map(projects.map((project, index) => [project.id, index]));
@@ -79,6 +81,9 @@ export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
   const repositoryOf = (project: Project) => headOf?.(project.id)?.[0] ?? project;
   return {
     compare,
+    /** Nobody says of a workspace on another computer whether it has a pull request, and it is neither on this Mac nor
+     *  in Cloud: grouped by those, the caller lists it after the groups. */
+    placesMachines: ![grouping, thenBy].some(by => by === "placement" || by === "pr"),
     hideEmptyGroups: view.hideEmptyGroups,
     groupOrder: groupingId ? view.groupOrder[groupingId] : undefined,
     hiddenGroups: groupingId ? view.hiddenGroups[groupingId] : undefined,
@@ -88,8 +93,8 @@ export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
       ? {
           subGroup: (item: SidebarWorkspaceItem): SidebarSubgroupKey => {
             if (thenBy !== "repository") return groupOf(thenBy, item);
-            const project = repositoryOf(item.project);
-            return { key: project.id, label: projectDisplayName(project, headOf), order: projectRank.get(project.id) ?? projects.length, project };
+            const project = repositoryOf(item.project), rank = projectRank.get(project.id);
+            return { key: project.id, label: projectDisplayName(project, headOf), order: rank ?? projects.length, ...(rank !== undefined || item.kind !== "machine" ? { project } : {}) };
           },
         }
       : {}),

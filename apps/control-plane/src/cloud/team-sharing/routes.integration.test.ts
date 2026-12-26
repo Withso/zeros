@@ -122,6 +122,30 @@ database("opt-in cloud team sharing through the real router", () => {
     expect((await f.call(path(),"GET",undefined,f.admin)).status).toBe(200);
   });
 
+  it("names the project and every repository of a workspace of several, as the creator routes do", async () => {
+    const projectId = randomUUID();
+    await pool.query("INSERT INTO cloud_projects(id,org_id,name,level,created_by) VALUES($1,$2,'Zeros app','organization',$3)", [projectId,f.organizationId,f.creator.id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET project_id=$1,checkout_path='zeros-app/project',folder='zeros-app' WHERE id=$2", [projectId,f.workspace.id]);
+    await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='project',repository_id=42 WHERE workspace_id=$1 AND position=0", [f.workspace.id]);
+    await pool.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,repository_id,folder,branch,base_branch)
+      VALUES($1,1,'example/api',43,'api','work','main')`, [f.workspace.id]);
+    const named = { checkoutPath: "/home/user/zeros-app/project",root: "/home/user/zeros-app",project: { id: projectId,name: "Zeros app" },
+      repositories: [{ repository: "example/project",checkoutPath: "/home/user/zeros-app/project" },{ repository: "example/api",checkoutPath: "/home/user/zeros-app/api" }] };
+    const read = async (from: string, user = f.viewer, optIn = true) => {
+      const body = await (await f.call(from,"GET",undefined,user,optIn)).json();
+      return body.workspace ?? body.workspaces.find((row: { id: string }) => row.id === f.workspace.id);
+    };
+    const list = `/v1/cloud-v2/workspaces?organizationId=${f.organizationId}`;
+    for (const from of [path(),list,`/v1/cloud-v2/workspaces/by-number/org-${f.organizationId}/${f.workspace.number}`])
+      for (const user of [f.creator,f.viewer]) expect(await read(from,user)).toMatchObject(named);
+    // The same as without team sharing.
+    const plain = await read(path(),f.creator,false);
+    expect(plain).toMatchObject(named);
+    expect((await read(path(),f.creator)).repositories).toEqual(plain.repositories);
+    // One repository names no folder above it.
+    expect(await read(`/v1/cloud-v2/workspaces/${f.own.id}`)).not.toHaveProperty("root");
+  });
+
   it("never treats an empty or pending source scope as another member's access", async () => {
     const computers = new CloudV2Computers(pool,pool,async (_org,_user,target) => ({ repository: target.repository,repositoryId: "42" }));
     const build = await computers.enqueue(f.organizationId,f.creator.id,{ repositories: [{ repository: "example/project",branch: "main" }] });

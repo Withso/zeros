@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { accountGitSetting } from "../git/git-exec";
+import { moveToFreeName } from "./move-folder";
 import { parseRepositorySource, sourceName, type RepositorySource } from "./repository-source";
+import { systemGit } from "./system-git";
 
-/** The system's Git, as the host itself uses. */
-const GIT = "/usr/bin/git";
+const GIT = systemGit();
 /** A Mac without Apple's command line tools has only a stand-in there, which fails. */
 export const gitHere = (): boolean => spawnSync(GIT, ["--version"], { stdio: "ignore" }).status === 0;
 /** Whether this account's Git names commits: a host takes the account's name only with both its name and its email. */
@@ -65,12 +66,10 @@ export async function copyRepository(source: RepositorySource, parent: string, r
   try {
     const copy = join(draft, basename(folder));
     if (!await run(["clone", "--origin", "origin", "--", source.url, copy])) return null;
-    // Renaming replaces an empty folder without a word: making it first proves that the name was free.
-    try { mkdirSync(folder); } catch (error) {
+    try { moveToFreeName(copy, folder); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return { taken: folder };
       throw error;
     }
-    renameSync(copy, folder);
     return { folder: realpathSync(folder) };
   } finally { rmSync(draft, { recursive: true, force: true, maxRetries: 4 }); }
 }

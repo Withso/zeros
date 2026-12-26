@@ -21,8 +21,7 @@ import { nativeListen, useNativeRuntime } from "../runtime";
 import { WorkspaceRuntimeClient } from "./workspace-runtime-client";
 import { cloudDesignEngineCapabilities, requestCloudDesignEngine } from "./direct-design-engine";
 import { cloudWorkspaceKey } from "./cloud-workspace-key";
-import { openCloudV2Runtime } from "./open-cloud-v2-runtime";
-import { cloudV2CheckoutPath } from "../cloud-v2";
+import { cloudHistoryRoot, openCloudV2Runtime } from "./open-cloud-v2-runtime";
 import { desktopCloudHistory } from "./cloud-transcript-authority";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceCatalogConfirmed, cloudWorkspaceDocument, cloudWorkspaceLifecycleTask, cloudWorkspaceOperation, cloudWorkspaceStopVersion, getCloudWorkspaceRows, isCloudWorkspaceLifecyclePending, refreshCloudWorkspace } from "../../state/cloud-workspace-catalog";
 import { getActiveWorkspaceFolder } from "../../state/active-workspace-folder";
@@ -74,7 +73,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
         ...desktopCloudHistory,
         historyRoot: target => {
           const doc = cloudWorkspaceDocument(target);
-          return doc ? cloudV2CheckoutPath(doc) : undefined;
+          return doc ? cloudHistoryRoot(doc) : undefined;
         },
         // #1731: only the selected workspace of a visible window opens a read socket, and only while its VM runs.
         directReads: target => {

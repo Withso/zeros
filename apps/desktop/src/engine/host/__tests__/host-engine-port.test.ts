@@ -41,6 +41,7 @@ vi.mock("../../git/default-branch", async importOriginal => {
 });
 
 import { createHash, randomUUID } from "node:crypto";
+import { CLAUDE_HOST_ENV } from "../../agents/adapters/claude-sdk/host-sandbox";
 import { deleteChat, upsertChat as upsertEngineChat, getChat, updateChatProviderIdentity } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
@@ -82,7 +83,7 @@ import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../c
 import type { HostAgentInventory } from "../agent-inventory";
 import type { AgentSessionConfigOption } from "@zeros/protocol/agent-events";
 import { HostAgentSessions, type HostSessionEvents, type HostSessionGateway } from "../agent-sessions";
-import { describeDirectHost, itDirectHost, onWindows, profileRoot } from "./profile-fixtures";
+import { onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -1386,7 +1387,7 @@ describe("host startup recovery", () => {
   });
 });
 
-describeDirectHost("host shutdown drains accepted work", () => {
+describe("host shutdown drains accepted work", () => {
   it("keeps the profile owned until a create whose controller left has settled on the real port", async () => {
     const w = world();
     host!.release();
@@ -1474,7 +1475,7 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
   return { client, principal, operate, read, editTurn };
 }
 
-describeDirectHost("a host-selected text provider", () => {
+describe("a host-selected text provider", () => {
   it("allows only the approved controller to spend the selected login even with equal repository rights", async () => {
     const w = world();
     w.repositories.approve("repo-1", w.repo);
@@ -1587,7 +1588,7 @@ describeDirectHost("a host-selected text provider", () => {
   });
 });
 
-describeDirectHost("host shutdown drains controlled edits", () => {
+describe("host shutdown drains controlled edits", () => {
   it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {
     const w = world();
     host!.release();
@@ -1635,7 +1636,7 @@ describeDirectHost("host shutdown drains controlled edits", () => {
   });
 });
 
-describeDirectHost("a served host starts a turn only while access still holds", () => {
+describe("a served host starts a turn only while access still holds", () => {
   it("checks Run agent and Read again after the real port's ownership lookup, and starts no provider when the grant lapses there", async () => {
     const w = world();
     host!.release();
@@ -1699,7 +1700,7 @@ describeDirectHost("a served host starts a turn only while access still holds", 
   });
 });
 
-describeDirectHost("a served host runs the whole fixture proof on the real port", () => {
+describe("a served host runs the whole fixture proof on the real port", () => {
   it("edits with permission, shows a bounded diff, is visible to a second controller, and restores the transcript after a restart", async () => {
     const w = world();
     host!.release();
@@ -1770,7 +1771,7 @@ describeDirectHost("a served host runs the whole fixture proof on the real port"
   });
 });
 
-describeDirectHost("a served host refuses an edit its turn's owner isn't granted", () => {
+describe("a served host refuses an edit its turn's owner isn't granted", () => {
   const REFUSED = { kind: "refused", capability: "edit", reason: "capability-not-granted" } as const;
 
   it("never offers the prompt, and shows one refusal live, on replay, in snapshots, in messages.window and after a restart", async () => {
@@ -1868,7 +1869,7 @@ function hostDbOf(running: { profile: unknown }) {
   return (running.profile as OpenHostProfile).hostDb;
 }
 
-describeDirectHost("a served host runs the providers' own sessions", () => {
+describe("a served host runs the providers' own sessions", () => {
   const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
 
   /** A gateway that answers each prompt as the test scripts it, recording what the host asked. */
@@ -1891,7 +1892,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       configOptions: undefined as AgentSessionConfigOption[] | undefined,
     };
     const unmarked = (all: Record<string, string>) => {
-      expect(all.ZEROS_AGENT_SESSION).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{32}$/);
+      // Windows has no marks: there Zeros doesn't look for what an agent left running.
+      if (process.platform !== "win32") expect(all.ZEROS_AGENT_SESSION).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{32}$/);
       state.marked.push(all);
       return Object.fromEntries(Object.entries(all).filter(([name]) => !/^(ZEROS_AGENT_|ZDOTDIR$|BASH_ENV$)/.test(name)));
     };
@@ -2043,6 +2045,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
   it("ends what a finished turn left open once its device may no longer run it, and nobody else's", async () => {
     const { running, fake } = await served(world());
     const ended: string[] = [], commands: Array<{ over?: true }> = [];
+    // Windows has no marks by which Zeros would find such a command.
+    const marks = process.platform !== "win32", found = marks ? { over: true } : {};
     fake.gateway.endSession = async (_agentId, sessionId) => { ended.push(sessionId); };
     try {
       const chat = async () => {
@@ -2059,7 +2063,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
           tasks: [{ taskId: "job", name: "tests", startedAt: 1, updatedAt: 1 }] } });
         // Out of the agent's own processes, as a shell command that it leaves in the background.
         const env = fake.state.marked[before]!, command: { over?: true } = {};
-        spawn(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", ["-c", "sleep 300; :"], { env: { ...process.env, ...env }, detached: true, stdio: "ignore" }).once("exit", () => { command.over = true; });
+        if (marks) spawn(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", ["-c", "sleep 300; :"], { env: { ...process.env, ...env }, detached: true, stdio: "ignore" }).once("exit", () => { command.over = true; });
         commands.push(command);
         fake.state.finish.get(sessionId)!("end_turn");
         await device.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
@@ -2069,15 +2073,15 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(ended).toEqual([]);
       running.services.admin.revokeController(stolen.controllerId);
       await vi.waitFor(() => expect(ended).toEqual([stolen.sessionId]));
-      await vi.waitFor(() => expect(commands).toEqual([{ over: true }, {}]), 10_000);
+      await vi.waitFor(() => expect(commands).toEqual([found, {}]), 10_000);
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(ended).toEqual([stolen.sessionId]);
-      expect(commands).toEqual([{ over: true }, {}]);
+      expect(commands).toEqual([found, {}]);
       await Promise.all([stolen.close(), kept.close()]);
     } finally {
       await running.stop();
     }
-    await vi.waitFor(() => expect(commands).toEqual([{ over: true }, { over: true }]));
+    await vi.waitFor(() => expect(commands).toEqual([found, found]));
   });
 
   it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {
@@ -2242,7 +2246,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
       expect(fake.state.opened).toEqual([{
         agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: runtime.executable,
-        env: { ZEROS_PERMISSION_MODE: "default" },
+        env: { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" },
       }]);
       fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running them." } } });
       fake.state.events!.onPermissionRequest("claude", "perm-1", {
@@ -2314,7 +2318,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       const native = new HostWorkspaceBindings(hostDbOf(second.running)).get(workspaceId)!.nativeWorkspaceId;
       expect(fake.state.opened[1]).toEqual({
         agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: second.runtime.executable,
-        env: { ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
+        env: { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
       });
       // Only the host's sentence would say a resume failed; this one didn't.
       expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
@@ -2493,7 +2497,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
 
       const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string };
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
-      expect(fake.state.opened[0]!.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+      expect(fake.state.opened[0]!.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
       fake.state.advertised = [{ value: "claude-opus", label: "Opus" }];
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
@@ -2533,7 +2537,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       provider: "claude", installed: null, runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in",
       allowed: true, unavailable: [],
     };
-    const model = "claude-fable-5-2", env = { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: model };
+    const model = "claude-fable-5-2", chosen = { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: model }, env = { ...CLAUDE_HOST_ENV, ...chosen };
     let issued = { controllerId: "", secret: "" }, workspaceId = "";
     const connect = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
       const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
@@ -2582,7 +2586,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await choose({ effort: "low" })).toEqual(saved);
       expect(fake.state.changed).toEqual([]);
       await run("session-1");
-      expect(fake.state.changed).toEqual([`config:session-1:${JSON.stringify({ ...env, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" })}`]);
+      expect(fake.state.changed).toEqual([`config:session-1:${JSON.stringify({ ...chosen, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" })}`]);
       await a.client.close();
     } finally {
       await first.running.stop();
@@ -3078,7 +3082,7 @@ describe("a served host signs in to a provider for one controller", () => {
     }
   }, 30_000);
 
-  itDirectHost("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
+  it.skipIf(process.platform === "win32")("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
     const w = world();
     host!.release();
     host = null;

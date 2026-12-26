@@ -223,6 +223,8 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                 const forwarded = isPrAutoAction(m.autoAction) ? m.segments?.map(segment =>
                   segment.type === "text" ? segment.text : segment.type === "mention" ? segment.label : ` ${segment.name} `
                 ).join("").replace(/\s+/g, " ").trim() : undefined;
+                // A file can go without a word.
+                const words = m.text || (m.attachments ?? []).map(file => file.name).join(", ");
                 return (
                   <div
                     key={m.id}
@@ -242,9 +244,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                             : !drag.state && "hover:bg-bg2-hover",
                     )}
                   >
-                    <Tooltip label={forwarded ? `${m.text} · ${forwarded}` : m.text}>
+                    <Tooltip label={forwarded ? `${words} · ${forwarded}` : words}>
                       <span className="min-w-0 flex-1 select-text">
-                        <span className={cn("block truncate text-sm", dragging ? "text-fg3" : "text-fg1")}>{m.text}</span>
+                        <span className={cn("block truncate text-sm", dragging ? "text-fg3" : "text-fg1")}>{words}</span>
                         {forwarded && <span className={cn("block truncate text-xs", dragging ? "text-fg3" : "text-fg2")}>{forwarded}</span>}
                       </span>
                     </Tooltip>

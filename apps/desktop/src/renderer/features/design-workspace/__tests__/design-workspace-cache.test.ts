@@ -95,6 +95,7 @@ import {
   applyDesignTransactionCached,
   prepareDesignMovementFrame,
   runDesignMeasuredCommand,
+  designSelectsWhatItMade,
   designFoundationCache,
   designFoundationKey,
   designWorkspaceSnapshotCache,
@@ -1669,6 +1670,29 @@ describe("design workspace cache", () => {
       expect(measuredVersions).toEqual([frame.sourceVersion, after.frames[0]!.sourceVersion]);
       expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
       expect(platformMocks.applyTransaction.mock.calls[0]?.at(-1)).toMatchObject({ sourceVersion: after.frames[0]!.sourceVersion });
+    });
+
+    it("lets an undo pressed while the command still measures take the command back", async () => {
+      const current = snapshot(), frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:1"));
+      const operations: string[] = [];
+      platformMocks.applyTransaction.mockImplementation(async () => { operations.push("group"); return { result: null, snapshot: current }; });
+      platformMocks.history.mockImplementation(async () => { operations.push("undo"); return { result: null, snapshot: current }; });
+      let measured!: () => void;
+      let selecting: { explicit?: false } | undefined;
+      const grouping = runDesignMeasuredCommand(workspaceId, frame, () => true, async (fresh) => {
+        await new Promise<void>((resolve) => { measured = resolve; });
+        await applyDesignEditCached(workspaceId, fresh, draft());
+        selecting = designSelectsWhatItMade(workspaceId);
+      });
+      await vi.waitFor(() => expect(measured).toBeTypeOf("function"));
+      const undo = applyDesignHistoryCached(workspaceId, frame.file, "undo");
+      measured();
+      await Promise.all([grouping, undo]);
+      expect(operations).toEqual(["group", "undo"]);
+      expect(selecting).toEqual({ explicit: false });
+      expect(designSelectsWhatItMade(workspaceId)).toEqual({});
     });
 
     it("refuses a foreign generation and never retries a submitted grouping transaction", async () => {

@@ -66,12 +66,15 @@ export class EditableDiffUnavailable extends Error {
 
 /** Only call with a fullContext Git response. Partial review patches are not
  * documents and must never become the writable side of an editor. The new
- * side always comes from the complete Files draft, never from a patch. */
+ * side always comes from the complete Files draft, never from a patch.
+ * `folder` is what the patch's names lack: Git names a file from its
+ * repository, the project folder of several also by the repository's folder. */
 export function editableDiffBase(
   patch: string,
   path: string,
   savedContent: string,
   isNewFile = false,
+  folder = "",
 ): FileContents | null {
   if (!patch) return isNewFile ? null : { name: path, contents: savedContent };
   if (patch.length > 8 * 1024 * 1024)
@@ -88,13 +91,14 @@ export function editableDiffBase(
   const files = parsePatchFiles(patch, undefined, true).flatMap(
     (entry) => entry.files,
   );
+  const named = path.slice(folder.length);
   const index = files.findIndex(
     (entry, i) =>
-      entry.name === path ||
-      entry.prevName === path ||
+      entry.name === named ||
+      entry.prevName === named ||
       (gitPatch
         ? headers[i]?.newFileName?.replace(/^b\//, "")
-        : headers[i]?.newFileName) === path,
+        : headers[i]?.newFileName) === named,
   );
   const file = files[index];
   if (!file || file.type === "deleted")
@@ -105,7 +109,7 @@ export function editableDiffBase(
   if (file.type === "new") return null;
   // Pure rename and executable-bit changes have identical before/after text.
   if (file.hunks.length === 0)
-    return { name: file.prevName ?? path, contents: savedContent };
+    return { name: folder + (file.prevName ?? named), contents: savedContent };
   if (
     file.hunks.length !== 1 ||
     file.hunks[0].deletionStart > 1 ||
@@ -118,11 +122,12 @@ export function editableDiffBase(
   const oldName = headers[index]?.oldFileName;
   return {
     name:
-      oldName && oldName !== "/dev/null"
+      folder +
+      (oldName && oldName !== "/dev/null"
         ? gitPatch
           ? oldName.replace(/^a\//, "")
           : oldName
-        : (file.prevName ?? path),
+        : (file.prevName ?? named)),
     contents: file.deletionLines.join(""),
   };
 }

@@ -1,20 +1,11 @@
-import { ChevronDown, Plus, Settings } from "lucide-react";
+import { Plus, Settings } from "lucide-react";
 import type { CloudComputerRepository } from "../../features/settings/cloud-computer-v2-create-gate";
-import { Button, GithubIcon } from "../../shared/ui";
-import { Tooltip } from "../../shared/ui/primitives";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuEmpty,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSearch,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "../../shared/ui/primitives/dropdown-menu";
+import { GithubIcon } from "../../shared/ui";
+import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "../../shared/ui/primitives/dropdown-menu";
 import { requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { useWorkspaceDispatch } from "../../state/store";
 import { CREATE_PICKER_SEARCH_MIN, nameMatches, sortByName, useCreatePickerQuery } from "./create-picker-search";
+import { CreateProjectMenu } from "./create-project-menu";
 
 const fullName = (repository: CloudComputerRepository) => `${repository.owner}/${repository.name}`;
 
@@ -70,39 +61,22 @@ export function CloudComputerRepositoryPicker({
     </DropdownMenuItem>
   );
   return (
-    <DropdownMenu
+    <CreateProjectMenu
+      label={selected ? fullName(selected) : rememberedId ?? "Choose repository"}
+      name={selected ? fullName(selected) : undefined}
+      icon={<GithubIcon className="size-3.5 shrink-0" aria-hidden="true" />}
+      noun="repositories"
       open={menuOpen}
       onOpenChange={onOpenChange}
-    >
-      <Tooltip label={selected ? fullName(selected) : undefined} disabled={menuOpen}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          aria-label="Choose project"
-          disabled={disabled}
-          onPointerEnter={() => {
-            if (active && selected) warm(selected);
-          }}
-          onFocus={() => {
-            if (active && selected) warm(selected);
-          }}
-          className="text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent"
-        >
-          <GithubIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="max-w-[180px] truncate">
-            {selected ? fullName(selected) : rememberedId ?? "Choose repository"}
-          </span>
-          <ChevronDown size={12} className="text-fg2 opacity-70" />
-        </Button>
-      </DropdownMenuTrigger>
-      </Tooltip>
-      <DropdownMenuContent
-        align="start"
-        sideOffset={4}
-        className="min-w-[220px]"
-        header={searchable ? <DropdownMenuSearch value={query} onValueChange={setQuery} placeholder="Search repositories" aria-label="Search repositories" /> : undefined}
-        footer={
+      disabled={disabled}
+      onIntent={() => {
+        if (active && selected) warm(selected);
+      }}
+      count={repositories.length}
+      shown={shown.length}
+      query={query}
+      onQuery={setQuery}
+      footer={
           <DropdownMenuItem
             onSelect={() => {
               requestUserSettingsSection(manageSection ?? "cloud-computer");
@@ -112,8 +86,8 @@ export function CloudComputerRepositoryPicker({
             {manage ? <Settings className="text-fg2" strokeWidth={1.5} /> : <Plus className="text-fg2" strokeWidth={1.5} />}
             <span>{manage ? "Manage repositories" : "Add repository"}</span>
           </DropdownMenuItem>
-        }
-      >
+      }
+    >
         {repositories.length > 0 && groups.map((group, index) => (
           <div key={group.label ?? "all"} role="group" aria-label={group.label ?? undefined}>
             {index > 0 && <DropdownMenuSeparator />}
@@ -121,8 +95,6 @@ export function CloudComputerRepositoryPicker({
             {group.rows.map(item)}
           </div>
         ))}
-        {searchable && shown.length === 0 && <DropdownMenuEmpty>No repositories match</DropdownMenuEmpty>}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    </CreateProjectMenu>
   );
 }

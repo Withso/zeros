@@ -66,8 +66,8 @@ function addressRules(project: string, own: readonly AddressRule[]): string {
  * and this Git reads no settings that a repository around it holds. */
 async function ownRules(): Promise<AddressRule[]> {
   const { stdout } = await runGitRead(parse(homedir()).root, ["config", "-z", "--get-regexp", "^url\\..*\\.(push)?insteadof$"]).catch(error => {
-    // Git ends with 1 when there are none.
-    if (!(error instanceof GitError && error.context?.exitCode === 1)) console.error(`This account's Git address rules not read: ${error?.code ?? "unknown"}`);
+    // Git ends with 1 when there are none. Where there's no Git, whoever needs it says so.
+    if (!(error instanceof GitError && [1, "ENOENT"].includes(error.context?.exitCode as never))) console.error(`This account's Git address rules not read: ${error?.code ?? "unknown"}`);
     return { stdout: "" };
   });
   return stdout.split("\0").flatMap(row => {

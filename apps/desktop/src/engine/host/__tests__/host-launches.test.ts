@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { remoteOperationCapability } from "@zeros/protocol/remote-host";
 import type { HostLaunch } from "../launch-decision";
 import type { HostOperationName } from "../operation-params";
@@ -9,7 +9,7 @@ import { RealHostEnginePort } from "../engine-port";
 import { HostTerminals } from "../terminals";
 import { requests } from "./host-requests";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
+import { posixOnly } from "./profile-fixtures";
 
 const decision = vi.hoisted(() => ({ refuse: false, asked: [] as string[] }));
 vi.mock("../launch-decision", async original => {
@@ -52,7 +52,7 @@ const STARTS: Record<HostOperationName, HostLaunch | null> = {
 };
 
 describe("everything that can start a program on an enrolled host", () => {
-  itDirectHost("asks the one decision, and starts nothing it refuses", async () => {
+  it("asks the one decision, and starts nothing it refuses", async () => {
     const host = await peopleOnOneHost(["arun"], clean => cleanups.push(clean));
     const id = await host.workspace("arun"), chatId = randomUUID();
     await host.must(host.operate("arun", "chats.upsert", id, { chat: { chatId } }));
@@ -74,7 +74,7 @@ describe("everything that can start a program on an enrolled host", () => {
   }, 60_000);
 });
 
-itDirectHost("gives the separated terminal, which nothing limits yet, only to someone trusted", async () => {
+it("gives the separated terminal, which nothing limits yet, only to someone trusted", async () => {
   const opened: string[] = [];
   const terminals = new HostTerminals(cwd => {
     let exit = () => {};
@@ -94,7 +94,8 @@ itDirectHost("gives the separated terminal, which nothing limits yet, only to so
   expect(opened).toEqual([host.checkout(his)]);
 }, 60_000);
 
-itDirectHost.each([false, true])("opens the account shell only with both approvals and ends it on withdrawal (separated shell %s)", async separated => {
+// A script takes the shell's place in these two. windows-terminal.test.ts has Windows' own.
+posixOnly.each([false, true])("opens the account shell only with both approvals and ends it on withdrawal (separated shell %s)", async separated => {
   const isolated = vi.fn(() => { throw new Error("wrong shell"); });
   const pool = separated ? new HostTerminals(isolated) : undefined;
   const host = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), false, {
@@ -134,7 +135,7 @@ itDirectHost.each([false, true])("opens the account shell only with both approva
   expect(isolated).not.toHaveBeenCalled();
 }, 60_000);
 
-itDirectHost.each(["close", "withdraw", "ignored hangup"])("ends an account terminal and its ordinary jobs on %s", async action => {
+posixOnly.each(["close", "withdraw", "ignored hangup"])("ends an account terminal and its ordinary jobs on %s", async action => {
   const terminals = new HostTerminals();
   const host = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), false, {
     createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, terminals),

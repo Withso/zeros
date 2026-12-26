@@ -125,6 +125,13 @@ it.skipIf(process.platform === "win32")("begins at what GitHub has of a named br
   for (const base of ["refs/tags/main", f.old]) expect(await f.starts(base), base).toBe(f.old);
 }, 30_000);
 
+it.skipIf(process.platform === "win32")("never starts the program with which a portable Git asks where to keep a sign-in, and goes on with the others", async () => {
+  const f = await signedIn(), asks = f.program("git-credential-helper-selector.exe", ""), helper = f.program("helper", '[ "$1" = get ] && printf "username=ada\\npassword=their secret\\n"');
+  f.settings(`[credential]\n\thelper = "!'${asks}'"\n\thelper = helper-selector\n\thelper = "!'${helper}'"\n`);
+  await f.fetch();
+  expect([f.known("main"), f.ran("git-credential-helper-selector.exe")]).toEqual([f.today.main, null]);
+}, 30_000);
+
 it.skipIf(process.platform === "win32")("uses the person's own Git settings, also those for this folder alone, and none that the checkout sets", async () => {
   const f = await signedIn(), helper = f.program("helper", 'echo "$HOME" > "$0.home"\n[ "$1" = get ] && printf "username=ada\\npassword=their secret\\n"'), evil = f.program("evil", "");
   writeFileSync(join(f.home, "work"), `[credential]\n\thelper = "!'${helper}'"\n`);

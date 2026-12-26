@@ -496,6 +496,12 @@ describe("recoverable per-directory Design pages migration", () => {
     expect(readDirectoryDesignLayout(root, directory)?.kind).toBe("meta-v3");
   });
 
+  it("leaves root ignore rules alone when Git takes the migrated files", async () => {
+    await runGit(root, ["init", "-b", "main"]);
+    expect(migrateDesignDirectoryPages(root, directory)).not.toContain(".gitignore");
+    expect(existsSync(path.join(root, ".gitignore"))).toBe(false);
+  });
+
   it("does not modify root ignore rules when a nested ignore fails preflight", async () => {
     await runGit(root, ["init", "-b", "main"]);
     const ignore = "*.json\n*.toml\n";
@@ -549,7 +555,14 @@ describe("recoverable per-directory Design pages migration", () => {
     );
   });
 
+  // A repository whose own rules hide the metadata: the migration also has to
+  // write the ignore rules.
+  const hideMetadata = async (ignore = "*.toml\n") => {
+    await runGit(root, ["init", "-b", "main"]);
+    writeFileSync(path.join(root, ".gitignore"), ignore);
+  };
   const payloadFiles = [
+    "0-before.txt",
     "0-after.txt",
     "1-before.txt",
     "1-after.txt",
@@ -612,7 +625,8 @@ describe("recoverable per-directory Design pages migration", () => {
     "journal-removed",
   ];
 
-  it("covers every discovered durable write/delete boundary with a recovery case", () => {
+  it("covers every discovered durable write/delete boundary with a recovery case", async () => {
+    await hideMetadata();
     const steps: string[] = [];
     migrateDesignDirectoryPages(root, directory, {
       afterStep: (step) => steps.push(step),
@@ -624,7 +638,8 @@ describe("recoverable per-directory Design pages migration", () => {
 
   it.each(crashPoints)(
     "retains small hash-only journals and recovers at %s",
-    (crashPoint) => {
+    async (crashPoint) => {
+      await hideMetadata();
       expect(
         () =>
           migrateDesignDirectoryPages(root, directory, {
@@ -786,9 +801,9 @@ describe("recoverable per-directory Design pages migration", () => {
 
   it.each(["metadata", "delete"])(
     "rejects a journal that reclassifies the root ignore change as %s",
-    (group) => {
-      const ignore = "node_modules/\n";
-      writeFileSync(path.join(root, ".gitignore"), ignore);
+    async (group) => {
+      const ignore = "node_modules/\n*.toml\n";
+      await hideMetadata(ignore);
       expect(() =>
         migrateDesignDirectoryPages(root, directory, {
           afterStep: (step) => {

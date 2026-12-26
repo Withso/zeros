@@ -1,16 +1,15 @@
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import { listWorkspaceLifecycles } from "../../git/state";
 import { hostProfileLayout } from "../profile";
 import { hostServeSteps, serveHost } from "../serve";
 import {
-  branches, cleanUpHostProcesses, connectController, createRequest, gitWorktrees, provisioned, spawnHostProcess, stopAfterTest,
+  branches, cleanUpHostProcesses, connectController, createRequest, gitWorktrees, KILLED, provisioned, spawnHostProcess, stopAfterTest,
   type ProvisionedHost,
 } from "./host-process-fixtures";
-import { describeDirectHost } from "./profile-fixtures";
 
 const CHILD = path.join(__dirname, "fixtures", "host-crash-child.ts");
 
@@ -59,7 +58,7 @@ function leftBehind(world: ProvisionedHost, operationId: string) {
   }
 }
 
-describeDirectHost("a host killed during a workspace create", () => {
+describe("a host killed during a workspace create", () => {
   for (const { point, converges, left } of CRASH_POINTS) {
     it(`converges after SIGKILL at ${point}: Git and the database agree, and the receipt reports outcome unknown`, async () => {
       const world = provisioned();
@@ -68,7 +67,7 @@ describeDirectHost("a host killed during a workspace create", () => {
       const operationId = randomUUID();
       const request = createRequest(principal, operationId);
       client.send({ type: "operate", id: "create", ...request });
-      expect(await host.exited).toBe("SIGKILL");
+      expect(await host.exited).toBe(KILLED);
       await client.done;
       expect(client.frames.find(frame => frame.type === "result")).toBeUndefined();
       expect(leftBehind(world, operationId)).toEqual({ ...left, receipt: "accepted" });

@@ -2,7 +2,7 @@ import { PendingPanelChange, panelFailure } from "../remote-unavailable";
 import { runSessionId, isRunSessionId } from "../../workspace-run-identity";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -170,6 +170,92 @@ describe("Files", () => {
     for (const [path, opens] of [["hello.txt", "hello.txt"], ["./src/a.ts", "src/a.ts"], ["~/notes.md", null], ["/home/me/web/hello.txt", null], ["../x.ts", null], [`${key}/a.ts`, null]] as const)
       expect(filePillPath(key, path)).toBe(opens);
     expect(filePillPath("remote://not-a-host", "hello.txt")).toBeNull();
+  });
+
+  describe("a file that came with a message", () => {
+    const ID = "77777777-7777-4777-8777-777777777777", at = (name: string) => `.context/attachments/${ID}/${name}`, TAKES = { "chats.attachment": 1, "chats.attach": 1 };
+    /** A computer that has one file, and gives it out piece by piece. */
+    const having = (bytes: Buffer, change = (piece: object, _offset: number): object => piece): Read => (operation, { attachmentId, offset, maxBytes }) => {
+      expect([operation, attachmentId]).toEqual(["chats.attachment", ID]);
+      const from = offset as number;
+      return ok(change({ attachmentId, digest, size: bytes.length, offset, encoding: "base64", base64: bytes.subarray(from, from + (maxBytes as number)).toString("base64") }, from));
+    };
+
+    it("is read whole, however many pieces that takes, and shown as what it is", async () => {
+      const picture = Buffer.from(Uint8Array.from({ length: 2_500_001 }, (_, n) => n * 7 % 256)), { reads } = setup(having(picture), undefined, TAKES);
+      const shown = await bridgeFileRead(runtime, key, at("plan.png")) as { kind: string; bytes: number; dataUrl: string };
+      expect([shown.kind, shown.bytes]).toEqual(["image", picture.length]);
+      expect(Buffer.from(shown.dataUrl.replace("data:image/png;base64,", ""), "base64").equals(picture)).toBe(true);
+      expect(reads.mock.calls.map(call => call[3].offset)).toEqual([0, 1_048_575, 2_097_150]);
+    });
+
+    it("is text where it is text, and too large before the rest of it is asked for", async () => {
+      setup(having(Buffer.from("# Notes")), undefined, TAKES);
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "# Notes" });
+      for (const [name, size] of [["log.txt", 2 * 1024 * 1024 + 1], ["film.mov", 25_000_001]] as const) {
+        runtime.dispose();
+        setRemoteRouter(null);
+        const { reads } = setup(having(Buffer.from("start"), piece => ({ ...piece, size })), undefined, TAKES);
+        expect(await bridgeFileRead(runtime, key, at(name))).toEqual({ kind: "too-large", path: at(name), bytes: size });
+        expect(reads).toHaveBeenCalledOnce();
+      }
+    });
+
+    it("isn't put together from two files, and can be gone", async () => {
+      setup(having(Buffer.alloc(1_100_000), (piece, offset) => offset ? { ...piece, digest: "e".repeat(64) } : piece), undefined, TAKES);
+      expect(await bridgeFileRead(runtime, key, at("plan.png"))).toMatchObject({ kind: "error" });
+      runtime.dispose();
+      setRemoteRouter(null);
+      setup(() => ({ ok: false, reason: "failed" }), undefined, TAKES);
+      expect(await bridgeFileRead(runtime, key, at("plan.png"))).toMatchObject({ kind: "error" });
+      runtime.dispose();
+      setRemoteRouter(null);
+      setup(() => ({ ok: false, reason: "revoked" }), undefined, TAKES);
+      await expect(bridgeFileRead(runtime, key, at("plan.png"))).rejects.toMatchObject({ reason: "revoked" });
+    });
+
+    it("isn't read back from where this window just sent it, unless it is gone here", async () => {
+      const { bridge, reads } = setup(having(Buffer.from("there")), undefined, TAKES), own = vi.spyOn(bridge.attachments, "source");
+      own.mockReturnValue(new Blob(["here"]));
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "here" });
+      expect([own.mock.calls, reads.mock.calls]).toEqual([[[ID]], []]);
+      own.mockReturnValue(new Blob([new Uint8Array(2 * 1024 * 1024 + 1)]));
+      expect(await bridgeFileRead(runtime, key, at("log.txt"))).toMatchObject({ kind: "too-large", bytes: 2 * 1024 * 1024 + 1 });
+      expect(reads).not.toHaveBeenCalled();
+      own.mockReturnValue(Object.assign(new Blob(["here"]), { arrayBuffer: async () => { throw new Error("moved"); } }));
+      expect(await bridgeFileRead(runtime, key, at("notes.md"))).toMatchObject({ kind: "text", content: "there" });
+    });
+
+    it("goes there piece by piece before its message, for the folder that the box is in", async () => {
+      const { bridge, commands, reads } = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
+      const sent: unknown[] = [], file = { attachmentId: ID, name: "notes.md", mimeType: "text/markdown", size: 5 }, at = parseRemoteWorkspaceKey(key)!;
+      commands.operate = async (_host, operation, destination, { attachmentId, offset, base64 }) => {
+        sent.push([operation, destination, offset, base64]);
+        return ok(operation === "chats.detach" ? { detached: true } : base64 ? { attachmentId, state: "attached" } : { attachmentId, state: "receiving", received: 0 });
+      };
+      bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "run-agent"] } } })] });
+      await bridge.attachments.send(at, file, new Blob(["notes"]), () => {});
+      const destination = { kind: "workspace", ...target };
+      expect(sent).toEqual([["chats.attach", destination, 0, ""], ["chats.attach", destination, 0, "bm90ZXM="]]);
+      // Without its bytes, as after the app's start: whether it is there.
+      const next = setup((_operation, params) => params.attachmentId === ID ? having(Buffer.from("x"))("chats.attachment", params) : { ok: false, reason: "failed" }, undefined, TAKES);
+      await next.bridge.attachments.send(at, file, undefined, () => {});
+      expect(next.reads.mock.calls.map(call => call.slice(1))).toEqual([["chats.attachment", destination, { attachmentId: ID, offset: 0, maxBytes: 1 }]]);
+      await expect(next.bridge.attachments.send(at, { ...file, attachmentId: TERMINAL }, undefined, () => {})).rejects.toThrow("Attach it again");
+      expect(reads).not.toHaveBeenCalled();
+      commands.operate = async () => ({ ok: false, reason: "failed", error: { code: "attachments-full", message: "" } });
+      await expect(bridge.attachments.send(at, { ...file, attachmentId: CHAT }, new Blob(["notes"]), () => {})).rejects.toThrow("1 GB");
+    });
+
+    it("is asked for as any other file where its computer knows none by id, or where it only lies in such a folder", async () => {
+      const file = (_operation: string, { path }: Record<string, unknown>) => ok({ path, digest, encoding: "base64", base64: "eA==", offset: 0, size: 1 }), { reads } = setup(file);
+      await bridgeFileRead(runtime, key, at("notes.md"));
+      runtime.dispose();
+      setRemoteRouter(null);
+      const now = setup(file, undefined, TAKES);
+      await bridgeFileRead(runtime, key, ".context/attachments/not-an-id/notes.md");
+      expect([...reads.mock.calls, ...now.reads.mock.calls].map(call => call[1])).toEqual(["checkout.read", "checkout.read"]);
+    });
   });
 
   it("opens text, images and other files, and says when one is too large", async () => {
@@ -703,6 +789,17 @@ describe("changes through a paired workspace", () => {
 
   it("says what to do when the other computer has no Git name", () => {
     expect(panelFailure("git-identity-missing").message).toBe("Git has no name and email on that computer. Set them there, then try again.");
+  });
+
+  it("names the computer that has no space left, for a change and for a read", async () => {
+    const said = "There is no space left on studio. Make some room there, then try again.", full = { ok: false, reason: "failed", operationId: "op-1", error: { code: "no-space", message: "There is no space left on this computer." } };
+    expect([panelFailure("no-space", "studio").message, panelFailure("no-space").message]).toEqual([said, said.replace("studio", "that computer")]);
+    const { commands, bridge } = setup(read, undefined, revisions);
+    commands.operate = vi.fn(async (_host, op) => op === "git.fetch" ? ok({ project, branch, sha: null, state: "missing" }) : full);
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toThrow(said);
+    commands.read = vi.fn(async () => full);
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toThrow(said);
+    await expect(bridge.agents(HOST, { refresh: true })).rejects.toMatchObject({ reason: "no-space" });
   });
 
   it("fetches the current destination once after each reconnect before pushing", async () => {

@@ -4,6 +4,7 @@
 // acknowledgement never makes a second workspace. Nothing falls back to Local.
 import type { RemoteAgentRow, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { describe, expect, it, vi } from "vitest";
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { classifySend, RemoteCreateFlow, RemoteCreates, startRemoteCreate, type RemoteCallResult, type RemoteCreateOps } from "../remote-create";
 import { RemoteCreateDrafts } from "../remote-create-drafts";
 
@@ -394,6 +395,28 @@ describe("starting a create in one scope (account, Mac, repository)", () => {
     expect(host.sent).toEqual([]);
     expect(busy()).toBe(false);
     expect(drafts.get(scope)).toEqual({ text: "Keep me" });
+  });
+
+  it("begins with an agent whose program that computer brings for the first message, and not with one it can't bring", async () => {
+    const claude: RemoteAgentRow = { ...ready, provider: "claude", runtime: null, signIn: "unavailable", unavailable: ["not-installed"] };
+    const run = async (coming: RemoteAgentRow["coming"]) => {
+      const host = fakeHost(), ops = { ...host.ops, ...admitted(async () => ({ agents: [{ ...claude, coming }], checkedAt: 1 })) }, { drafts, creates } = setup(ops);
+      drafts.set(scope, { text: "Begin" });
+      const flow = flowOf(startRemoteCreate({ ...scope, agentId: "claude" }, { ops, creates, drafts, id: () => CHAT }));
+      return { ended: (await flow.run()).phase, sent: host.operations() };
+    };
+    expect(await run({})).toEqual({ ended: "done", sent: ["workspace.create", "chats.upsert", "AGENT_PROMPT"] });
+    expect(await run({ failed: "not-started" })).toEqual({ ended: "failed", sent: [] });
+    expect(await run(undefined)).toEqual({ ended: "failed", sent: [] });
+  });
+
+  it("says that there is no space left, not that the agent can't start", async () => {
+    const host = fakeHost(), ops = { ...host.ops, ...admitted(async () => { throw new RemoteRefusedError("no-space"); }) };
+    const { drafts, creates } = setup(ops);
+    drafts.set(scope, { text: "Keep me" });
+    const flow = flowOf(startRemoteCreate({ ...scope, agentId: ready.provider }, { ops, creates, drafts, id: () => CHAT }));
+    expect(await flow.run()).toMatchObject({ phase: "failed", steps: { workspace: { reason: "no-space" } } });
+    expect([host.sent, drafts.get(scope)]).toEqual([[], { text: "Keep me" }]);
   });
 
   it("retains the unconfirmed workspace id if a provider becomes unavailable before retry", async () => {

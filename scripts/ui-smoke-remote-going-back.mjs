@@ -30,6 +30,41 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("The first two tries fail in the test, and the third one passes.")).toBeVisible();
   check("Another text takes the place of a sent message, and what came after it is gone", (await calls()).join() === `AGENT_PROMPT ${JSON.stringify({ prompt: `${SECOND} Use fake timers`, rewinds: { from: 4, lastPrompt: 7 } })}`, (await calls()).join());
 
+  // One that came with a picture, on a computer that takes files.
+  const pills = page.locator(".is-editing [data-attachment-pill]"), picture = page.getByRole("button", { name: "Preview upload.png", exact: true });
+  const begin = async () => {
+    await open("?files");
+    await expect(picture).toBeVisible();
+    await page.getByText(SECOND).hover();
+    await button("Edit message").nth(1).click();
+    await expect(pills).toHaveText(["upload.png"]);
+  };
+  const again = async () => {
+    await editor.press("Enter");
+    await expect(said(THIRD)).toHaveCount(0);
+    await expect(page.getByText("The first two tries fail in the test, and the third one passes.")).toBeVisible();
+    return (await calls()).map(call => call.startsWith("AGENT_PROMPT") ? JSON.parse(call.slice(13)) : call);
+  };
+  await begin();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.locator(".is-editing").getByRole("button", { name: "Attach file" }).click()]);
+  await chooser.setFiles([{ name: "log.txt", mimeType: "text/plain", buffer: Buffer.from("try 1 failed") }]);
+  await expect(pills).toHaveCount(2);
+  await expect(pills.last()).not.toHaveAttribute("aria-busy", "true");
+  await shot("files");
+  const [arrived, both] = await again();
+  await expect(picture).toBeVisible();
+  await expect(page.getByText("log.txt")).toBeVisible();
+  await shot("files-sent");
+  check("A changed message keeps its picture and takes one more file, which goes first",
+    arrived === "attached log.txt" && both.attachments.length === 2 && both.attachments[0].endsWith("0800") && both.prompt === SECOND, JSON.stringify([arrived, both]));
+
+  await begin();
+  await pills.getByRole("button", { name: "Remove upload.png" }).click();
+  await expect(pills).toHaveCount(0);
+  const [none, ...rest] = await again();
+  await expect(picture).toHaveCount(0);
+  check("A picture that was taken out stays behind", JSON.stringify(none.attachments) === "[]" && !rest.length, JSON.stringify([none, rest]));
+
   // In a computer's chat "Reset chat" stands alone in the menu: a fork needs files, and it has no side chats.
   const item = page.getByRole("menuitem"), actions = async () => {
     // An earlier turn shows its actions once it is pointed at.

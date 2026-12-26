@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import { agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { parseRemoteScopedId, type RemotePrincipal } from "@zeros/protocol/remote-host";
@@ -12,7 +12,6 @@ import { HostTextTurns } from "../text-turns";
 import { HostWorkOver, RESULT_ROUNDS } from "../work-over";
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -109,7 +108,7 @@ async function world() {
 const over = (sessionId: string, ended: "completed" | "failed" = "completed") => agentHandoverOver([{ sessionId, ended }]);
 
 describe("a chat on this computer whose work elsewhere is over", () => {
-  itDirectHost("goes on by itself once, as its person's device and in the mode it has now, also after a restart", async () => {
+  it("goes on by itself once, as its person's device and in the mode it has now, also after a restart", async () => {
     const w = await world(), line = await w.app(); await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first);
     expect(parseRemoteScopedId(session)).toMatchObject({ hostId: TOWER, id: w.sent[0] });
@@ -124,14 +123,14 @@ describe("a chat on this computer whose work elsewhere is over", () => {
     expect(w.turns).toHaveLength(2);
   }, 90_000);
 
-  itDirectHost("lets a waiting message of the person go first, and nothing come while the chat works", async () => {
+  it("lets a waiting message of the person go first, and nothing come while the chat works", async () => {
     const w = await world(), line = await w.app(); await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first); await w.prompt("And this?"); await w.over("failed"); expect(w.turns).toHaveLength(1);
     first.say("I sent it."); const second = await w.turn(2); await w.settled(); expect([second.prompt, w.turns.length]).toEqual(["And this?", 2]);
     second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session, "failed")); line.close();
   }, 60_000);
 
-  itDirectHost("keeps its own words while it waits for the other agents here: the person may take it out, but not write into it", async () => {
+  it("keeps its own words while it waits for the other agents here: the person may take it out, but not write into it", async () => {
     const w = await world(), line = await w.app(); await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first); await w.ends(first, "I sent it.");
     const limits = (w.adapter() as unknown as { turnLimits: { open: number } }).turnLimits, { open } = limits;
@@ -145,7 +144,7 @@ describe("a chat on this computer whose work elsewhere is over", () => {
     expect((await w.turn(2)).prompt).toBe(over(session)); line.close();
   }, 60_000);
 
-  itDirectHost("takes other words for a person's waiting message as their writing, and never puts a result into its place", async () => {
+  it("takes other words for a person's waiting message as their writing, and never puts a result into its place", async () => {
     const w = await world(), line = await w.app(), { person } = w.principals; await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first); await w.prompt("And this?"); await w.over("completed");
     const destination = { kind: "workspace" as const, hostId: w.hostId, workspaceId: w.workspaceId };
@@ -157,20 +156,20 @@ describe("a chat on this computer whose work elsewhere is over", () => {
     second.say("Done."); expect((await w.turn(3)).prompt).toBe(over(session)); line.close();
   }, 60_000);
 
-  itDirectHost("starts nothing after the person's Stop, not even once they write there again", async () => {
+  it("starts nothing after the person's Stop, not even once they write there again", async () => {
     const w = await world(), line = await w.app(); await w.prompt("Go");
     const first = await w.turn(1); await w.handOn(first); await w.stop(first); await w.settled(); await w.over(); expect(w.turns).toHaveLength(1);
     await w.prompt("Something else"); await w.ends(await w.turn(2), "Done."); await w.over(); expect(w.turns).toHaveLength(2); line.close();
   }, 60_000);
 
-  itDirectHost("tries again once the person writes, when nothing could begin before", async () => {
+  it("tries again once the person writes, when nothing could begin before", async () => {
     const w = await world(), line = await w.app(); await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first); await w.over("completed");
     w.db().prepare("UPDATE host_sent_work SET follow = 'held'").run(); await w.ends(first, "I sent it."); expect(w.turns).toHaveLength(1);
     await w.prompt("And?"); (await w.turn(2)).say("Not yet."); expect((await w.turn(3)).prompt).toBe(over(session)); line.close();
   }, 60_000);
 
-  itDirectHost.each(["is gone", "may only read"])("starts nothing once the device that last wrote there %s, though another one of its person's may run agents", async now => {
+  it.each(["is gone", "may only read"])("starts nothing once the device that last wrote there %s, though another one of its person's may run agents", async now => {
     const w = await world(), line = await w.app(), other = await w.second(); await w.prompt("Go");
     const first = await w.turn(1); await w.handOn(first); await w.ends(first, "I sent it."); line.close();
     const { controllers } = w.services(), { controllerId } = w.principals.person;
@@ -181,7 +180,7 @@ describe("a chat on this computer whose work elsewhere is over", () => {
 });
 
 describe("a chat on this computer whose agents have gone on too often without its person", () => {
-  itDirectHost("asks them in both of their apps, of which a yes in each starts one turn, and nobody else who may write in that chat", async () => {
+  it("asks them in both of their apps, of which a yes in each starts one turn, and nobody else who may write in that chat", async () => {
     const w = await world(); await w.share("person", w.workspaceId, "shared", ["other"]); const theirs = await w.app(w.principals.other, true), mine = await w.app(undefined, true), second = await w.app(await w.second(), true); await w.prompt("Go");
     const first = await w.turn(1), session = await w.handOn(first); await w.ends(first, "I sent it.");
     await w.must(w.operate("other", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "How is it?" })); await w.ends(await w.turn(2), "It runs.");
@@ -195,7 +194,7 @@ describe("a chat on this computer whose agents have gone on too often without it
     const next = await w.handOn(third); await w.ends(third, "I sent more."); await w.over(); expect([(await w.turn(4)).prompt, mine.asked.size]).toEqual([over(next), 0]);
   }, 90_000);
 
-  itDirectHost("asks again after a restart, not on a device that may only read there, and after a no starts nothing for it any more", async () => {
+  it("asks again after a restart, not on a device that may only read there, and after a no starts nothing for it any more", async () => {
     const w = await world(), before = await w.app(undefined, true), reads = await w.second(); await w.prompt("Go");
     const first = await w.turn(1); await w.handOn(first); await w.ends(first, "I sent it."); w.tooOften(); await w.over(); expect(before.asked.size).toBe(1);
     w.services().controllers.regrant(reads.controllerId, { repositories: { web: ["read"] } }); await w.restart();
@@ -210,7 +209,7 @@ describe("a chat on this computer whose agents have gone on too often without it
 });
 
 describe("work that came here and waits for work of its own", () => {
-  itDirectHost("goes on for whoever sent it until the turn that this result begins is over, whose answer it has", async () => {
+  it("goes on for whoever sent it until the turn that this result begins is over, whose answer it has", async () => {
     const w = await world(), line = await w.app(), work = await w.arrive(), heard: string[] = [];
     const first = await w.turn(1), session = await w.handOn(first); expect(work.standing()).toEqual(["running", null, false]);
     await w.ends(first, "I sent it on."); expect(work.standing()).toEqual(["running", null, false]); line.close();
@@ -222,13 +221,13 @@ describe("work that came here and waits for work of its own", () => {
     await w.ends(second, "All 12 pass."); expect(work.standing()).toEqual(["done", "All 12 pass.", true]); expect(new Set(heard)).toEqual(new Set([work.handoverId]));
   }, 90_000);
 
-  itDirectHost("is over with its own answer when nothing can come of that work any more", async () => {
+  it("is over with its own answer when nothing can come of that work any more", async () => {
     const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1), heard: string[] = [];
     await w.handOn(first); await w.ends(first, "I sent it on."); w.adapter().watchHandovers(id => { heard.push(id); });
     await w.over("nothing"); expect([work.standing(), heard, w.turns.length]).toEqual([["done", "I sent it on.", true], [work.handoverId], 1]); line.close();
   }, 60_000);
 
-  itDirectHost("ends with its sender's stop, or the person's, and no result starts it again", async () => {
+  it("ends with its sender's stop, or the person's, and no result starts it again", async () => {
     const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1);
     await w.handOn(first); await w.ends(first, "I sent it on.");
     expect(await w.adapter().stopHandover(work.handoverId)).toMatchObject({ stop: "ended", standing: { state: "stopped" } }); await w.over(); expect(w.turns).toHaveLength(1);
@@ -236,14 +235,14 @@ describe("work that came here and waits for work of its own", () => {
     expect(again.standing()).toEqual(["stopped", null, true]); await w.over(); expect(w.turns).toHaveLength(2); line.close();
   }, 60_000);
 
-  itDirectHost("begins no further turn of it once its person has turned work from elsewhere off, but goes on with their own chats", async () => {
+  it("begins no further turn of it once its person has turned work from elsewhere off, but goes on with their own chats", async () => {
     const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1); await w.handOn(first); await w.ends(first, "I sent it on.");
     await w.elsewhere("disabled"); await w.over(); expect([w.turns.length, work.standing()]).toEqual([1, ["done", "I sent it on.", true]]);
     await w.prompt("Go"); const own = await w.turn(2), session = await w.handOn(own); await w.ends(own, "I sent it."); await w.over();
     expect([(await w.turn(3)).prompt, w.kept.slice(1)]).toEqual([over(session), [true, true]]); line.close();
   }, 60_000);
 
-  itDirectHost("also ends in the turn that a result began", async () => {
+  it("also ends in the turn that a result began", async () => {
     const w = await world(), line = await w.app(), work = await w.arrive(), first = await w.turn(1);
     await w.handOn(first); await w.ends(first, "I sent it on."); await w.over(); await w.turn(2);
     expect(await w.adapter().stopHandover(work.handoverId)).toMatchObject({ stop: "ended" }); await w.settled(); expect([work.standing()[0], w.adapter().hasTurnIn(w.nativeId())]).toEqual(["stopped", false]); line.close();
@@ -269,7 +268,7 @@ describe("work that a message handed on before a person took it back", () => {
     return { ...w, sessions, from, back, follows };
   }
 
-  itDirectHost("starts nothing any more once its message was changed, and that of an earlier one still does", async () => {
+  it("starts nothing any more once its message was changed, and that of an earlier one still does", async () => {
     const w = await handedOn();
     await w.must(w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId: w.chatId, prompt: "Something else", rewinds: w.from(1) }));
     expect(w.follows()).toEqual(["open", "closed"]);
@@ -280,7 +279,7 @@ describe("work that a message handed on before a person took it back", () => {
     expect((await w.turn(4)).prompt).toBe(over(w.sessions[0]!));
   }, 90_000);
 
-  itDirectHost("doesn't wait again after Undo, and goes on over there", async () => {
+  it("doesn't wait again after Undo, and goes on over there", async () => {
     const w = await handedOn(), { rewindId } = await w.back(0);
     expect(w.follows()).toEqual(["closed", "closed"]);
     expect(await w.must(w.operate("person", "chats.undoRewind", w.workspaceId, { chatId: w.chatId, rewindId }))).toEqual({ state: "undone" });
@@ -296,7 +295,7 @@ describe("work that a message handed on before a person took it back", () => {
     return { waiting, free: async () => { full.mockRestore(); adapter.prompts.recheck(); await w.settled(); } };
   }
 
-  itDirectHost("starts nothing with a result that already waits for its turn on a busy computer", async () => {
+  it("starts nothing with a result that already waits for its turn on a busy computer", async () => {
     const w = await handedOn(), { waiting, free } = busy(w);
     await w.over();
     expect(await waiting()).toBe(1);
@@ -307,7 +306,7 @@ describe("work that a message handed on before a person took it back", () => {
     expect((await w.turn(3)).prompt).toBe(over(w.sessions[0]!));
   }, 90_000);
 
-  itDirectHost("still tells of an earlier message's work when both waited in one", async () => {
+  it("still tells of an earlier message's work when both waited in one", async () => {
     const w = await handedOn(), { waiting, free } = busy(w);
     await w.over("completed", undefined, w.sent);
     expect([await waiting(), w.follows()]).toEqual([1, ["closed", "closed"]]);
@@ -322,7 +321,7 @@ describe("work that a message handed on before a person took it back", () => {
     expect(w.turns).toHaveLength(3);
   }, 90_000);
 
-  itDirectHost("keeps a result that waits for an earlier message's work", async () => {
+  it("keeps a result that waits for an earlier message's work", async () => {
     const w = await handedOn(), { free } = busy(w);
     await w.over("completed", undefined, w.sent[0]);
     await w.back(1);
@@ -330,7 +329,7 @@ describe("work that a message handed on before a person took it back", () => {
     expect((await w.turn(3)).prompt).toBe(over(w.sessions[0]!));
   }, 90_000);
 
-  itDirectHost("changes nothing when going back isn't possible", async () => {
+  it("changes nothing when going back isn't possible", async () => {
     const w = await handedOn();
     expect(await w.must(w.operate("person", "chats.rewind", w.workspaceId, { chatId: w.chatId, at: { ...w.from(1), from: w.from(0).from + 1 } }))).toEqual({ state: "gone" });
     expect(w.follows()).toEqual(["open", "open"]);

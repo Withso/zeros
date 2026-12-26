@@ -333,6 +333,7 @@ describe("buildOneShotArgs — setup input", () => {
 describe("buildRepositoryScriptLaunch — sh-syntax scripts never run under fish", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   function onPlatform(platform: NodeJS.Platform, existing: readonly string[]) {
@@ -392,11 +393,12 @@ describe("buildRepositoryScriptLaunch — sh-syntax scripts never run under fish
     );
   });
 
-  it("Windows keeps its command shell", () => {
-    onPlatform("win32", []);
-    expect(buildRepositoryScriptLaunch("x", false, false, "cmd.exe")).toEqual({
-      shell: "cmd.exe",
-      args: ["/c", "x"],
-    });
+  it("Windows: the shell of the Git that Zeros uses, never one from the PATH and never cmd, which stops at the first line", () => {
+    const git = "C:\\Program Files\\Git", script = "pnpm install\npnpm build";
+    onPlatform("win32", [`${git}\\cmd\\git.exe`]);
+    vi.stubEnv("ProgramFiles", "C:\\Program Files");
+    for (const shell of ["cmd.exe", "C:\\Windows\\System32\\bash.exe"]) for (const interactive of [false, true])
+      expect(buildRepositoryScriptLaunch(script, interactive, false, shell)).toEqual({ shell: `${git}\\bin\\bash.exe`, args: ["-c", script] });
+    expect(buildRepositoryScriptLaunch(script, false, true, "cmd.exe").args).toEqual(["-c", `exec </dev/null\n${script}`]);
   });
 });

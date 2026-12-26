@@ -39,7 +39,6 @@ const OWN_PARTS: Record<string, string> = {
   "shell/conversation/workspace-branch-label.tsx": READS,
   "shell/conversation/workspace-header.tsx": READS,
   "shell/dispatcher/dispatcher-modal.tsx": READS,
-  "shell/dispatcher/remote-create-page.tsx": `${REPLACED}the page for a new workspace.`,
   "shell/terminal/remote-run-log.tsx": "A run's output comes as a log that is read again and again, not as a terminal.",
   "shell/terminal/remote-run.tsx": "Reads a computer's runs for the shared Run button. It shows nothing.",
 };

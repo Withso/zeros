@@ -421,7 +421,7 @@ export type CloudProjectsMigration = { organizations: number; connections: numbe
 /** Each repository on an organization's live Cloud Computer becomes a
  * one-repository organization project named after it, with the recipe's branch
  * and setup, under an organization connection for its owner that waits for its
- * installation ID. Members' cloud GitHub sign-ins are untouched. Idempotent and
+ * installation ID. One the saved recipe no longer names gets none. Members' cloud GitHub sign-ins are untouched. Idempotent and
  * data only; every row is marked migrated, so revertProjectsMigration undoes it
  * until ready copies are on. (Task 4B's private repository entries never
  * reached a database, so there are none to carry over.) */
@@ -450,10 +450,10 @@ export async function migrateProjects(pool: pg.Pool, options: { dryRun?: boolean
         const present = (await tx.query(`SELECT 1 FROM cloud_projects p JOIN cloud_project_repositories r ON r.project_id=p.id
           WHERE p.org_id=$1 AND p.level='organization' AND r.repository_id=$2
             AND (SELECT count(*) FROM cloud_project_repositories c WHERE c.project_id=p.id)=1`, [row.org_id, target.repositoryId])).rowCount;
-        if (present) continue;
+        const configured = row.configured?.repositories?.find(entry => entry.repository.toLowerCase() === target.repository.toLowerCase());
+        if (present || (row.configured?.repositories && !configured)) continue;
         result.projects++;
         if (options.dryRun) continue;
-        const configured = row.configured?.repositories?.find(entry => entry.repository.toLowerCase() === target.repository.toLowerCase());
         const entry = configured ?? entries[index];
         const [repoOwner, repoName] = target.repository.toLowerCase().split("/") as [string, string];
         const taken = (await tx.query("SELECT 1 FROM cloud_projects WHERE org_id=$1 AND level='organization' AND lower(name)=$2", [row.org_id, repoName])).rowCount;
@@ -471,6 +471,77 @@ export async function migrateProjects(pool: pg.Pool, options: { dryRun?: boolean
     }
     return result;
   });
+}
+
+/** What each live Cloud Computer installs: the saved recipe, else its build's. */
+const RECIPES = `computer AS (
+      SELECT c.org_id, coalesce(c.recipe->'repositories', b.recipe->'repositories', '[]') AS repositories
+      FROM cloud_v2_computers c JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.state='succeeded'
+      JOIN organizations o ON o.id=c.org_id AND o.deleted_at IS NULL
+    ), recipe AS (
+      SELECT org_id, lower(r->>'repository') AS repository, r->>'ref' AS branch, nullif(r->>'setup','') AS setup, nullif(r->>'setupScript','') AS script
+      FROM computer CROSS JOIN LATERAL jsonb_array_elements(repositories) r
+    )`;
+
+/** Organizations whose Cloud Computer says something else than its projects, which nobody sees while ready copies are
+ * off. With the setting on, the projects count. */
+async function differences(pool: pg.Pool): Promise<{ organizations: string[]; branch: number; setup: number; oneSide: number }> {
+  return withSystemTx(pool, async tx => (await tx.query<{ organizations: string[]; branch: number; setup: number; oneSide: number }>(`WITH ${RECIPES}, project AS (
+      SELECT p.org_id, lower(r.repository) AS repository, r.default_branch AS branch, r.setup, r.setup_script AS script
+      FROM cloud_projects p JOIN cloud_project_repositories r ON r.project_id=p.id
+      WHERE p.level='organization' AND p.org_id IN (SELECT org_id FROM computer)
+        AND (SELECT count(*) FROM cloud_project_repositories every WHERE every.project_id=p.id)=1
+    ), pair AS (
+      SELECT coalesce(r.org_id, p.org_id) AS org_id, r.repository IS NULL OR p.repository IS NULL AS one_side,
+        r.branch IS DISTINCT FROM p.branch AS branch, r.setup IS DISTINCT FROM p.setup OR r.script IS DISTINCT FROM p.script AS setup
+      FROM recipe r FULL JOIN project p ON p.org_id=r.org_id AND p.repository=r.repository
+    )
+    SELECT coalesce(array_agg(DISTINCT org_id) FILTER (WHERE one_side OR branch OR setup), '{}') AS organizations,
+      count(DISTINCT org_id) FILTER (WHERE NOT one_side AND branch)::int AS branch,
+      count(DISTINCT org_id) FILTER (WHERE NOT one_side AND setup)::int AS setup,
+      count(DISTINCT org_id) FILTER (WHERE one_side)::int AS "oneSide" FROM pair`)).rows[0]!);
+}
+
+/** Brings the projects migrateProjects made and nobody edited up to date with the organization's Cloud Computer. They
+ * change in place and stay unedited, so the next start can follow again. Never once ready copies have been on: people
+ * may have changed or removed their projects since. */
+async function followComputer(pool: pg.Pool, organizationId: string): Promise<boolean> {
+  return withSystemTx(pool, async tx => {
+    await tx.query("SELECT 1 FROM organizations WHERE id=$1 FOR UPDATE", [organizationId]);
+    // Locked in a statement of its own, so the removal below sees whatever pointed at a project by then.
+    const projects = (await tx.query<{ id: string }>(`WITH ${RECIPES} SELECT p.id FROM cloud_projects p
+      JOIN computer USING (org_id) JOIN cloud_v2_computers c ON c.org_id=p.org_id AND c.base_live_at IS NULL
+      WHERE p.org_id=$1 AND p.level='organization' AND p.migrated AND p.updated_at=p.created_at
+        AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies) FOR UPDATE OF p`, [organizationId])).rows.map(row => row.id);
+    if (!projects.length) return false;
+    const changed = await tx.query(`WITH ${RECIPES} UPDATE cloud_project_repositories r SET default_branch=e.branch, setup=e.setup, setup_script=e.script
+      FROM recipe e WHERE e.org_id=$1 AND r.project_id=ANY($2::uuid[]) AND e.repository=lower(r.repository)
+        AND (r.default_branch, r.setup, r.setup_script) IS DISTINCT FROM (e.branch, e.setup, e.script)`, [organizationId, projects]);
+    const removed = await tx.query(`WITH ${RECIPES} DELETE FROM cloud_projects p USING cloud_project_repositories r
+      WHERE p.id=ANY($2::uuid[]) AND r.project_id=p.id
+        AND NOT EXISTS (SELECT 1 FROM recipe e WHERE e.org_id=$1 AND e.repository=lower(r.repository))
+        AND NOT EXISTS (SELECT 1 FROM cloud_v2_workspaces x WHERE x.project_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM remote_machine_projects x WHERE x.project_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM cloud_agent_always x WHERE x.project_id=p.id)`, [organizationId, projects]);
+    return Boolean(changed.rowCount || removed.rowCount);
+  });
+}
+
+/** At each start: data only and idempotent, so projects exist by the time ready copies are turned on, and until then
+ * say what the Cloud Computer says. The log gets numbers only. Never rejects. */
+export async function prepareProjects(pool: pg.Pool, readyCopies: boolean, log: Pick<Console, "log" | "warn">): Promise<void> {
+  await migrateProjects(pool).catch(() => log.warn("[cloud-v2] projects migration will retry at the next start"));
+  if (readyCopies) return;
+  try {
+    let updated = 0, failed = 0;
+    for (const organizationId of (await differences(pool)).organizations)
+      await followComputer(pool, organizationId).then(changed => { if (changed) updated++; }, () => { failed++; });
+    if (failed) log.warn(`[cloud-v2] Projects of ${failed} organization(s) stay as they are until the next start`);
+    const { organizations: { length: all }, branch, setup, oneSide } = await differences(pool);
+    log.log(`[cloud-v2] Cloud Computers that differ from their projects: ${all}${all ? ` (branch ${branch}, setup ${setup}, only on one side ${oneSide})` : ""}, brought up to date now: ${updated}`);
+  } catch {
+    log.warn("[cloud-v2] Cloud Computers and their projects could not be compared");
+  }
 }
 
 /** Removes only what migrateProjects added and nobody changed since. */

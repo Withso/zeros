@@ -17,6 +17,7 @@ import { useMemo } from "react";
 import { useRemoteActivity } from "../../features/remote-hosts/remote-activity";
 import { useAnyChatWorking } from "../../features/agent/sessions-store";
 import { useActiveChatId, useChats } from "../../state/store";
+import { chatFolderFor } from "../../state/workspace-repositories";
 import type { Workspace } from "../../platform/git";
 
 /** Shared tooltip copy for controls disabled by this gate. */
@@ -31,9 +32,10 @@ export function useWorkspaceAgentWorking(
   const chats = useChats();
   const activeChatId = useActiveChatId();
   const chatIds = useMemo(() => {
-    const ids = workspace
+    const folder = workspace && chatFolderFor(workspace.path);
+    const ids = folder
       ? chats
-          .filter((c) => !c.archived && c.folder === workspace.path)
+          .filter((c) => !c.archived && c.folder === folder)
           .map((c) => c.id)
       : [];
     // The active chat is the prompt TARGET — normally one of the workspace's

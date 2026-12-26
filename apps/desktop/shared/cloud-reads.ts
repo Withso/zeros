@@ -13,6 +13,7 @@ export type CloudReadClosedEvent = { workspaceId: string };
 
 /** Why a read went over the relay instead (closed names: the census carries nothing else). */
 export type CloudReadRelayReason = "not_open" | "closed" | "refused" | "instance" | "expiring" | "invalid";
-/** `engine`: the desktop Design capabilities the VM serves on a Design socket (direct-design-engine-v1). */
-export type CloudReadDialReply = { open: true; instanceId: string; engine?: string[] } | { open: false };
+/** `engine`: the desktop Design capabilities the VM serves on a Design socket (direct-design-engine-v1). `again`: only
+ * the line of a Design socket broke, and a dial after this many milliseconds may open it. */
+export type CloudReadDialReply = { open: true; instanceId: string; engine?: string[] } | { open: false; again?: number };
 export type CloudReadRequestReply = { frame: Record<string, unknown> } | { relay: CloudReadRelayReason };

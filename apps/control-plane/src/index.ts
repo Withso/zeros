@@ -31,6 +31,7 @@ import { startSessionVerdicts } from "./session-verdicts.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
 import { startWorkOSSyncRuntime } from "./workos-sync-runtime.js";
 import { configureControlPlaneTracing, createOtlpTraceExporter, shutdownControlPlaneTracing } from "./tracing.js";
+import { switchesLine } from "./switches.js";
 
 const config = loadConfig();
 const processRole = config.processRole ?? "combined";
@@ -163,6 +164,7 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
     }, console, workerWakes, workerWakes ? { pool: cloudPool } : undefined);
   }
   console.log(`[control-plane] listening on :${info.port}`);
+  console.log(switchesLine(process.env));
 });
 server.on("upgrade", (request, socket, head) => {
   if (!servesApi || shuttingDown || !runtimeReady) { socket.destroy(); return; }

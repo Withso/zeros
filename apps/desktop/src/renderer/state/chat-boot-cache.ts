@@ -10,6 +10,7 @@ import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 
 import { getSetting, setSetting } from "../platform/settings";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { cloudFolderForChatId } from "./boot-active-chat";
 import { isRemoteChatRow } from "./remote-destination";
 import type { ChatEffort, ChatThread } from "./store";
 import { normalizeChatPermissionMode } from "./chat-permission";
@@ -138,17 +139,29 @@ export function sanitizeCachedChats(value: unknown): ChatThread[] {
   return chats;
 }
 
+/** Whether a chat is this Mac's own. A Cloud chat's ID says it isn't, whatever
+ * folder it was saved with. */
+export function isOwnChatRow(chat: Pick<ChatThread, "id" | "folder">): boolean {
+  return !isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat) && !cloudFolderForChatId(chat.id);
+}
+
+/** Every chat this Mac's cache holds, also those that aren't its own. */
+export function readSavedChats(): ChatThread[] {
+  const rows = sanitizeCachedChats(getSetting<unknown>(CHATS_STORAGE_KEY, []));
+  return rows.length ? rows : sanitizeCachedChats(getSetting<unknown>(CHATS_BACKUP_KEY, []));
+}
+
 /** Load the renderer's exact last confirmed chat list. A non-empty backup is
  * used only when the primary vanished unexpectedly and no intentional-empty
  * tombstone exists. */
 export function loadCachedChatsForBoot(): ChatThread[] {
   const primary = sanitizeCachedChats(
     getSetting<unknown>(CHATS_STORAGE_KEY, []),
-  ).filter(chat => !isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat));
+  ).filter(isOwnChatRow);
   if (primary.length > 0) return primary;
   if (getSetting<boolean>(CHATS_TOMBSTONE_KEY, false)) return [];
 
-  const backup = sanitizeCachedChats(getSetting<unknown>(CHATS_BACKUP_KEY, [])).filter(chat => !isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat));
+  const backup = sanitizeCachedChats(getSetting<unknown>(CHATS_BACKUP_KEY, [])).filter(isOwnChatRow);
   if (backup.length > 0) {
     console.warn(
       `[Zeros] primary chats empty — restored ${backup.length} from backup`,

@@ -171,6 +171,9 @@ snapshots/diff/
 # so machines without a Rust toolchain can still build.
 .codex-protocol-cache/
 
+# Built by the tests on Windows (terminal-program.ts)
+/apps/desktop/src/engine/host/terminal.exe*
+
 # Zeros Design metadata (managed by Zeros)
 /.zeros/
 !/Zeros\ -\ Design/

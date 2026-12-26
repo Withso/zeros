@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { SERVICE_EXIT } from "../service-exit";
+import { madeProfileRoot } from "./profile-fixtures";
 import { clearServiceMarker, readServiceMarker, SERVICE_MARKER_FILE, serviceStopReason, writeServiceMarker } from "../service-marker";
 
 const profileId = "2b7e1f0c-6a4d-4c51-9a0e-3f8d2b6c1e7a";
@@ -10,7 +11,7 @@ const profileId = "2b7e1f0c-6a4d-4c51-9a0e-3f8d2b6c1e7a";
 function root() {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sm-")));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return madeProfileRoot(join(dir, "host"));
 }
 
 it("keeps a permanent stop for its own profile only, and ignores anything else", () => {

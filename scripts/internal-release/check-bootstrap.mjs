@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn as pty } from "node-pty";
 import { signIndex } from "./standalone-index.mjs";
+import { inPowerShell } from "./windows-program.mjs";
 
 const windows = process.platform === "win32";
 const script = fileURLToPath(new URL(windows ? "bootstrap.ps1" : "bootstrap.sh", import.meta.url));
@@ -87,15 +88,16 @@ try {
   assert.ok(both.every(r => /Installed |Reused |in progress/.test(r.output)));
   assert.deepEqual(readdirSync(home), [".local-zeros-dev"]);
   assert.deepEqual(readdirSync(base), ["install"]);
-  const command = join(install, windows ? "zeros.ps1" : "zeros");
-  const cli = args => spawnSync(windows ? shell : command, [...(windows ? ["-NoProfile", "-File", command] : []), ...args], options);
+  const command = join(install, windows ? "zeros.cmd" : "zeros");
+  const started = args => windows ? inPowerShell(command, args) : [command, args];
+  const cli = args => spawnSync(...started(args), options);
   assert.match(cli(["build-version"]).stdout, /version 1/);
   assert.equal(JSON.parse(cli(["host", "doctor", "--json"]).stdout).git, true);
   const profile = join(base, "profile");
   const phrase = randomBytes(24).toString("hex");
   async function interact(verb) {
     const args = ["host", verb, "--profile", profile];
-    const host = pty(windows ? shell : command, windows ? ["-NoProfile", "-File", command, ...args] : args, { cwd: home, env, cols: 180 });
+    const host = pty(...started(args), { cwd: home, env, cols: 180 });
     const prompts = verb === "init" ? ["New host unlock phrase", "Confirm host unlock phrase", "Store the unlock key"] : ["Host unlock phrase"];
     const answers = [phrase, phrase, "n"];
     let output = "", step = 0, id;

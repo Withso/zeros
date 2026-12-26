@@ -337,6 +337,38 @@ describe("prompts this device keeps for a chat on another computer", () => {
     expect((await w.view()).here).toContain("prompt 2: waiting");
   });
 
+  it("keep the files that are left when they are changed, and stay the same message after the app's restart", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.attach(n, 0);
+    await w.save(1);
+    expect(await w.ask({ do: "save", operationId: id(2), text: "Read these", files: [notes(1), notes(2)] })).toMatchObject({ ok: true });
+    await w.view();
+    const change = async (operationId: string, text: string, files?: ReturnType<typeof notes>[]) => {
+      const reply = await w.ask({ do: "change", operationId, text, ...(files && { files }) });
+      expect(reply).toMatchObject({ ok: true });
+      const [{ operationId: next, ...shown }] = (reply.result as DevicePromptsView).prompts as [DevicePromptsView["prompts"][number]];
+      return { next, shown, there: w.h.db.prepare("SELECT attachment_id FROM host_prompt_attachments WHERE operation_id = ?").pluck().all(next) };
+    };
+    const one = await change(id(2), "Read this", [notes(2)]);
+    expect([one.shown, one.there]).toEqual([{ text: "Read this", files: [notes(2)], replaces: id(2), state: "waiting" }, [id(52)]]);
+    // Nothing names the other one any more.
+    expect(await w.service.operate(OWNER, HOST, "chats.detach", w.at, { attachmentId: id(51) })).toMatchObject({ result: { detached: true } });
+    const none = await change(one.next, "Read nothing", []);
+    expect([none.shown, none.there]).toEqual([{ text: "Read nothing", files: [], replaces: one.next, state: "waiting" }, []]);
+    // Its computer is asked for it by what was sent, and that has to be the very same.
+    await w.offline();
+    const again = await w.relaunch();
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    const listed = async () => (await again.devicePrompts(OWNER, { hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId }, { do: "list" })).result;
+    await expect.poll(listed).toBeDefined();
+    await again["prompts"].idle();
+    const after = await listed();
+    expect(after).toMatchObject({ prompts: [{ operationId: none.next, state: "waiting" }], failed: [] });
+    expect(after).not.toHaveProperty("problem");
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "Read nothing"]);
+  });
+
   it("start before this device has heard that they were changed", async () => {
     const w = await world();
     for (const n of [1, 2]) await w.save(n);
@@ -363,6 +395,51 @@ describe("prompts this device keeps for a chat on another computer", () => {
     expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toEqual({ ok: false, reason: "superseded" });
     w.finish();
     await expect.poll(w.view).toEqual({ here: [], failed: [] });
+  });
+
+  describe("given to a turn whose agent takes them only once its command has ended", () => {
+    async function given() {
+      const w = await world(), deps = w.service["prompts"]["deps"], steer = deps.steer.bind(deps);
+      let answer: ((outcome: "steered" | "queued") => void) | undefined;
+      Object.assign(w.h.port, { steerTurn: () => new Promise<"steered" | "queued">(resolve => { answer = resolve; }) });
+      for (const n of [1, 2]) await w.save(n);
+      await w.view();
+      // This device waits for an answer for some seconds only.
+      vi.spyOn(deps, "steer").mockImplementation(async (...args) => { void steer(...args); await expect.poll(() => !!answer).toBe(true); return { ok: false, reason: "uncertain" }; });
+      const turnId = w.running()[0]!, prompts = async (service = w.service) => {
+        const { result } = await service.devicePrompts(OWNER, { hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId }, { do: "list" });
+        const { prompts, failed } = result as { prompts: { operationId: string; state: string; joins?: string }[]; failed: unknown[] };
+        return { prompts: prompts.map(({ operationId, state, joins }) => ({ operationId, state, ...(joins && { joins }) })), failed };
+      };
+      // No error: it's on its way, and says so.
+      expect(await w.ask({ do: "steer", operationId: id(2), turnId })).toMatchObject({ ok: true });
+      expect(await prompts()).toEqual({ prompts: [{ operationId: id(2), state: "waiting", joins: turnId }], failed: [] });
+      return { ...w, prompts, answer: (outcome: "steered" | "queued") => answer!(outcome) };
+    }
+    const nothing = { prompts: [], failed: [] };
+
+    it("are sent once it has them", async () => {
+      const w = await given();
+      w.answer("steered");
+      await expect.poll(w.prompts).toEqual(nothing);
+    });
+
+    it("are sent also when the app was closed meanwhile", async () => {
+      const w = await given(), again = await w.relaunch();
+      w.answer("steered");
+      await expect.poll(() => w.h.db.prepare("SELECT joined_turn IS NOT NULL FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe(1);
+      expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+      await expect.poll(() => w.prompts(again)).toEqual(nothing);
+    });
+
+    it("keep their place when the turn ends before it got to them, and then run once", async () => {
+      const w = await given();
+      w.answer("queued");
+      w.finish();
+      await expect.poll(w.prompts).toEqual(nothing);
+      expect(w.running()).toHaveLength(1);
+      expect(w.h.db.prepare("SELECT state, joined_turn FROM host_prompt_states WHERE operation_id = ?").raw().get(id(2))).toEqual(["running", null]);
+    });
   });
 
   it("wait behind a stopped turn until someone resumes", async () => {

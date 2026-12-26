@@ -477,6 +477,14 @@ describe("cloud composer readiness queue", () => {
     expect(h.delivered).not.toHaveBeenCalled();
   });
 
+  it("sends a new chat's first message with the chat's agent when nobody has opened the chat since its machine became ready", async () => {
+    const h = harness(); Object.assign(h.store.sessions.chat, { agentId: null, status: "idle" });
+    await h.send(); h.ready(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.failureNotice).not.toHaveBeenCalled();
+    expect(h.provider.ensureSessionRef.current).toHaveBeenCalledWith("chat", "codex", expect.objectContaining({ cwd: h.store.sessions.chat.cwd }));
+    expect(h.delivered).toHaveBeenCalledOnce();
+  });
+
   it("retains the original wake deadline and display origin through readiness re-entry", async () => {
     const h = harness(); await h.send();
     const startedAt = h.store.sessions.chat.cloudSendWait.startedAt;

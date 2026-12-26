@@ -129,7 +129,8 @@ import {
   designDirectoryFromSettings,
   designDocumentMetadataPath,
   isDesignMetadataRepoPath,
-  readDesignDirectoryRegistry,
+  registeredDesignDirectories,
+  rememberDesignDirectories,
   DESIGN_METADATA_PROTECTED_PATHS,
 } from "../design/metadata";
 import {
@@ -328,6 +329,7 @@ import {
 } from "../design/document";
 import {
   discoverDesignDirectories,
+  openableDesignDirectories,
   resolveDesignDirectoryPointerState,
   validateDesignDirectoryPointerTarget,
 } from "../design/directory";
@@ -342,7 +344,7 @@ import { stickyRecognizedDesignDirectories } from "../design/recognition-store";
 import { designSnapshotReadEpoch } from "../design/snapshot-epoch";
 import { noteDesignSnapshotDirectory } from "../design/change-poller";
 import { readDirectoryDesignLayout } from "../design/metadata";
-import { designRegistryAtGitRef } from "../design/metadata-git";
+import { designRegistrationsAtGitRef } from "../design/metadata-git";
 import { repoPathOverlapsDesignRoot as sharedRepoPathOverlapsDesignRoot } from "../design/path-authority";
 import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
@@ -918,9 +920,7 @@ function makeDesignPathRecognizer(
   pointerName: string | undefined,
 ): (candidate: string) => boolean {
   const registeredPaths = [
-    ...Object.values(
-      readDesignDirectoryRegistry(workspacePath)?.directories ?? {},
-    ).map((entry) => entry.path),
+    ...registeredDesignDirectories(workspacePath),
     ...DESIGN_METADATA_PROTECTED_PATHS,
   ];
   // One `git.stage` can carry thousands of paths that share a handful of
@@ -1058,8 +1058,8 @@ async function isExistingDesignManifest(cwd: string, candidate: string): Promise
   } catch { /* Source repair may need HEAD's identity. */ }
   if (activeDesignDirectoryNameFor(cwd) === directory ||
       (await stickyRecognizedDesignDirectories(cwd)).includes(directory)) return true;
-  const registered = await designRegistryAtGitRef(cwd, "HEAD").catch(() => null);
-  return Object.values(registered?.directories ?? {}).some(entry => entry.path === directory);
+  const registered = await designRegistrationsAtGitRef(cwd, "HEAD").catch(() => []);
+  return registered.some(entry => entry.path === directory);
 }
 
 /** The bridge's path arrays are exact repository paths, never Git pathspec
@@ -2331,7 +2331,7 @@ export class WorkspaceService {
       ? pointer.configured && hasLiveMarker(pointer.directory) ? pointer.directory
         : hasLiveMarker(registered) ? registered : null
       : null;
-    const discovered = selectedLocalDirectory ? [] : await discoverDesignDirectories(workspace.path);
+    const discovered = selectedLocalDirectory ? [] : await openableDesignDirectories(workspace.path);
     const designDirectory =
       selectedLocalDirectory ?? (pointer.configured && hasLiveMarker(pointer.directory)
         ? pointer.directory
@@ -2366,6 +2366,7 @@ export class WorkspaceService {
         remediation: "Restore or initialize the active Design document.",
       });
     }
+    rememberDesignDirectories(workspace.path);
     return withDesignDirectoryNameLease(workspace.path, designDirectory, () =>
       read({
         workspace,

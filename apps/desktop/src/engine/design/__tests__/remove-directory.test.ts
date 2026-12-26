@@ -54,7 +54,7 @@ describe("remove Design registration", () => {
       writeFileSync(path.join(root, folder, "home.html"), "<h1>Keep me</h1>");
       commitDesignMetadata(root, folder, '{"version":3,"frames":{}}');
     }
-    await runGit(root, ["add", "Brand", "Other", ".gitignore"]);
+    await runGit(root, ["add", "Brand", "Other"]);
     await runGit(root, ["commit", "-m", "Design folders"]);
   });
   afterEach(() => {
@@ -70,7 +70,7 @@ describe("remove Design registration", () => {
 
   it("removes only the v3 registration and generated rules, preserving the meta canvas and authored source", async () => {
     migrateDesignDirectoryPages(root, "Brand", { directories: ["Brand", "Other"] });
-    await runGit(root, ["add", "-A", "Brand", ".gitignore"]);
+    await runGit(root, ["add", "-A", "Brand"]);
     await runGit(root, ["commit", "-m", "Paged fixture"]);
     const canvas = readFileSync(path.join(root, "Brand/meta/canvas.json"), "utf8");
     writeFileSync(path.join(root, "Brand/page-1/home.html"), "staged source");
@@ -88,7 +88,7 @@ describe("remove Design registration", () => {
 
   it("renames a v3 Settings row with its stable ID and root rules", async () => {
     migrateDesignDirectoryPages(root, "Brand", { directories: ["Brand", "Other"] });
-    await runGit(root, ["add", "-A", "Brand", ".gitignore"]);
+    await runGit(root, ["add", "-A", "Brand"]);
     await runGit(root, ["commit", "-m", "Paged fixture"]);
     const before = readFileSync(path.join(root, "Brand/meta/design.toml"), "utf8");
     await renameDesignDirectory({ repoRoot: root, from: "Brand", to: "Studio" });

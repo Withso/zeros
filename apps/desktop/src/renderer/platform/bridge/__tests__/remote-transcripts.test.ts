@@ -7,6 +7,7 @@ import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "
 import { metaForEvent } from "../../../features/agent/renderers/event-meta";
 import { groupMessagesIntoTurns } from "../../../features/agent/turn-grouping";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import type { MessageFile } from "../../../../../shared/remote-attachment-contract";
 import { setRemoteRouter } from "../remote-router";
 import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot, workspaceOp } from "../workspace-bridge";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -35,8 +36,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. */
-function setup(goesBack = false) {
+/** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. `files`: what each message came with, on one that takes files. */
+function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
   const chats = new Map<string, Entry[]>();
   /** What somebody took back, in order. */
   const taken = new Map<string, { from: number; to: number; by?: object }[]>();
@@ -55,6 +56,8 @@ function setup(goesBack = false) {
     return { chatId, entries: picked, hasOlder, ...(ranges.length && { rewound: { ranges } }) };
   };
   const read = vi.fn(async (_host: string, operation: string, _destination: unknown, params: never) => {
+    if (files && operation === "chats.attachments")
+      return { ok: true, result: { messages: (params as { operationIds: string[] }).operationIds.flatMap(operationId => files[operationId] ? [{ operationId, files: files[operationId] }] : []) } };
     expect(operation).toBe("messages.window");
     const result = structuredClone(window(params));
     if (hold) await hold;
@@ -66,8 +69,10 @@ function setup(goesBack = false) {
   };
   const refused = async () => ({ ok: false, reason: "not-available" });
   const resync = vi.fn(refused);
-  const operations = async () => !goesBack ? refused() : { ok: true, result: { operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind"].map(operation =>
-    ({ operation, revision: operation === "AGENT_PROMPT" ? 5 : 1, state: "available" })) } };
+  const operations = async () => {
+    const offered = [...(goesBack ? [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind"] : ["messages.window"]), ...(files ? ["chats.attach", "chats.attachments"] : [])];
+    return !goesBack && !files ? refused() : { ok: true, result: { operations: offered.map(operation => ({ operation, revision: operation === "AGENT_PROMPT" ? files ? 6 : 5 : 1, state: "available" })) } };
+  };
   type Call = { ok: boolean; reason?: string; operationId?: string; result?: unknown; error?: { code: string; message: string } };
   const operate = vi.fn<(host: string, operation: string, destination: unknown, params: never) => Promise<Call>>(refused), checkStatus = vi.fn<() => Promise<Call>>(refused);
   const commands = {
@@ -131,6 +136,8 @@ function setup(goesBack = false) {
   return { bridge, client, read, resync, sync, record, say, message, paused, rewind, slow, show, afresh, operate, checkStatus };
 }
 const text = (value: string) => ({ kind: "text", text: value });
+/** A person's message, by the operation that sent it. */
+const sentBy = (operation: number, value: string) => ({ kind: "user", text: value, sender: { accountId: null, controllerId: id(6, 3), operationId: id(7, operation), name: null } });
 const chunk = (messageId: string, value: string) => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId, text: value } });
 const tool = (toolCallId: string, status: string) => ({ kind: "update", update: status === "pending"
   ? { sessionUpdate: "tool_call", toolCallId, title: "Run", kind: "execute", status } : { sessionUpdate: "tool_call_update", toolCallId, status } });
@@ -551,7 +558,7 @@ it("goes on after what somebody took back, under the numbers that its computer g
 describe("going back from here", () => {
   const REWIND = id(7, 9), at = { from: 4, lastPrompt: 4 };
   async function twoTurns() {
-    const host = setup(true);
+    const host = setup({ goesBack: true });
     for (const turn of [1, 2]) { host.record(turn, prompt(`Question ${turn}`)); host.say(turn, text(`Answer ${turn}`)); host.say(turn, done); }
     await host.show();
     const said = async () => (await host.show()).map(row => row.text), ask = (op: string, params: Record<string, unknown>) => workspaceOp(host.client, op as never, params as never) as Promise<Record<string, unknown>>;
@@ -595,6 +602,20 @@ describe("going back from here", () => {
     host.operate.mockResolvedValueOnce(lost); host.checkStatus.mockResolvedValueOnce({ ok: false, reason: "not-connected" });
     await expect(host.bridge.rewind(chatKey(CHAT), `${prefix}4`, "Better")).rejects.toThrow(/No answer came back/);
     expect(host.operate).toHaveBeenCalledOnce();
+  });
+
+  it("names the files that are left, and says nothing of any where it knows of none", async () => {
+    const plan: MessageFile = { attachmentId: id(9, 1), name: "plan.png", mimeType: "image/png", size: 3 }, more: MessageFile = { ...plan, attachmentId: id(9, 2) };
+    const host = setup({ goesBack: true, files: { [id(7, 1)]: [plan] } }), sent = () => host.operate.mock.calls.map(call => call[3] as unknown);
+    host.record(1, sentBy(1, "With a picture")); host.record(1, done); host.record(2, sentBy(2, "Without")); host.record(2, done);
+    await host.show();
+    host.operate.mockResolvedValue({ ok: true, result: { state: "queued", ahead: 0 } });
+    const edit = async (seq: number, text: string, files?: MessageFile[]) => { await host.show(); await host.bridge.rewind(chatKey(CHAT), `${prefix}${seq}`, text, files); };
+    await edit(1, "Both", [plan, more]); await edit(1, "", [more]); await edit(1, "None", []);
+    await edit(3, "Words"); await edit(3, "Words", [more]);
+    const first = { chatId: CHAT, rewinds: { from: 1, lastPrompt: 3 } }, second = { chatId: CHAT, rewinds: { from: 3, lastPrompt: 3 } }, [a, b] = [plan.attachmentId, more.attachmentId];
+    expect(sent()).toEqual([{ ...first, prompt: "Both", attachments: [a, b] }, { ...first, prompt: "", attachments: [b] }, { ...first, prompt: "None", attachments: [] },
+      { ...second, prompt: "Words" }, { ...second, prompt: "Words", attachments: [b] }]);
   });
 
   it("isn't offered by a computer from before", async () => {
@@ -674,4 +695,60 @@ it("reads a long chat whole where parts of it were taken back, and refuses one w
   holed.read.mockImplementationOnce(async () => ({ ok: true, result: { chatId: CHAT, hasOlder: false, entries: [{ seq: 4, turnId: TURN(1), recordedAt: 1, ...text("c") }] } }));
   holed.message(2, "next", "running");
   await expect(holed.show()).rejects.toMatchObject({ reason: "invalid-response" });
+});
+
+it("shows a message with the files it came with, and asks for those of each message once", async () => {
+  const plan: MessageFile = { attachmentId: id(9, 1), name: "plan (1).png", mimeType: "image/png", size: 3 }, notes: MessageFile = { attachmentId: id(9, 2), name: "notes.md", mimeType: "text/markdown", size: 5 };
+  const host = setup({ files: { [id(7, 1)]: [plan, notes], [id(7, 3)]: [plan] } }), asked = () => host.read.mock.calls.filter(call => call[1] === "chats.attachments").map(call => (call[3] as unknown as { operationIds: string[] }).operationIds);
+  host.record(1, sentBy(1, "Read these"));
+  host.record(1, done);
+  host.record(2, sentBy(2, "Go on"));
+  const shown = (file: MessageFile, kind: string, path: string) => ({ name: file.name, mimeType: file.mimeType, size: file.size, kind, delivery: "reference", attachmentId: file.attachmentId, diskPath: `.context/attachments/${file.attachmentId}/${path}` });
+  const files = [shown(plan, "image", "plan_1_.png"), shown(notes, "file", "notes.md")];
+  const [first, second] = await host.show();
+  expect(first).toMatchObject({ text: "Read these", attachments: files, segments: [...files.map(file => ({ ...file, type: "attachment" })), { type: "text", text: "Read these" }] });
+  expect(second).toMatchObject({ text: "Go on" });
+  expect(second).not.toHaveProperty("attachments");
+  expect(asked()).toEqual([[id(7, 1), id(7, 2)]]);
+
+  // One that arrives while somebody looks, with a file and without a word.
+  host.say(2, chunk("m", "Working"));
+  host.say(2, done);
+  host.record(3, sentBy(3, ""));
+  host.say(3, chunk("n", "I see it"));
+  expect((await host.show()).filter(row => row.role === "user").at(-1)).toMatchObject({ text: "", segments: [{ type: "attachment", name: "plan (1).png" }] });
+  await host.show();
+  expect(asked()).toEqual([[id(7, 1), id(7, 2)], [id(7, 3)]]);
+});
+
+it("shows messages without their files while nobody answers for them, and with them later", async () => {
+  const plan: MessageFile = { attachmentId: id(9, 1), name: "plan.png", mimeType: "image/png", size: 3 }, host = setup({ files: { [id(7, 1)]: [plan] } });
+  host.record(1, sentBy(1, "Look"));
+  const answer = host.read.getMockImplementation()!;
+  host.read.mockImplementation(async (...asked) => asked[1] === "chats.attachments" ? { ok: false, reason: "uncertain" } as never : answer(...asked));
+  expect((await host.show())[0]).not.toHaveProperty("attachments");
+  host.read.mockImplementation(answer);
+  expect((await host.show())[0]).toMatchObject({ text: "Look", attachments: [{ name: "plan.png" }] });
+});
+
+it("asks a computer from before files for none", async () => {
+  const host = setup();
+  host.record(1, sentBy(1, "Look"));
+  expect((await host.show())[0]).not.toHaveProperty("attachments");
+  expect(host.read.mock.calls.map(call => call[1])).toEqual(["messages.window"]);
+});
+
+it("shows older messages with their files too", async () => {
+  const plan: MessageFile = { attachmentId: id(9, 1), name: "plan.png", mimeType: "image/png", size: 3 }, host = setup({ files: { [id(7, 1)]: [plan] } });
+  host.record(1, sentBy(1, "Look"));
+  for (let n = 0; n < 300; n += 1) host.record(1, tool(`t${n}`, "pending"));
+  host.record(1, done);
+  for (let n = 2; n < 230; n += 1) { host.record(n, prompt(`next ${n}`)); host.record(n, done); }
+  const newest = await bridgeMessageWindowSnapshot(host.client, chatKey(CHAT), 200);
+  let rows = newest.messages, found: unknown;
+  while (!found && rows.length) {
+    rows = await bridgeMessageWindowOlder(host.client, chatKey(CHAT), 200, rows[0]!.msgId);
+    found = rows.map(({ payload }) => JSON.parse(payload) as { text?: string }).find(row => row.text === "Look");
+  }
+  expect(found).toMatchObject({ attachments: [{ name: "plan.png" }] });
 });

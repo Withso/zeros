@@ -1,8 +1,8 @@
 /**
  * Agents on the computer itself, before any workspace exists there: which it has, signing one in, and which its owner
  * allows. Each takes the destination `{ kind: 'host' }` and the `manage-agents` permission, which the host works out:
- * on an organization's computer its administrators have it, elsewhere the owner's own devices. Nothing here names a path,
- * a digest or an account. `agents.list` still says what a chat may use, to everyone who may run agents.
+ * on an organization's computer its administrators have it, elsewhere the owner's own devices. Nothing here names a path
+ * (but where `zeros` itself lies, for who asks), a digest or an account. `agents.list` still says what a chat may use, to everyone who may run agents.
  */
 import { z } from 'zod';
 import {
@@ -41,10 +41,14 @@ export const HostAgentRowSchema = RemoteAgentRowSchema.safeExtend({
   lastInstall: z.strictObject({ outcome: HostAgentInstallOutcomeSchema, at: z.int().nonnegative() }).optional(),
 });
 export type HostAgentRow = z.infer<typeof HostAgentRowSchema>;
+/** One line to paste there, so nothing in it that a person wouldn't see. */
+export const HostZerosCommandSchema = z.string().min(1).max(4_096).regex(/^\P{C}+$/u);
 export const HostAgentsListSchema = z.strictObject({
   agents: z.array(HostAgentRowSchema).max(REMOTE_AGENT_PROVIDERS.length)
     .refine(rows => new Set(rows.map(row => row.provider)).size === rows.length, 'Each provider once'),
   checkedAt: z.int().nonnegative(),
+  /** Only when `command` asked for it (revision 3): how a person starts `zeros` there, its name or its whole path. */
+  command: HostZerosCommandSchema.optional(),
 });
 export type HostAgentsList = z.infer<typeof HostAgentsListSchema>;
 
@@ -65,7 +69,7 @@ export const HOST_AGENT_CHANGES = {
 export type HostAgentChange = keyof typeof HOST_AGENT_CHANGES;
 
 export const HOST_AGENT_READS = {
-  'hostAgents.list': { params: z.strictObject({ refresh: z.boolean().optional(), installs: z.literal(true).optional() }), result: HostAgentsListSchema },
+  'hostAgents.list': { params: z.strictObject({ refresh: z.boolean().optional(), installs: z.literal(true).optional(), command: z.literal(true).optional() }), result: HostAgentsListSchema },
   'hostAgents.signInState': { params: link, result: RemoteAgentSignInStateSchema },
   'hostAgents.terminal': {
     params: terminal.extend({ after: z.int().nonnegative().optional() }),

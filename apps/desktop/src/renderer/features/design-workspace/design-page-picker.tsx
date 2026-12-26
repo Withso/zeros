@@ -16,9 +16,9 @@ import {
   DialogTitle,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  Input,
   toast,
 } from "../../shared/ui/primitives";
+import { DesignNameField } from "./design-name-field";
 import { errorMessage } from "./design-workspace-error";
 import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
 import {
@@ -244,33 +244,12 @@ export function DesignPagePicker({
   return (
     <>
       {rename ? (
-        <div className="flex h-7 min-w-0 items-center">
-          <Input
-            ref={inputRef}
-            autoFocus
-            aria-label="Page title"
-            className="h-7 w-48 min-w-0 text-xs"
-            value={rename.draft}
-            disabled={pending}
-            maxLength={120}
-            onFocus={(event) => event.currentTarget.select()}
-            onChange={(event) =>
-              setRename({ ...rename, draft: event.target.value })
-            }
-            onBlur={() => void submitRename()}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void submitRename(true);
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                renameCancelled.current = true;
-                finishRename(captureRenameFocus());
-              }
-            }}
-          />
-        </div>
+        <DesignNameField label="Page title" draft={rename.draft} onDraft={(draft) => setRename({ ...rename, draft })}
+          pending={pending} inputRef={inputRef} onSubmit={() => void submitRename(true)} onLeave={() => void submitRename()}
+          onCancel={() => {
+            renameCancelled.current = true;
+            finishRename(captureRenameFocus());
+          }} />
       ) : (
         <DesignPageMenu page={page} pages={pages} switchPage={switchPage} triggerRef={triggerRef}
           active={active} pending={pending} open={open} setOpen={setOpen}

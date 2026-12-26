@@ -1,9 +1,28 @@
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { serviceAwareUpdate, UpdateRefused, type ServiceUpdateDeps } from "../internal-service-update";
+import { windowsArg } from "../../../src/engine/host/service-definition";
+import type { ServiceInventoryDeps } from "../../../src/engine/host/service-inventory";
+import { serviceAwareUpdate as update, UpdateRefused, type ServiceUpdateDeps } from "../internal-service-update";
 
-const root = "/opt/zeros";
-const unit = (profile: string, launcher = root + "/zeros.cjs") =>
-  `[Service]\nExecStart="/usr/bin/node" "--no-global-search-paths" "${launcher}" "host" "service" "run" "--profile" "${profile}"\n`;
+// On Windows the same computer has Windows' paths and tasks. What it says is compared without the difference.
+const windows = process.platform === "win32";
+const at = (path: string) => windows ? resolve(path) : path;
+const said = (text: string) => windows ? text.replace(/[A-Z]:\\/g, "/").replaceAll("\\", "/") : text;
+const root = at("/opt/zeros");
+type Service = [label: string, launcher: string, ...args: string[]];
+function listed(services: Service[]): ServiceInventoryDeps {
+  if (windows) return { platform: "win32", run: () => ({ status: 0, stdout: services.map(([label, launcher, ...args]) =>
+    [label, windowsArg(at("/opt/zeros/zeros-start.exe")), ["--no-global-search-paths", at(launcher), ...args, "--detached"].map(windowsArg).join(" ")].join("\t")).join("\r\n") }) };
+  const units = new Map(services.map(([label, ...args]) => [`${label}.service`,
+    `[Service]\nExecStart=${["/usr/bin/node", "--no-global-search-paths", ...args].map(arg => `"${arg}"`).join(" ")}\n`]));
+  return { platform: "linux", home: "/home/u", readDir: () => [...units.keys()], readFile: file => units.get(file.split("/").pop()!)! };
+}
+const serviceAwareUpdate = (...args: Parameters<typeof update>) => {
+  try { return update(...args); } catch (error) {
+    if (error instanceof Error) error.message = said(error.message);
+    throw error;
+  }
+};
 
 /** Three host services: two from this installation (one running), one from another. */
 function machine(options: {
@@ -11,26 +30,23 @@ function machine(options: {
   /** The version whose first start migrates a profile, leaving a pre-migration backup as host-db does. */
   migratesOn?: number;
 } = {}) {
-  const files: Record<string, string> = {
-    "/home/u/.config/systemd/user/build.zeros.host.a.service": unit("/srv/a"),
-    "/home/u/.config/systemd/user/build.zeros.host.b.service": unit("/srv/b"),
-    "/home/u/.config/systemd/user/build.zeros.host.c.service": unit("/srv/c", "/elsewhere/zeros.cjs"),
-  };
+  const host = (name: string, launcher = "/opt/zeros/zeros.cjs"): Service => [`build.zeros.host.${name}`, launcher, "host", "service", "run", "--profile", at(`/srv/${name}`)];
   const running = new Set(["/srv/a", "/srv/c"]);
   let version = 1;
   const calls: string[] = [], log: string[] = [];
   const data = new Map<string, string[]>([["/srv/a/data", ["zeros.db", "host.db"]], ["/srv/b/data", []], ["/srv/c/data", []]]);
   const deps: ServiceUpdateDeps = {
-    inventory: { platform: "linux", home: "/home/u", readDir: () => Object.keys(files).map(f => f.split("/").pop()!), readFile: f => files[f]! },
-    readDir: dir => data.get(dir) ?? [],
-    healthMs: 0, pause: () => {}, log: line => log.push(line),
-    restoreDatabases: (dir, copies) => {
+    inventory: listed([host("a"), host("b"), host("c", "/elsewhere/zeros.cjs")]),
+    readDir: dir => data.get(said(dir)) ?? [],
+    healthMs: 0, pause: () => {}, log: line => log.push(said(line)),
+    restoreDatabases: (folder, copies) => {
+      const dir = said(folder);
       calls.push(`restore ${dir} ${copies.join(" ")}`);
       data.set(dir, data.get(dir)!.filter(name => !copies.includes(name)));
     },
     cli: args => {
-      const profile = args.at(-1)!;
-      calls.push(args.join(" "));
+      const profile = said(args.at(-1)!);
+      calls.push(said(args.join(" ")));
       if (args[1] === "service" && args[2] === "status") return { status: 0, output: running.has(profile) ? "Host service: enabled, running (supervisor process 9)." : "Host service: enabled, not running." };
       if (args[1] === "service" && args[2] === "stop") {
         if (options.stopFails) return { status: 1, output: "" };
@@ -250,16 +266,11 @@ describe("updating with host services", () => {
 
 describe("updating with Cloud mirror services", () => {
   const label = "build.zeros.mirror." + "a".repeat(32), other = "build.zeros.mirror." + "b".repeat(32);
-  const mirrorUnit = (name: string) =>
-    `[Service]\nExecStart="/usr/bin/node" "--no-global-search-paths" "${root}/zeros.cjs" "mirror" "service" "run" "--label" "${name}"\n`;
+  const mirror = (name: string): Service => [name, "/opt/zeros/zeros.cjs", "mirror", "service", "run", "--label", name];
   function mirrors(says: Record<string, string>) {
-    const files: Record<string, string> = {
-      [`/home/u/.config/systemd/user/${label}.service`]: mirrorUnit(label),
-      [`/home/u/.config/systemd/user/${other}.service`]: mirrorUnit(other),
-    };
     const running = new Set([label, other]), calls: string[] = [], log: string[] = [];
     const deps: ServiceUpdateDeps = {
-      inventory: { platform: "linux", home: "/home/u", readDir: () => Object.keys(files).map(f => f.split("/").pop()!), readFile: f => files[f]! },
+      inventory: listed([mirror(label), mirror(other)]),
       readDir: () => [], healthMs: 0, pause: () => {}, log: line => log.push(line),
       cli: args => {
         calls.push(args.join(" "));

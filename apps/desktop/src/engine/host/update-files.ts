@@ -3,8 +3,9 @@ import { HostUpdateOutcomeSchema, HostVersionSchema } from "@zeros/protocol/remo
 import { z } from "zod";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 
-// The updater, and whatever starts the service, is the program of the first version installed here, for good. It stops at a file it
-// doesn't know in this folder, and at a field it doesn't know in these. So neither a name nor a field is ever added.
+// The updater, and whatever starts the service, is the program of the first version installed here, until that is exchanged. Alpha's
+// first ones stop at a file they don't know in this folder, and at a field they don't know in these. So neither a name nor a field is
+// added while they're out. Production's, from its first package on, pass over a name that starts with `.zeros-` and over any field.
 export const UPDATE_REQUEST = "update-request";
 export const UPDATE_RESULT = "update-result";
 /** The newest release the signed feed had, and when it was asked. */
@@ -15,10 +16,10 @@ export const UPDATE_FILES: readonly string[] = [UPDATE_REQUEST, UPDATE_RESULT, U
 
 const version = z.int().positive(), at = z.int().nonnegative(), name = HostVersionSchema.optional();
 const files = {
-  [UPDATE_REQUEST]: z.strictObject({ at }),
-  [UPDATE_RESULT]: z.strictObject({ outcome: HostUpdateOutcomeSchema, at, version, name }),
-  [UPDATE_FEED]: z.strictObject({ version: version.nullable(), at, name }),
-  [UPDATE_ENDED]: z.strictObject({ at }),
+  [UPDATE_REQUEST]: z.object({ at }),
+  [UPDATE_RESULT]: z.object({ outcome: HostUpdateOutcomeSchema, at, version, name }),
+  [UPDATE_FEED]: z.object({ version: version.nullable(), at, name }),
+  [UPDATE_ENDED]: z.object({ at }),
 };
 
 /**

@@ -483,7 +483,9 @@ export class ClaudeDriver implements Driver {
             finally { clearTimeout(timer); }
           }],
         }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
-        UserPromptSubmit: [{ hooks: [async (hook) => {
+        // Claude refuses the prompt when no answer comes in time, after 30 seconds by itself. This one answers at once, so a late
+        // answer only means that the machine stood still, and the work waits for it.
+        UserPromptSubmit: [{ timeout: 600, hooks: [async (hook) => {
           if (process && this.process === process && !this.disposed &&
               hook.hook_event_name === "UserPromptSubmit" && !hook.agent_id &&
               (hook.source === "loop_wakeup" || hook.source === "schedule_wakeup")) {

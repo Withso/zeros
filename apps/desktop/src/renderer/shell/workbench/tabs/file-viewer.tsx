@@ -63,7 +63,7 @@ import { EDITOR_CONTENT_PAD_TOP_PX, EDITOR_FONT_SIZE_PX, EDITOR_LINE_HEIGHT } fr
 import { AddToChatPopup } from "./add-to-chat-popup";
 import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
-import { useFileEditorPreferences } from "./code-editor/editor-preferences";
+import { setFileEditorPreferences, useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/renderer/shared/ui/primitives/context-menu";
 import { FileItemMenuItems } from "../file-item-menu";
@@ -189,8 +189,7 @@ interface FileViewerProps {
   /** Files editor: this tab shows the editable Diff view even while the shared
    *  Diff view preference is off. */
   diffView?: boolean;
-  /** The Diff view switch was used; the owning tab drops `diffView` so the
-   *  shared preference decides again. */
+  /** An explicit Diff view choice clears the owning tab's open intent. */
   onDiffViewChange?: () => void;
   /** A cited line for this path; the source editor scrolls to it once. */
   fileReveal?: FileReveal;
@@ -340,6 +339,11 @@ export function FileViewer({
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
   const editorPreferences = useFileEditorPreferences();
   const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);
+  function changeDiffView(diffView: boolean) {
+    setFileEditorPreferences({ diffView });
+    onDiffViewChange?.();
+    onViewerModeChange?.("edit");
+  }
   const [editorControls, setEditorControls] = useState<{ key: string; value: FileEditorControls | null } | null>(null);
   const editorKey = JSON.stringify([cwd, path, contentRevision ?? 0]);
   const onEditorControls = useCallback((value: FileEditorControls | null) => setEditorControls({ key: editorKey, value }), [editorKey]);
@@ -512,6 +516,8 @@ export function FileViewer({
     diskResult?.kind === "error" &&
     diskResult.error === "file no longer exists on disk";
   const result = pendingPreview ?? diskResult;
+  // A confirmed deletion has its own placeholder or Git diff in this tab.
+  const fileReadError = result?.kind === "error" && !fileMissing;
   // The editable source stays mounted while an SVG shows its preview, so a
   // draft survives the switch like Markdown's does.
   const svgSource =
@@ -530,10 +536,10 @@ export function FileViewer({
     {
       active,
       error:
-        hasPendingPreview ? null : readSnapshot.error ?? (result?.kind === "error" ? result.error : null),
+        hasPendingPreview ? null : readSnapshot.error ?? (fileReadError ? result.error : null),
       pending: !hasPendingPreview && (readSnapshot.loading || readSnapshot.refreshing),
       primary: true,
-      hasContent: !!result && result.kind !== "error",
+      hasContent: !!result && !fileReadError,
       retry: () => loadWorkspaceFileRead(shownQuery, { force: true }),
     },
     JSON.stringify([cwd, path, "read"]),
@@ -936,10 +942,7 @@ export function FileViewer({
             canDiff={!!workspaceId}
             diffView={editorDiffView}
             diffWaiting={isGitConflict}
-            onDiffViewChange={() => {
-              onDiffViewChange?.();
-              onViewerModeChange?.("edit");
-            }} />
+            onDiffViewChange={changeDiffView} />
         )}
         {headerTrailing}
       </div>
@@ -986,7 +989,7 @@ export function FileViewer({
                 action={<FileNoPreviewActions cwd={cwd} path={path} />}
               />
             )}
-            {result?.kind === "error" && !fileMissing && !diffShown && (
+            {fileReadError && !diffShown && (
               <WorkbenchEmptyState type="files" message="Retry to load this file." />
             )}
             {missingDisposition === "show-missing" && !diffShown && (
@@ -1097,6 +1100,7 @@ export function FileViewer({
                   keybindings={fileEditor ? editorPreferences.keybindings : "default"}
                   gitBlameQuery={blameQuery}
                   editableDiffQuery={editorDiffView && workspaceId ? diffQuery : undefined}
+                  onDiffViewChange={changeDiffView}
                   diffStyle={diffStyle}
                   isNewFile={liveNewFile}
                   refreshKey={refreshKey}

@@ -7,6 +7,7 @@ import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
 import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
 import { pathFrontCommand, withoutZshFolder } from "../env/shell-path-front";
+import { gitShell } from "../host/system-git";
 import { applyDirenvChanges, DIRENV_BLOCKED_NOTICE, loadDirenv } from "../env/direnv";
 import {
   pruneLauncherScriptEnv,
@@ -96,7 +97,7 @@ export function pickShell(): string {
   return "/bin/bash";
 }
 
-/** Repository scripts use sh syntax that fish or nushell cannot parse, so those users get the platform shell. It runs without login or interactive startup so the PATH probed from their own login shell stays as-is; terminals keep the login shell. */
+/** Repository scripts use sh syntax that fish, nushell or Windows' own shells cannot parse, so those users get the platform shell, and on Windows the one of Git. It runs without login or interactive startup so the PATH probed from their own login shell stays as-is; terminals keep the login shell. */
 export function buildRepositoryScriptLaunch(
   command: string,
   interactive = false,
@@ -104,7 +105,8 @@ export function buildRepositoryScriptLaunch(
   loginShell = pickShell(),
 ): { shell: string; args: string[] } {
   const name = path.basename(loginShell).replace(/^-/, "");
-  if (process.platform === "win32" || /^(?:zsh|bash)[-.\d]*$/.test(name)) {
+  if (process.platform === "win32") return { shell: gitShell(process.env, file => fs.existsSync(file)), args: ["-c", noInput ? `exec </dev/null\n${command}` : command] };
+  if (/^(?:zsh|bash)[-.\d]*$/.test(name)) {
     return { shell: loginShell, args: buildOneShotArgs(loginShell, command, interactive, noInput) };
   }
   const fallback = process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";

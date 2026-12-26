@@ -350,6 +350,16 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     expect(details()).toEqual(["In an earlier chat · Acme", "Uses your sign-in in Cloud", "Works on its own machine in Cloud without asking"]);
   });
 
+  it("is named by its chat for ⇧⌘U like any open question, once, and only while its computer is connected", async () => {
+    const at = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }), elsewhere = remoteWorkspaceKey({ hostId: HOST, workspaceId: THERE });
+    expect(bridge.waitingChats(at)).toEqual([]);
+    await event(ask());
+    await cards(card(), card({}, OTHER_CHAT), { ...card(), hostId: TOWER });
+    expect([bridge.waitingChats(at), bridge.waitingChats(elsewhere)]).toEqual([[id(), id(OTHER_CHAT)], []]);
+    await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] }); });
+    expect(bridge.waitingChats(at)).toEqual([]);
+  });
+
   it("waits behind the agent's own request, stays when no answer came, and says when it was too late", async () => {
     const mine = card(); await cards(mine);
     const asked = ask(); await event(asked);

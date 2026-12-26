@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
 const write = vi.hoisted(() => vi.fn());
 const nativeSource = vi.hoisted(() => vi.fn(async () => null as string | null));
+const computer = vi.hoisted(() => ({ bridge: null as { attachments: { send: ReturnType<typeof vi.fn> } } | null }));
+vi.mock("../../../platform/bridge/remote-host-bridge", async (original) => ({ ...await original<object>(), activeRemoteHostBridge: () => computer.bridge }));
 vi.mock("../agent-history-client", () => ({ writeContextAttachment: write, createContextAttachmentWriter: () => write }));
 vi.mock("../../../platform/runtime", async (original) => ({ ...await original<object>(), prepareNativeAttachmentFile: nativeSource }));
 import {
@@ -12,6 +14,7 @@ import {
 } from "../file-attachment-transfer";
 import { filesToAttachments } from "../composer-editor/attachment-io";
 import type { ComposerAttachment } from "../composer-attachments";
+import { attachmentOwner } from "../attachment-owner";
 
 const final = {
   absolutePath: "/repo/.context/local/attachments/att-1/events.jsonl",
@@ -310,5 +313,39 @@ describe("reference attachment staging", () => {
     const outcome = await outcomeB;
     releases.get("/busy-between")!(); await between;
     expect(outcome).toMatchObject({ value: { absolutePath: `/b/${final.relativePath}` } });
+  });
+});
+
+describe("a file for another computer", () => {
+  const cwd = "remote://33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444", [hostId, workspaceId] = cwd.slice(9).split("/");
+
+  it("goes over that computer's connection, says how far it is, and leaves no copy on this device", async () => {
+    let arrive = () => {};
+    const send = vi.fn(async (_target: object, _file: object, _bytes: Blob, onPercent: (percent: number) => void) => { onPercent(40); await new Promise<void>(resolve => { arrive = resolve; }); });
+    computer.bridge = { attachments: { send } };
+    const [picked] = await filesToAttachments([new File(["abc"], "plan (1).png", { type: "image/png" })], { agentName: null, agentSupportsImage: undefined, modelId: null, computer: true });
+    const id = picked!.contextAttachmentId!, sent = ensureFileAttachment(cwd, picked!);
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    // Send waits for the one that is on its way.
+    const again = ensureFileAttachment(cwd, picked!);
+    await vi.waitFor(() => expect(getFileAttachmentProgress(cwd, id)).toMatchObject({ phase: "saving", percent: 40 }));
+    arrive();
+    await Promise.all([sent, again]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostId, workspaceId }), { attachmentId: id, name: "plan (1).png", mimeType: "image/png", size: 3 }, picked!.sourceFile, expect.any(Function));
+    expect(getFileAttachmentProgress(cwd, id)).toMatchObject({ phase: "ready", diskPath: `.context/attachments/${id}/plan_1_.png` });
+    expect(picked).toMatchObject({ diskPath: `.context/attachments/${id}/plan_1_.png`, owner: attachmentOwner(cwd) });
+    expect([picked!.sourceRecoveryId, write.mock.calls, nativeSource.mock.calls]).toEqual([undefined, [], []]);
+  });
+
+  it("is refused by its size before anything is sent, and shows why it didn't arrive", async () => {
+    const large = Object.defineProperty(new File(["abc"], "film.mov", { type: "video/quicktime" }), "size", { value: 100_000_001 });
+    const [film] = await filesToAttachments([large], { agentName: null, agentSupportsImage: undefined, modelId: null, computer: true });
+    expect(film!.validation).toEqual({ ok: false, reason: "File exceeds the 100 MB limit for another computer" });
+    const lost = attachment({ contextAttachmentId: "66666666-6666-4666-8666-000000000001" });
+    computer.bridge = { attachments: { send: vi.fn(async () => { throw new Error("No answer"); }) } };
+    await expect(ensureFileAttachment(cwd, lost)).rejects.toThrow("No answer");
+    expect(getFileAttachmentProgress(cwd, lost.contextAttachmentId!)).toMatchObject({ phase: "error", error: "No answer" });
+    computer.bridge = null;
+    await expect(ensureFileAttachment(cwd, lost)).rejects.toThrow("Connect to that computer first.");
   });
 });

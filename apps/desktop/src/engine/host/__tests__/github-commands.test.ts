@@ -39,7 +39,7 @@ const gh = async (args: string[], more: Parameters<typeof start>[2] = {}) => {
 beforeEach(async () => {
   // A socket's path must be short on macOS.
   root = realpathSync(mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "ghc-")));
-  [home, tools, system, repo] = ["home", "tools", "system", "re[p]o *"].map(name => join(root, name)) as [string, string, string, string];
+  [home, tools, system, repo] = ["home", "tools", "system", process.platform === "win32" ? "re[p]o !" : "re[p]o *"].map(name => join(root, name)) as [string, string, string, string];
   for (const folder of [home, tools, system, repo]) mkdirSync(folder);
   // Not the system's own folders: some computers have a `gh` there.
   for (const name of ["git", "bash", "cat"]) writeFileSync(join(system, name), `#!/bin/sh\nexec ${["/usr/bin", "/bin"].map(folder => join(folder, name)).find(existsSync)} "$@"\n`, { mode: 0o755 });

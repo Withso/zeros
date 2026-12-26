@@ -1088,7 +1088,7 @@ describe("remote host transport: prompts and the clock", () => {
   });
 });
 
-describe("remote host transport: socket directory", () => {
+describe.skipIf(process.platform === "win32")("remote host transport: socket directory", () => {
   it("listens in an owner-only directory with an owner-only socket and removes it on stop", async () => {
     const h = await host();
     const dir = path.dirname(h.socketPath);

@@ -3,12 +3,15 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RewindRights } from "../../../platform/bridge/remote-rewinds";
-import { rewindableMessages, useRemoteRewinds } from "../remote-rewinds";
+import type { ComposerAttachment } from "../../agent/composer-attachments";
+import { rewindableMessages, resendRemoteMessage, useRemoteEditBox, useRemoteRewinds } from "../remote-rewinds";
 
-const h = vi.hoisted(() => ({ connected: true, rights: vi.fn(), listeners: new Set<() => void>() }));
-const bridge = { connected: () => h.connected, rewindRights: h.rights };
+const h = vi.hoisted(() => ({ connected: true, rights: vi.fn(), listeners: new Set<() => void>(), takes: vi.fn(async () => true), rewind: vi.fn(async () => null), sent: vi.fn(), remove: vi.fn(), held: vi.fn(() => false) }));
+const bridge = { connected: () => h.connected, rewindRights: h.rights, takesFiles: () => false, readTakesFiles: h.takes, rewind: h.rewind, attachments: { remove: h.remove }, queues: { drafts: { names: h.held } } };
+vi.mock("../../agent/file-attachment-transfer", () => ({ ensureFileAttachment: h.sent }));
+vi.mock("@/renderer/shared/ui/primitives/elements", () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 
@@ -32,7 +35,7 @@ it("offers a person their own messages, back to the first one that somebody else
   expect(rewindableMessages([ask("1", by(null, "another")), ask("2", by(null, "this-mac"))], MINE)).toEqual(["2"]);
 });
 
-beforeEach(() => { h.connected = true; h.rights.mockReset().mockResolvedValue(MINE); });
+beforeEach(() => { vi.clearAllMocks(); h.connected = true; h.rights.mockReset().mockResolvedValue(MINE); });
 
 function mount() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -44,7 +47,7 @@ function mount() {
   }
   return { last: () => seen.at(-1), show: (chatId: string, messages: AgentMessage[], active = true) => act(async () => root.render(createElement(Probe, { chatId, messages, active }))) };
 }
-const CHAT = remoteScopedId({ hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "22222222-2222-4222-8222-222222222222" }, "44444444-4444-4444-8444-444444444444");
+const target = { hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT = remoteScopedId(target, "44444444-4444-4444-8444-444444444444");
 
 it("asks a chat's own computer once, and keeps the answer the same while an answer grows", async () => {
   const p = mount(), first = [ask("1"), answer("a")];
@@ -73,4 +76,45 @@ it("offers nothing without the computer, its yes, or for a chat on this Mac", as
   await act(async () => h.listeners.forEach(listener => listener()));
   await p.show(CHAT, rows);
   expect(p.last()).toBeNull();
+});
+
+const FILE = "55555555-5555-4555-8555-555555555555";
+/** From the message that is changed, or added to it. */
+const file = (id: string, more: Partial<ComposerAttachment> = {}): ComposerAttachment => ({ id, contextAttachmentId: `att-${FILE}`, name: "plan.png", mimeType: "image/png", kind: "image", data: "", size: 3, validation: { ok: true }, ...more });
+
+it("sends the files that are left before anything is taken back, and nothing without them", async () => {
+  h.sent.mockRejectedValueOnce(new Error("Connect to that computer first."));
+  expect(await resendRemoteMessage(CHAT, "2", "Better", [file("att-edit-1")])).toBe(false);
+  expect(h.rewind).not.toHaveBeenCalled();
+  h.sent.mockImplementationOnce(async () => { expect(h.rewind).not.toHaveBeenCalled(); });
+  expect(await resendRemoteMessage(CHAT, "2", "Better", [file("att-edit-1")])).toBe(true);
+  expect(h.sent).toHaveBeenLastCalledWith(remoteWorkspaceKey(target), expect.objectContaining({ id: "att-edit-1" }));
+  expect(h.rewind).toHaveBeenCalledExactlyOnceWith(CHAT, "2", "Better", [{ attachmentId: FILE, name: "plan.png", mimeType: "image/png", size: 3 }]);
+  h.rewind.mockRejectedValueOnce(new Error("gone"));
+  await expect(resendRemoteMessage(CHAT, "2", "Better", [])).rejects.toThrow("gone");
+});
+
+it("sets up the box in which a sent message is changed as its computer takes it now", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div")), seen: ReturnType<typeof useRemoteEditBox>[] = [];
+  onTestFinished(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
+  function Probe({ chatId, active }: { chatId: string; active: boolean }) { seen.push(useRemoteEditBox(chatId, active)); return null; }
+  const show = (chatId: string, active = true) => act(async () => root.render(createElement(Probe, { chatId, active }))), box = () => seen.at(-1)!;
+  await show("local-chat");
+  expect([box(), h.takes.mock.calls.length]).toEqual([null, 0]);
+  // Nobody changes a message there now, so nobody asks.
+  await show(CHAT, false);
+  expect([box().stageIntoContextGraph, typeof box().without?.files, h.takes.mock.calls.length]).toEqual([false, "function", 0]);
+  await show(CHAT);
+  expect(box()).toMatchObject({ stageIntoContextGraph: true, discoverSkills: false, without: { commands: true, mentions: true } });
+  expect(box().without).not.toHaveProperty("files");
+  // One that was added and taken out again leaves its computer. Those of the sent message stay with it, and so does one that a box holds.
+  box().onAttachmentsRemoved!([file("att-edit-1"), file(`att-${FILE}`, { contextAttachmentId: undefined })]);
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target), FILE);
+  h.held.mockReturnValueOnce(true);
+  box().onAttachmentsRemoved!([file(`att-${FILE}`)]);
+  expect(h.remove).toHaveBeenCalledOnce();
+  h.connected = false;
+  await act(async () => h.listeners.forEach(listener => listener()));
+  expect([box().stageIntoContextGraph, typeof box().without?.files]).toEqual([false, "function"]);
 });

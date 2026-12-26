@@ -38,6 +38,9 @@ describe("artifact documents", () => {
     expect(() => documents.open(7, { html: "" })).toThrow();
     expect(() => documents.open(7, { html: 1 })).toThrow();
     expect(() => documents.open(7, { html: "x".repeat(2_004_097) })).toThrow();
+    // A Design frame has its images inside.
+    expect(documents.open(7, { html: "x".repeat(2_004_097), kind: "design" })).toMatch(/^zeros-artifact:/);
+    expect(() => documents.open(7, { html: "x".repeat(16 * 1024 * 1024 + 1), kind: "design" })).toThrow();
   });
 
   it("stops a loaded artifact from navigating itself elsewhere", () => {

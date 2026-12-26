@@ -18,6 +18,7 @@
 //   menu-help          { item: "shortcuts" | "feedback" | "whats-new" } (Help menu)
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
+//   app-zoom-changed   number (window zoom factor from View or Settings)
 //   engine-restarted   { port: number }
 //   engine-crash       { ... } (watchdog could not respawn)
 //   data-problem       DataProblem | null (shared/data-problem.ts: this Mac's data can't be opened, or can again)

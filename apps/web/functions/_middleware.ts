@@ -18,7 +18,7 @@ import {
 } from "../lib/hosts";
 import type { Env } from "../lib/session";
 import { DEPLOYMENT_MANIFEST_PATH } from "../lib/deployment-manifest.mjs";
-import { packageLocation } from "../lib/packages";
+import { INSTALLERS, packageLocation } from "../lib/packages";
 import { previewHealthResponse } from "../lib/preview-environment.mjs";
 
 /** Marketing client routes that must fall back to the SPA entrypoint.
@@ -97,6 +97,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     // Serve the assembled marketing SPA (and SPA-fallback known client routes).
     // Do NOT call next() — that would run functions/index.ts on `/`.
     const res = await fetchMarketingAsset(env, request, url);
+    // The two install lines. PowerShell takes them for a text only if they say so.
+    if (res.ok && INSTALLERS.has(url.pathname)) {
+      const text = new Response(res.body, res);
+      text.headers.set("content-type", "text/plain; charset=utf-8");
+      text.headers.set("cache-control", "no-cache");
+      return withHeaders(text, kind, url.pathname);
+    }
     return withHeaders(res, kind, url.pathname);
   }
 
