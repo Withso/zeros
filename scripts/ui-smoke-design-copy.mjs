@@ -69,6 +69,7 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await runDesignCopyChecks({ page, check });
     await runDesignCopyOrderChecks({ page, check });
     await runDesignCopyAfterPaddingChecks({ page, check });
+    await runDesignPasteAfterChangeChecks({ page, check });
     await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
@@ -685,4 +686,88 @@ async function runDesignCopyAfterPaddingChecks({ page, check }) {
     await expect(frame.locator('[data-oid^="copy-"]').first()).toBeAttached();
     check(`Option-drag makes a copy after the padding was dragged: ${name}`, true);
   }
+}
+
+/** A copy keeps what was copied, whatever changes before the paste. */
+async function runDesignPasteAfterChangeChecks({ page, check }) {
+  const fixture = "autoLayout&layoutGestures", viewport = page.locator("[data-design-canvas-viewport]");
+  const row = (node) => page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${node}"]`);
+  const press = async (...keys) => { await viewport.focus(); for (const key of keys) await page.keyboard.press(key); };
+  const copy = async () => {
+    const read = () => page.evaluate(() => navigator.clipboard.readText());
+    const before = await read();
+    await press("ControlOrMeta+c");
+    await expect.poll(read).not.toBe(before);
+  };
+  const pasted = (frame) => frame.locator('[data-oid^="copy-"]');
+  const color = (node) => getComputedStyle(node).color;
+  const refused = page.getByText("The copied source changed", { exact: false });
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  let frame = await load(page, "home-copy", fixture);
+  await copy();
+  await editLayer(page, row("home-action"));
+  await press("ArrowRight", "ArrowRight");
+  await settled(page);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  const text = await frame.locator('[data-oid="home-copy"]').innerText();
+  expect(await pasted(frame).innerText()).toBe(text);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(2);
+  await settled(page);
+  await press("ControlOrMeta+z");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  check("a copied layer can be pasted after another layer changed, and again", true);
+
+  // Two quick ones: neither is lost, and a container goes beside its copy, not into it.
+  frame = await load(page, "home-hero", "layoutGestures");
+  await copy();
+  await press("ControlOrMeta+v", "ControlOrMeta+v");
+  await expect(frame.locator('[data-oid="home-main"] > [data-oid^="copy-"]:has([data-oid$="home-heading"])')).toHaveCount(2, { timeout: 15_000 });
+  await settled(page);
+  check("two quick pastes make two copies beside each other", true);
+
+  frame = await load(page, "home-copy", fixture);
+  const before = await frame.locator('[data-oid="home-copy"]').evaluate(color);
+  await copy();
+  await press("Backspace");
+  await expect(frame.locator('[data-oid="home-copy"]')).toHaveCount(0);
+  await settled(page);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  expect(await pasted(frame).innerText()).toBe(text);
+  expect(await pasted(frame).evaluate(color)).toBe(before);
+  check("a copied layer can be pasted after it was deleted", true);
+
+  // The save of the change before the copy is still under way.
+  frame = await load(page, "home-copy", fixture);
+  await hold(page);
+  await press("ArrowRight");
+  await copy();
+  await release(page);
+  await settled(page);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  check("a layer copied while its change is saved can be pasted", true);
+
+  frame = await load(page, "home-copy", fixture);
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  await copy();
+  await editLayer(page, row("home-copy"));
+  await press("Backspace");
+  await expect(frame.locator('[data-oid="home-copy"]')).toHaveCount(0);
+  await settled(page);
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  await press("ControlOrMeta+v");
+  const copied = page.locator('[data-design-frame^="copy-"]').first();
+  await expect(copied).toBeAttached();
+  await expect(copied.frameLocator("iframe").first().locator('[data-oid="home-copy"]')).toHaveCount(1);
+  await settled(page);
+  check("a copied frame is pasted as it was when it was copied", true);
+  await expect(refused).toHaveCount(0);
 }
