@@ -135,6 +135,24 @@ export function pruneWorkspaceDesignHistory(
   state.bytes = Math.max(0, state.bytes);
 }
 
+/** Forgets the newest steps of one frame's document, which its session no
+ * longer holds. */
+export function dropDesignDocumentSteps(
+  state: WorkspaceDesignHistoryState,
+  direction: "undo" | "redo",
+  frame: string,
+  steps: number,
+): void {
+  const held = state[direction];
+  for (let index = held.length - 1, left = steps; index >= 0 && left > 0; index -= 1) {
+    const entry = held[index]!;
+    if (entry.kind !== "document" || entry.frame !== frame) continue;
+    held.splice(index, 1);
+    state.bytes = Math.max(0, state.bytes - entry.bytes);
+    left -= 1;
+  }
+}
+
 export function pruneWorkspaceDesignFrameHistory(
   state: WorkspaceDesignHistoryState,
   files: ReadonlySet<string>,

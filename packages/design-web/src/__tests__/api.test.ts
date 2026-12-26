@@ -11,7 +11,8 @@ import {
   type DesignHeadlessRenderer,
 } from "../api";
 import { designWebTransactionAdapter } from "../adapter";
-import { createDesignWebDocumentState } from "../revision";
+import type { DesignWebDocumentState } from "../model";
+import { createDesignWebDocumentState, updateDesignWebState } from "../revision";
 import { FRAME_CSS, FRAME_HTML, webState, webTransaction } from "./fixtures";
 
 function repository() {
@@ -257,7 +258,7 @@ main { animation: wash 18s ease-in-out infinite; }
       expectedRevision: second.revision,
       state: checkpoint.session.state,
     });
-    expect((await api.open("document-1")).history.undoDepth).toBe(0);
+    expect((await api.open("document-1")).history.canUndo).toBe(false);
     expect(await api.restoreLocalHistory(checkpoint)).toBe(true);
     expect((await api.open("document-1")).history.undoDepth).toBe(1);
     expect(await api.undo("document-1")).not.toBeNull();
@@ -799,6 +800,50 @@ main { animation: wash 18s ease-in-out infinite; }
         ...(api as unknown as { sessions: Map<string, unknown> }).sessions.keys(),
       ].sort(),
     ).toEqual(["document-1", "document-2", "document-4"]);
+  });
+
+  it("takes a step back while the frame's place and other files changed, and only then", async () => {
+    const storage = repository();
+    const api = trustedApi(storage);
+    await api.apply(styleTransaction());
+    const outside = async (change: {
+      files?: Record<string, string>;
+      frames?: DesignWebDocumentState["frames"];
+    }) => {
+      const current = createDesignWebDocumentState(
+        await storage.read("document-1"),
+      );
+      await storage.commit({
+        documentId: "document-1",
+        expectedRevision: current.revision,
+        state: updateDesignWebState(current, {
+          files: { ...current.files, ...change.files },
+          frames: change.frames ?? current.frames,
+        }),
+      });
+      await api.open("document-1");
+      return current.files;
+    };
+    const written = await outside({
+      files: { "index.html": FRAME_HTML.replace("<main", "<main lang=en") },
+      frames: { "index.html": { x: 90, y: 0, width: 800, height: 600, z: 0 } },
+    });
+    expect(written["styles.css"]).not.toBe(FRAME_CSS);
+    expect(await api.undo("document-1")).not.toBeNull();
+    expect((await storage.read("document-1")).files).toEqual({
+      "index.html": FRAME_HTML.replace("<main", "<main lang=en"),
+      "styles.css": FRAME_CSS,
+    });
+
+    await outside({ files: { "styles.css": `${FRAME_CSS}\n` } });
+    await expect(api.redo("document-1")).rejects.toMatchObject({
+      code: "DESIGN_HISTORY_STEP_LOST",
+      steps: 1,
+    });
+    expect((await storage.read("document-1")).files["styles.css"]).toBe(
+      `${FRAME_CSS}\n`,
+    );
+    expect(await api.redo("document-1")).toBeNull();
   });
 
   it("authorizes history actions and restores the session when denied", async () => {

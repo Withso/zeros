@@ -53,7 +53,9 @@ export type GitErrorCode =
   | "MCP_SERVER_NAME_TAKEN"
   // Removing a This computer server's only sign-in account: sign out of it instead.
   | "MCP_ACCOUNT_ONLY"
-  | "SETTINGS_REMOTE_SECRET_ENV";
+  | "SETTINGS_REMOTE_SECRET_ENV"
+  // Undo or redo in Design: what the step wrote was changed since by something else. Nothing was changed.
+  | "DESIGN_STEP_LOST";
 
 export interface GitErrorOptions {
   code: GitErrorCode;

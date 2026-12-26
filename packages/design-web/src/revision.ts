@@ -77,6 +77,14 @@ function canonicalDigest(value: object): string {
   return digest;
 }
 
+/** The same key as in the revision, for one file. */
+export function designWebFileDigest(
+  state: Pick<DesignWebDocumentState, "files">,
+  file: string,
+): string {
+  return fileFingerprints(state.files).get(file)?.digest ?? "";
+}
+
 /** Deterministic 96-bit authored-document revision. This is a conflict key,
  * not a security digest or the renderer's separate source generation. */
 export function createDesignWebRevision(

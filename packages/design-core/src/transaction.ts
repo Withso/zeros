@@ -30,6 +30,9 @@ export interface DesignOperationApplyResult<State> {
   affectedFiles?: readonly string[];
 }
 
+/** Content by name, each as a value that is equal only for equal content. */
+export type DesignWrittenContent = Readonly<Record<string, string>>;
+
 /** The transaction engine owns ordering/history; a document adapter owns the
  * semantics of one operation and must return a new state without mutating the
  * supplied state. */
@@ -40,6 +43,12 @@ export interface DesignTransactionAdapter<State> {
     state: State,
     operation: DesignOperation,
   ): DesignOperationApplyResult<State>;
+  /** What the state holds wherever these inverse operations write. The names
+   * depend on the operations alone. */
+  written(
+    state: State,
+    inverseOperations: readonly DesignOperation[],
+  ): DesignWrittenContent;
 }
 
 export interface DesignTransactionOutcome<State> {
@@ -179,8 +188,9 @@ export function applyDesignTransaction<State>(
         `Changed design operation must provide an inverse: ${operation.operationId}.`,
       );
     }
-    // Undo applies the latest operation's inverse first.
-    inverseOperations.unshift(...inverse);
+    // Undo applies the latest operation's inverse first. An operation that
+    // changed nothing has nothing to take back.
+    if (result.changed) inverseOperations.unshift(...inverse);
     for (const nodeId of result.affectedNodeIds ?? []) {
       if (affectedNodeIds.size < 512) affectedNodeIds.add(nodeId);
     }

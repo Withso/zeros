@@ -417,6 +417,20 @@ describe("a432388d independent cache/lane review", () => {
     expect(beforeConfirmation.some((event) => event.generation === 2), JSON.stringify(beforeConfirmation)).toBe(false);
   });
 
+  it("drops the presses that already waited when a step turns out to be lost, and takes the next one", async () => {
+    const f = fixture(); await f.seed(3);
+    const lostGate = gate(); f.holdHistory(lostGate);
+    const lost = f.history("undo"); await lostGate.entered;
+    const waiting = [f.history("undo"), f.history("undo")];
+    lostGate.release(Object.assign(new Error("changed outside"), { code: "DESIGN_STEP_LOST" }));
+    await expect(lost).rejects.toThrow("changed outside");
+    expect(await Promise.all(waiting)).toEqual([{ result: null }, { result: null }]);
+    expect(f.currentEngine()).toBe(3); expect(f.cached).toBe(3); expect(f.painted).toBe(3);
+    expect(f.events.filter((event) => event.kind === "history-start")).toHaveLength(1);
+    await f.history("undo");
+    expect(f.currentEngine()).toBe(2); expect(f.cached).toBe(2); expect(f.painted).toBe(2);
+  });
+
   it("drains history rejection before a queued edit and the following Undo", async () => {
     const f = fixture(); await f.seed(3);
     const firstGate = gate(); const editGate = gate(); const lastGate = gate();
