@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { closeSidebarMenu, openSidebarSubmenu, selectSidebarGrouping, sidebarMenuTrigger } from "./ui-smoke/sidebar-menu.mjs";
 import { runSidebarWorkspaceFilters } from "./ui-smoke-sidebar-filters.mjs";
+import { runSidebarReorderSmoke } from "./ui-smoke-sidebar-reorder.mjs";
 import { runSidebarArchiveFlow } from "./ui-smoke-sidebar-archive.mjs";
 import { appSidebarRegressionChecks } from "./ui-smoke-app-sidebar-regressions.mjs";
 import { runWorkspaceHoverCards } from "./ui-smoke-workspace-hover-card.mjs";
@@ -687,6 +688,7 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   }
 
   await runSidebarWorkspaceFilters({ page, check, harnessBase });
+  await runSidebarReorderSmoke({ page, check, harnessBase });
   await runSidebarArchiveFlow({ page, check, harnessBase });
   await runWorkspaceHoverCards({ page, check, harnessBase });
   await runWorkspaceShortcutsSmoke({ page, check, harnessBase });

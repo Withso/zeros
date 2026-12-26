@@ -62,6 +62,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["close-window", ["⇧⌘W"]],
       ["next-tab", ["⌃Tab", "⌃⇧Tab"]],
       ["toggle-sidebar", ["⌘B"]],
+      ["move-sidebar-group", ["⌥↑", "⌥↓"]],
       ["previous-workspace", ["⌥⌘↑"]],
       ["next-workspace", ["⌥⌘↓"]],
       ["previous-chat", ["⌘←"]],

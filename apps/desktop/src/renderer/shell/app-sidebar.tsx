@@ -65,7 +65,8 @@ import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizati
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
 import { useSharingOwners, useSidebarSections } from "../state/cloud-workspace-creators";
 import { pullRequestTarget } from "../state/workspace-repositories";
-import { sidebarGroupingId, sidebarProjectionArgs } from "./sidebar-projection";
+import { sidebarGroupingId, sidebarGroupOrderAfterMove, sidebarProjectionArgs } from "./sidebar-projection";
+import { SidebarReorderList, type SidebarMovable, type SidebarPlace } from "./sidebar-reorder-list";
 import { useSidebarStatusAnnouncement } from "./sidebar-status-announcer";
 import { sidebarRowStatus } from "./sidebar-workspace-row-meta";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
@@ -102,7 +103,7 @@ import { useActiveWorkspace } from "../state/use-active-workspace";
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import { useOrganizationDestination } from "../state/organization-navigation";
 import {
-  setSidebarHiddenPlacements, setSidebarGroupCollapsed, setSidebarRepositoryIds, setSidebarWorkspaceSort,
+  setSidebarHiddenPlacements, setSidebarGroupCollapsed, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarWorkspaceSort,
   sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
 } from "../state/sidebar-list-preferences";
 import {
@@ -159,6 +160,7 @@ import {
   sidebarSelectedProjectIds,
   rowsShownForPlacements,
   type SidebarWorkspaceEntry,
+  sidebarEntryGroupKey,
   sidebarItemSelectionKey,
   sidebarScrollTopToReveal,
   sidebarDrawnItems,
@@ -883,7 +885,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     if (revealedSelectionRef.current === revealKey) return;
     const list = listRef.current;
     const row = rowRefs.current.get(activeSelectionKey);
-    if (!list || !row) return;
+    // Rows have no place while a header is held.
+    if (!list || !row || list.querySelector("[data-sidebar-moving]")) return;
     revealedSelectionRef.current = revealKey;
     const listRect = list.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
@@ -1112,7 +1115,16 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     );
   };
 
-  const renderEntry = (entry: SidebarWorkspaceEntry, section: string | null) => {
+  // Each section shows its own groups, in the one order that all of them share.
+  const moveGroup = (group: SidebarMovable, place: SidebarPlace) => {
+    if (groupingId) setSidebarGroupOrder(groupingId, sidebarGroupOrderAfterMove({ groupingId, view, projects, unifiedPlacements }, group.key, place));
+  };
+
+  const renderEntry = (entry: SidebarWorkspaceEntry, section: string | null, several: boolean) => {
+    const movableAs = (label: string): SidebarMovable | undefined => {
+      const key = several ? sidebarEntryGroupKey(entry) : null;
+      return key === null ? undefined : { list: `groups:${section ?? "mine"}`, key, label };
+    };
     if (entry.kind === "row") {
       return renderItem(entry.item, false);
     }
@@ -1128,6 +1140,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
             expanded={!collapsed}
             controls={groupId}
             onToggle={() => setSidebarGroupCollapsed(entry.key, !collapsed)}
+            movable={movableAs(entry.label)}
             data-sidebar-group={entry.key}
           />
           <div id={groupId} role="group" aria-label={`${entry.label} workspaces`}
@@ -1187,6 +1200,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           }
           opening={openingRoot === entry.project.repoRoot}
           groupId={groupId}
+          movable={movableAs(entry.name)}
           onToggle={() => setRepositoryCollapsed(collapseKey, !collapsedRepositories.has(collapseKey))}
         />
         <div
@@ -1397,16 +1411,17 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           aria-busy={liveLoading || undefined}
           role="region"
         >
-          {/* 2px between every repository and workspace row. An empty group
-              (no workspaces, or collapsed without the selection) drops out
-              of the flex flow so it cannot double that gap. */}
-          <div className="flex flex-col gap-0.5">
+          {/* An empty group (no workspaces, or collapsed without the
+              selection) drops out of the flex flow so it cannot double the
+              list's 2px gap. */}
+          <SidebarReorderList scrollerRef={listRef} active={!hidden && (docked || peeking)} onMove={moveGroup}>
             {sections.map((section) => {
               const id = section.id ?? "mine";
               const collapsed = preferences.view.collapsedSections.includes(id);
               const items = sidebarWorkspaceItems(section.entries);
               const sectionId = `sidebar-section-${id}`;
               const paired = id === "mine" ? unplacedRows : [];
+              const several = section.entries.filter(entry => sidebarEntryGroupKey(entry) !== null).length > 1;
               // One that no project shown here stands for has no header to go under.
               const apart = groupingId === "repository" ? machineGroups(paired.filter(row =>
                 !section.entries.some(entry => entry.kind === "repository" && !entry.concealed && entry.project.id === row.projectId))) : [];
@@ -1426,7 +1441,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                   <div id={sectionId} role="group" aria-label={section.id === null ? "My workspaces" : section.label} className="flex flex-col gap-0.5 empty:hidden">
                     {collapsed
                       ? items.filter(item => sidebarItemSelectionKey(item) === activeSelectionKey).map(item => renderItem(item, false))
-                      : section.entries.map((entry) => renderEntry(entry, section.id))}
+                      : section.entries.map((entry) => renderEntry(entry, section.id, several))}
                     {(collapsed || groupingId !== "repository") && paired
                       .filter(row => !collapsed || row.key === remote?.activeKey).map(row => renderMachine(row, false))}
                     {!collapsed && apart.map(renderMachineGroup)}
@@ -1477,7 +1492,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                 No workspaces match these filters
               </div>
             )}
-          </div>
+          </SidebarReorderList>
         </div>
 
       </Surface>
