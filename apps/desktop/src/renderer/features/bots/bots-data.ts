@@ -166,6 +166,18 @@ export function refreshBot(scope: BotsScope, botId: string): void {
   botHistoryCache.invalidate(botKey(scope, botId));
 }
 
+/** Reads a Bot and its conversation now and shows both, after a write whose own
+ * answer doesn't settle what happened. Null when the conversation can't be read. */
+export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHistory | null> {
+  const [history, profile] = await Promise.all([
+    readWholeHistory(scope.organizationId, botId).catch(() => null),
+    getBot(scope.organizationId, botId).catch(() => null),
+  ]);
+  if (history) botHistoryCache.setData(botKey(scope, botId), history);
+  if (profile) publishProfile(scope, profile);
+  return history;
+}
+
 export function refreshBotsList(scope: BotsScope): void {
   botsListCache.invalidate(scopeKey(scope));
 }

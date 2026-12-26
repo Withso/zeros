@@ -439,7 +439,7 @@ describe("BotView", () => {
       if (expected !== revision || messageId !== wakeRequest.id) throw new ControlPlaneError(409, "bot_revision_conflict", "This Bot changed. Reload it before continuing.");
       settleAs("waking", "waking");
     }) as never);
-    return { settleAs };
+    return { settleAs, touch: () => { revision++; } };
   };
   const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
   const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
@@ -473,6 +473,32 @@ describe("BotView", () => {
     const shown = host.querySelectorAll("[data-bot-user-message]");
     expect([...shown].map((message) => message.textContent)).toEqual(["Check the refunds"]);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("asks only once on a double click, and offers nothing until the Bot is read again", async () => {
+    wakeService();
+    await renderView();
+    const button = wakeRetry();
+    act(() => { button.click(); button.click(); });
+    act(() => { button.click(); });
+    await settle();
+    expect(client.retryBotWake).toHaveBeenCalledTimes(1);
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(wakeCard()).toBeNull();
+  });
+
+  it("uses the revision it read after a refusal for the next Retry", async () => {
+    const service = wakeService();
+    await renderView();
+    service.touch();
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(toast.error.mock.calls).toEqual([["Scout changed. Check it and try again."]]);
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(client.retryBotWake.mock.calls.map((call) => (call as unknown[])[2])).toEqual([4, 5]);
+    expect(wakeCard()).toBeNull();
   });
 
   it.each([

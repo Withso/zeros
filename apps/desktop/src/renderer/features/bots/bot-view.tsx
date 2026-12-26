@@ -53,7 +53,7 @@ import {
   wakeFailed,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, readWholeHistory, refreshBot, useBotHistory, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, botKey, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, setBotDraft } from "./bots-nav";
 
 const NO_MESSAGES: BotMessage[] = [];
@@ -141,21 +141,24 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
   /** The service sends the named request again, once; this window never sends it. */
+  const retryingRef = useRef(false);
   const retryWake = useCallback(async (messageId: string) => {
+    if (retryingRef.current) return;
+    retryingRef.current = true;
     setBusy("recover");
     const failed = await retryBotWake(scope.organizationId, id, revision, messageId).then(() => null, (error: unknown) => ({ error }));
     // Read what happened before anything is offered again: an answer may be lost, or another window was first.
-    const fresh = await readWholeHistory(scope.organizationId, id).catch(() => null);
-    if (fresh) botHistoryCache.setData(key, fresh);
+    const fresh = await rereadBot(scope, id);
+    if (!fresh) refresh();
     if (failed && (!fresh || wakeFailed(fresh))) {
       const botName = profile.data?.name ?? summary.name;
       // A service that doesn't know this Retry answers 400, in words for developers.
       const error = failed.error instanceof ControlPlaneError && failed.error.status === 400 ? null : failed.error;
       toast.error(lifecycleErrorText(error, botName, `Couldn’t wake ${botName}`));
     }
-    refresh();
+    retryingRef.current = false;
     setBusy(null);
-  }, [id, key, profile.data?.name, refresh, revision, scope.organizationId, summary.name]);
+  }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
     if (refusesSendRef.current) return;
