@@ -38,3 +38,12 @@ it("keeps the same request key through a reload with an unknown receipt", async 
   expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   expect((await reload()).pendingSend(key)).toBeNull();
 });
+
+it("never restores a late error after the owner lost access", async () => {
+  const first = await reload();
+  send.mockRejectedValueOnce(new TypeError("unavailable"));
+  const sending = first.sendToBot("org", "bot", key, "Old request");
+  first.forgetPendingSends(JSON.stringify(["user", "org"]).slice(0, -1));
+  await sending;
+  expect((await reload()).pendingSend(key)).toBeNull();
+});
