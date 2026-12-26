@@ -152,8 +152,9 @@ export async function requestCloudDesignEngine(message: Wire, options: number | 
       const reply = await nativeInvoke<Wire>("cloud_design_engine_request", { instanceId: dial.instanceId, frame, timeoutMs: left });
       if ("unavailable" in reply) {
         sent = undefined;
-        // An edit on a line that broke may have arrived. A read may be asked again.
-        const lost = reply.unavailable === "closed" && !DESIGN_EDITS.has(op) && performance.now() < until;
+        // An edit on a line that broke may have arrived. A read may be asked again, and so may a transaction: the
+        // engine knows its id and answers a second one without applying it.
+        const lost = reply.unavailable === "closed" && (op === "design.transaction.apply" || !DESIGN_EDITS.has(op)) && performance.now() < until;
         if (lost || (attempt === 0 && UNSENT.has(reply.unavailable as CloudReadRelayReason))) {
           attempt++;
           left = Math.max(1_000, Math.round(until - performance.now()));
