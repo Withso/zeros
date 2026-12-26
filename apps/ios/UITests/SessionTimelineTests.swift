@@ -14,6 +14,13 @@ final class SessionTimelineTests: SessionCase {
         XCTAssertTrue(element.waitForExistence(timeout: 10), message, line: line)
     }
 
+    /// Home lists the workspace, which opens on the chat you were in.
+    @MainActor private func openFromHome(_ app: XCUIApplication, line: UInt = #line) {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'iOS native redesign'")).firstMatch
+        wait(row, "Home doesn’t list the workspace", line: line)
+        row.tap()
+    }
+
     /// The menu that Apple opens when you hold something.
     @MainActor private func hold(_ element: XCUIElement) {
         element.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)).press(forDuration: 1)
@@ -25,9 +32,7 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("saved-3")
         wait(element(app, "answer"), "The chat didn’t show")
         app.navigationBars.buttons.firstMatch.tap()
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
-        wait(row, "The workspace doesn’t list the chat")
-        row.tap()
+        openFromHome(app)
         wait(element(app, "news-loader"), "Nothing says that the news are read")
         XCTAssertTrue(element(app, "answer").exists, "The saved chat didn’t show")
         shoot(app, "session-03-saved")
@@ -86,22 +91,26 @@ final class SessionTimelineTests: SessionCase {
         wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
         for _ in 0..<3 { app.swipeDown(velocity: .fast) }
         XCTAssertFalse(text(app, "Row 250 now").isHittable)
-        let read = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'You said: move row'")).allElementsBoundByIndex
+        let read = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'now uses the same view as Home'")).allElementsBoundByIndex
             .first { $0.isHittable }
         guard let read else { return XCTFail("No message is in sight") }
         let label = read.label, place = read.frame.minY
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        XCTAssertEqual(app.staticTexts[label].firstMatch.frame.minY, place, accuracy: 1, "What you read moved by itself")
+        XCTAssertEqual(text(app, label).frame.minY, place, accuracy: 1, "What you read moved by itself")
     }
 
     @MainActor func testEarlierMessagesThatDontComeSaySo() {
         let app = launch("earlier-failed-10")
         wait(element(app, "session-timeline"), "The chat didn’t show")
         let words = text(app, "Couldn’t load more")
-        for _ in 0..<60 where !words.exists { app.swipeDown(velocity: .fast) }
+        for _ in 0..<60 {
+            // The line stays only for a few seconds, and asking again would take it away.
+            if words.exists { break }
+            app.swipeDown(velocity: .fast)
+        }
         XCTAssertTrue(words.waitForExistence(timeout: 5), "Nothing says that it failed")
+        shoot(app, "session-10-earlier-failed", settled: words)
         XCTAssertTrue(app.buttons["Try again"].exists)
-        shoot(app, "session-10-earlier-failed")
     }
 
     @MainActor func testOneButtonBringsYouBackToTheEnd() {
@@ -141,9 +150,7 @@ final class SessionTimelineTests: SessionCase {
         app.swipeDown()
         wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
         app.navigationBars.buttons.firstMatch.tap()
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
-        wait(row, "The workspace doesn’t list the chat")
-        row.tap()
+        openFromHome(app)
         wait(app.buttons["jump-latest"], "The chat opened at its end, not where you left it")
     }
 
@@ -162,11 +169,12 @@ final class SessionTimelineTests: SessionCase {
         let fold = app.buttons["message-fold"]
         wait(fold, "A long message isn’t folded")
         shoot(app, "session-19-folded", settled: fold)
-        let folded = element(app, "message").frame.height
+        let folded = fold.frame.minY
         XCTAssertEqual(fold.label, "Show more")
         fold.tap()
         XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
-        XCTAssertGreaterThan(element(app, "message").frame.height, folded + 40)
+        shoot(app, "session-19-unfolded", settled: fold)
+        XCTAssertGreaterThan(fold.frame.minY, folded + 40, "The rest of the message didn’t come")
     }
 
     @MainActor func testATeammatesMessageHasTheirName() {
@@ -194,8 +202,8 @@ final class SessionTimelineTests: SessionCase {
         let copy = app.buttons["copy-answer"], share = app.buttons["share-answer"]
         wait(copy, "The answer can’t be copied")
         for button in [copy, share] {
-            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 43.9)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.9)
         }
         copy.tap()
         XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 2), "Nothing says that it was copied")

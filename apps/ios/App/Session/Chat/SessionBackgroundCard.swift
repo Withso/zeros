@@ -141,5 +141,6 @@ struct SessionBackgroundCardBody: View {
             if agents { SessionAgentMark(seed: row.id) } else { SessionQueueLoader(side: 14) }
         }
         .padding(.vertical, 8).padding(.leading, 16).padding(.trailing, 14)
+        .contentShape(.rect)
     }
 }

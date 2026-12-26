@@ -23,6 +23,10 @@ nonisolated struct SessionBackgroundRows: Equatable, Sendable {
 
     var isEmpty: Bool { agents.isEmpty && tasks.isEmpty }
     var ids: [String] { (agents + tasks).map(\.id) }
+    /// The helpers among them that the chat has, too.
+    var helpers: Set<String> {
+        Set(agents.compactMap { row in if case .helper(let id) = row.opens { id } else { nil } })
+    }
 
     init() {}
 

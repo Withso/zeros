@@ -34,6 +34,9 @@ struct SessionTimelineTests {
         // The server has it, and this iPhone doesn't list it yet.
         #expect(state { $0.isListed = false; $0.isCreated = true } == .loading)
         #expect(state { $0.isListed = false; $0.isCreated = true; $0.missed = true } == .failed)
+        // Opened before the workspace's chats are read: it may well have messages.
+        #expect(state { $0.isListed = false; $0.hasList = false } == .loading)
+        #expect(state { $0.isListed = false; $0.hasList = false; $0.missed = true } == .failed)
         // A listed chat isn't only what you just sent.
         #expect(state { $0.outgoing = 1 } == .loading)
     }
@@ -86,27 +89,46 @@ struct SessionTimelineTests {
         #expect(rows.map(\.stopped) == [nil, "Stopped by you"])
     }
 
+    @Test func helpersOverTheMessageFieldDontStandInTheChatToo() {
+        func helper(_ id: String) -> SessionHelper {
+            SessionHelper(id: id, name: id, task: nil, state: .running, line: nil, startedAt: nil, endedAt: nil, inBackground: true,
+                          taskID: nil, items: [], live: nil)
+        }
+        let items: [SessionItem] = [.message(message("q")), .helpers(SessionHelpers(id: "card", helpers: [helper("mac"), helper("web")]))]
+        func shown(_ above: Set<String>) -> [String] {
+            SessionTimelineRow.all(items, outgoing: [], above: above).flatMap { row -> [String] in
+                if case .helpers(let card) = row.item { [row.id] + card.helpers.map(\.id) } else { [row.id] }
+            }
+        }
+        #expect(shown([]) == ["q", "card", "mac", "web"])
+        #expect(shown(["mac"]) == ["q", "card", "web"])
+        #expect(shown(["mac", "web", "other"]) == ["q"])
+    }
+
     // MARK: Its end
 
-    /// A screen of 800 points: 100 under Apple's bar, and the message field with what stands over it.
-    private func end(_ offset: CGFloat, content: CGFloat, field: CGFloat = 100) -> SessionTimelineEnd {
-        SessionTimelineEnd(offset: offset, content: content, container: 800, top: 100, bottom: field)
+    /// A screen of 800 points: 100 under Apple's bar, and the message field with what stands over it. `top`: how much of
+    /// the chat is above the screen.
+    private func end(_ top: CGFloat, content: CGFloat, field: CGFloat = 100) -> SessionTimelineEnd {
+        SessionTimelineEnd(seen: top + 700 - field, content: content, room: 700 - field)
     }
 
     @Test func theEndIsOverTheMessageField() {
-        #expect(end(1_300, content: 2_000).isNear)
-        #expect(end(1_290, content: 2_000).isNear)
-        #expect(!end(1_200, content: 2_000).isNear)
-        #expect(!end(-100, content: 500).needsScroll && end(-100, content: 700).needsScroll)
+        #expect(end(1_400, content: 2_000).isNear)
+        #expect(end(1_390, content: 2_000).isNear)
+        #expect(!end(1_300, content: 2_000).isNear)
+        // A chat only a little longer than its room has an end to go back to, too.
+        #expect(!end(0, content: 640).isNear && end(40, content: 640).isNear)
+        #expect(!end(0, content: 600).needsScroll && end(0, content: 601).needsScroll)
     }
 
     @Test func wordsAndAHigherFieldPushTheEndAwayButScrollingDoesNot() {
-        let before = end(1_300, content: 2_000)
-        #expect(end(1_300, content: 2_040).wasPushedAway(from: before))
-        #expect(end(1_300, content: 2_000, field: 400).wasPushedAway(from: before))
-        #expect(!end(1_100, content: 2_000).wasPushedAway(from: before))
+        let before = end(1_400, content: 2_000)
+        #expect(end(1_400, content: 2_040).wasPushedAway(from: before))
+        #expect(end(1_400, content: 2_000, field: 400).wasPushedAway(from: before))
+        #expect(!end(1_200, content: 2_000).wasPushedAway(from: before))
         // Still in sight, or shorter now: nothing to follow.
-        #expect(!end(1_300, content: 2_010).wasPushedAway(from: before))
-        #expect(!end(900, content: 1_900).wasPushedAway(from: before))
+        #expect(!end(1_400, content: 2_010).wasPushedAway(from: before))
+        #expect(!end(1_000, content: 1_900).wasPushedAway(from: before))
     }
 }

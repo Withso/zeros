@@ -56,7 +56,7 @@ struct SessionTimelineScroll: View {
     var body: some View {
         let outgoing = SessionOutgoing.messages(model), page = page
         let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: outgoing, files: extras.files,
-                                          stopped: extras.stopped)
+                                          stopped: extras.stopped, above: model.backgroundRows.helpers)
         let ids = outgoing.map(\.id)
         measured(chat(page, rows), rows)
             .onAppear(perform: appear)

@@ -85,7 +85,7 @@ nonisolated struct SessionSample: Sendable {
         .tool("Read", kind: "read", input: ["file_path": "App/Design/RunStream.swift"], output: "struct RunStream: View {}"),
         .tool("Read", kind: "read", input: ["file_path": "App/Design/PuzzleGlyph.swift"], output: "struct PuzzleGlyph: View {}"),
         .tool("Read", kind: "read", input: ["file_path": "App/Design/ActivityLead.swift"], output: "struct ActivityLead: View {}"),
-        .tool("Read", kind: "read", input: ["file_path": "App/Design/Shimmer.swift"], output: "struct Shimmer: View {}"),
+        .tool("Grep", kind: "search", input: ["pattern": "RunStream"], output: "App/Design/RunStream.swift"),
         .agent("""
             ## Run stream on iOS
 

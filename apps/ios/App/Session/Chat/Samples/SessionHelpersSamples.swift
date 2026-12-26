@@ -61,7 +61,7 @@ extension SessionSample {
         helper("review", "Review the change", asked: reviewing, ago: 42),
         step(of: "review", "Read", kind: "read", input: ["file_path": "App/Design/PuzzleGlyph.swift"], status: "completed", ago: 40),
         step(of: "review", "Read", kind: "read", input: ["file_path": "App/Design/RunStream.swift"], status: "completed", ago: 38),
-        step(of: "review", "Read", kind: "read", input: ["file_path": "App/WorkspaceRow.swift"], status: "completed", ago: 36),
+        step(of: "review", "Grep", kind: "search", input: ["pattern": "RunStream"], status: "completed", ago: 36),
         step(of: "review", "List the changed files", kind: "execute",
              input: ["command": "git diff --stat", "description": "List the changed files"], status: "completed", ago: 34),
         .agent("The timing is right. The rest state for Reduce Motion is there too.", ago: 20, ["parentToolId": "review"]),

@@ -15,6 +15,8 @@ nonisolated enum SessionTimelineState: Equatable {
     struct Facts: Equatable {
         /// The chat stands in the workspace's list.
         var isListed = true
+        /// The list was read, or a saved copy of it. Before that nobody knows whether a chat is new or only not listed yet.
+        var hasList = true
         /// The list names it as deleted, or no longer has it.
         var isDeleted = false
         /// One of this iPhone's messages was accepted, so the server has the chat even before it is listed.
@@ -35,7 +37,7 @@ nonisolated enum SessionTimelineState: Equatable {
             self = .gone
         } else if (facts.items ?? 0) > 0 || (facts.outgoing > 0 && (facts.items != nil || !facts.isListed)) {
             self = .chat
-        } else if facts.items != nil || (!facts.isListed && !facts.isCreated) {
+        } else if facts.items != nil || (!facts.isListed && !facts.isCreated && facts.hasList) {
             self = .empty
         } else if facts.isRead {
             self = .loading
@@ -55,6 +57,7 @@ extension SessionTimelineState {
         let store = model.store, sessions = model.workspaces.sessions(in: model.workspace)
         var facts = Facts()
         facts.isListed = store.metadata != nil
+        facts.hasList = sessions?.value != nil
         facts.isDeleted = !facts.isListed && sessions?.value?.chatDeletions.contains(model.key.chatID) == true
         facts.isCreated = store.created
         facts.items = model.chat.page?.items.count

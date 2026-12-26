@@ -134,7 +134,7 @@ nonisolated enum SessionToolReader {
         guard let pattern = row.input.words("globPattern", "pattern", "query", "regex", "glob", "searchTerm").map({ Words.short($0, 80) }) else {
             return SessionStepName(.searched, String(localized: "Searched the files"), String(localized: "Searching the files"))
         }
-        return SessionStepName(.searched, String(localized: "Searched for “\(pattern)”"), String(localized: "Searching for “\(pattern)”"))
+        return SessionStepName(.searched, String(localized: "Searched for “\(pattern)”"), String(localized: "Searching “\(pattern)”"))
     }
 
     private static func listed(_ row: SessionRow) -> SessionStepName {

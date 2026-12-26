@@ -54,7 +54,7 @@ struct SessionHelperTests {
             .read("PuzzleGlyph.swift", status: "in_progress").of("ios"), .search("RunStream", status: "in_progress").of("android"),
         ], working: true)
         #expect(Script.lines(page).dropFirst() == ["helpers: Mac | done | Found 2 places; iPhone | running | Reading PuzzleGlyph.swift; "
-            + "Android | running | Searching for “RunStream”; Website | failed | Couldn’t find the folder"])
+            + "Android | running | Searching “RunStream”; Website | failed | Couldn’t find the folder"])
         #expect(page.live == SessionLive(text: "Waiting for 2 helpers", since: Script.start))
         #expect(page.items.last?.id == "helpers-mac")
         #expect(page.helpers["mac"]?.endedAt == Script.start + 72_000)

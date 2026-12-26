@@ -47,9 +47,15 @@ nonisolated enum SessionChips {
     static func draw(_ line: Text.Layout.Line, after last: inout Int?, unit: CGFloat, in context: GraphicsContext,
                      opacity: (Int) -> Double) {
         for part in parts(of: line) {
+            let isFile = part.chip.file != nil, isStart = last != part.chip.id
+            // A name that doesn't fit beside other words begins in the next line, and only its room stays behind.
+            let room: CGFloat = isFile ? (isStart ? 25 : 8) : 5
+            guard part.right - part.left > (room + 1) * unit else {
+                last = part.chip.id
+                continue
+            }
             var context = context
             context.opacity *= opacity(part.end)
-            let isFile = part.chip.file != nil
             let top = (isFile ? 17 : 16) * unit, height = (isFile ? 24 : 21) * unit
             let ground = CGRect(x: part.left, y: part.baseline - top, width: part.right - part.left, height: height)
             let shape = Path(roundedRect: ground, cornerRadius: (isFile ? 7 : 5) * unit, style: .continuous)
@@ -57,7 +63,7 @@ nonisolated enum SessionChips {
             if let file = part.chip.file {
                 let edge = Path(roundedRect: ground.insetBy(dx: 0.25, dy: 0.25), cornerRadius: 7 * unit, style: .continuous)
                 context.stroke(edge, with: .color(Color("border3")), lineWidth: 0.5)
-                if last != part.chip.id { drawMark(of: file, in: ground, unit: unit, context) }
+                if isStart { drawMark(of: file, in: ground, unit: unit, context) }
             }
             last = part.chip.id
         }

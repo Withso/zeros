@@ -19,9 +19,7 @@ private struct SessionFollowsEnd: ViewModifier {
                     return
                 }
                 let geometry = context.geometry
-                let left = geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height
-                    + geometry.contentInsets.bottom
-                atEnd = left < 24
+                atEnd = geometry.visibleRect.maxY > geometry.contentSize.height - 24
             }
     }
 }

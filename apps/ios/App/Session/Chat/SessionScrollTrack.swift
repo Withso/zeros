@@ -32,20 +32,21 @@ import SwiftUI
 nonisolated struct SessionTimelineEnd: Equatable {
     let isNear: Bool
     let content: CGFloat
-    /// The height between the bars, above the message field and the keyboard.
+    /// The height between the bars, above the message field and the keyboard. Apple's container is that already: what the
+    /// insets take is not in it.
     let room: CGFloat
 
     /// Nil while a screen that is being taken away reports no size, which says nothing about where the chat is.
     init?(_ geometry: ScrollGeometry) {
         guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
-        self.init(offset: geometry.contentOffset.y, content: geometry.contentSize.height, container: geometry.containerSize.height,
-                  top: geometry.contentInsets.top, bottom: geometry.contentInsets.bottom)
+        self.init(seen: geometry.visibleRect.maxY, content: geometry.contentSize.height, room: geometry.containerSize.height)
     }
 
-    init(offset: CGFloat, content: CGFloat, container: CGFloat, top: CGFloat, bottom: CGFloat) {
-        isNear = offset + container - bottom >= content - 16
+    /// `seen`: how far down the content is in sight.
+    init(seen: CGFloat, content: CGFloat, room: CGFloat) {
+        isNear = seen >= content - 16
         self.content = content
-        room = container - top - bottom
+        self.room = room
     }
 
     /// Words were added at the end, or the message field took more room. Whether it was near before says nothing: an

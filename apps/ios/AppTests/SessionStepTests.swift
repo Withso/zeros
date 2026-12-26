@@ -21,7 +21,7 @@ struct SessionStepTests {
             (.tool("Delete", "delete", ["path": "App/OldLoader.swift"]), .deleted, "Deleted OldLoader.swift", "Deleting OldLoader.swift"),
             (.tool("Move", "move", ["path": "App/PuzzleGlyph.swift"]), .moved, "Moved PuzzleGlyph.swift", "Moving PuzzleGlyph.swift"),
             (.run("pnpm test:ios", "Run the iPhone tests"), .command, "Ran the iPhone tests", "Running the iPhone tests"),
-            (.search("style: .agent"), .searched, "Searched for “style: .agent”", "Searching for “style: .agent”"),
+            (.search("style: .agent"), .searched, "Searched for “style: .agent”", "Searching “style: .agent”"),
             (.tool("LS", "list", ["path": "apps/ios/App"]), .listed, "Listed apps/ios/App", "Listing apps/ios/App"),
             (.tool("WebSearch", "web_search", ["query": "run stream"]), .web, "Searched the web", "Searching the web"),
             (.tool("WebFetch", "fetch", ["url": "https://developer.apple.com/documentation/swiftui"]), .opened, "Opened developer.apple.com",
