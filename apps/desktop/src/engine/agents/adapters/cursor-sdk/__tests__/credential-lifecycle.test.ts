@@ -1,3 +1,4 @@
+import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CursorSdkAdapter, type CursorSdkSendOptions } from "../adapter";
 import type { AgentAdapterContext, SessionNotification } from "../../../types";
@@ -17,9 +18,10 @@ vi.mock("@cursor/sdk", () => ({
   getDefaultSdkStateRoot: () => "/synthetic-cursor-credentials",
 }));
 
-function setup() {
+function setup(localRuntimeIdle?: () => boolean) {
   const events: SessionNotification[] = [];
   const ctx: AgentAdapterContext = {
+    localRuntimeIdle, localRuntimeClocks: new LocalRuntimeClocks(),
     projectRoot: "/tmp/cursor-credential-fixture",
     mcpServers: [],
     sessionDirRoot: "/tmp/fixture-sessions",
@@ -31,7 +33,7 @@ function setup() {
       onAgentExit: () => {},
     },
   };
-  return { adapter: new CursorSdkAdapter(ctx), events };
+  return { adapter: new CursorSdkAdapter(ctx), events, clocks: ctx.localRuntimeClocks! };
 }
 const options = {
   cwd: "/tmp/cursor-credential-fixture",
@@ -254,5 +256,154 @@ describe("Cursor credential lifecycle", () => {
     } finally {
       await c.adapter.dispose();
     }
+  });
+});
+
+describe("Local Cursor host retirement", () => {
+  let adapter: CursorSdkAdapter;
+  afterEach(async () => {
+    vi.useRealTimers();
+    await adapter?.dispose();
+  });
+
+  async function finished(allowed = () => true) {
+    vi.useFakeTimers();
+    const fixture = setup(allowed);
+    adapter = fixture.adapter;
+    const dispose = vi.fn(async () => {});
+    const checkpoint = vi.fn(async (): Promise<string | null> => "saved-root");
+    const idle = vi.fn(() => true);
+    const runtime = adapter["createSessionRuntime"].bind(adapter);
+    vi.spyOn(adapter as unknown as { createSessionRuntime: typeof runtime }, "createSessionRuntime")
+      .mockImplementation(async opts => ({ ...await runtime(opts), dispose, hostState: { idle, checkpoint } }));
+    const { session: { sessionId } } = await adapter.newSession({
+      ...options, env: { ...options.env, ZEROS_PERMISSION_MODE: "ask", CURSOR_MODEL: "auto", ZEROS_THINKING_EFFORT: "high" },
+      mcpServers: [{ name: "fixture", transport: "stdio", command: "fixture" }],
+    });
+    const send = () => adapter.prompt({ sessionId, prompt });
+    await send();
+    return { ...fixture, dispose, checkpoint, idle, sessionId, send };
+  }
+
+  it("retires a finished Local Cursor host at thirty minutes and resumes only on send", async () => {
+    const { sessionId, dispose, send, checkpoint } = await finished();
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(checkpoint).toHaveBeenCalledWith(options.cwd, "parent", "run-fixture");
+    expect(sdk.create.mock.calls[0][0].mcpServers).toHaveProperty("fixture");
+    await adapter.initializeSession(sessionId);
+    expect(sdk.resume).not.toHaveBeenCalled();
+    await send();
+    const { model, local, cwd, mcpServers } = sdk.create.mock.calls[0][0];
+    expect(sdk.resume.mock.calls[0].slice(0, 2)).toMatchObject(["parent", { cwd, model, local, mcpServers }]);
+    expect(sdk.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves another Local host in the same folder running", async () => {
+    const { dispose, checkpoint } = await finished();
+    await vi.advanceTimersByTimeAsync(1);
+    sdk.create.mockResolvedValueOnce({ agentId: "second", send: sdk.send, close: vi.fn() });
+    const { session: { sessionId } } = await adapter.newSession(options);
+    await adapter.prompt({ sessionId, prompt });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(checkpoint.mock.calls).toEqual([[options.cwd, "parent", "run-fixture"]]);
+    expect(dispose).toHaveBeenCalledOnce();
+    await adapter.prompt({ sessionId, prompt });
+    expect(sdk.resume).not.toHaveBeenCalled();
+  });
+
+  it("keeps a finished run with no restorable checkpoint and rechecks host activity after reading", async () => {
+    const { dispose, checkpoint, idle } = await finished();
+    checkpoint.mockResolvedValueOnce(null);
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+    checkpoint.mockImplementationOnce(async () => { idle.mockReturnValue(false); return "saved-root"; });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it("waits a full interval after clearing the last paused queue or late command", async () => {
+    let allowed = false;
+    const { sessionId, dispose, clocks } = await finished(() => allowed);
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+    allowed = true;
+    clocks.changed(sessionId);
+    const state = adapter["sessions"].get(sessionId)!;
+    const tasks = [{ id: "command" }];
+    state.backgroundShells = { tasks, look: async () => {}, close: () => {}, confirmedIdle: true } as unknown as typeof state.backgroundShells;
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+    tasks.pop();
+    adapter["emitBackgroundTasks"](sessionId);
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("does not end a background child after a launch receipt", async () => {
+    sdk.send.mockImplementationOnce(async (_message, callbacks: CursorSdkSendOptions) => ({
+      ...run(),
+      stream: async function* () {
+        await callbacks.onDelta?.({ update: { type: "tool-call-completed", callId: "call",
+          toolCall: { type: "task", args: { agentId: "child" },
+            result: { status: "success", value: { isBackground: true, agentId: "child" } } } } });
+        yield { type: "status", status: "FINISHED" };
+      },
+    }));
+    const { dispose } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it("keeps compaction, preparation, approvals, steering and sign-in alive", async () => {
+    const { sessionId, dispose } = await finished();
+    const session = adapter["sessions"].get(sessionId)!;
+    for (const field of ["compacting", "preparingPrompt", "configurationRefresh", "activeRun",
+      "pendingSteers", "pendingToolApprovals", "mcpSignIns"] as const) {
+      const previous = session[field];
+      Object.assign(session, { [field]: { size: 1 } });
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      Object.assign(session, { [field]: previous });
+      expect(dispose).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not retire a fresh send during a late checkpoint read", async () => {
+    const { checkpoint, dispose, send } = await finished();
+    let release!: (key: string) => void;
+    checkpoint.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    await send();
+    release("saved-root");
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(sdk.resume).not.toHaveBeenCalled();
+  });
+
+  it("joins a failing teardown and refuses a changed checkpoint or rejected resume", async () => {
+    const { checkpoint, dispose, send } = await finished();
+    let reject!: (error: Error) => void;
+    dispose.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    const next = send();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sdk.resume).not.toHaveBeenCalled();
+    checkpoint.mockResolvedValueOnce("different");
+    reject(new Error("lost exit"));
+    await expect(next).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(sdk.resume).not.toHaveBeenCalled();
+    sdk.resume.mockRejectedValueOnce(new Error("agent not found"));
+    await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(sdk.send).toHaveBeenCalledOnce();
+    expect(sdk.create).toHaveBeenCalledOnce();
+    await send();
+    expect(sdk.resume.mock.calls.map(call => call[0])).toEqual(["parent", "parent"]);
+    expect(sdk.send).toHaveBeenCalledTimes(2);
   });
 });

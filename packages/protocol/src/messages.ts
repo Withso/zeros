@@ -38,6 +38,8 @@ import type {
 } from "./containment";
 import type { CloudFailure, CloudProviderFailure } from "./cloud-failure";
 
+export const LOCAL_QUEUE_CAPABILITY = "local.chatQueue.v1";
+
 export type MessageSource = "browser" | "engine";
 
 // Browser-visible registry fields, redeclared so the browser bundle never
@@ -1433,6 +1435,7 @@ export type BridgeMessage =
   | AgentSetModeMessage
   | AgentSetModelMessage
   | AgentCompactMessage
+  | (BaseMessage & { type: "LOCAL_CHAT_QUEUE_STATE"; chatId: string; pending: boolean })
   | AgentUpdateConfigMessage
   | AgentMemorySettingsReadMessage
   | AgentMemorySettingsUpdateMessage

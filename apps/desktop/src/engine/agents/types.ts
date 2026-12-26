@@ -276,6 +276,9 @@ export interface McpRemoteServerRegistration<T extends "http" | "sse"> {
 // ── Gateway construction shape (drop-in with AgentSessionManager) ──
 
 export interface AgentGatewayOptions {
+  /** Only the Local desktop engine owns these clocks. */
+  localRuntimeIdle?: (executionId: string, resumeId: string) => boolean;
+  localRuntimeClocks?: import("./local-runtime-idle").LocalRuntimeClocks;
   projectRoot: string;
   events: AgentGatewayEvents;
   /** Production injects the engine-wide actor router: Code runs on the native
@@ -300,6 +303,9 @@ export interface AgentGatewayOptions {
 // internal to the adapter.
 
 export interface AgentAdapterContext {
+  /** Only the Local desktop engine owns these clocks. */
+  localRuntimeIdle?: (executionId: string, resumeId: string) => boolean;
+  localRuntimeClocks?: import("./local-runtime-idle").LocalRuntimeClocks;
   projectRoot: string;
   /** Private host-selected authentication identity for account-scoped caches.
    * Never serialize or log this fingerprint. */

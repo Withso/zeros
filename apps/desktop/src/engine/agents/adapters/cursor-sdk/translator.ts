@@ -264,6 +264,11 @@ export class CursorSdkTranslator {
       ? { message: this.errorMessage ?? undefined, code: this.terminalErrorCode }
       : null;
   }
+  get hasUnfinishedChild(): boolean {
+    return [...this.toolRecords.values()].some(tool => mapToolKind(tool.name) === "task" &&
+      (tool.status === "in_progress" || tool.status === "pending"));
+  }
+
   get stopReason(): StopReason {
     return this.lastStopReason;
   }

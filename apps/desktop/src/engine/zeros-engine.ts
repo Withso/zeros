@@ -1,3 +1,6 @@
+import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
+import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
+import { pendingLocalNotifications } from "./db/local-orchestration";
 import { catalogModelName } from "./host/catalog-models";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "./agents/adapters/shared/constants";
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
@@ -957,6 +960,8 @@ export class ZerosEngine {
   /** Agent sessionId → agentId, so a disconnecting client's owned sessions can
    *  be cancelled (a remote client must not leave an agent running). */
   private readonly sessionAgent = new Map<string, string>();
+  private readonly localRuntimeClocks = process.platform === "darwin" ? new LocalRuntimeClocks() : undefined;
+  private readonly localQueues = new Map<string, Map<string, boolean>>();
   /** Persistence keeps the chat binding across renderer reloads until AGENT_CLOSE_SESSION. */
   private readonly sessionChat = new Map<string, string>();
   /** Durable Zeros conversation → current live execution. Renderer reloads
@@ -1864,6 +1869,10 @@ export class ZerosEngine {
       (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
     );
     const backendOpts: Omit<AgentGatewayOptions, "projectRoot"> = {
+      ...(this.localRuntimeClocks ? {
+        localRuntimeClocks: this.localRuntimeClocks,
+        localRuntimeIdle: this.localRuntimeIdle.bind(this),
+      } : {}),
       executionBoundary: this.executionBoundary,
       sessionToolFactory: composeAgentSessionToolFactories([new DesignCodeToolAdmissions({
         workspaceTools: (input) => {
@@ -2245,6 +2254,7 @@ export class ZerosEngine {
           // be re-sent to the next renderer as a card nothing can answer — the
           // exact failure replayPendingAgentInteractions exists to prevent.
           this.pendingPermissionRequests.delete(permissionId);
+          this.localRuntimeClocks?.changed(sessionId);
           this.routeSessionScoped(
             sessionId,
             createMessage({
@@ -2294,6 +2304,7 @@ export class ZerosEngine {
           // owner entry is dead weight either way.
           this.questionOwner.delete(questionId);
           this.pendingQuestionRequests.delete(questionId);
+          this.localRuntimeClocks?.changed(sessionId);
           this.routeSessionScoped(
             sessionId,
             createMessage({
@@ -4782,7 +4793,7 @@ export class ZerosEngine {
     // Prompt activity belongs to the accepted turn, starting before its first
     // await. Its original RPC can remain unresolved after verified retirement;
     // counting that promise too would keep renewing an abandoned work lease.
-    if (msg.type === "CONNECTED" || msg.type === "HEARTBEAT" || msg.type === "AGENT_PROMPT") {
+    if (msg.type === "CONNECTED" || msg.type === "HEARTBEAT" || msg.type === "LOCAL_CHAT_QUEUE_STATE" || msg.type === "AGENT_PROMPT") {
       return await this.dispatchMessage(msg, client);
     }
     return await this.activityHeartbeat.track(() => this.dispatchMessage(msg, client));
@@ -4839,6 +4850,16 @@ export class ZerosEngine {
         // Optional account-binding: verify a remote client's access token.
         await this.verifyAccountBinding(msg, client);
         break;
+      }
+      case "LOCAL_CHAT_QUEUE_STATE": {
+        if (client.kind !== "local" || !this.localRuntimeClocks) return;
+        const snapshot = this.localQueues.get(client.id) ?? new Map<string, boolean>();
+        if (snapshot.get(msg.chatId) === msg.pending) return;
+        snapshot.set(msg.chatId, msg.pending);
+        this.localQueues.set(client.id, snapshot);
+        const execution = this.conversationExecution.get(msg.chatId);
+        if (execution) this.localRuntimeClocks.changed(execution);
+        return;
       }
       case "HEARTBEAT":
         // No response needed
@@ -10290,6 +10311,15 @@ export class ZerosEngine {
    *  other devices (see the note at the end of this method). */
   private handleDisconnect(client: TransportClient): void {
     this.workspace.retireDesignCatalog(client.id);
+    // A second window may still hold an empty snapshot from before this
+    // window queued work. Require a new journal read or replay to clear it.
+    const departing = this.localQueues.get(client.id);
+    this.localQueues.delete(client.id);
+    if (departing) for (const [chat, pending] of departing) {
+      if (pending) for (const snapshot of this.localQueues.values()) {
+        if (snapshot.get(chat) === false) snapshot.delete(chat);
+      }
+    }
     const owned = this.router.sessionsOwnedBy(client.id);
     const hostRelay = this.isHostRelayClient(client);
     // A remote client that drops must not leave its agent sessions running —
@@ -10369,6 +10399,7 @@ export class ZerosEngine {
           DESIGN_CANVAS_ITEMS_CAPABILITY, DESIGN_FRAMES_CONFIRM_CAPABILITY, DESIGN_DIRECTORIES_CAPABILITY,
           // Wide catalog batches are Local: a remote transport keeps 256 KB replies.
           DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY,
+          ...(this.localRuntimeClocks ? [LOCAL_QUEUE_CAPABILITY] : []),
           // Batch thumbnails need a capture host to draw them.
           ...(resolveDesignCaptureConfig() ? [DESIGN_THUMBNAILS_CAPABILITY, DESIGN_THUMBNAILS_PREPARE_CAPABILITY] : []),
           // Recordings need a host that can record, which it names at launch.
@@ -10423,6 +10454,23 @@ export class ZerosEngine {
   private activeAgentExecutionCount(): number {
     return this.activeAgentExecutions().size;
   }
+  /** The renderer owns paused follow-ups. A missing snapshot (including an
+   * older client or a reconnect) cannot prove that this chat is idle. */
+  private localRuntimeIdle(id: string, resumeId: string): boolean {
+    const chat = this.sessionChat.get(id);
+    if (!chat || this.conversationExecution.get(chat) !== id || this.conversationCloseFlights.has(chat)) return false;
+    const owner = this.router.ownerOf(id);
+    if (this.conversationBindTokens.has(chat) || (owner && !this.localQueues.has(owner))) return false;
+    const binding = this.sessionLoadResponses.get(id)?.providerBinding;
+    const queues = [...this.localQueues.values()].map(snapshot => snapshot.get(chat));
+    return queues.includes(false) && !queues.includes(true) &&
+      binding?.kind === "native" && binding.resumeId === resumeId && binding.providerId === this.sessionAgent.get(id) &&
+      !this.activeAgentExecutions().has(id) && !this.activePromptContexts.has(id) &&
+      !this.hasPendingAgentInteraction(id) &&
+      ![...this.pendingQuestionRequests.values()].some(q => q.request.sessionId === id) &&
+      !pendingLocalNotifications(chat).length;
+  }
+
   private activeAgentExecutions(): Set<string> {
     const executions = new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
     for (const [executionId, response] of this.sessionLoadResponses) {

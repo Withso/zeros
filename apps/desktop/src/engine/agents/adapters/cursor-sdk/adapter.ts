@@ -1,3 +1,5 @@
+import { stopIdleRuntime } from "../../local-runtime-idle";
+import type { CursorHostRuntime } from "./host/host-client";
 import { cursorSdkMode as sdkModeFor, cursorAutoReview as autoReviewFor } from "@zeros/protocol/agent-events";
 import { CURSOR_TEAM_ENV_VAR } from "@zeros/protocol/provider-auth";
 import { CursorUsageReconciler, cursorTokenUsage, sumCursorUsage } from "./usage-accounting";
@@ -1179,6 +1181,10 @@ function usedUnder(
 }
 
 interface Session {
+  hostState?: CursorSessionRuntime["hostState"];
+  completedRunId?: string;
+  unfinishedChild?: boolean;
+  sleeping?: { stop: Promise<void>; runId: string; checkpoint: string };
   /** Zeros-owned live execution route; deliberately not the SDK agent id. */
   zerosSessionId: string;
   cwd: string;
@@ -1316,6 +1322,7 @@ function createCursorModelState(fingerprint: string | null, authenticationContex
 }
 
 interface CursorSessionRuntime {
+  hostState?: Pick<CursorHostRuntime, "idle" | "checkpoint">;
   sdk: CursorSdkModule;
   dispose?: () => Promise<void>;
   pid?: () => number | undefined;
@@ -1513,6 +1520,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   private emitBackgroundTasks(sessionId: string): void {
     const session = this.sessions.get(sessionId), tasks = session?.backgroundShells?.tasks;
     if (!session || !tasks) return;
+    this.ctx.localRuntimeClocks?.changed(sessionId);
     this.ctx.emit.onSessionUpdate(AGENT_ID, { sessionId, update: { sessionUpdate: "background_tasks_update", tasks, waiting: tasks.length > 0 && session.promptsInFlight === 0 } });
   }
 
@@ -1646,7 +1654,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       };
     }
     this.publishModelState(this.modelState);
-    const session = [...this.sessions.values()].find(candidate => candidate.modelState === this.modelState && !candidate.disposing);
+    const session = [...this.sessions.values()].find(candidate => candidate.modelState === this.modelState && !candidate.disposing && !candidate.sleeping);
     if (session) void this.discoverModels(session.apiKey, session.modelState, session.sdk);
     return advertiseAgentCapabilities(this, this.cachedInitialize);
   }
@@ -1946,6 +1954,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     return {
       sdk: runtime.module,
       dispose: runtime.dispose,
+      hostState: runtime,
       pid: runtime.pid,
       ...(opts.executionBoundary.providerHomePath
         ? { providerHome: opts.executionBoundary.providerHomePath }
@@ -2036,6 +2045,7 @@ export class CursorSdkAdapter implements AgentAdapter {
    *  Guarded on the shapes already requested, so holding a toggle down cannot
    *  queue redundant builds. There are only two shapes, so the set is bounded. */
   private prewarmForDesiredMode(session: Session): void {
+    if (session.sleeping) return;
     const want = autoReviewFor(session.modeId);
     // Already baked into the live agent — nothing to rebuild, so nothing to warm.
     if (want === session.appliedAutoReview) return;
@@ -2486,7 +2496,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       modeId: initialMode,
       agent,
       sdk,
-      ...(runtime.dispose ? { disposeRuntime: runtime.dispose } : {}),
+      ...(runtime.dispose ? { disposeRuntime: runtime.dispose, hostState: runtime.hostState } : {}),
       ...(runtime.providerHome ? { providerHome: runtime.providerHome } : {}),
       activeRun: null,
       promptsInFlight: 0,
@@ -2696,7 +2706,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       modeId: initialMode,
       agent,
       sdk,
-      ...(runtime.dispose ? { disposeRuntime: runtime.dispose } : {}),
+      ...(runtime.dispose ? { disposeRuntime: runtime.dispose, hostState: runtime.hostState } : {}),
       ...(runtime.providerHome ? { providerHome: runtime.providerHome } : {}),
       activeRun: null,
       promptsInFlight: 0,
@@ -2767,6 +2777,35 @@ export class CursorSdkAdapter implements AgentAdapter {
     }
   }
 
+  private armIdle(session: Session): void {
+    const { zerosSessionId: id, completedRunId: runId, hostState, disposeRuntime } = session;
+    if (!runId || !hostState || !disposeRuntime || this.ctx.onHost || !this.ctx.localRuntimeIdle ||
+        this.sessions.get(id) !== session || session.sleeping || session.disposing) return;
+    const agentId = session.agent.agentId;
+    let checkpoint: string | null;
+    this.ctx.localRuntimeClocks?.arm(id, () =>
+      this.sessions.get(id) === session && !session.disposing && !session.sleeping &&
+      !session.promptsInFlight && !session.activeRun && !session.preparingPrompt && !session.configurationRefresh &&
+      !session.compacting && !session.cancelRequested && !session.interruptedTurn &&
+      !session.unfinishedChild && !session.pendingSteers?.size && !session.mcpSignIns?.size && !session.pendingToolApprovals?.size &&
+      !session.backgroundShells?.tasks.length && session.completedRunId === runId &&
+      session.agent.agentId === agentId && hostState.idle() && !!this.ctx.localRuntimeIdle?.(id, agentId),
+    async () => {
+      await session.backgroundShells?.look();
+      if (session.backgroundShells && !session.backgroundShells.confirmedIdle) return false;
+      checkpoint = await hostState.checkpoint(session.cwd, agentId, runId);
+      return !!checkpoint;
+    }, () => {
+      // The dedicated client fences callbacks by transport and lazily
+      // respawns with the same environment and execution boundary.
+      session.sleeping = { stop: stopIdleRuntime(disposeRuntime), runId, checkpoint: checkpoint! };
+      session.billing?.dispose();
+      session.billing = undefined;
+      session.store = undefined;
+      session.prewarmedAutoReview.clear();
+    });
+  }
+
   async prompt(opts: {
     sessionId: string;
     turnId?: string;
@@ -2776,6 +2815,8 @@ export class CursorSdkAdapter implements AgentAdapter {
   }): Promise<{ stopReason: StopReason; response: PromptResponse }> {
     const session = this.sessions.get(opts.sessionId);
     if (!session) return this.runPrompt(opts);
+    this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
+    session.completedRunId = undefined;
     session.promptsInFlight++;
     if (session.backgroundShells?.tasks.length) this.emitBackgroundTasks(opts.sessionId);
     try {
@@ -2803,6 +2844,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     } finally {
       await session.backgroundShells?.look();
       session.promptsInFlight--;
+      this.armIdle(session);
       if (session.backgroundShells?.tasks.length) this.emitBackgroundTasks(opts.sessionId);
     }
   }
@@ -2824,7 +2866,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       });
     }
 
-    void this.discoverModels(session.apiKey, session.modelState, session.sdk);
+    if (!session.sleeping) void this.discoverModels(session.apiKey, session.modelState, session.sdk);
     if (onCursorHost(session.env)) await checkCursorHostCheckout(session.cwd);
     const message = buildUserMessage(opts.prompt);
     // Retry after a Cursor turn that stopped part-way continues that saved
@@ -3191,7 +3233,10 @@ export class CursorSdkAdapter implements AgentAdapter {
             canReadFinal: () => !session.cancelRequested,
             ownsUpdates: () => this.sessions.get(opts.sessionId) === session && session.activeRun === run,
           });
-        } finally { transcripts.dispose(); }
+        } finally {
+          if (this.ctx.localRuntimeIdle && translator.hasUnfinishedChild) session.unfinishedChild = true;
+          transcripts.dispose();
+        }
         if (session.activeRun === run) {
           session.activeRun = null;
           this.finishPendingSteers(session);
@@ -3267,6 +3312,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         translator.recoverFinalAnswer(waitResult?.result);
         const stopReason = translator.stopReason;
         session.interruptedTurn = false;
+        if (stopReason === "end_turn") session.completedRunId = run.id;
         return {
           stopReason,
           response: {
@@ -3422,6 +3468,9 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (session.promptsInFlight > 0 || session.compacting || session.activeRun || session.preparingPrompt || session.configurationRefresh) {
       throw new Error("Cursor is busy. Wait for the current run to finish before compacting context.");
     }
+    if (session.sleeping) await this.ensureSessionConfiguration(session);
+    this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
+    session.completedRunId = undefined;
     const agent = session.agent;
     if (!agent.summarize) throw new Error("Cursor SDK context compaction is unavailable.");
     session.cancelRequested = false;
@@ -3456,6 +3505,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       if (result?.status?.toLowerCase() !== "finished" && !translator.sawTerminal) {
         throw new Error("Cursor disconnected before confirming that context compaction finished.");
       }
+      session.completedRunId = run.id;
     } catch (error) {
       await run?.cancel().catch(() => {});
       if (ownsSession() && !session.cancelRequested) throw this.classifyPrompt(session, error);
@@ -3464,6 +3514,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       finally {
         if (session.activeRun === run) session.activeRun = null;
         if (session.compacting === compaction) session.compacting = undefined;
+        this.armIdle(session);
         releasePrompts();
       }
     }
@@ -3563,11 +3614,19 @@ export class CursorSdkAdapter implements AgentAdapter {
       const catalog = this.mcpCatalog(session.mcpServers, session.blockedMcpServers);
       const catalogChanged = catalog.key !== session.appliedMcpCatalog;
       const credentialChanged = session.apiKey !== session.appliedApiKey;
-      if (!catalogChanged && !credentialChanged && want === session.appliedAutoReview) return;
+      const sleeping = session.sleeping;
+      if (!sleeping && !catalogChanged && !credentialChanged && want === session.appliedAutoReview) return;
       if (session.activeRun) throw new Error("Cursor MCP configuration cannot refresh during an active run.");
       const previous = session.agent;
       const apiKey = session.apiKey;
       const refresh = async () => {
+        if (sleeping) {
+          await sleeping.stop;
+          if (session.disposing || this.sessions.get(session.zerosSessionId) !== session) return;
+          if (await session.hostState?.checkpoint(session.cwd, previous.agentId, sleeping.runId) !== sleeping.checkpoint)
+            throw new Error("Cursor session is no longer live.");
+          if (session.disposing || this.sessions.get(session.zerosSessionId) !== session) return;
+        }
         const sessionMcp = this.mcpServers(catalog.servers, session.env, session.cwd);
         const model = this.modelSelection(session.modelId, session.modelState, session.env, "loadSession");
         // A changed key can briefly hold the previous account's model state, so
@@ -3588,19 +3647,30 @@ export class CursorSdkAdapter implements AgentAdapter {
           agent.close?.();
           return;
         }
+        if (sleeping && agent.agentId !== previous.agentId) {
+          agent.close?.();
+          throw new Error("Cursor session is no longer live.");
+        }
+        session.sleeping = undefined;
         // The host proxy owns an individual native handle, not just agentId;
         // releasing the old executor cannot close the replacement conversation.
         session.agent = agent;
         session.appliedApiKey = apiKey;
         session.appliedAutoReview = want;
         session.appliedMcpCatalog = catalog.key;
-        if (previous !== agent) previous.close?.();
+        if (!sleeping && previous !== agent) previous.close?.();
       };
-      const pending = refresh();
+      // All senders joining a wake must see the same non-rebuildable failure.
+      const pending = sleeping ? refresh().catch(err => {
+        sleeping.stop = stopIdleRuntime(session.disposeRuntime!);
+        throw new AgentFailureError({ kind: "protocol-error", stage: "prompt", agentId: AGENT_ID,
+          message: err instanceof Error ? err.message : String(err) });
+      }) : refresh();
       session.configurationRefresh = pending;
       try {
         await pending;
       } catch (err) {
+        if (sleeping) throw err;
         // Keep the prior mode-only recovery behavior. A stale tool catalog or
         // a replaced credential must instead fail before submitting the
         // prompt: the old handle would keep running under the previous key.
@@ -3656,6 +3726,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     // cancel branch instead of throwing AGENT_PROMPT_FAILED. Matters when a
     // session is superseded mid-turn (one-live-session-per-chat teardown in the
     // engine) — mirrors the claude/codex deliberate-teardown semantics.
+    this.ctx.localRuntimeClocks?.cancel(sessionId);
     session.billing?.dispose();
     session.cancelRequested = true;
     session.compacting?.stop.abort();
@@ -3678,7 +3749,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       // teardown that does observe a real process-group stop.
     }
     try {
-      session.agent.close?.();
+      if (!session.sleeping) session.agent.close?.();
     } catch {
       /* ignore */
     }

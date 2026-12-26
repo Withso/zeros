@@ -1,3 +1,8 @@
+import { stopIdleRuntime } from "../../local-runtime-idle";
+import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
+import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
+import type { ThreadReadResponse } from "./generated/v2/ThreadReadResponse";
+import type { ThreadQueueListResponse } from "./generated/v2/ThreadQueueListResponse";
 import { homedir } from "node:os";
 import { manageCodexProviders } from "./custom-providers";
 import { legacyCodexConnections } from "@zeros/protocol/codex-mcp-inventory";
@@ -348,6 +353,12 @@ function selectedFastTier(session: CodexSession, model: string | undefined): str
 }
 
 export interface CodexSession {
+  idleStop?: Promise<void>;
+  waking?: Promise<CodexSession>;
+  deleted?: boolean;
+  lastCompletedTurn?: string;
+  idleInventory?: Awaited<ReturnType<typeof readCodexSessionInventory>>;
+  idleGoal?: AgentGoal | null;
   exactModelFailure?: Error;
   modelSelection: FallbackModelSelection;
   readonly modelState: AccountModelState<CodexAdvertisedModel[]>;
@@ -550,6 +561,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     sessionTools: {
       inventory: async ({ sessionId }) => {
         const session = this.requireSession(sessionId);
+        if (session.idleStop && session.idleInventory) return session.idleInventory;
         const result = await readCodexSessionInventory(
           session.runtime,
           session.threadId,
@@ -584,6 +596,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       },
       list: async ({ sessionId }) => {
         const session = this.requireSession(sessionId);
+        if (session.idleStop && session.idleInventory) {
+          const { groups: _groups, ...snapshot } = session.idleInventory;
+          return snapshot;
+        }
         const result = await readCodexSessionTools(
           session.runtime,
           session.threadId,
@@ -598,7 +614,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         };
       },
       authenticate: async ({ sessionId, toolId }) => {
-        const session = this.requireSession(sessionId);
+        const session = await this.wake(this.requireSession(sessionId));
+        this.ctx.localRuntimeClocks?.changed(sessionId);
         if (session.excludedMcpServers.has(toolId) || session.mcpNames.unavailable.some((server) => server.id === toolId))
           throw new Error("This tool is not connected to the chat.");
         const key = JSON.stringify([sessionId, toolId]);
@@ -988,6 +1005,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async getGoal(opts: { sessionId: string }): Promise<AgentGoal | null> {
     const session = this.requireSession(opts.sessionId);
+    if (session.idleStop) return session.idleGoal ?? null;
     const response = await session.runtime.requestTyped<
       "thread/goal/get",
       ThreadGoalGetResponse
@@ -1004,7 +1022,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       tokenBudget?: number | null;
     };
   }): Promise<AgentGoal> {
-    const session = this.requireSession(opts.sessionId);
+    const session = await this.wake(this.requireSession(opts.sessionId));
+    this.ctx.localRuntimeClocks?.changed(opts.sessionId);
     const response = await session.runtime.requestTyped<
       "thread/goal/set",
       ThreadGoalSetResponse
@@ -1018,7 +1037,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async clearGoal(opts: { sessionId: string; origin?: "user" }): Promise<void> {
-    const session = this.requireSession(opts.sessionId);
+    const session = await this.wake(this.requireSession(opts.sessionId));
+    this.ctx.localRuntimeClocks?.changed(opts.sessionId);
     await session.runtime.requestTyped("thread/goal/clear", {
       threadId: session.threadId,
       ...(opts.origin ? { origin: opts.origin } : {}),
@@ -1030,7 +1050,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     sessionId: string;
     retryId: string;
   }): Promise<void> {
-    const session = this.requireSession(opts.sessionId);
+    const session = await this.wake(this.requireSession(opts.sessionId));
+    this.ctx.localRuntimeClocks?.changed(opts.sessionId);
     const inFlight = session.guardianRetryOperations.get(opts.retryId);
     if (inFlight) return inFlight;
     const event = session.guardianDeniedActions.get(opts.retryId);
@@ -1066,6 +1087,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async initializeSession(sessionId: string): Promise<InitializeResponse> {
     const session = this.sessions.get(sessionId);
+    if (session?.idleStop) return advertiseAgentCapabilities(this, this.initializeResponse());
     const base = buildInitializeResponse();
     if (!session || !session.runtimeAlive || this.disposing.has(sessionId))
       return advertiseAgentCapabilities(this, base);
@@ -1421,6 +1443,84 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return listCodexSessions({ cwd: opts.cwd });
   }
 
+  private async savedTurn(runtime: CodexAppServerHandle, threadId: string, expected: string | undefined): Promise<boolean> {
+    if (!expected) return false;
+    const { data } = await runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
+      "thread/turns/list", { threadId, limit: 1, itemsView: "notLoaded" });
+    return data[0]?.id === expected && data[0].status === "completed";
+  }
+
+  private armIdle(s: CodexSession): void {
+    const id = s.zerosSessionId;
+    if (!this.ctx.localRuntimeIdle || this.ctx.onHost || this.sessions.get(id) !== s || s.idleStop) return;
+    this.ctx.localRuntimeClocks?.arm(id, () =>
+      this.sessions.get(id) === s && s.runtimeAlive && s.runtime.idle === true && !s.accountCheck &&
+      !s.deleted && !s.needsHistoryReplay &&
+      !s.exactModelFailure && !s.turnActive && !this.promptCancellations.has(id) &&
+      !s.activeTurnId && !s.activeTurns.size && !s.turnCommands.size && !s.activeTurnSettings?.pending &&
+      !s.cancelRequested && Date.now() >= s.postCancelInterruptUntil && !s.pendingConnection &&
+      !s.pendingApprovals.size && !s.pendingQuestions.size && !s.pendingAsyncQuestions.size &&
+      !s.guardianRetryOperations.size && !s.notifications.hasPendingRuntimeWork &&
+      !s.backgroundTasks.size && !s.backgroundWaiting && !s.backgroundStopOperations.size &&
+      !!this.ctx.localRuntimeIdle?.(id, s.threadId),
+    async () => {
+      const descendants = await collectLoadedDescendantThreadIds(
+        (method, params, options) => s.runtime.request(method, params, options), s.threadId);
+      const threads = new Set([...s.backgroundThreadIds, ...descendants]);
+      if (!threads.has(s.threadId) || threads.size >= MAX_CODEX_BACKGROUND_THREADS) return false;
+      for (const threadId of threads) {
+        const { thread } = await s.runtime.requestTyped<"thread/read", ThreadReadResponse>(
+          "thread/read", { threadId, includeTurns: false });
+        if (thread.id !== threadId || thread.status.type !== "idle" ||
+            (threadId === s.threadId && (!thread.path || thread.ephemeral !== false))) return false;
+        const queue = await s.runtime.requestTyped<"thread/queue/list", ThreadQueueListResponse>(
+          "thread/queue/list", { threadId, limit: 1 });
+        if (queue.data.length || queue.nextCursor !== null) return false;
+        const { goal } = await s.runtime.requestTyped<"thread/goal/get", ThreadGoalGetResponse>("thread/goal/get", { threadId });
+        if (goal !== null && goal.status !== "complete") return false;
+        if (threadId === s.threadId) s.idleGoal = goal ? canonicalGoal(goal) : null;
+        const terminals = await s.runtime.requestTyped<"thread/backgroundTerminals/list", ThreadBackgroundTerminalsListResponse>(
+          "thread/backgroundTerminals/list", { threadId, limit: 1 });
+        if (terminals.data.length || terminals.nextCursor !== null) return false;
+      }
+      if (!await this.savedTurn(s.runtime, s.threadId, s.lastCompletedTurn)) return false;
+      // Keep metadata reads independent of the sleeping transport.
+      s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
+      return true;
+    }, () => {
+      s.runtimeAlive = false;
+      s.idleStop = stopIdleRuntime(() => s.runtime.dispose());
+    });
+  }
+
+  private async wake(s: CodexSession): Promise<CodexSession> {
+    if (!s.idleStop) return s;
+    const id = s.zerosSessionId;
+    const resume = async () => {
+      await s.idleStop;
+      if (this.sessions.get(id) !== s) throw codexDisconnectedFailure();
+      const update = s.pendingConnection;
+      const env = update ? withProviderConnection(s.env, update) : s.env;
+      const from = nativeHistoryRoot("codex", s.env), to = nativeHistoryRoot("codex", env);
+      if (from !== to) await carryCodexThread({ from, to, threadId: s.threadId });
+      const { session } = await this.bootSession({
+        ...s.boot, idleOwner: s, kind: "resume", resumeThreadId: s.threadId, zerosSessionId: id,
+        authenticationContext: update?.authenticationContext ?? s.boot.authenticationContext,
+        cwd: s.cwd, env: { ...env, ZEROS_PERMISSION_MODE: s.modeId }, cliBinary: update?.cliBinary ?? s.cliBinary,
+        territory: s.territory, executionBoundary: s.executionBoundary,
+      });
+      this.armIdle(session);
+      return session;
+    };
+    // The renderer retries expired sessions by rebuilding. Idle resume must
+    // never enter that path, even if the native rollout disappeared.
+    return s.waking ??= resume().catch(error => {
+      s.waking = undefined;
+      throw new AgentFailureError({ kind: "protocol-error", stage: "prompt", agentId: AGENT_ID,
+        message: error instanceof Error ? error.message : String(error) });
+    });
+  }
+
   async prompt(opts: {
     sessionId: string;
     turnId?: string;
@@ -1432,8 +1532,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const prompts = this.promptCancellations.get(opts.sessionId) ?? new Set<AbortController>();
     this.promptCancellations.set(opts.sessionId, prompts);
     prompts.add(cancellation);
+    this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
     try {
-      return await this.promptWithCancellation(opts, cancellation.signal);
+      const result = await this.promptWithCancellation(opts, cancellation.signal);
+      const session = this.sessions.get(opts.sessionId);
+      if (session && result.stopReason === "end_turn") this.armIdle(session);
+      return result;
     } finally {
       prompts.delete(cancellation);
       if (!prompts.size && this.promptCancellations.get(opts.sessionId) === prompts)
@@ -1452,7 +1556,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // "unknown codex session" Error → protocol-error → red "Agent error"
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
-    const connection = !staged || staged.turnActive ? undefined
+    if (staged?.idleStop) await this.wake(staged);
+    const connection = !staged || staged.idleStop || staged.turnActive ? undefined
       : staged.pendingConnection ?? (this.hidesByOldList(staged) ? { keys: [], env: {} } : undefined);
     if (staged && connection) {
       // A connection change that landed during the previous turn, or a new list of what to hide.
@@ -1736,6 +1841,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         );
         throw providerErrorFailure("codex", native, "prompt");
       }
+      session.lastCompletedTurn = result.turnId;
       // Collab subagents outlive the PARENT turn: codex ends the parent's
       // turn the moment its own tail message is done, while spawned agent
       // threads keep running and keep streaming items into this session.
@@ -1868,8 +1974,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  compacted" row) and re-reports usage via `thread/tokenUsage/updated`,
    *  so no bookkeeping happens here. */
   async compactContext(opts: { sessionId: string }): Promise<void> {
-    const session = this.sessions.get(opts.sessionId);
-    if (!session) throw codexDisconnectedFailure();
+    const current = this.sessions.get(opts.sessionId);
+    if (!current) throw codexDisconnectedFailure();
+    const session = current.idleStop ? await this.wake(current) : current;
+    this.ctx.localRuntimeClocks?.changed(opts.sessionId);
     if (!session.runtimeAlive) throw codexDisconnectedFailure();
     // User-initiated → the contextCompaction item this triggers renders as
     // a STANDALONE transcript row (rawInput.trigger "manual"), not inside
@@ -2209,7 +2317,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async updateCredentials(opts: ProviderCredentialUpdate): Promise<void> {
     const session = this.sessions.get(opts.sessionId);
     if (!session) return;
-    if (session.turnActive) {
+    if (session.turnActive || session.idleStop) {
       session.pendingConnection = opts;
       return;
     }
@@ -2360,6 +2468,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         ?? [...session.pendingAsyncQuestions.values()].find((request) => request.nativeRequestId === opts.nativeRequestId);
       if (asyncRequest) {
         session.pendingAsyncQuestions.delete(asyncRequest.questionId);
+        this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
         this.settleQuestionRecord(session, asyncRequest.questionId, asyncRequest, opts.response.outcome);
         return true;
       }
@@ -2413,6 +2522,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   ): boolean {
     const pending = session.pendingQuestions.get(questionId);
     if (!pending || !session.pendingQuestions.delete(questionId)) return false;
+    this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
     // The MCP mapper fails closed: a submitted value that does not satisfy the
     // requested schema is delivered as `cancel`, not as an answer. Receipt what
     // reached the server, not what the user intended, so the timeline can never
@@ -2562,6 +2672,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async disposeSession(sessionId: string): Promise<void> {
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    this.ctx.localRuntimeClocks?.cancel(sessionId);
     s.cancelRequested = true;
     s.notifications.endAgentActivity();
     this.clearBackgroundTaskPoll(s);
@@ -2608,6 +2719,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.latestRateLimitSnapshot = null;
     const all = Array.from(this.sessions.values());
     for (const s of all) {
+      this.ctx.localRuntimeClocks?.cancel(s.zerosSessionId);
       s.cancelRequested = true;
       s.notifications.endAgentActivity();
       this.disposing.add(s.zerosSessionId);
@@ -2642,6 +2754,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Shared boot path for `newSession` and `loadSession`. */
   private async bootSession(opts: {
+    idleOwner?: CodexSession;
     authenticationContext?: string;
     cwd: string;
     env?: Record<string, string>;
@@ -2666,6 +2779,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const zerosSessionId = opts.zerosSessionId ?? randomUUID();
     const modelDiscovery = this.modelDiscovery;
     const modelState = modelDiscovery.capture(opts.authenticationContext);
+    // Idle release preserves the logical session directory across a refused resume.
+    const removeFailedBoot = async () => {
+      if (!opts.idleOwner) await removeSessionDir(zerosSessionId).catch(() => {});
+    };
     try {
       await ensureSessionDir(zerosSessionId);
       await writeSessionMeta(zerosSessionId, {
@@ -2675,7 +2792,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         createdAt: Date.now(),
       });
     } catch (err) {
-      await removeSessionDir(zerosSessionId).catch(() => {});
+      await removeFailedBoot();
       throw err;
     }
 
@@ -2713,13 +2830,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ? { configArgs: codexHostSandboxArgs(hostHidden, opts.cwd, process.platform, fixedFor(opts.env)) }
             : this.ctx.onHost ? { configArgs: codexFixedArgs(fixedFor(opts.env)) } : {}),
           onApprovalRequest: (request) =>
-            this.handleApprovalRequest(session, request),
+            !session?.idleStop && this.handleApprovalRequest(session, request),
           onApprovalSettled: (permissionId) =>
-            this.handleApprovalSettled(session, permissionId),
+            !session?.idleStop && this.handleApprovalSettled(session, permissionId),
           onUserInputRequest: (request) =>
-            this.handleUserInputRequest(session, request),
+            !session?.idleStop && this.handleUserInputRequest(session, request),
           onUserInputSettled: (questionId) =>
-            this.handleUserInputSettled(session, questionId),
+            !session?.idleStop && this.handleUserInputSettled(session, questionId),
           onStderr: (line) => {
             this.ctx.emit.onAgentStderr(this.agentId, line);
           },
@@ -2730,13 +2847,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // A retired boot attempt must not report its exit against the
           // session that a later attempt created.
           onExit: (code, signal) => {
-            if (session && booted && session.runtime !== booted) return;
+            if (session?.idleStop || (session && booted && session.runtime !== booted)) return;
             this.handleRuntimeExit(session, code, signal);
           },
         });
         return booted;
       } catch (err) {
-        await removeSessionDir(zerosSessionId).catch(() => {});
+        await removeFailedBoot();
         // Initialize-time failures with auth-flavoured messages should
         // surface as the canonical auth-required AgentFailure so the
         // gateway flips the green dot + the UI shows the "sign in"
@@ -2810,7 +2927,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // again instead of waiting out the failed-discovery retry delay.
       modelDiscovery.invalidate(modelState);
       await runtime.dispose().catch(() => {});
-      await removeSessionDir(zerosSessionId).catch(() => {});
+      await removeFailedBoot();
       throw error;
     }
 
@@ -2822,7 +2939,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!startMode || !localAllowed) {
       modelDiscovery.invalidate(modelState);
       await runtime.dispose().catch(() => {});
-      await removeSessionDir(zerosSessionId).catch(() => {});
+      await removeFailedBoot();
       throw new AgentFailureError({
         kind: "protocol-error",
         stage: opts.kind === "resume" ? "loadSession" : "newSession",
@@ -2893,7 +3010,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           const isStaleRollout =
             classified instanceof AgentFailureError &&
             classified.failure.kind === "session-expired";
-          if (!isStaleRollout) throw classified;
+          if (opts.idleOwner || !isStaleRollout) throw classified;
           console.warn(
             `[codex-app-server] thread/resume found no rollout for ` +
               `${opts.resumeThreadId}; auto-starting a fresh thread`,
@@ -2932,13 +3049,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
         threadModel = result.model ?? null;
         modelProvider = nativeModelProvider(result.raw);
       }
+      if (opts.idleOwner && (threadId !== opts.idleOwner.threadId || startMode !== opts.idleOwner.modeId ||
+          !await this.savedTurn(runtime, threadId, opts.idleOwner.lastCompletedTurn) ||
+          this.sessions.get(zerosSessionId) !== opts.idleOwner)) throw codexDisconnectedFailure();
       const mismatch = exactModelFallbackError(opts.env, "OPENAI_MODEL", threadModel ?? "");
       if (mismatch) throw mismatch;
     } catch (err) {
       const stage = opts.kind === "resume" ? "loadSession" : "newSession";
       this.refreshModelsAfterRejection({ modelDiscovery, modelState, runtime }, err);
       const runtimeFailure = await withRuntimeDisposeFailure(runtime, err);
-      await removeSessionDir(zerosSessionId).catch(() => {});
+      await removeFailedBoot();
       // thread/resume against a rollout codex has cleaned up surfaces
       // as a "no rollout found"-shaped error. Classify so the UI's
       // session-expired pill renders instead of a generic alert. The
@@ -2975,6 +3095,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return this.sessions.get(zerosSessionId) === session ? artwork : undefined;
       },
       emit: (notification: SessionNotification) => {
+        if (session?.idleStop) return;
         const update = notification.update;
         if (session && this.sessions.get(zerosSessionId) === session && update.sessionUpdate === "model_fallback") {
           const failure = exactModelFallbackError(session.env, "OPENAI_MODEL", update.toModel);
@@ -3094,6 +3215,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       guardianRetryOperations: new Map(),
       goalSnapshotEpoch: 0,
     };
+    if (opts.idleOwner) {
+      session.threadModel ??= opts.idleOwner.threadModel;
+      session.lastCompletedTurn = opts.idleOwner.lastCompletedTurn;
+      session.checkFailed = opts.idleOwner.checkFailed;
+      session.modelSelection = opts.idleOwner.modelSelection;
+      session.guardianDeniedActions = opts.idleOwner.guardianDeniedActions;
+      session.guardianRetryByReviewId = opts.idleOwner.guardianRetryByReviewId;
+    }
     this.sessions.set(zerosSessionId, session);
 
     // Goal state is keyed server state. Publish the exact native snapshot once
@@ -3129,7 +3258,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const onThreadDeleted = (deleted: ThreadDeletedNotification) => {
       if (this.sessions.get(session.zerosSessionId) !== session) return;
       this.forgetBackgroundThread(session, deleted.threadId);
-      if (deleted.threadId !== session.threadId) return;
+      if (deleted.threadId !== session.threadId || session.idleStop) return;
+      session.deleted = true;
       this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: session.zerosSessionId,
         update: {
@@ -3225,6 +3355,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Case 1 — crash before the session object was assigned (during boot).
     if (!session) return;
 
+    this.ctx.localRuntimeClocks?.cancel(session.zerosSessionId);
     session.runtimeAlive = false;
     session.runtimeExit = { code, signal };
     session.notifications.endAgentActivity();
@@ -3527,6 +3658,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   private emitBackgroundTasks(session: CodexSession): void {
+    this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
     const waiting =
       session.backgroundTasks.size > 0 && session.activeTurns.size === 0;
     session.backgroundWaiting = waiting;
@@ -3783,6 +3915,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     runtime: CodexAppServerHandle,
   ): void {
+    if (this.ctx.localRuntimeIdle) {
+      for (const method of ["thread/status/changed", "thread/queue/changed", "thread/goal/updated", "thread/goal/cleared",
+        "turn/started", "turn/completed", "item/started", "item/completed", "mcpServer/oauthLogin/completed"]) {
+        runtime.onNotification(method, () => {
+          if (this.sessions.get(session.zerosSessionId) === session && !session.idleStop)
+            this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
+        });
+      }
+    }
     const track = (threadId: unknown, turnId: unknown): void => {
       if (typeof threadId !== "string" || typeof turnId !== "string") return;
       if (
@@ -3853,6 +3994,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     runtime.onNotification("turn/completed", (params) => {
       const p = params as { threadId?: string; turn?: { id?: string; status?: string } };
       if (typeof p?.threadId === "string") {
+        if (p.threadId === session.threadId && p.turn?.status === "completed") session.lastCompletedTurn = p.turn.id;
         const commands = session.turnCommands.get(p.threadId);
         if (commands && commands.turnId === p.turn?.id) {
           session.turnCommands.delete(p.threadId);
@@ -3951,6 +4093,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     response?: RequestPermissionResponse,
   ): boolean {
     const pending = session.pendingApprovals.get(permissionId);
+    this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
     if (!pending || !session.pendingApprovals.delete(permissionId)) {
       return false;
     }
@@ -4238,6 +4381,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     ]);
     for (const m of methods) {
       runtime.onNotification(m, (params) => {
+        const session = this.sessions.get(owner.zerosSessionId);
+        if (session?.runtime !== runtime || session.idleStop) return;
         if (FIRST_OUTPUT_METHODS.has(m) && (params as { threadId?: string }).threadId === owner.threadId) {
           this.reportFirstOutput(owner.zerosSessionId);
         }
@@ -4296,7 +4441,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       };
       if (params.threadId !== owner.threadId) return;
       const session = this.sessions.get(owner.zerosSessionId);
-      if (session) session.goalSnapshotEpoch += 1;
+      if (!session || session.runtime !== runtime || session.idleStop) return;
+      session.goalSnapshotEpoch += 1;
       this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: owner.zerosSessionId,
         update: {
@@ -4309,7 +4455,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const params = rawParams as { threadId: string };
       if (params.threadId !== owner.threadId) return;
       const session = this.sessions.get(owner.zerosSessionId);
-      if (session) session.goalSnapshotEpoch += 1;
+      if (!session || session.runtime !== runtime || session.idleStop) return;
+      session.goalSnapshotEpoch += 1;
       this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: owner.zerosSessionId,
         update: { sessionUpdate: "goal_update", goal: null },

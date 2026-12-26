@@ -39,6 +39,11 @@ export class CursorBackgroundShells {
   private again = false;
   private timer?: NodeJS.Timeout;
   private closed = false;
+  private confirmed = false;
+
+  get confirmedIdle(): boolean {
+    return this.confirmed && !this.closed && !this.running.size && !this.stopping.size && !this.flight;
+  }
 
   constructor(private readonly options: {
     home: string; cwd: string; dataDir?: string; cursor(): number | undefined; changed(): void; processes?: () => Promise<Processes>; pollMs?: number;
@@ -55,7 +60,15 @@ export class CursorBackgroundShells {
     if (this.closed) return Promise.resolve();
     this.again = true;
     return this.flight ??= (async () => {
-      try { while (this.again && !this.closed) { this.again = false; await this.read(); } }
+      try {
+        while (this.again && !this.closed) {
+          this.again = false;
+          this.confirmed = false;
+          const pid = this.options.cursor();
+          await this.read();
+          this.confirmed = pid !== undefined && this.options.cursor() === pid;
+        }
+      }
       catch { /* Without a list of processes nothing is known to have begun or ended. */ }
       finally { this.flight = undefined; this.schedule(); }
     })();
@@ -98,7 +111,10 @@ export class CursorBackgroundShells {
 
   private async read(): Promise<void> {
     const cursor = this.options.cursor();
-    const files = cursor === undefined ? [] : await ownedTranscriptPath(this.root, this.folder).then(folder => readdir(folder)).catch(() => []);
+    const files = cursor === undefined ? [] : await ownedTranscriptPath(this.root, this.folder).then(folder => readdir(folder)).catch(error => {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    });
     const records = [];
     for (const file of files) if (/^\d{1,12}\.txt$/.test(file)) {
       const record = await this.record(file, true);

@@ -57,6 +57,7 @@ import type {
   AgentSteeredMessage,
   WorkspaceResponseMessage,
 } from "../../platform/bridge/messages";
+import { publishLocalQueue, replayLocalQueues } from "./local-queue-presence";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { refreshAgentModelCatalog } from "./refresh-agent-model-catalog";
@@ -1482,9 +1483,17 @@ export function AgentSessionsProvider({
     const reason = queue.pauseReason(chatId);
     void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
+  const publishQueue = useCallback((chatId: string) => {
+    const pending = !!sendQueueRef.current.get(chatId)?.length;
+    // Until the journal read completes, an empty in-memory queue proves nothing.
+    if ((pending || localQueueReadRef.current.has(chatId)) && isLocalQueueChat(chatId))
+      publishLocalQueue(bridge, chatId, pending);
+  }, [bridge, isLocalQueueChat]);
   useEffect(() => {
     const queue = sendQueueRef.current;
+    const unsubscribe = replayLocalQueues(bridge, localQueueReadRef.current, queue, publishQueue);
     queue.onChange = chatId => {
+      publishQueue(chatId);
       if (localQueueSavesRef.current.has(chatId)) return;
       localQueueSavesRef.current.add(chatId);
       queueMicrotask(() => {
@@ -1492,8 +1501,8 @@ export function AgentSessionsProvider({
         saveLocalQueue(chatId);
       });
     };
-    return () => { queue.onChange = undefined; };
-  }, [saveLocalQueue]);
+    return () => { unsubscribe?.(); queue.onChange = undefined; };
+  }, [bridge, publishQueue, saveLocalQueue]);
   /** Bring back a Local chat's saved follow-ups once its history is resident.
    * They return paused, in the queue card, so nothing is sent until the user
    * chooses Send now. A queue that was still flowing reads as paused by the reload. */
@@ -1508,11 +1517,11 @@ export function AgentSessionsProvider({
     const queued = sendQueueRef.current.get(chatId) ?? [];
     const known = new Set([...queued.map(entry => entry.bubbleId), ...slot.messages.map(message => message.id)]);
     const { entries, bubbles } = restoredLocalQueue(chatId, saved.entries, known);
-    if (entries.length === 0) { saveLocalQueue(chatId); return; }
+    if (entries.length === 0) { saveLocalQueue(chatId); publishQueue(chatId); return; }
     getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles] });
     sendQueueRef.current.set(chatId, [...queued, ...entries]);
     pauseQueue(chatId, sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload");
-  }, [getStore, isLocalQueueChat, pauseQueue, saveLocalQueue]);
+  }, [getStore, isLocalQueueChat, pauseQueue, publishQueue, saveLocalQueue]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;
   /** Closing, resetting or switching a chat discards its follow-ups, in memory
