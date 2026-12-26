@@ -271,6 +271,12 @@ export function canForkTurn(live: boolean, outputText: string): boolean {
   return !live && outputText.trim().length > 0;
 }
 
+/** A path's last three folders; "…/" stands for the ones before them. */
+function lastFolders(path: string): string {
+  const folders = path.split("/").slice(0, -1);
+  return (folders.length > 3 ? ["…", ...folders.slice(-3)] : folders).join("/");
+}
+
 function baseName(p: string): string {
   const i = p.lastIndexOf("/");
   return i >= 0 ? p.slice(i + 1) : p;
@@ -369,7 +375,7 @@ export const TurnFileRow = memo(function TurnFileRow({
     if (previewable && previewEnabled) prefetchWorkspaceFileDiff(diffQuery);
   }, [diffQuery, previewable, previewEnabled]);
 
-  const folder = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")));
+  const folder = lastFolders(file.path);
   const row = (
     <Button
       type="button"

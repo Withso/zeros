@@ -33,11 +33,26 @@ const show = (path: string) =>
 const folder = () => host.querySelector("[data-slot=truncate-start]");
 
 it("shows the folder behind the name, so two files with one name differ", () => {
-  show("apps/shop/src/payment/index.ts");
-  expect(folder()?.textContent).toBe("apps/shop/src/payment");
+  show("shop/src/payment/index.ts");
+  expect(folder()?.textContent).toBe("shop/src/payment");
   const name = folder()!.previousElementSibling!;
   expect(name.textContent).toBe("index.ts");
   expect(name.className).toContain("shrink-0");
+});
+
+it("shows at most the last three folders and marks what it left out", () => {
+  show("apps/storefront/src/features/checkout/components/payment/index.ts");
+  expect(folder()?.textContent).toBe("…/checkout/components/payment");
+});
+
+it("keeps the whole path in the row's name for two files with the same last folders", () => {
+  const label = () => host.querySelector("[data-turn-file]")?.getAttribute("aria-label");
+  show("apps/shop/src/checkout/payment/index.ts");
+  expect(folder()?.textContent).toBe("…/src/checkout/payment");
+  expect(label()).toContain("apps/shop/src/checkout/payment/index.ts");
+  show("apps/admin/src/checkout/payment/index.ts");
+  expect(folder()?.textContent).toBe("…/src/checkout/payment");
+  expect(label()).toContain("apps/admin/src/checkout/payment/index.ts");
 });
 
 it("shows only the name of a file without a folder", () => {
