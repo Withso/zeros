@@ -1,0 +1,39 @@
+name: Windows terminal
+on:
+  push:
+    branches: [conductor/windows-look]
+permissions:
+  contents: read
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        state: [after]
+        include:
+          - { os: windows-2022, state: before }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - if: matrix.state == 'before'
+        shell: bash
+        run: |
+          python - <<'P'
+          p='apps/desktop/src/engine/host/windows-terminal.cs'; s=open(p,encoding='utf-8').read()
+          i=s.index('        return "(if /i'); j=s.index(';',i)
+          s=s[:i]+r'return "(if /i not \"%CD:~0,2%\"==\"" + letter + ":\" pushd \"" + letter + ":\\%CD:~" + (root.Length + 1) + "%\") & " + name + " $* & popd"'+s[j:]
+          open(p,'w',encoding='utf-8').write(s)
+          P
+          grep -n 'return "(if' apps/desktop/src/engine/host/windows-terminal.cs
+      - run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/windows-terminal.test.ts
+
