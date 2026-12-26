@@ -134,7 +134,7 @@ extension SessionModel {
         let composer = composer
         guard !composer.isLeaving else { return composer.send { _ in } }
         guard canSendMessage else { return }
-        if composer.items.isEmpty, SessionAnswering.take(composer.text.sent, [], in: self) { return composer.clear() }
+        if composer.items.isEmpty, SessionAnswering.take(composer.text.sent, in: self) { return composer.clear() }
         if composer.items.isEmpty, editing == nil,
            let action = SlashCommands.action(sending: composer.text, agent: agent), perform(action) {
             return composer.clear()
