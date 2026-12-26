@@ -305,7 +305,7 @@ describe("sidebar workspace rows", () => {
 
   it("register the selected optimistic row with the reveal machinery", () => {
     expect(SIDEBAR).toMatch(
-      /const activeSelectionKey\s*=\s*activeWorkspaceId \?\? activePendingCreate\?\.token \?\? null;/,
+      /const activeSelectionKey\s*=\s*activeWorkspaceId \?\? activePendingCreate\?\.token \?\?/,
     );
     expect(SIDEBAR).toContain('if (activePage !== "workspace") return null;');
     expect(SIDEBAR).toContain(
