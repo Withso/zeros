@@ -17,8 +17,8 @@
 // Every branch is pure + data-in/data-out so the whole matrix is unit tested.
 // ──────────────────────────────────────────────────────────
 
-import type { PR, PrCheck, PrState } from "../../platform/git";
-import { checkCounts, checkOutcome } from "../workbench/tabs/review-model";
+import type { PR, PrCheck, PrChecksPartial, PrState } from "../../platform/git";
+import { checkCounts, checkOutcome, hasUnseenCheckTrouble } from "../workbench/tabs/review-model";
 import { parsePrUrl } from "./pr-url-match";
 
 export type PrIslandTone =
@@ -154,6 +154,7 @@ export interface PrStatusInputs {
     total: number;
     checks?: readonly Pick<PrCheck, "name" | "status" | "conclusion" | "required">[];
     expected?: readonly { name: string }[];
+    partial?: Pick<PrChecksPartial, "unseen">;
   } | null;
 }
 
@@ -274,6 +275,13 @@ export function isActionDisabledByIslandClaim(
     return false;
   return runningBehavior !== "prompt" || isActionGatedWhileAgentWorking(action);
 }
+
+export const PR_CHECKING_STATE: PrIslandState = {
+  kind: "checking",
+  label: "Checking mergeability…",
+  tone: "neutral",
+  actions: [],
+};
 
 /** Resolve the single state the island renders. */
 export function derivePrIslandState(
@@ -410,8 +418,10 @@ export function derivePrIslandState(
     pr.isMergeable !== false && failed === 0 && pending === 0 && waiting === 0;
   const mergeableWithChecks = pr.isMergeable === true &&
     (mergeable === "unstable" || (mergeable === "clean" || mergeable === "has_hooks") && confirmedOptional);
+  // A token that can't read every check still has GitHub's verdict that one of them hasn't passed.
+  const unseenTrouble = hasUnseenCheckTrouble(input.checks, mergeable);
   // Wait for every check: optional checks that fail, run or wait hold Merge like required ones.
-  const optionalHold = options.waitForAllChecks === true && (failed > 0 || pending > 0 || waiting > 0);
+  const optionalHold = options.waitForAllChecks === true && (failed > 0 || pending > 0 || waiting > 0 || unseenTrouble);
 
   // Auto-merge armed (here or on GitHub): GitHub merges by itself once it can, so the bar says so and offers Cancel.
   if (pr.autoMerge) {
@@ -433,18 +443,19 @@ export function derivePrIslandState(
     };
   }
   // GitHub auto-merge waits only for required checks, so with Wait for every check on it is offered only while
-  // nothing optional is still running.
+  // nothing optional is still running, which a partial list can't tell.
   const optionalRunning = rows.some((check) => check.required !== true &&
     (checkOutcome(check) === "pending" || checkOutcome(check) === "waiting"));
   const offerAutoMerge = options.autoMerge === true && pr.canEnableAutoMerge === true &&
-    !(options.waitForAllChecks === true && optionalRunning);
+    !(options.waitForAllChecks === true && (optionalRunning || !!input.checks?.partial));
   const autoMergeActions = (): PrIslandAction[] => {
     if (!offerAutoMerge) return [];
     const disabledReason = prMergeDisabledReason(pr);
     return [disabledReason ? { ...mergeWhenReadyAction, disabledReason } : mergeWhenReadyAction];
   };
   if (!optionalHold && !requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
-    const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false)]
+    const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false),
+      unseenTrouble ? "a check hasn't passed" : input.checks?.partial && mergeable === "unstable" ? "some checks may be missing" : ""]
       .filter(Boolean).join(" · ");
     const disabledReason = prMergeDisabledReason(pr);
     return {
@@ -453,6 +464,16 @@ export function derivePrIslandState(
       ...(note ? { note } : {}),
       tone: "success",
       actions: [disabledReason ? { ...mergeAction, disabledReason } : mergeAction],
+    };
+  }
+
+  if (unseenTrouble && optionalHold) {
+    return {
+      kind: "checks-unseen",
+      label: "A check hasn't passed",
+      note: "this GitHub token can't show which",
+      tone: "neutral",
+      actions: [showChecksAction],
     };
   }
 
@@ -521,9 +542,9 @@ export function derivePrIslandState(
         actions: [updateFromBaseAction],
       };
     }
-    case "blocked":
+    case "blocked": {
       if (pr.reviewDecision === "review_required") {
-        const note = reviewersNote(pr.requestedReviewers);
+        const note = shortList((pr.requestedReviewers ?? []).map((person) => person.login));
         return {
           kind: "review-required",
           label: "Waiting for review",
@@ -532,31 +553,27 @@ export function derivePrIslandState(
           actions: [],
         };
       }
+      const unseen = input.checks?.partial?.unseen ?? [];
       return {
         kind: "blocked",
         label: "Blocked from merging",
+        ...(unseen.length > 0 ? { note: `${shortList(unseen)} not shown` } : {}),
         tone: "neutral",
-        actions: [],
+        actions: unseen.length > 0 ? autoMergeActions() : [],
       };
+    }
     default:
       break;
   }
 
   // 4e. Mergeability still computing on GitHub's side, or an unknown state.
-  return {
-    kind: "checking",
-    label: "Checking mergeability…",
-    tone: "neutral",
-    actions: [],
-  };
+  return PR_CHECKING_STATE;
 }
 
-/** "priya-shah, sam-lee" — the requested reviewers, two by name and the rest
- *  as a count. */
-function reviewersNote(people: PR["requestedReviewers"]): string {
-  const logins = (people ?? []).map((person) => person.login);
-  const named = logins.slice(0, 2).join(", ");
-  return logins.length > 2 ? `${named} +${logins.length - 2}` : named;
+/** "priya-shah, sam-lee +2" — two by name and the rest as a count. */
+function shortList(names: readonly string[]): string {
+  const named = names.slice(0, 2).join(", ");
+  return names.length > 2 ? `${named} +${names.length - 2}` : named;
 }
 
 function checkFailureNote(checks: readonly { conclusion: string | null }[], optional: boolean): string {
