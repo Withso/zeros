@@ -12,6 +12,7 @@ import type { ChatThread } from "../../state/store";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { getSetting, setSetting } from "../../platform/settings";
 import { lastUserPrompt } from "./auth-prompt-recovery";
+import { HARNESS_SWITCH_TOOL_KIND } from "./harness-switch";
 import { isProviderWorkEvent } from "./transcript-notices";
 import type { AgentSessionState } from "./use-agent-session";
 
@@ -131,6 +132,10 @@ export interface LimitStop {
   at: number;
 }
 
+/** The limit before this row belongs to the agent the chat had then. */
+const movedToAnotherAgent = (event: AgentMessage): boolean => event.kind === "tool" && event.toolKind === HARNESS_SWITCH_TOOL_KIND &&
+  (event.rawInput as { harnessChanged?: unknown } | null | undefined)?.harnessChanged === true;
+
 /** The usage limit this chat's last message stopped at, when its reset is known. */
 export function limitStop(session: AgentSessionState | undefined): LimitStop | null {
   if (!session || session.transcriptState !== "resident" || session.transcriptPresentation ||
@@ -145,7 +150,7 @@ export function limitStop(session: AgentSessionState | undefined): LimitStop | n
     const event = events[index]!;
     if (event.kind === "error_notice" && !event.parentToolId && event.severity === "error" && !event.recoverable && !isQuietTranscriptNotice(event))
       return event.limitResetsAt ? { prompt, events, resetsAt: event.limitResetsAt, at: event.createdAt } : null;
-    if (isProviderWorkEvent(event)) return null;
+    if (isProviderWorkEvent(event) || movedToAnotherAgent(event)) return null;
   }
   return null;
 }
@@ -254,7 +259,7 @@ export class LimitResumes {
   /** Called every few seconds. Computers sleep and hidden windows' timers run late, so only the clock decides. */
   async tick(): Promise<void> {
     const now = this.host.now();
-    if (now - this.lastTick > 4 * LIMIT_RESUME_TICK_MS) this.notBefore = Math.max(this.notBefore, now + SETTLE_MS);
+    if (now < this.lastTick || now - this.lastTick > 4 * LIMIT_RESUME_TICK_MS) this.notBefore = now + SETTLE_MS;
     this.lastTick = now;
     this.changed(new Set([...Object.keys(waits), ...(this.host.settingOn() ? Object.keys(this.host.sessions()) : [])]));
     for (const [chatId, wait] of Object.entries(waits)) if (now > wait.resetsAt + EXPIRES_MS) this.drop(chatId);
@@ -282,8 +287,9 @@ export class LimitResumes {
       if (!stop || !this.host.idle(chatId)) throw new Error("The chat isn't ready.");
       if (!this.claim(chatId, wait)) return;
       this.notBefore = this.host.now() + BETWEEN_CHATS_MS;
-      // Resolves when a Local turn ends, so the next chat doesn't wait for it. Its failure shows on the chat's own message.
-      void this.host.retry(chatId, stop, resumedMessageId(wait.turnId)).catch(() => {});
+      // Resolves when a Local turn ends, so the next chat doesn't wait for it. A turn that fails says so in the chat;
+      // a message that never went out keeps its Retry there.
+      void this.host.retry(chatId, stop, resumedMessageId(wait.turnId)).catch((error) => console.warn("[Zeros] Couldn't resume a chat after its usage limit reset:", error));
     } catch {
       const earlier = this.tries.get(chatId), count = earlier?.turnId === wait.turnId ? earlier.count + 1 : 1;
       if (count >= MAX_TRIES) this.drop(chatId);

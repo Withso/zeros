@@ -293,6 +293,25 @@ it("starts chats that were due together one after another", async () => {
   expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(10_000);
 });
 
+it("resumes on time after the clock jumped ahead and was put right", async () => {
+  const w = window_(), id = w.stop("Local");
+  w.resumes.wait(id);
+  now = RESET + 8 * HOUR; await w.resumes.tick();
+  now = START + MINUTE;
+  await w.until(RESET + MINUTE);
+  expect(w.sent).toHaveLength(1);
+});
+
+it("says in the log why a message did not go out", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}), w = window_(), id = w.stop("Local"), failure = new Error("An attachment is gone.");
+  w.retry.mockRejectedValue(failure);
+  w.resumes.wait(id);
+  await w.until(RESET + HOUR);
+  expect(w.retry).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure);
+  warn.mockRestore();
+});
+
 it("sends one wait once with two windows open", async () => {
   const first = window_(), second = window_(), id = first.stop("Local");
   second.stop("Local");
@@ -345,6 +364,10 @@ describe("limitStop", () => {
     expect(module.limitStop(session([...stopped, prompt("next")]))).toBeNull();
     expect(module.limitStop(session(stopped, { transcriptState: "loading" }))).toBeNull();
     expect(module.limitStop(session([prompt("turn"), { ...limit("turn", RESET), parentToolId: "sub" }]))).toBeNull();
+    // The chat moved to another agent, whose limit this is not. Claude's own change of mode leaves a similar row.
+    const row = (rawInput: object) => ({ id: "row", kind: "tool", toolCallId: "row", title: "Switched", toolKind: "harness_switch", status: "completed", rawInput, createdAt: START, updatedAt: START }) as AgentMessage;
+    expect(module.limitStop(session([...stopped, row({ fromAgentId: "claude", toAgentId: "codex", harnessChanged: true })]))).toBeNull();
+    expect(module.limitStop(session([...stopped, row({ provider: "claude", fromModeId: "auto", toModeId: "default" })]))).toMatchObject({ resetsAt: RESET });
     // A message that still waits in the queue is not the last one.
     expect(module.limitStop(session([...stopped, prompt("queued", { queued: true })]))).toMatchObject({ prompt: { id: "turn" } });
     // The opening of a long turn can lie outside the loaded window.
