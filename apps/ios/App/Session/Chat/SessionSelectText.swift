@@ -3,10 +3,12 @@ import SwiftUI
 /// "Select text" of a message: all of it as Apple's selectable text, with Apple's handles and menu.
 struct SessionSelectText: View {
     let text: SessionPlainText
+    /// Takes the words you marked along to your next message. Nil where you can't write.
+    var add: ((String) -> Void)?
 
     var body: some View {
         SessionSheet(title: String(localized: "Select text"), detents: [.large]) {
-            SessionSelectableText(text: text)
+            SessionSelectableText(text: text, add: add)
                 // Its words run under the glass of the bar, as Apple's own text does.
                 .ignoresSafeArea(edges: .bottom)
         }
@@ -15,11 +17,20 @@ struct SessionSelectText: View {
 
 private struct SessionSelectableText: UIViewRepresentable {
     let text: SessionPlainText
+    let add: ((String) -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    final class Shown {
+    final class Shown: NSObject, UITextViewDelegate {
         var text: SessionPlainText?
         var size: DynamicTypeSize?
+        var add: ((String) -> Void)?
+
+        /// Apple's own menu, with "Add to chat" after Copy and what else it has.
+        func textView(_ view: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            let words = view.attributedText.attributedSubstring(from: range).string
+            guard let add, words.contains(where: { !$0.isWhitespace }) else { return nil }
+            return UIMenu(children: suggestedActions + [UIAction(title: String(localized: "Add to chat")) { _ in add(words) }])
+        }
     }
 
     func makeCoordinator() -> Shown { Shown() }
@@ -34,10 +45,12 @@ private struct SessionSelectableText: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.tintColor = UIColor(ZerosColor.ink)
         view.accessibilityIdentifier = "select-text"
+        view.delegate = context.coordinator
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.add = add
         // Set only when it changes: setting it again would drop what is selected.
         guard context.coordinator.text != text || context.coordinator.size != typeSize else { return }
         context.coordinator.text = text
