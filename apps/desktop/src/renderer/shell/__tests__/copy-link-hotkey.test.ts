@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ local: vi.fn(), cloudChat: vi.fn(), cloudWorkspace: vi.fn(), git: vi.fn() }));
+const mocks = vi.hoisted(() => ({ local: vi.fn(), cloudChat: vi.fn(), cloudWorkspace: vi.fn(), git: vi.fn(), cloudChatHasLink: true }));
 vi.mock("../../state/local-link-actions", () => ({
   copyLocalLink: mocks.local,
   useCanCopyLocalLink: (row: Workspace | null) => !!row && !row.path.startsWith("cloud://"),
@@ -13,7 +13,7 @@ vi.mock("../../state/cloud-workspace-link-actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/cloud-workspace-link-actions")>()),
   copyCloudChatLink: mocks.cloudChat,
   copyCloudWorkspaceLink: mocks.cloudWorkspace,
-  useCanCopyCloudChatLink: (row: Workspace | null) => !!row?.path.startsWith("cloud://"),
+  useCanCopyCloudChatLink: (row: Workspace | null) => mocks.cloudChatHasLink && !!row?.path.startsWith("cloud://"),
   useCanCopyCloudWorkspaceLink: (row: Workspace | null) => !!row?.path.startsWith("cloud://"),
 }));
 vi.mock("../pr/git-shortcuts", async (importOriginal) => ({
@@ -60,14 +60,16 @@ describe("⌃⌘C beside the Git keys", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   let root: Root;
   let host: HTMLDivElement;
-  // As AppShell mounts them: the Git keys first, then Copy link.
-  function Shell({ workspace, repository }: { workspace: Workspace | null; repository: boolean }) {
+  const other = { id: "ws_other", path: "/repo/.zeros/w-2", number: 2 } as Workspace;
+  const cloudId = `cloud:${org}:${ws}:${session}`;
+  type ShellProps = { workspace: Workspace | null; repository?: boolean; enabled?: boolean };
+  function Shell({ workspace, repository = true, enabled = true }: ShellProps) {
     useGitShortcutKeys(workspace && repository ? { workspace, originUrl: "git@github.com:acme/app.git" } : null);
-    useCopyLinkHotkey(workspace, true);
+    useCopyLinkHotkey(workspace, enabled);
     return createElement("div", null, createElement("textarea"), createElement("p", null, "An answer"));
   }
-  const show = (workspace: Workspace | null, repository = true) =>
-    act(() => root.render(createElement(Shell, { workspace, repository })));
+  const show = (workspace: Workspace | null, props: Omit<ShellProps, "workspace"> = {}) =>
+    act(() => root.render(createElement(Shell, { workspace, ...props })));
   const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
     const event = new KeyboardEvent("keydown", { key: "c", code: "KeyC", metaKey: true, bubbles: true, cancelable: true, ...init });
     act(() => { target.dispatchEvent(event); });
@@ -76,7 +78,8 @@ describe("⌃⌘C beside the Git keys", () => {
   const copyLink = { ctrlKey: true };
 
   beforeEach(() => {
-    for (const mock of Object.values(mocks)) mock.mockReset();
+    vi.clearAllMocks();
+    mocks.cloudChatHasLink = true;
     useWorkspaceStore.setState({ activePage: "workspace", activeChatId: null, chats: [] });
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
@@ -97,16 +100,26 @@ describe("⌃⌘C beside the Git keys", () => {
     expect(mocks.local).toHaveBeenCalledOnce();
   });
 
-  it("copies the open chat's link from Local, then cloud, then Local again", () => {
-    const cloudId = `cloud:${org}:${ws}:${session}`;
-    const chats = [chat("chat-1", local.path), chat(cloudId, cloud.path)];
-    for (const [workspace, activeChatId] of [[local, "chat-1"], [cloud, cloudId], [local, "chat-1"]] as const) {
+  it("follows the open chat and workspace, across Local and cloud and back", () => {
+    const chats = [chat("chat-1", local.path), chat("chat-2", local.path), chat(cloudId, cloud.path)];
+    for (const [workspace, activeChatId] of [
+      [local, "chat-1"], [local, "chat-2"], [other, null], [local, null], [cloud, cloudId], [cloud, null], [local, "chat-1"],
+    ] as const) {
       act(() => useWorkspaceStore.setState({ activeChatId, chats }));
       show(workspace);
       press(copyLink);
     }
-    expect(mocks.local.mock.calls).toEqual([[local, "chat-1"], [local, "chat-1"]]);
+    expect(mocks.local.mock.calls).toEqual([[local, "chat-1"], [local, "chat-2"], [other], [local], [local, "chat-1"]]);
     expect(mocks.cloudChat.mock.calls).toEqual([[cloud, cloudId]]);
+    expect(mocks.cloudWorkspace.mock.calls).toEqual([[cloud]]);
+  });
+
+  it("goes by the letter on Latin keyboards and by the key's place on others", () => {
+    show(local);
+    press({ ...copyLink, key: "с" });
+    expect(mocks.local).toHaveBeenCalledTimes(1);
+    press({ ...copyLink, key: "j" });
+    expect(mocks.local).toHaveBeenCalledTimes(1);
   });
 
   it("copies from the message box and with text selected: the keys type and copy nothing else", () => {
@@ -122,7 +135,7 @@ describe("⌃⌘C beside the Git keys", () => {
   });
 
   it("leaves held keys, other chords and a key someone else took alone", () => {
-    show(local, false);
+    show(local, { repository: false });
     for (const init of [{ ...copyLink, repeat: true }, { ...copyLink, altKey: true }, { ...copyLink, shiftKey: true }, { ...copyLink, metaKey: false },
       { ...copyLink, isComposing: true }, { ...copyLink, key: "v", code: "KeyV" }, {}, { key: "C", shiftKey: true }]) {
       expect(press(init).defaultPrevented).toBe(false);
@@ -134,10 +147,17 @@ describe("⌃⌘C beside the Git keys", () => {
     expect(mocks.local).not.toHaveBeenCalled();
   });
 
-  it("leaves the keys alone where there is no link to copy", () => {
+  it("leaves the keys alone off the workspace page and where there is no link to copy", () => {
+    show(local, { enabled: false });
+    expect(press(copyLink).defaultPrevented).toBe(false);
     show(null);
     expect(press(copyLink).defaultPrevented).toBe(false);
-    expect(mocks.local).not.toHaveBeenCalled();
+
+    mocks.cloudChatHasLink = false;
+    act(() => useWorkspaceStore.setState({ activeChatId: cloudId, chats: [chat(cloudId, cloud.path)] }));
+    show(cloud);
+    expect(press(copyLink).defaultPrevented).toBe(false);
+    for (const copy of [mocks.local, mocks.cloudChat, mocks.cloudWorkspace]) expect(copy).not.toHaveBeenCalled();
   });
 });
 
