@@ -48,11 +48,11 @@ internal class SampleScenes(
         delay(1.seconds)
         cloud.say(chat, thought("The beat decides how fast it looks. 95 ms is the time of the desktop."))
         delay(1.seconds)
-        cloud.say(chat, reading("/workspace/apps/ios/App/PuzzleGlyph.swift"))
+        cloud.say(chat, reading("/workspace/ios/App/PuzzleGlyph.swift"))
         delay(1.seconds)
         cloud.say(chat, agent("The time of a row stands in one place, so I change it there."))
         delay(1.seconds)
-        val file = "/workspace/apps/ios/App/PuzzleGlyph.swift"
+        val file = "/workspace/ios/App/PuzzleGlyph.swift"
         cloud.say(chat, editing(file, line = 118, "-let beat = 95.0", "+let beat = 80.0", " let slide = 140.0"))
         delay(1.seconds)
         cloud.say(chat, running("pnpm test:ios", "Run the iOS tests", "✓ PuzzleVectorTests 12 passed\n"))

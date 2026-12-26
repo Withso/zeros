@@ -80,8 +80,8 @@ internal class SampleContent(
             person("how does the run stream loader work on iOS?"),
             reading(GLYPH),
             reading(LEAD),
-            reading("/workspace/apps/ios/Tests/PuzzleVectorTests.swift"),
-            reading("/workspace/apps/desktop/src/renderer/shared/ui/run-stream.tsx"),
+            reading("/workspace/ios/Tests/PuzzleVectorTests.swift"),
+            reading("/workspace/desktop/src/renderer/shared/ui/run-stream.tsx"),
             agent(
                 """
                 It is already in the app. `PuzzleGlyph` draws it with the same pattern and the same timing as the Mac:
@@ -114,7 +114,7 @@ internal class SampleContent(
                 " let round = 1520.0",
             ),
             running(
-                command = "cd apps/ios && pnpm test:ios --sizes compact,regular",
+                command = "cd ios && pnpm test:ios --sizes compact,regular",
                 description = "Run the iOS tests",
                 output = "✓ ZerosCoreTests    39 passed\n✓ PuzzleVectorTests 12 passed\n",
             ),
@@ -175,7 +175,7 @@ internal class SampleContent(
         )
 
     private companion object {
-        const val GLYPH = "/workspace/apps/ios/App/PuzzleGlyph.swift"
-        const val LEAD = "/workspace/apps/ios/App/ActivityLead.swift"
+        const val GLYPH = "/workspace/ios/App/PuzzleGlyph.swift"
+        const val LEAD = "/workspace/ios/App/ActivityLead.swift"
     }
 }
