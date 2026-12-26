@@ -64,6 +64,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect(await machine()).toBeUndefined();
     expect(await (await f.call(base)).json()).toMatchObject({ bots: [{ name: "Scout" }] });
   });
+  it("lets only the Personal owner with active Pro change the model without starting a machine", async () => {
+    const path = await make();
+    await pool.query(`UPDATE cloud_agent_organization_connections SET models=ARRAY['default','grok-4.7']
+      WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id]);
+    const change = (user = f.creator) => f.call(path + "/model", "PATCH", {
+      expectedRevision: 1, agent: "cursor", model: "grok-4.7", effort: "high", fast: false,
+    }, user);
+    expect((await change(f.viewer)).status).toBe(404);
+    await expire();
+    const denied = await change();
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: { code: "pro_required" } });
+    expect(await profile(path)).toMatchObject({ model: "default", revision: 1 });
+    await renew();
+    expect((await change()).status).toBe(200);
+    expect(await profile(path)).toMatchObject({ model: "grok-4.7", revision: 2 });
+    expect(await machine()).toBeUndefined();
+  });
   it("sends the first message to a private machine", async () => {
     const path = await make();
     expect((await send(path)).status).toBe(202);
