@@ -17,10 +17,13 @@ export interface RemoteDraftScope {
 
 /** A file of a message that nobody has sent yet. Until its workspace has it, its bytes lie on this device under `sourceRecoveryId`. */
 export type KeptFile = MessageFile & { sourceRecoveryId: string };
+/** The agent and model picked for a text. Never with a permission mode: that one starts anew after the app's end. */
+export interface KeptChoice { agent: string; modelId: string | null; effort?: string; speed?: string }
 /** Text and files: a Mac sees no path or editor state of this one. */
 export interface RemoteCreateDraft {
   text: string;
   files?: readonly KeptFile[];
+  choice?: KeptChoice;
 }
 
 export function remoteDraftKey(scope: RemoteDraftScope): string {
@@ -47,6 +50,16 @@ function parseFiles(value: unknown): KeptFile[] {
   });
 }
 
+function parseChoice(value: unknown): KeptChoice | undefined {
+  const { agent, modelId, effort, speed } = (value ?? {}) as Partial<KeptChoice>;
+  if (typeof agent !== "string" || (modelId !== null && typeof modelId !== "string")) return undefined;
+  return { agent, modelId, ...(typeof effort === "string" && { effort }), ...(typeof speed === "string" && { speed }) };
+}
+
+/** A row on the disk. Older versions read its first four, and each of them only as what it is. */
+const rowOf = ([key, { text, files, since, choice }]: [string, Kept]) =>
+  choice ? [key, text, files ?? [], since ?? null, choice] : files ? [key, text, files, ...(since === undefined ? [] : [since])] : [key, text];
+
 type Kept = RemoteCreateDraft & { /** When its files of a new chat were kept. */ since?: number };
 const MAX_DRAFTS = 64, MAX_STORE_LENGTH = 4_000_000, SAVE_DELAY_MS = 300;
 export const REMOTE_CREATE_DRAFTS_KEY = "zeros:remote-create-drafts:v1";
@@ -62,9 +75,9 @@ export class RemoteCreateDrafts {
       if (!Array.isArray(saved)) return;
       for (const row of saved.slice(-MAX_DRAFTS) as unknown[]) {
         if (!Array.isArray(row) || typeof row[0] !== "string" || !parseKey(row[0]) || typeof row[1] !== "string") continue;
-        const files = parseFiles(row[2]), since = typeof row[3] === "number" ? row[3] : undefined;
+        const files = parseFiles(row[2]), since = typeof row[3] === "number" ? row[3] : undefined, choice = parseChoice(row[4]);
         if (saysSomething(row[1], files) && !(since !== undefined && Date.now() - since > ATTACHMENT_LIMITS.unsentMs))
-          this.drafts.set(row[0], { text: row[1], ...(files.length && { files }), ...(since !== undefined && { since }) });
+          this.drafts.set(row[0], { text: row[1], ...(files.length && { files }), ...(since !== undefined && { since }), ...(choice && { choice }) });
       }
     } catch { /* Create opens without them. */ }
   }
@@ -74,7 +87,7 @@ export class RemoteCreateDrafts {
     if (this.timer === undefined) return;
     clearTimeout(this.timer);
     this.timer = undefined;
-    try { this.storage?.setItem(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([...this.drafts].map(([key, { text, files, since }]) => files ? [key, text, files, ...(since === undefined ? [] : [since])] : [key, text]))); } catch { /* The text is still on screen. */ }
+    try { this.storage?.setItem(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([...this.drafts].map(rowOf))); } catch { /* The text is still on screen. */ }
   }
 
   get(scope: RemoteDraftScope): RemoteCreateDraft | undefined {
@@ -110,7 +123,7 @@ export class RemoteCreateDrafts {
     this.flush();
   }
 
-  set(scope: RemoteDraftScope, { text, files }: RemoteCreateDraft): void {
+  set(scope: RemoteDraftScope, { text, files, choice }: RemoteCreateDraft): void {
     const key = remoteDraftKey(scope);
     if (!saysSomething(text, files)) {
       this.delete(scope);
@@ -118,7 +131,7 @@ export class RemoteCreateDrafts {
     }
     this.drafts.delete(key);
     // Kept whole: a prompt over the host's limit is refused at Create, never cut here.
-    this.drafts.set(key, { text, ...(files?.length && { files }) });
+    this.drafts.set(key, { text, ...(files?.length && { files }), ...(choice && { choice }) });
     // Oldest first: the least recently written draft is dropped past the bound.
     while (this.drafts.size > MAX_DRAFTS) {
       const oldest = this.drafts.keys().next().value;

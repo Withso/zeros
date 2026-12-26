@@ -249,6 +249,21 @@ describe("Create drafts before a workspace exists", () => {
     expect(open(disk).get(key())?.draft.text).toBe("new");
   });
 
+  it("keeps the model picked for a text, reads drafts without one, and never loses a text over it", () => {
+    const disk = storage(), choice = { agentId: "codex", agentName: "Codex", model: "deep", effort: "low" as const, speed: "fast" as const };
+    disk.setItem(CREATE_DRAFT_STORAGE_KEY, JSON.stringify({ version: 1, entries: [[key(), { revision: 1, draft: draft("old") }],
+      [key("local", "/broken"), { revision: 2, draft: { ...draft("kept"), choice: { agentId: 3 } } }]] }));
+    const store = open(disk);
+    expect(store.drafts().map(({ text, choice }) => [text, choice])).toEqual([["old", undefined], ["kept", undefined]]);
+    store.set(key(), { ...draft("old"), choice: { ...choice, permissionMode: "full" } as typeof choice });
+    // A choice alone is no draft.
+    expect(store.set(key("local", "/other"), { ...draft(""), choice })).toBeUndefined();
+    store.flush();
+    expect(open(disk).get(key())?.draft).toEqual({ ...draft("old"), choice });
+    // What a version without it reads is as before.
+    expect(JSON.parse(disk.getItem(CREATE_DRAFT_STORAGE_KEY)!)).toMatchObject({ version: 1, entries: [[key(), { draft: draft("old") }], [key("local", "/broken"), { draft: draft("kept") }]] });
+  });
+
   it("ignores malformed records and refuses oversized documents without replacing the last draft", () => {
     const disk = storage();
     disk.setItem(CREATE_DRAFT_STORAGE_KEY, JSON.stringify({ version: 1, entries: [["bad-key", {}], [key(), { revision: 1, draft: { text: 1, attachments: [] } }]] }));

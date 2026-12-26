@@ -25,6 +25,7 @@ import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { CreateComputerPage } from "./create-computer-page";
 import { RunOnMenu } from "./run-on-menu";
+import { setCreateModelChoice } from "./create-model-choice";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { connectCloudAgentMessage, createTrayState } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
@@ -390,11 +391,23 @@ function ActiveDispatcherPage({
       userId: computerIdentity?.[0],
       organizationId: target === "cloud" ? computerIdentity![1] : null,
     });
+  // A project of one repository keeps that repository's draft; one of several has its own.
+  const cloudDraftProject = severalRepositories ? `project:${cloud.project!.id}` : cloud.computerRepository?.id ?? null;
+  const { connections, projects: levelProjects } = cloud.githubLevels;
+  const cloudUnread = cloud.computerRepositories === undefined || connections === undefined || (connections !== null && levelProjects === undefined);
+  // Until the cloud's list is read, its draft is the one of the place Create was opened from, else the last one
+  // shown. Otherwise the text would leave the screen and come back with the list.
+  const expectedCloudProject = (owner: string | null) => {
+    if (!cloudUnread || !owner) return null;
+    if (contextDocument?.project && (contextDocument.repositories?.length ?? 0) > 1) return `project:${contextDocument.project.id}`;
+    return preferredCloudRepository ?? (initialProjectId?.startsWith("cloud-") ? null : createComposerDrafts.selectedProject(owner, "cloud"));
+  };
   const draftKeyFor = (target: CreatePlacement) => {
     const owner = draftOwnerFor(target);
-    // A project of one repository keeps that repository's draft; one of several has its own.
+    const expected = expectedCloudProject(owner);
+    // The repositories can be read before the projects that hold them.
     const project = target === "cloud"
-      ? severalRepositories ? `project:${cloud.project!.id}` : cloud.computerRepository?.id ?? cloud.rememberedRepositoryId
+      ? (expected?.startsWith("project:") ? expected : cloudDraftProject ?? expected) ?? cloud.rememberedRepositoryId
       : selectedProject?.repoRoot;
     return owner ? createComposerDraftKey({ owner, project: project ?? null, placement: target }) : null;
   };
@@ -422,7 +435,9 @@ function ActiveDispatcherPage({
   useEffect(() => {
     if (active && placement === "local" && selectedProject)
       createComposerDrafts.selectProject({ owner: "local", placement, project: selectedProject.repoRoot });
-  }, [active, placement, selectedProject]);
+    if (active && placement === "cloud" && draftOwner && cloudDraftProject && !cloudUnread)
+      createComposerDrafts.selectProject({ owner: draftOwner, placement, project: cloudDraftProject });
+  }, [active, placement, selectedProject, draftOwner, cloudDraftProject, cloudUnread]);
   const preview = useCreateAttachmentPreview(active, draftKey);
   // Escape leaves Create the way Settings leaves: out of the prompt first, then
   // back through the sidebar's history. A shown attachment preview closes first.
@@ -430,6 +445,7 @@ function ActiveDispatcherPage({
     if (!preview.close()) goBackInShellHistory();
   });
   const consumeDraft = (payload: DispatcherCreatePayload) => {
+    setCreateModelChoice(undefined);
     if (payload.draft && createComposerDrafts.get(payload.draft.key)?.revision === payload.draft.revision) {
       if (!persistDraftsNow(useWorkspaceStore.getState())) {
         toast.error("Couldn't save the chat draft on this device. Your original prompt is still in Create.");
