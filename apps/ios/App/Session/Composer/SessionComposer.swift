@@ -36,6 +36,7 @@ struct SessionComposer: View {
             await SessionSample.fill(model)
             #endif
         }
+        .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
         .onChange(of: composer.text) { changed() }
         .onChange(of: composer.selection) { follow() }
         .onChange(of: model.fieldFocused) { _, focused in

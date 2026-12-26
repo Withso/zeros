@@ -264,7 +264,7 @@ struct SessionSmallCard<Words: View, Action: View>: View {
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 10))
-        let words = VStack(alignment: .leading, spacing: 2) { words }.frame(maxWidth: .infinity, alignment: .leading)
+        let words = VStack(alignment: .leading, spacing: 2) { self.words }.frame(maxWidth: .infinity, alignment: .leading)
         SessionCard(radius: SessionCardMetrics.smallRadius,
                     padding: EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 11)) {
             layout {

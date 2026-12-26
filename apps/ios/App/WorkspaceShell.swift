@@ -89,11 +89,13 @@ struct WorkspaceShell: View {
                 reads.hide()
             } else if phase == .active {
                 scope.chats.nudge()
+                Task { await scope.shared?.send() }
             }
         }
         .task(id: scope.generation) {
             await scope.chats.restoreDrafts()
             await scope.chats.resumeSaved()
+            await scope.shared?.send()
             #if DEBUG
             if FixtureTransport.lists {
                 // Two agents at work and one asking you something, as the account stream would say.
@@ -136,7 +138,10 @@ struct WorkspaceShell: View {
                 scope.chats.connectivity(online: online)
                 guard back else { continue }
                 session.native?.stream?.networkReturned()
-                Task { await scope.icons.reconnected() }
+                Task {
+                    await scope.icons.reconnected()
+                    await scope.shared?.send()
+                }
             }
         }
         .task(id: scenePhase == .active) { if scenePhase == .active { await scope.icons.refresh() } }

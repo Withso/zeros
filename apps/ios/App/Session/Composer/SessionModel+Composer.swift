@@ -84,6 +84,16 @@ extension SessionModel {
         .sorted { $0.usedAt > $1.usedAt }
     }
 
+    // MARK: The share sheet
+
+    /// This chat as other apps' share sheet offers it. One the server doesn't know yet isn't offered.
+    var shared: SharedChat? {
+        guard canWrite, let chat = store.metadata, let row else { return nil }
+        return SharedChat(key: key, title: ChatTranscriptDocument.label(title: chat.text("title"), firstPrompt: chat.text("firstPrompt")),
+                          repository: row.repository.split(separator: "/").last.map(String.init) ?? row.repository,
+                          workspace: row.name, usedAt: Date())
+    }
+
     // MARK: Tools and context
 
     func showTools() {

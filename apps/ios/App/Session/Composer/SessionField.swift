@@ -115,7 +115,7 @@ extension SessionModel {
     }
 
     /// A new chat in this workspace with the same settings, or with these.
-    func newChat(with choice: AgentChoice? = nil, bringing: Bool = false) {
+    func newChat(with choice: AgentChoice?, bringing: Bool = false) {
         guard let key = workspaces.startSession(in: workspace, from: store.key.chatID), let new = scope.chats.store(for: key) else { return }
         new.picked = choice ?? store.picked ?? store.lastRun
         guard bringing else { return open(chat: key) }
@@ -142,10 +142,14 @@ extension SessionModel {
         field.isFull = false
         composer.send { [weak self] content in
             guard let self, let options = self.sendOptions else { throw SendError.notSaved }
+            // The words answer what the agent asks, and what you brought follows right behind them.
+            if self.editing == nil, !composer.items.isEmpty,
+               SessionAnswering.take(composer.text.sent, files: composer.filesOnly, in: self) { return }
             if case .queued(let id) = self.editing?.message {
                 try await self.store.sender.change(id, to: content, options: self.store.picked == nil ? nil : options)
             } else {
                 try await self.store.sender.send(content, options: options)
+                if let shared = self.shared { self.scope.shared?.sent(to: shared) }
             }
             self.endEditing()
         }
@@ -160,7 +164,7 @@ extension SessionModel {
     /// False when the words have to go to the agent after all.
     @discardableResult func perform(_ action: SlashChoice.Action) -> Bool {
         switch action {
-        case .newChat: newChat()
+        case .newChat: newChat(with: nil)
         case .chooseModel: field.menuOpenings += 1
         case .plan:
             guard let menu = agentMenu else { return true }
