@@ -409,7 +409,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         addTerminalSelectionToChat(sessionId, term);
         return false;
       }
-      if (key === "c" && term.hasSelection()) {
+      // ⌃⌘C is the workspace's Copy link.
+      if (key === "c" && evt.metaKey !== evt.ctrlKey && term.hasSelection()) {
         // Copy the selection instead of sending SIGINT. If there's no
         // selection we fall through so Ctrl/Cmd+C still interrupts.
         try {

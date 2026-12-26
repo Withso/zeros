@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { WorkspaceStatus } from "../platform/git";
 import { getSetting, setSetting } from "../platform/settings";
 import { LIFECYCLE_STATUSES } from "../shared/lib/workspace-status";
+import { adoptLocalOwnSections, pruneOwnSections } from "./sidebar-sections";
 
 export type SidebarWorkspaceSort = "updated" | "created" | "name";
 export type SidebarPlacement = "local" | "cloud";
@@ -379,10 +380,11 @@ export function forgetSidebarRepositoryFilter(
   });
 }
 
-/** The device owner's repository filter and placements become `owner`'s,
- * each unless it has its own. */
+/** The device owner's repository filter, placements and own sections become
+ * `owner`'s, each unless it has its own. */
 export function adoptLocalSidebarOwnerPreferences(owner: string): void {
   if (owner === "local" || !validId(owner)) return;
+  adoptLocalOwnSections(owner);
   const current = getSidebarListPreferences();
   const adopt = <T,>(byOwner: Record<string, T>): Record<string, T> =>
     Object.hasOwn(byOwner, "local") && !Object.hasOwn(byOwner, owner)
@@ -401,7 +403,7 @@ export function pruneSidebarOwnerPreferences(
   organizationIds: readonly string[],
 ): void {
   const current = getSidebarListPreferences();
-  const keep = ([owner]: [string, unknown]) => {
+  const keepOwner = (owner: string) => {
     try {
       const value: unknown = JSON.parse(owner);
       return (
@@ -413,6 +415,8 @@ export function pruneSidebarOwnerPreferences(
       return true;
     }
   };
+  const keep = ([owner]: [string, unknown]) => keepOwner(owner);
+  pruneOwnSections(keepOwner);
   const entries = Object.entries(current.repositoryIdsByOwner);
   const retained = entries.filter(keep);
   const placements = Object.entries(current.hiddenPlacementsByOwner);
