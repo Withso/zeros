@@ -54,6 +54,11 @@ final class SharedMessages {
         guard workspaces.session(key) != nil, let store = chats.store(for: key),
               let options = store.sendOptions(workspaces.agentOptions(workspace)?.value),
               let model = await model(of: message, in: key), valid else { return false }
+        // Its files are gone and it has no words, so nothing of it can go.
+        guard model.canSend else {
+            await leave(message, model, in: key)
+            return true
+        }
         models[message.id] = model
         model.isAsleep = { [weak workspaces] in workspaces?.document(workspace)?.state == .known(.stopped) }
         model.stayed = { [weak self, weak model] in
