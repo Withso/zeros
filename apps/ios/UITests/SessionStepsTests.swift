@@ -114,7 +114,7 @@ final class SessionStepsTests: SessionCase {
     }
 
     @MainActor func testMessagesAreRowsWhenTheyDontStandInTheChat() {
-        let app = launch("folded-152", ["-session-notes", "NO"])
+        let app = launch("folded-152", ["-session.inBetweenMessages", "NO"])
         let close = open(app.buttons["session-live"].firstMatch, in: app)
         shoot(app, "session-152-folded", settled: close)
         pullUp(app, by: close)

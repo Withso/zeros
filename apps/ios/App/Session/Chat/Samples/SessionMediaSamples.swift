@@ -6,7 +6,8 @@ extension SessionSample {
     nonisolated static func media(_ name: String) -> SessionSample? {
         switch name {
         case "picture-18": picture
-        case "photos-20", "photo-21": photos
+        case "photos-20", "photo-21": photos(3)
+        case "photos-20-many": photos(5)
         case "file-22": file
         case "file-asleep": asleep(file)
         case "picture-asleep": asleep(picture)
@@ -27,17 +28,17 @@ extension SessionSample {
     }
 
     /// Frames 20 and 21: three photos and a file above your words.
-    private nonisolated static var photos: SessionSample {
-        let names = ["one.png", "two.png", "three.png"]
+    private nonisolated static func photos(_ count: Int) -> SessionSample {
+        let names = ["one.png", "two.png", "three.png", "four.png", "five.png"].prefix(count)
         var answers: [String: CloudJSONValue] = [
             "file.read .context/attachments/spacing/spacing.md": ["kind": "text", "path": "spacing.md", "bytes": 26, "content": "# Spacing\n\n- Rows: 12 pt\n"],
         ]
         let sent = names.enumerated().map { index, name -> CloudJSONValue in
             let path = ".context/attachments/photo-\(index)/\(name)"
-            answers["file.read " + path] = image(SessionSamplePicture.png(width: 776, height: 940, look: index), path)
+            answers["file.read " + path] = image(SessionSamplePicture.png(width: 776, height: 940, look: index % 3), path)
             return ["name": .string(name), "mimeType": "image/png", "kind": "image", "size": 48_000, "diskPath": .string(path),
                     "attachmentId": .string("photo-\(index)"),
-                    "thumbnailUri": .string(address(SessionSamplePicture.png(width: 276, height: 276, look: index)))]
+                    "thumbnailUri": .string(address(SessionSamplePicture.png(width: 276, height: 276, look: index % 3)))]
         }
         let spacing: CloudJSONValue = ["name": "spacing.md", "mimeType": "text/markdown", "kind": "file", "size": 4_096,
                                        "diskPath": ".context/attachments/spacing/spacing.md", "attachmentId": "spacing"]

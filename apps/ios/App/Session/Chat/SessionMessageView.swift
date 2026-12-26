@@ -16,9 +16,11 @@ struct SessionMessageView: View {
         VStack(alignment: .trailing, spacing: 5) {
             if let sender { name(sender) }
             if !message.attachments.isEmpty { SessionAttachments(attachments: message.attachments, model: model) }
-            if !message.text.isEmpty { bubble(isLarge: isLarge) }
+            if !message.text.isEmpty {
+                bubble(isLarge: isLarge)
+                    .frame(maxWidth: isLarge ? .infinity : SessionChatMetrics.bubbleWidth, alignment: .trailing)
+            }
         }
-        .frame(maxWidth: isLarge ? .infinity : SessionChatMetrics.bubbleWidth, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .opacity(isOnItsWay ? 0.8 : 1)
         .animation(.easeOut(duration: 0.2), value: isOnItsWay)

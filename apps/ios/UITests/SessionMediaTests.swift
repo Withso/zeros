@@ -33,6 +33,20 @@ final class SessionMediaTests: SessionCase {
         XCTAssertGreaterThanOrEqual(file.frame.height, 44)
     }
 
+    @MainActor func testMoreThanThreePhotosMoveSideways() {
+        let app = launch("photos-20-many")
+        let photos = app.buttons.matching(identifier: "session-photo")
+        let first = photos.element(boundBy: 0), last = photos.element(boundBy: 4)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        shoot(app, "session-20-many-photos", settled: first)
+        let screen = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(last.frame.maxX, screen.maxX)
+        XCTAssertEqual(first.frame.minY, last.frame.minY, accuracy: 1)
+        photos.element(boundBy: 2).swipeLeft()
+        shoot(app, "session-20-many-photos-end", settled: last)
+        XCTAssertLessThanOrEqual(last.frame.maxX, screen.maxX)
+    }
+
     @MainActor func testAPhotoOpensTurnsToTheNextAndCloses() {
         let app = launch("photo-21")
         let photos = app.buttons.matching(identifier: "session-photo")

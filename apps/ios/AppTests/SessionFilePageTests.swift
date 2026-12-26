@@ -81,7 +81,7 @@ nonisolated struct SessionFilePageTests {
         #expect(SessionZoomFit.size(of: .zero, in: screen) == .zero)
     }
 
-    @Test func photosStandInRowsOfThreeAndFilesUnderThem() {
+    @Test func moreThanThreePhotosStandInARowThatMovesAndFilesUnderThem() {
         func photo(_ id: String, path: String? = "a", thumbnail: String? = nil, type: String = "image/png") -> SessionAttachment {
             SessionAttachment(id: id, name: id, mimeType: type, isImage: true, bytes: nil, path: path, thumbnail: thumbnail)
         }
@@ -90,7 +90,7 @@ nonisolated struct SessionFilePageTests {
                                     photo("5", path: nil), photo("6", type: "image/svg+xml")])
         #expect(photos.pictures.map(\.id) == ["1", "2", "3", "4"])
         #expect(photos.pictures[2].source == .data("abc"))
-        #expect(photos.rows == [[0, 1, 2], [3]])
+        #expect(photos.moves, "Four photos stand in a row that moves sideways")
         // Nothing to look at: they stand as files.
         #expect(photos.files.map(\.id) == ["n", "5", "6"])
     }
