@@ -46,6 +46,14 @@ it("keeps an unadmitted failure before a later native turn, using message identi
   ], cloudOutbox: cloudPromptView(record, "ready") };
   expect(projectCloudPromptSession(slot).messages.map(row => row.id)).toEqual(["one", "two", "answer"]);
 });
+it("shows an ended message only with the history it belongs to, and one that still waits at once", () => {
+  const record = journal(); record.entries[0]!.state = "cancelled";
+  const ids = (slot: object) => projectCloudPromptSession({ ...BLANK, cwd, cloudOutbox: cloudPromptView(record, "stopped"), ...slot }).messages.map(row => row.id);
+  expect(ids({ transcriptState: "loading" })).toEqual(["two"]);
+  // A remembered window stands while it is read again, and so does what belongs to it.
+  expect(ids({ transcriptState: "loading", transcriptPresentation: { source: "cache" } })).toEqual(["one", "two"]);
+  expect(ids({ transcriptState: "resident" })).toEqual(["one", "two"]);
+});
 it("does not recreate completed prompt-only history before the native resident window", () => {
   const record = journal(); record.entries[0]!.state = "completed";
   const slot = { ...BLANK, cwd, transcriptState: "resident" as const, messages: [

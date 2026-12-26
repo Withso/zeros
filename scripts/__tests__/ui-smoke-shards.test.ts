@@ -50,6 +50,7 @@ const originalOrder = [
   "shared-default-model",
   "composer-send-failures",
   "cloud-create-first-turn",
+  "cloud-first-message",
   "parked-first-turn",
   "parked-first-turn-send",
   "question-card-scroll",

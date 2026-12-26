@@ -179,7 +179,8 @@ describe("a first message waiting for its workspace", () => {
     const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
     const card = queueOf(chat);
     expect(card).toContain("messages: dockQueue,");
-    expect(card).toContain("waitingForWorkspace: !readOnly && pendingAutoSend && workspaceProvisioning,");
+    // What it waits for is checked on the app's own path: runCloudFirstMessageSmoke.
+    expect(card).toContain("waitingForWorkspace,");
     expect(card).toContain("notSent: parkedTurnNotSent ||");
   });
 });
