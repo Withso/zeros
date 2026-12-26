@@ -9,14 +9,14 @@ it("returns a pending create's document as a plain creating row without reading 
   const pending = { id: "w", organizationId: "org", creatorUserId: "user", repository: "o/r", state: "creating",
     updatedAt: new Date(0).toISOString(), sourcePending: true } as CloudV2Workspace;
   const deps = {
-    pool: { connect: async () => ({ query: async () => ({ rows: [{ id: pending.id }] }), release() {} }) } as unknown as pg.Pool,
+    pool: { connect: async () => ({ query: async () => ({ rows: [{ id: pending.id, pinned: false }] }), release() {} }) } as unknown as pg.Pool,
     connections: { fingerprint: vi.fn(), assertCurrent: vi.fn() },
     metadata: { documents: vi.fn(async () => []) },
     verifications: { catalogAuthority: vi.fn() },
     authorizeSource: vi.fn(), continueSource: vi.fn(), retireRevoked: vi.fn(),
   };
   const documents = createCloudGithubCatalog(deps as unknown as Parameters<typeof createCloudGithubCatalog>[0]);
-  expect(await documents([pending])).toEqual([pending]);
+  expect(await documents([pending], "user")).toEqual([{ ...pending, pinned: false }]);
   expect(deps.verifications.catalogAuthority).not.toHaveBeenCalled();
   expect(deps.authorizeSource).not.toHaveBeenCalled();
   expect(deps.retireRevoked).not.toHaveBeenCalled();

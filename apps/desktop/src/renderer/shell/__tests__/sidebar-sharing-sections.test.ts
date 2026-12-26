@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
-import { sharingSectionLookup } from "../../state/cloud-workspace-creators";
-import { buildSidebarSharingSections, sidebarWorkspaceItems } from "../sidebar-workspace-model";
+import { sidebarSectionLookup } from "../../state/cloud-workspace-creators";
+import { buildSidebarSections, sidebarWorkspaceItems } from "../sidebar-workspace-model";
 
 const org = "11111111-1111-4111-8111-111111111111", me = "33333333-3333-4333-8333-333333333333", alex = "44444444-4444-4444-8444-444444444444";
 const id = (n: number) => `2222222${n}-2222-4222-8222-222222222222`;
@@ -22,7 +22,7 @@ describe("the sidebar's Team sharing sections", () => {
     { id: id(4), ownerUserId: alex, sharing: sharing({ following: true, pinned: true }) },
     { id: id(5), ownerUserId: me },
   ] as never;
-  const sectionOf = sharingSectionLookup(documents, me);
+  const sectionOf = sidebarSectionLookup(documents, me, new Set());
 
   it("puts each workspace in one section: Pinned first, then the viewer's own (and Local), then followed; others stay on Home", () => {
     expect([1, 2, 3, 4, 5].map(n => sectionOf(workspace(key(n))))).toEqual(["mine", "following", null, "pinned", "mine"]);
@@ -34,7 +34,7 @@ describe("the sidebar's Team sharing sections", () => {
     const rows = [1, 2, 3, 4].map(n => workspace(`/studio/w${n}`, "/studio"));
     const of = (row: Workspace) => sectionOf(workspace(key(Number(row.path.slice(-1)))));
     for (const filter of ["grouped", "ungrouped", "status"] as const) {
-      const sections = buildSidebarSharingSections({ filter, projects: [project, other], workspaces: rows, pending: [], sectionOf: of });
+      const sections = buildSidebarSections({ filter, projects: [project, other], workspaces: rows, pending: [], sectionOf: of, sharing: true });
       expect(sections.map(section => section.id)).toEqual(["pinned", "mine", "following"]);
       const ids = (section: number) => sidebarWorkspaceItems(sections[section]!.entries).map(item => item.kind === "workspace" ? item.workspace.path : "");
       expect([ids(0), ids(1), ids(2)]).toEqual([["/studio/w4"], ["/studio/w1"], ["/studio/w2"]]);
@@ -46,6 +46,6 @@ describe("the sidebar's Team sharing sections", () => {
       }
     }
     // Nothing pinned or followed: only My workspaces.
-    expect(buildSidebarSharingSections({ filter: "grouped", projects: [other], workspaces: [rows[0]!], pending: [], sectionOf: of }).map(section => section.id)).toEqual(["mine"]);
+    expect(buildSidebarSections({ filter: "grouped", projects: [other], workspaces: [rows[0]!], pending: [], sectionOf: of, sharing: true }).map(section => section.id)).toEqual(["mine"]);
   });
 });

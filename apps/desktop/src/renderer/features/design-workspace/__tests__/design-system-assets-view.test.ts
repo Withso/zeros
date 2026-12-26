@@ -80,6 +80,7 @@ describe("designSystemAssetRead", () => {
   it("names a refusal and keeps a font's size", () => {
     expect(designSystemAssetRead("a/big.png", { kind: "too-large", path: "a/big.png", bytes: 9e7 })).toEqual({ src: null, bytes: 9e7, error: null });
     expect(designSystemAssetRead("a/x.png", { kind: "error", path: "a/x.png", bytes: 0, error: "gone" }).error).toBe("gone");
+    expect(designSystemAssetRead("a/x.png", { kind: "error", path: "a/x.png", bytes: 0, error: "file no longer exists on disk" }).error).toBe("This file no longer exists on disk.");
     expect(designSystemAssetRead("a/Inter.woff2", { kind: "binary", path: "a/Inter.woff2", bytes: 2048 })).toEqual({ src: null, bytes: 2048, error: null });
   });
 });

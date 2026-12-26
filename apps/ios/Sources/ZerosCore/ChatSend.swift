@@ -14,11 +14,11 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         case notSent
     }
 
-    public let id: String
+    public fileprivate(set) var id: String
     public fileprivate(set) var body: Data
-    public let text: String
+    public fileprivate(set) var text: String
     /// Names of the photos and files sent with it.
-    public let attachments: [String]
+    public fileprivate(set) var attachments: [String]
     public let createdAt: Date
     public fileprivate(set) var state: State
     /// The server's error code when it refused the message.
@@ -27,9 +27,15 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public fileprivate(set) var steer = false
     /// The request as it was queued, kept while it is marked Send now, so a Stop can put it back unchanged.
     fileprivate var queuedBody: Data?
+    /// The server took this message under its id and never ran it, so a retry needs an id of its own.
+    public fileprivate(set) var spent = false
+    /// It goes at this time and not before, and what stands behind it waits too.
+    public fileprivate(set) var notBefore: Date?
 
-    public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date) {
+    public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
+                notBefore: Date? = nil) {
         self.id = id
+        self.notBefore = notBefore
         body = pending.body
         self.text = text
         self.attachments = attachments
@@ -37,7 +43,21 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         state = .waiting
     }
 
-    private enum CodingKeys: String, CodingKey { case id, body, text, attachments, createdAt, state, reason, steer, queuedBody }
+    /// A message the server took and couldn't run, back in the queue with everything it had.
+    fileprivate init(returned delivered: ChatSendQueue.Delivered, body: Data, reason: String) {
+        id = delivered.id
+        self.body = body
+        text = delivered.text
+        attachments = delivered.attachments ?? []
+        createdAt = delivered.deliveredAt
+        state = .notSent
+        self.reason = reason
+        spent = true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore
+    }
 
     // A queue saved by an earlier version has no attachment names.
     public init(from decoder: any Decoder) throws {
@@ -51,6 +71,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
         steer = try container.decodeIfPresent(Bool.self, forKey: .steer) ?? false
         queuedBody = try container.decodeIfPresent(Data.self, forKey: .queuedBody)
+        spent = try container.decodeIfPresent(Bool.self, forKey: .spent) ?? false
+        notBefore = try container.decodeIfPresent(Date.self, forKey: .notBefore)
     }
 
     fileprivate mutating func unsteer() {
@@ -71,6 +93,14 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
 
     /// Only a message the server cannot hold may be edited or deleted.
     public var editable: Bool { state == .waiting || state == .notSent }
+
+    /// Whether its words and its place may still change. A Send now is about to leave; one that was refused isn't.
+    public var changeable: Bool { state == .notSent || (state == .waiting && !steer) }
+
+    /// The request as it was queued, without what Send now added.
+    public var plainBody: Data { queuedBody ?? body }
+
+    func waits(at now: Date) -> Bool { state == .waiting && !steer && notBefore.map { $0 > now } == true }
 }
 
 /// What one post of a queued message proved.
@@ -78,18 +108,26 @@ public enum CloudSendOutcome: Sendable, Equatable {
     case accepted(CloudPromptReceipt)
     /// The request never reached the server.
     case neverLeft
+    /// The server takes no messages for a short time, and saved nothing.
+    case maintenance
     /// The server answered without saving it.
     case refused(String)
     /// It may or may not have been saved.
     case lost
 
-    /// For a server answer other than success.
-    public init(status: Int, code: String?) {
+    /// The reason for a message only its workspace's creator can unblock, by connecting the agent's account.
+    public static let creatorLoginRequired = "creator_login_required"
+
+    /// For a server answer other than success. `waitsForCreator`: the login it asks for is the creator's.
+    public init(status: Int, code: String?, waitsForCreator: Bool = false) {
         switch status {
+        case 409 where code == "agent_login_required" && waitsForCreator: self = .refused(Self.creatorLoginRequired)
+        // The server holds an earlier version of this message: only a read says what became of it.
+        case 409 where code == "prompt_conflict": self = .lost
         case 400, 403, 404, 409, 413, 422, 429: self = .refused(code ?? "http_\(status)")
         // Maintenance and a stale session answer before the message is saved.
         case 401, 426: self = .neverLeft
-        case 503 where code == "maintenance": self = .neverLeft
+        case 503 where code == "maintenance": self = .maintenance
         case 503 where code == "agent_credentials_unavailable": self = .refused(code!)
         default: self = .lost
         }
@@ -127,6 +165,30 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public let epoch: String
         public let workspaceState: CloudResponseValue<CloudWorkspaceState>
         public let deliveredAt: Date
+        /// What was sent, for a message that never ran: nil in a queue saved before this was kept.
+        public var body: Data?
+        public var attachments: [String]?
+    }
+
+    /// How the turn of a message this phone sent ended, when it wasn't the usual way.
+    public struct TurnEnd: Codable, Sendable, Equatable {
+        public enum Kind: String, Codable, Sendable {
+            /// The agent ran and stopped with an error. The chat says which.
+            case failed
+            /// The workspace's program started again in the middle of it.
+            case interrupted
+            /// The workspace stopped answering, so the server ended the turn.
+            case workspaceSilent
+            /// The workspace went to sleep before the turn was over.
+            case workspaceAsleep
+        }
+
+        public let id: String
+        public let text: String
+        public let attachments: [String]
+        public let body: Data?
+        public let kind: Kind
+        public let at: Date
     }
 
     public private(set) var entries: [QueuedSend] = []
@@ -146,19 +208,39 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// When Stops from this phone took, newest last: the chat draws "Stopped by you" where each one landed. Kept with
     /// the queue, so it lasts while messages wait for Resume; nil in a queue saved before this was kept.
     public private(set) var stops: [Date]?
+    /// The messages of this phone whose turns were stopped from another device, newest last.
+    public private(set) var stopsElsewhere: [String]?
+    /// The queue waits for Resume because the turn before it ended with an error.
+    public private(set) var pausedAfterError: Bool?
+    /// How the last turn ended, until the next message.
+    public private(set) var lastEnd: TurnEnd?
+    /// A turn that something other than this phone's Stop is ending, until a read says what.
+    public private(set) var ending: Delivered?
 
     public init() {}
+
+    /// Why the queue waits for Resume, when it does.
+    public enum Pause: Sendable, Equatable { case stop, error }
+    public var pause: Pause? { pausedAfterError == true ? .error : pausedAfterStop ? .stop : nil }
+
+    /// How many messages may wait, as the card says it: the next one then stays in the field.
+    public static let limit = 20
+    public var isFull: Bool { entries.count >= Self.limit }
 
     public var isEmpty: Bool { entries.isEmpty && delivered == nil && pendingStop == nil }
 
     /// The message to post now, if any. `busy`: the chat has a turn running or waiting that this phone did not start.
     /// A Send now message goes first and doesn't wait for the running turn; only a Stop on its way holds it.
-    public func next(busy: Bool) -> QueuedSend? {
+    public func next(busy: Bool, at now: Date = Date()) -> QueuedSend? {
         guard pendingStop == nil else { return nil }
         if let steer = entries.first(where: { $0.steer && $0.state == .waiting }) { return steer }
-        guard !busy, !pausedAfterStop, delivered == nil, let head = entries.first, head.state == .waiting else { return nil }
+        guard !busy, pause == nil, delivered == nil, let head = entries.first, head.state == .waiting,
+              !head.waits(at: now) else { return nil }
         return head
     }
+
+    /// When the first message may go, while it waits for a time of its own.
+    public func wakes(after now: Date) -> Date? { entries.first.flatMap { $0.waits(at: now) ? $0.notBefore : nil } }
 
     /// Send now while a turn runs. The message never reached the server (it is still waiting), so its saved request
     /// can still change: `body` is the same request marked as a steer, under the same id. Persist before posting.
@@ -167,6 +249,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         if !entries[index].steer { entries[index].queuedBody = entries[index].body }
         entries[index].body = body
         entries[index].steer = true
+        entries[index].notBefore = nil
         return true
     }
 
@@ -188,8 +271,19 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// A message the person sent resumes a queue paused by Stop, as on the Mac.
     public mutating func enqueue(_ send: QueuedSend) {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
-        entries.append(send)
+        if send.notBefore != nil {
+            // What waited behind the turn that ended still waits behind its continuation.
+            let posted = entries.lastIndex(where: { !$0.editable || $0.steer }).map { $0 + 1 } ?? 0
+            entries.insert(send, at: posted)
+        } else if let later = entries.firstIndex(where: { $0.notBefore != nil && $0.state == .waiting }) {
+            // Words sent now don't wait for one that has a time.
+            entries.insert(send, at: later)
+        } else {
+            entries.append(send)
+        }
         pausedAfterStop = false
+        pausedAfterError = nil
+        lastEnd = nil
     }
 
     /// Mark the head, or a Send now message, as posted. Persist the result before the request leaves.
@@ -204,7 +298,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         switch outcome {
         case .accepted(let receipt): accept(index, receipt, at: now)
-        case .neverLeft:
+        case .neverLeft, .maintenance:
             entries[index].state = .waiting
             if entries[index].notReceived() { pausedAfterStop = true }
         case .refused(let code):
@@ -228,11 +322,57 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
     }
 
-    /// Retry posts the same bytes under the same id.
+    /// Retry posts the same bytes under the same id. A message whose id the server has spent stays until `renew`.
     public mutating func retry(_ id: String) {
-        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .notSent else { return }
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .notSent,
+              !entries[index].spent else { return }
         entries[index].state = .waiting
         entries[index].reason = nil
+    }
+
+    /// The same message under an id of its own, for one that the server took and never ran. `body` is the same request
+    /// with that id. It waits in its old place.
+    @discardableResult public mutating func renew(_ id: String, as fresh: String, body: Data) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .notSent, entries[index].spent,
+              !entries.contains(where: { $0.id == fresh }) else { return false }
+        entries[index].id = fresh
+        entries[index].body = body
+        entries[index].state = .waiting
+        entries[index].reason = nil
+        entries[index].spent = false
+        return true
+    }
+
+    /// Changes a message in its place. Only one the server can't hold: `body` keeps the id, so that if an earlier version
+    /// did arrive after all, the server sees one message and not two.
+    @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String]) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].changeable else { return false }
+        // `body` is the plain request: a Send now that was refused is an ordinary message again.
+        entries[index].unsteer()
+        entries[index].body = body
+        entries[index].text = text
+        entries[index].attachments = attachments
+        // One that was refused goes again once it is changed; a spent id still has to be renewed first.
+        if !entries[index].spent {
+            entries[index].state = .waiting
+            entries[index].reason = nil
+        }
+        return true
+    }
+
+    /// Undoes a change whose save failed, if nothing has posted the message since. `id`: the one it has now.
+    public mutating func restore(_ send: QueuedSend, at id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return }
+        entries[index] = send
+    }
+
+    /// Puts a waiting message at `place` in the queue, never ahead of one that has left the phone or is about to.
+    public mutating func move(_ id: String, to place: Int) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].changeable else { return }
+        entries[index].unsteer()
+        let moved = entries.remove(at: index)
+        let first = entries.lastIndex(where: { !$0.editable || $0.steer }).map { $0 + 1 } ?? 0
+        entries.insert(moved, at: min(max(place, first), entries.count))
     }
 
     public mutating func remove(_ id: String) -> QueuedSend? {
@@ -255,6 +395,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
         let posted = entries.lastIndex(where: { !$0.editable }).map { $0 + 1 } ?? 0
         entries.insert(send, at: max(min(index, entries.count), posted))
+    }
+
+    /// Send now, or a change of mind: it no longer waits for its time.
+    public mutating func forgetTime(_ id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return }
+        entries[index].notBefore = nil
     }
 
     public mutating func moveToTop(_ id: String) {
@@ -286,6 +432,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// `fence`: what was queued when they asked, if not the pending Stop's.
     private mutating func pauseWaiting(fence given: [String]? = nil) {
         let waiting = entries.filter { $0.state == .waiting }.map(\.id)
+        pausedAfterError = nil
         if let fence = given ?? stopFence, waiting.contains(where: { !fence.contains($0) }) {
             pausedAfterStop = false
         } else {
@@ -326,7 +473,16 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
     }
 
-    public mutating func resume() { pausedAfterStop = false }
+    public mutating func resume() {
+        pausedAfterStop = false
+        pausedAfterError = nil
+    }
+
+    /// The person put the card about the last turn away, or answered it.
+    public mutating func forgetEnd() { lastEnd = nil }
+
+    /// The last turn's end, back after a retry whose save failed.
+    public mutating func bringBack(_ end: TurnEnd) { if lastEnd == nil { lastEnd = end } }
 
     /// A Stop from this phone took at `date`. Only the newest few are kept.
     public mutating func markStopped(at date: Date) {
@@ -335,10 +491,65 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     static let keptStops = 20
 
-    /// The delivered turn's status, from a read of the chat's receipts.
-    public mutating func observe(_ status: CloudPromptStatus) {
-        guard status.receipt.userMessageId == delivered?.id, case .known(let state) = status.state, state.isTerminal else { return }
-        delivered = nil
+    /// The delivered turn's status, from a read of the chat's receipts. `pausing`: what waits behind a turn that ended
+    /// with an error waits for Resume, as on the Mac.
+    public mutating func observe(_ status: CloudPromptStatus, at now: Date = Date(), pausing: Bool = false) {
+        let id = status.receipt.userMessageId
+        guard let turn = [delivered, ending].compactMap({ $0 }).first(where: { $0.id == id }),
+              case .known(let state) = status.state, state.isTerminal else { return }
+        // Something else had ended its epoch: only now the server says what.
+        let endedElsewhere = ending?.id == id
+        if endedElsewhere { ending = nil } else { delivered = nil }
+        let neverRan = status.startFailed ? Self.startFailed : state == .failed && !status.begun ? Self.notDelivered : nil
+        if let neverRan, let body = turn.body {
+            // It never ran, and the chat may not even show it: it is a waiting message again, first in the queue, with
+            // the reason.
+            if !entries.contains(where: { $0.id == id }) {
+                entries.insert(QueuedSend(returned: turn, body: body, reason: neverRan), at: 0)
+                // Nothing was stopped: what waits stands behind the message that failed, not behind a Stop.
+                if endedElsewhere { pausedAfterStop = false }
+            }
+            return
+        }
+        let kind: TurnEnd.Kind? = switch state {
+        case _ where neverRan != nil: .failed
+        case .failed: .failed
+        case .interrupted: .interrupted
+        case .cancelled:
+            switch status.cancelCause {
+            case .workspaceSilent: .workspaceSilent
+            case .workspaceAsleep: .workspaceAsleep
+            case .person, nil: nil
+            }
+        default: nil
+        }
+        guard let kind else {
+            guard state == .cancelled, pendingStop == nil else { return }
+            markStoppedElsewhere(id)
+            // Someone stopped it on another device: what waits behind it waits for Resume, as after a Stop from here. The
+            // epoch that moved already did that for one it ended.
+            if !endedElsewhere {
+                unsteer()
+                pauseWaiting()
+            }
+            return
+        }
+        // A message sent since is the way on: nothing is said about the turn before it.
+        guard delivered == nil else { return }
+        lastEnd = TurnEnd(id: id, text: turn.text, attachments: turn.attachments ?? [], body: turn.body, kind: kind, at: now)
+        if pausing, entries.contains(where: { $0.state == .waiting }) {
+            pausedAfterStop = false
+            pausedAfterError = true
+        }
+    }
+
+    /// The reason of a message whose workspace didn't start.
+    public static let startFailed = "workspace_start_failed"
+    /// The reason of a message that the workspace turned away before any agent ran it.
+    public static let notDelivered = "not_delivered"
+
+    private mutating func markStoppedElsewhere(_ id: String) {
+        stopsElsewhere = Array(((stopsElsewhere ?? []) + [id]).suffix(Self.keptStops))
     }
 
     /// The chat's current epoch from a read. Only a Stop moves it, from this phone or another device, and it ends every
@@ -349,6 +560,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         if let pendingStop, let asked = Int64(pendingStop), current > asked { stopped(through: pendingStop) }
         guard let delivered, let started = Int64(delivered.epoch), current > started else { return }
         stopped(through: delivered.epoch)
+        // Not this phone's Stop: a person on another device, or the server. The turn's own receipt will say.
+        ending = delivered
     }
 
     /// After a relaunch nothing is in flight: a post that had no answer may have arrived.
@@ -361,8 +574,11 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         // A Send now joins the turn this phone started. The server completes a steer once the agent takes it, so that
         // turn, not the steer's receipt, still decides when the queue may go on.
         if entry.steer, delivered != nil { return }
+        ending = nil
+        lastEnd = nil
         delivered = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
-                              workspaceState: receipt.workspaceState, deliveredAt: now)
+                              workspaceState: receipt.workspaceState, deliveredAt: now, body: entry.body,
+                              attachments: entry.attachments)
     }
 }
 

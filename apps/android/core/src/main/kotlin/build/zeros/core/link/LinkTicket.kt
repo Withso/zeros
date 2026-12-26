@@ -1,0 +1,37 @@
+package build.zeros.core.link
+
+import build.zeros.core.CloudFailure
+import build.zeros.core.HttpRequest
+import kotlinx.serialization.Serializable
+import java.net.URI
+import java.net.URISyntaxException
+
+/** Opens one connection, once and within a minute. Whoever has it is taken for this person, so it is never shown. */
+@Serializable
+internal class LinkTicket(
+    private val url: String,
+    private val protocols: List<String>,
+) {
+    /** The ticket travels as one of these. */
+    val subprotocols: String get() = (protocols + LinkProtocol.NO_WAKING).joinToString(", ")
+
+    /** Throws [CloudFailure] when it would travel in the open or can't be used. */
+    fun request(): HttpRequest {
+        val address =
+            try {
+                URI(url)
+            } catch (_: URISyntaxException) {
+                null
+            }
+        val isSafe = address?.scheme.equals("wss", ignoreCase = true) && !address?.host.isNullOrEmpty()
+        // The network library names what is wrong with a header, and that would be the ticket.
+        if (!isSafe || LinkProtocol.NAME !in protocols || !protocols.all(TOKEN::matches)) {
+            throw CloudFailure(CloudFailure.Reason.Refused, code = "invalid_ticket")
+        }
+        return HttpRequest("GET", url)
+    }
+
+    override fun toString(): String = "ticket"
+}
+
+private val TOKEN = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")

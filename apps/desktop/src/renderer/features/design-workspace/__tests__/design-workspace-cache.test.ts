@@ -2488,6 +2488,21 @@ describe("design workspace cache", () => {
     expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
   });
 
+  it("never adds a fragment to a newer version than it was meant for when that is asked", async () => {
+    const workspaceId = "ws_text_once";
+    const current = snapshot(), next = snapshot(), frame = current.frames[0]!;
+    next.frames[0] = { ...next.frames[0]!, sourceVersion: "e".repeat(24) };
+    designWorkspaceSnapshotCache.setData(workspaceId, current);
+    platformMocks.readSnapshot.mockResolvedValue(next);
+    platformMocks.writeHtml.mockRejectedValue(new Error(`Design frame changed before the mutation: ${frame.file}`));
+    const input = { frame: frame.file, nodeId: "root", sourceVersion: frame.sourceVersion, html: '<div data-oid="text-new">Hello</div>' };
+
+    await expect(appendDesignNodeHtmlCached(workspaceId, input, { onlyThisVersion: true })).rejects.toThrow("changed before the mutation");
+    expect(platformMocks.writeHtml).toHaveBeenCalledTimes(1);
+    await expect(appendDesignNodeHtmlCached(workspaceId, input)).rejects.toThrow("changed before the mutation");
+    expect(platformMocks.writeHtml).toHaveBeenCalledTimes(3);
+  });
+
   it("rebases a queued Foundation write through the exact compatibility-edit receipt", async () => {
     const workspaceId = "ws_compatibility_then_foundation";
     const current = snapshot();
