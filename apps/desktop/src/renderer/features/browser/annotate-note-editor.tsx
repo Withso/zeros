@@ -24,6 +24,7 @@ import { TriangleAlert, Unlink } from "lucide-react";
 import "../agent/composer-editor/composer-editor.css";
 import { cn } from "@/renderer/shared/ui/cn";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
+import { leavesBoldKeyToTheApp, refusesBoldText } from "@/renderer/shared/lib/plain-text-editor-keys";
 import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 
 import {
@@ -246,6 +247,8 @@ export const AnnotateNoteEditor = React.forwardRef<
           ime.onCompositionEnd();
           return false;
         },
+        keydown: (_view, event) => leavesBoldKeyToTheApp(event),
+        beforeinput: (_view, event) => refusesBoldText(event),
         keyup: (_view, event) => {
           ime.onKeyUp(event);
           return false;

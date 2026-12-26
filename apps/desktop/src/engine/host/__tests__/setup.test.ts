@@ -14,12 +14,14 @@ import { runCliAccount } from "../../../cli-account";
 import { accountVault } from "../../../cli-vault";
 import { HostNotRunningError } from "../admin-channel";
 import { nameForSetup } from "../computer-name";
+import { HostControllers } from "../controllers";
 import { generateDeviceKey } from "../device-keys";
 import { runEnrollment } from "../enrollment-cli";
 import { runHostCli } from "../cli";
 import { readHostIdentity } from "../host-db";
 import { runInternalHost } from "../internal-launch";
 import { PAIRING_ENDED } from "../machine-invite";
+import { MACHINE_REMOVED } from "../named-room";
 import { parseRepositorySource } from "../repository-source";
 import { SERVICE_EXIT } from "../service-exit";
 import { writeServiceMarker } from "../service-marker";
@@ -31,6 +33,7 @@ import { openHostProfile } from "../start";
 import { onWindows, posixOnly } from "./profile-fixtures";
 
 const LEASE = "zd-1/0123456789ab", RELAY = "https://relay.example", key = generateDeviceKey().signer.publicKey;
+const roomGone = "This host's Relay room expired after a long time offline, or was removed.";
 const git = (...args: string[]) => execFileSync(onWindows ? systemGit() : "/usr/bin/git", args, { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
 
 /** A fresh account on a fresh computer. The sign-in, its keys, the profile, the enrolment and the repositories are the real ones. */
@@ -40,7 +43,7 @@ function computer() {
   const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
   const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
     expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
-  const now = { signer: "Our Company (OPC) Limited", person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: (onWindows ? "win32" : "linux") as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
+  const now = { signer: "Our Company (OPC) Limited", person: account as string, silent: false, serving: false, devices: 0, ended: false, missingRooms: 0, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: (onWindows ? "win32" : "linux") as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
   const plane = {
     wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
     send: async (url: string, init: RequestInit) => {
@@ -75,7 +78,8 @@ function computer() {
     relay: async (args, given = {}) => {
       did.push("relay");
       expect(args).toEqual(["--relay", RELAY, "--profile", expect.any(String), "--preview", LEASE]);
-      if (now.ended) { now.ended = false; given.err!("This computer was removed from your Zeros account."); return SERVICE_EXIT.ended; }
+      if (now.ended) { now.ended = false; given.err!(MACHINE_REMOVED); return SERVICE_EXIT.ended; }
+      if (now.missingRooms > 0) { now.missingRooms--; given.err!(roomGone); return SERVICE_EXIT.relayRoomGone; }
       if (now.relay) return now.relay;
       if (now.silent) {
         given.err!("Relay connection lost. Retrying.");
@@ -288,6 +292,37 @@ describe("zeros setup", () => {
     rmSync(join(world.root, "service.json"));
     Object.assign(world.now, { serving: false, ended: true });
     expect(await world.run("", "Studio", "")).toMatchObject({ code: 0, did: ["relay", "release", "enroll", "relay", expect.stringContaining("enable")] });
+  });
+
+  it("adds a removed computer and registers its missing room in one setup, leaving the old pairing revoked", async () => {
+    const world = computer();
+    expect((await world.run("Studio", world.repository("web"), "")).code).toBe(0);
+    const controllers = <T>(read: (devices: HostControllers) => T) => {
+      const profile = openHostProfile({ root: world.root });
+      try { return read(new HostControllers(profile.hostDb, readHostIdentity(profile.hostDb)!)); }
+      finally { profile.release(); }
+    };
+    const { controllerId } = controllers(devices => devices.register({ deviceKey: generateDeviceKey().signer.publicKey, displayName: "Laptop", repositories: { web: ["read"] } }));
+    expect(controllers(devices => devices.grant(controllerId))).toBeDefined();
+    world.machines.length = 0;
+    Object.assign(world.now, { serving: false, devices: 0, ended: true, missingRooms: 1 });
+    const result = await world.run("", "Studio");
+    expect(result).toMatchObject({ code: 0, unasked: 0, did: ["relay", "release", "enroll", "relay", "relay", "start --profile", "invite"] });
+    expect(result.said).toContain("This computer was removed in Zeros. It is added again.");
+    expect(result.said).not.toContain(MACHINE_REMOVED);
+    expect(result.said).not.toContain(roomGone);
+    expect(result.said).toContain("Done.");
+    expect(controllers(devices => devices.grant(controllerId))).toBeUndefined();
+  });
+
+  it("reports a missing room only if the one fresh start also fails", async () => {
+    const world = computer();
+    world.now.missingRooms = 2;
+    const result = await world.run("Studio", world.repository("web"), "");
+    expect(result).toMatchObject({ code: 1, did: ["init", "login", "enroll", "relay", "relay"] });
+    expect(result.said.filter(line => line === "Connecting this computer to Zeros…")).toHaveLength(1);
+    expect(result.said.filter(line => line === roomGone)).toHaveLength(1);
+    expect(result.said.slice(-2)).toEqual([roomGone, "Not finished. Run zeros setup again to go on."]);
   });
 
   it("says plainly what helps when the key is lost, and changes nothing without a yes", async () => {

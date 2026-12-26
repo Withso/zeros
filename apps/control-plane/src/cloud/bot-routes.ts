@@ -69,7 +69,7 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
 
   app.get(root, read, async c => {
     const bots = await deps.store.list(parse(uuid, c.req.param("org")), c.get("user").id);
-    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt, lifecycle, activity }) => ({ id, name, avatar, revision, updatedAt, lifecycle, activity })) });
+    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt, lifecycle, activity, hasRun, failureReason }) => ({ id, name, avatar, revision, updatedAt, lifecycle, activity, hasRun, failureReason })) });
   });
 
   app.get(`${root}/options`, read, async c => {

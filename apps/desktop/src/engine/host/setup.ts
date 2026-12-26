@@ -342,11 +342,12 @@ class Setup {
   }
 
   /** Reserves the computer's place at the Relay and lets the system keep the host running. */
-  private async serve(again = false): Promise<boolean> {
+  private async serve(after?: "removal" | "room"): Promise<boolean> {
     const { say, relay, home, store, platform } = this.at;
-    say("Connecting this computer to Zeros…");
+    if (after !== "room") say("Connecting this computer to Zeros…");
     const online = new AbortController(), never: RelayHostDeps["lines"] = { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) };
     let reached = false, stopped = false;
+    let retry: "removal" | "room" | undefined;
     const stop = () => { stopped = true; online.abort(); }, late = setTimeout(() => online.abort(), this.at.connectingMs);
     process.once("SIGINT", stop);
     const code = await this.quietly(async ({ err }) => {
@@ -354,14 +355,19 @@ class Setup {
         out: err, err, lines: never, signal: online.signal, storedKeys: true, unlockStore: store, account: { home, store },
         online: () => { reached = true; online.abort(); },
       });
+      // Removal can cost the room too. Once Relay has marked it expired, a
+      // fresh start with --preview can register it. Keep only the final error.
+      if (ended === SERVICE_EXIT.ended && !after) retry = "removal";
+      if (ended === SERVICE_EXIT.relayRoomGone && after !== "room") retry = "room";
+      if (retry) return 0;
       return ended || (reached || stopped ? 0 : SERVICE_EXIT.retryLater);
     }).finally(() => { clearTimeout(late); process.off("SIGINT", stop); });
     if (stopped && !reached) throw new Ended(`Stopped. ${AGAIN}`);
-    if (code === SERVICE_EXIT.ended && !again) {
+    if (retry === "removal") {
       await this.release();
       await this.enroll();
-      return this.serve(true);
     }
+    if (retry) return this.serve(retry);
     if (!reached && online.signal.aborted) say(`It didn't connect within a minute. ${MAY_BE}`);
     if (code !== 0 || !reached) throw new Said();
     if (there(join(this.root, SERVICE_CONFIG_FILE))) await this.must(io => this.does.service(["start", ...this.profile()], { io, store }));
