@@ -294,7 +294,7 @@ export class RemoteChatQueues {
     const chat = this.chats.get(chatKey);
     if (!chat) return;
     if (kind === "message" && sender) {
-      // One that the running turn took begins nothing, and in the chat it stands under another number, so no row there would take it away.
+      // One that the running turn took begins nothing. An older computer puts it into the chat under another number, so no row there would take it away.
       const joined = state === "running" && !!turnId && turnId === chat.turnId;
       if (joined) chat.removed.add(sender.operationId);
       this.starts(chat, sender.operationId, state === "running" && !joined);

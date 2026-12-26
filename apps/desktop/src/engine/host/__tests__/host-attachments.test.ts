@@ -377,8 +377,8 @@ it("keeps the files of a waiting message when it is changed or given to the runn
   expect(w.told[1]).toContain(`Path: "${folder}/${three}/three.png"`);
   expect(await queue()).toEqual([]);
   const said = await w.must<{ entries: { kind: string; sender?: { operationId: string } }[] }>(w.read("ada", "messages.window", mine, { chatId }));
-  const last = said.entries.filter(entry => entry.kind === "user").at(-1)!.sender!.operationId;
-  expect(await w.must(w.read("ada", "chats.attachments", mine, { operationIds: [operationId, last] }))).toMatchObject({ messages: expect.arrayContaining([{ operationId: last, files: [expect.objectContaining({ name: "three.png" })] }]) });
+  expect(said.entries.filter(entry => entry.kind === "user").at(-1)!.sender!.operationId).toBe(operationId);
+  expect(await w.must(w.read("ada", "chats.attachments", mine, { operationIds: [operationId] }))).toMatchObject({ messages: [{ operationId, files: [expect.objectContaining({ name: "three.png" })] }] });
 
   // All of them taken out, and the words stay.
   await w.must(w.operate("ada", "AGENT_PROMPT", mine, { chatId, prompt: "And this", attachments: [two] }));
