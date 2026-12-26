@@ -341,9 +341,13 @@ function nativeModelProvider(raw: unknown): string | null {
   return typeof provider === "string" ? provider : null;
 }
 
-/** Another model provider's fault says nothing about OpenAI's own service. */
-function openAiServes(session: CodexSession): boolean {
-  return session.modelProvider === null || session.modelProvider === "openai";
+/** Another server's fault says nothing about OpenAI's own service. Under Codex's own
+ * `openai_base_url` the provider is still called openai, but an HTTP error names the address. */
+function openAiServes(message: string, modelProvider: string | null): boolean {
+  if (modelProvider !== null && modelProvider !== "openai") return false;
+  const at = message.lastIndexOf(", url: ");
+  const address = at < 0 ? "" : message.slice(at + 7).split(/[\s,]/, 1)[0];
+  return !URL.canParse(address) || /(?:^|\.)(?:openai|chatgpt)\.com$/.test(new URL(address).hostname);
 }
 
 function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
@@ -1739,7 +1743,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const native = session.translator.terminalFailure ?? normalizeProviderError(
           "codex", acknowledgementError ?? { message: "Codex turn failed before confirming completion." },
         );
-        throw providerErrorFailure("codex", openAiServes(session) ? native : { ...native, outage: undefined }, "prompt");
+        throw providerErrorFailure("codex", openAiServes(native.message, session.modelProvider) ? native : { ...native, outage: undefined }, "prompt");
       }
       // Collab subagents outlive the PARENT turn: codex ends the parent's
       // turn the moment its own tail message is done, while spawned agent
@@ -1797,7 +1801,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // user sees a hard "Agent error" toast instead of the muted
       // session-expired self-heal path. Already normalized failures retain
       // their identity and explanation through this catch.
-      throw classifyThreadFailure(err, "prompt", openAiServes(session));
+      throw classifyThreadFailure(err, "prompt", session.modelProvider);
     } finally {
       if (nativeWorkingTreeReview) session.notifications.endRootReview();
       const usage = opts.turnId ? settledUsage() : undefined;
@@ -4942,11 +4946,11 @@ function classifyBootFailure(
 export function classifyThreadFailure(
   err: unknown,
   stage: "newSession" | "loadSession" | "forkSession" | "prompt",
-  openAi = true,
+  modelProvider: string | null = null,
 ): Error {
   if (err instanceof AgentFailureError) return err;
   const native = normalizeProviderError("codex", err);
-  const classified = providerErrorFailure("codex", openAi ? native : { ...native, outage: undefined }, stage);
+  const classified = providerErrorFailure("codex", openAiServes(native.message, modelProvider) ? native : { ...native, outage: undefined }, stage);
   const exit = err instanceof Error ? (err as { exit?: ProcessExit }).exit : undefined;
   if (exit) classified.failure.exit = { code: exit.code, signal: exit.signal, stderrTail: "" };
   return classified;

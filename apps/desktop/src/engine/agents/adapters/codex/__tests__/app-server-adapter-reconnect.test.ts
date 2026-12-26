@@ -855,6 +855,31 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     });
 
   it.each([
+    ["https://chatgpt.com/backend-api/codex/responses, cf-ray: fixture-ray", PROVIDER_OUTAGE_CODE],
+    ["https://us.api.openai.com/v1/responses", PROVIDER_OUTAGE_CODE],
+    ["https://proxy.example.test/v1/responses, request id: fixture", undefined],
+    ["https://api.openai.com.example.test/v1/responses", undefined],
+  ])("points to OpenAI only when Codex called OpenAI's own address: %s", async (address, providerCode) => {
+    const { adapter } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    // `openai_base_url` in Codex's own config keeps the provider's name.
+    (adapter as unknown as { sessions: Map<string, { modelProvider: string | null }> }).sessions.get(session.sessionId)!.modelProvider = "openai";
+    const error = { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+      message: `unexpected status 503 Service Unavailable: Service Unavailable, url: ${address}` };
+    try {
+      for (const attempt of [
+        async () => ({ turnId: "turn-1", status: "failed", raw: { turn: { error } } }),
+        async () => { throw Object.assign(new Error(error.message), { data: error }); },
+      ]) {
+        rt.runTurnImpl = async (_params, options) => { options.onTurnStarted?.("turn-1"); return attempt(); };
+        const result = await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }).catch((failure: unknown) => failure);
+        expect(result).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining(error.message) } });
+        expect((result as { failure: { providerCode?: string } }).failure.providerCode).toBe(providerCode);
+      }
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
     ["unauthorized", "The account credential expired.", "auth-required"],
     ["rateLimitExceeded", "Request rejected. Check your API key settings.", "rate-limited"],
     [{ httpConnectionFailed: { httpStatusCode: 403 } }, "The model `private-model` is not available.", "protocol-error"],

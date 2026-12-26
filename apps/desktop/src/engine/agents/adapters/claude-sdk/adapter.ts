@@ -913,8 +913,10 @@ interface SdkSession {
 
 const SDK_SESSION_FILE = "claude-sdk.json";
 
-/** Another server's fault says nothing about Anthropic's own service. */
-function anthropicServes(env?: Record<string, string>): boolean {
+/** Another server's fault says nothing about Anthropic's own service. Claude's
+ * settings file can choose that server unseen, but its words name what to check. */
+function anthropicServes(message: string, env?: Record<string, string>): boolean {
+  if (/\bif it persists, check (?!https:\/\/status\.(?:claude|anthropic)\.com\b)/i.test(message)) return false;
   const base = (env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL)?.trim();
   return !base || /^https:\/\/api\.anthropic\.com\/?$/i.test(base);
 }
@@ -922,7 +924,7 @@ function anthropicServes(env?: Record<string, string>): boolean {
 function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
   const bedrock = claudeUsesBedrock(env?.CLAUDE_CODE_USE_BEDROCK);
   const native = normalizeProviderError("claude", error);
-  const normalized = !bedrock && anthropicServes(env) ? native : { ...native, outage: undefined };
+  const normalized = !bedrock && anthropicServes(native.message, env) ? native : { ...native, outage: undefined };
   if (!bedrock) return normalized;
   // Bedrock's HTTP body may omit AWS and its exception name. Keep the route
   // with the failure so persisted history still offers the correct repair.

@@ -8126,6 +8126,24 @@ describe("ClaudeSdkAdapter.steer", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it.each([
+    ["https://status.claude.com.", PROVIDER_OUTAGE_CODE],
+    ["your inference gateway (gateway.example.test).", undefined],
+    ["your Google Vertex AI service status.", undefined],
+    ["your Microsoft Foundry service status.", undefined],
+  ])("follows Claude's own words when only its settings choose the server: check %s", async (place, providerCode) => {
+    const said = `API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check ${place}`;
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-outage-words"),
+      { type: "result", subtype: "success", is_error: true, result: said }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const error = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining(said) } });
+      expect((error as AgentFailureError).failure.providerCode).toBe(providerCode);
+    } finally { await adapter.dispose(); }
+  });
+
   it("classifies provider throttling without immediately replaying the turn", async () => {
     const { queryFn, inputsSeen } = makeScriptedQuery([
       [
