@@ -13,7 +13,7 @@ struct ZerosApp: App {
 
     init() {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-design-gallery") || ComposerLab.isOn {
+        if ProcessInfo.processInfo.arguments.contains("-design-gallery") || ComposerLab.name != nil {
             surface = .gallery
             return
         }
@@ -26,7 +26,7 @@ struct ZerosApp: App {
             switch surface {
             case .account(let dependencies): SessionRoot(session: dependencies.session)
             #if DEBUG
-            case .gallery: if ComposerLab.isOn { ComposerLab() } else { DesignGallery() }
+            case .gallery: if ComposerLab.name != nil { ComposerLab() } else { DesignGallery() }
             #endif
             }
         }

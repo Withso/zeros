@@ -4,12 +4,56 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A page to try dragging into: the picker's panel, things to drag, and what happened in words.
+/// The message field's parts on their own, each with made-up content: `-composer-lab tiles-34`.
 struct ComposerLab: View {
-    static let isOn = ProcessInfo.processInfo.arguments.contains("-composer-lab")
+    /// What comes behind `-composer-lab`: the part's name, then the drawing's number.
+    static let name: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-composer-lab") else { return nil }
+        return index + 1 < arguments.count ? arguments[index + 1] : "drop"
+    }()
 
+    var body: some View {
+        let name = Self.name ?? ""
+        switch name.prefix(while: { $0 != "-" }) {
+        default: ComposerDropLab(showsPhotos: name == "drop-photos")
+        }
+    }
+}
+
+/// The page around a part, as in the drawings: the chat behind it, and the part at the bottom, on the keyboard when
+/// there is one.
+struct ComposerLabPage<Part: View>: View {
+    var title = "iOS native redesign"
+    var subtitle = "zeros · Working rows"
+    @ViewBuilder let part: () -> Part
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("how does the run stream loader work on iOS?")
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(ZerosColor.surface, in: .rect(cornerRadius: 20))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("PuzzleGlyph already draws it, with the same pattern and timing as the Mac. A new row starts every 95 ms and moves one tile in 140 ms.")
+                    Text("The rows on Home still use the agent mark. I would switch them too, so that one loader means one thing everywhere.")
+                }
+                .foregroundStyle(ZerosColor.ink).padding(.horizontal, 20).padding(.top, 8)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollEdgeEffectHidden(true, for: .bottom)
+            .safeAreaInset(edge: .bottom, spacing: 8) { part() }
+            .background(ZerosColor.canvas)
+            .navigationTitle(title).navigationSubtitle(subtitle).navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+/// A page to try dragging into: the picker's panel, things to drag, and what happened in words.
+struct ComposerDropLab: View {
     @State private var picked: [PhotosPickerItem] = []
-    @State private var showsPhotos = ProcessInfo.processInfo.arguments.contains("photos")
+    @State var showsPhotos: Bool
     @State private var hover: ComposerHover?
     @State private var events: [String] = []
     @State private var tiles: [Tile] = []

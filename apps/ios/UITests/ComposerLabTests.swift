@@ -32,7 +32,7 @@ final class ComposerLabTests: XCTestCase {
 
     /// Fails on purpose at its end: only a failed test keeps its film.
     @MainActor func testDraggingOutOfThePhotosPanel() {
-        let app = launch("photos")
+        let app = launch("drop-photos")
         XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 20))
         RunLoop.current.run(until: Date().addingTimeInterval(4))
         shoot(app, "1-panel")
@@ -53,7 +53,7 @@ final class ComposerLabTests: XCTestCase {
     }
 
     @MainActor func testDraggingWithinTheApp() {
-        let app = launch()
+        let app = launch("drop")
         XCTAssertTrue(app.images["lab-one"].waitForExistence(timeout: 20))
         for (id, name) in [("lab-one", "5-one"), ("lab-three", "6-three"), ("lab-zip", "7-zip")] {
             let frame = app.images[id].frame
