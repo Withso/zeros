@@ -102,6 +102,14 @@ it.each(["personal-local", "organization-local"])("retains the configured remote
   expect(fixture.authority).not.toHaveBeenCalled();
 });
 
+it.each(["personal-local", "organization-local", cloudId])("asks the agent to fill in the repository's pull request template for %s", async id => {
+  fixture.send.mockReturnValue(false);
+  render(id);
+  fixture.menu.get("Create draft PR")!();
+  await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
+  expect(fixture.send.mock.calls[0][0].text).toContain("- Look for a pull request template");
+});
+
 // Settings shows "needs to be re-authorized" while the engine only sees no
 // token; the toast must not tell a connected user to connect GitHub.
 it.each(["personal-local", "organization-local"])("repeats Settings' re-authorization diagnosis for %s", async id => {
