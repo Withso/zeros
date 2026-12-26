@@ -41,7 +41,8 @@ struct SessionScreen: View {
                 await store.asks.run(store.key, agentId: agent)
             }
             .task(id: store.key) {
-                async let options: Void = model.workspaces.loadAgentOptions(model.workspace)
+                let workspaces = model.workspaces, workspace = model.workspace
+                async let options: Void = workspaces.loadAgentOptions(workspace)
                 await store.sender.load()
                 await options
             }
