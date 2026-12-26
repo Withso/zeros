@@ -130,6 +130,14 @@ describe("TerminalMirror", () => {
     m.dispose();
   });
 
+  it("keeps the prompt when the history is full and starts in the middle of a wrapped line", async () => {
+    const m = new TerminalMirror(20, 5);
+    m.write(`${"secret".repeat(40_000)}\r\n$ pnpm te`);
+    m.clear();
+    expect(await shown(m)).toEqual({ text: "$ pnpm te", cursor: [0, 9] });
+    m.dispose();
+  });
+
   it("keeps output in order around a clear that lands inside an escape sequence", async () => {
     const m = new TerminalMirror(20, 5);
     m.write("before\r\n\x1b[3");

@@ -50,7 +50,7 @@ function keepCursorLine(buffer: TerminalBuffer, rows: number): void {
   const { lines } = buffer, cursor = buffer.ybase + buffer.y;
   let first = cursor, end = cursor + 1;
   while (first > 0 && cursor - first < rows - 1 && lines.get(first)?.isWrapped) first--;
-  while (end - first < rows && lines.get(end)?.isWrapped) end++;
+  while (end < lines.length && end - first < rows && lines.get(end)?.isWrapped) end++;
   lines.splice(end, lines.length - end);
   lines.trimStart(first);
   const top = lines.get(0);
