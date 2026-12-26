@@ -181,6 +181,19 @@ it("writes nothing during a merge, or when the conversation has ended", async ()
   expect(home()).toBe(HOME);
 });
 
+it("writes nothing in a Design folder whose canvas cannot be read, and says why", async () => {
+  await look("Design/landing/home.html");
+  const edit = { target: "Design/landing/home.html#title", text: "Better" };
+  const { change: id } = await change([edit]);
+  const saved = home(), canvas = read("meta/canvas.json");
+  writeFileSync(path.join(root, "Design/meta/canvas.json"), "{");
+  for (const input of [{ edits: [edit] }, { edits: [{ ...edit, text: "Best" }] }, { create: [{ target: "Design/landing/new.html", html: "<p>New</p>" }] }, { undo: id }])
+    expect(await send(input).then(() => null, ({ code, target }) => [code, target])).toEqual(["unavailable", "Design/"]);
+  expect(home()).toBe(saved);
+  writeFileSync(path.join(root, "Design/meta/canvas.json"), canvas);
+  expect((await change([{ ...edit, text: "Best" }])).skipped).toEqual([]);
+});
+
 it("changes a Design folder that is not open, without a step in the person's Undo", async () => {
   await mkdir(path.join(root, "Other/meta"), { recursive: true });
   await mkdir(path.join(root, "Other/landing"));
