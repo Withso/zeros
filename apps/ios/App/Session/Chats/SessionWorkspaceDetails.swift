@@ -12,7 +12,7 @@ struct SessionWorkspaceDetails: View {
 
     var body: some View {
         // As high as the facts of one repository.
-        SessionSheet(title: String(localized: "Workspace"), detents: [.fraction(0.6), .large]) {
+        SessionSheet(title: String(localized: "Workspace"), detents: [.fraction(0.61), .large]) {
             List {
                 if let row = model.row {
                     ForEach(SessionSource.all(row, pulls: model.work.pulls)) { SessionSourceRows(source: $0) }
@@ -142,7 +142,7 @@ private struct SessionFactRow: View {
             Text(title).foregroundStyle(ZerosColor.ink)
         }
         .font(.body)
-        .frame(minHeight: 48).contentShape(.rect)
+        .frame(minHeight: 50).contentShape(.rect)
     }
 }
 
