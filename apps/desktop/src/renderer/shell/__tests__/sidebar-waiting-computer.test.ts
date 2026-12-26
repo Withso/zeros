@@ -15,7 +15,8 @@ const io = vi.hoisted(() => ({ local: [] as unknown[], badge: [] as number[], ac
   engine: { status: "connected", executionIdentity: { kind: "local", sidecar: "active" }, on: () => () => {}, request: async () => ({ type: "WORKSPACE_RESPONSE", result: {} }) } }));
 vi.mock("../../platform/bridge/active-bridge", async original => ({ ...await original<object>(), getActiveBridge: () => io.engine }));
 vi.mock("../../platform/bridge/remote-host-bridge", async original => ({ ...await original<object>(),
-  activeRemoteHostBridge: () => ({ activity: (key: string) => io.activity.get(key) ?? null, supports: async () => false, mayChange: () => undefined, rows: { subscribe: () => () => {}, view: () => [], archived: () => [] } }),
+  activeRemoteHostBridge: () => ({ activity: (key: string) => io.activity.get(key) ?? null,
+    waitingChats: (key: string) => ["approval", "input"].includes(io.activity.get(key) ?? "") ? [chatOf(key)] : [], supports: async () => false, mayChange: () => undefined, rows: { subscribe: () => () => {}, view: () => [], archived: () => [] } }),
   watchRemoteActivity: (watcher: () => void) => { io.watchers.add(watcher); return () => { io.watchers.delete(watcher); }; } }));
 vi.mock("../../features/remote-hosts/remote-workspaces-sync", async original => ({ ...await original<object>(), useRemoteMachines: () => io.machines, remoteMachines: () => io.machines }));
 vi.mock("../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "22222222-2222-4222-8222-222222222222" }));
@@ -32,6 +33,8 @@ const { notifyProjectsChanged } = await import("../../state/use-projects");
 const { resetDockBadgeForTests } = await import("../dock-badge");
 const { resetSidebarListPreferencesForTests, setSidebarView, setSidebarWorkspaceSort } = await import("../../state/sidebar-list-preferences");
 const { useWorkspaceStore } = await import("../../state/store");
+const { onLocalNavigation } = await import("../../platform/local-links");
+const { openNextChatNeedingYou } = await import("../next-chat-needs-you");
 const initial = useWorkspaceStore.getState();
 const { AppSidebar } = await import("../app-sidebar");
 const { ShellSlotsProvider } = await import("../shell-frame");
@@ -42,6 +45,7 @@ const local = (name: string, hoursAgo: number) => ({ id: name, path: `/repo/.zer
 const key = (n: number) => `remote://${hostId}/44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
 const there = (n: number, label: string, hoursAgo: number, github: string | null = "acme/app") => ({ key: key(n), pairing: "first", label, branch: label, updatedAt: now - hoursAgo * hour, mayShare: false, github,
   repository: { key: `${hostId}:app`, name: github ? "app" : "tools" } });
+const chatOf = (key: string) => remoteScopedId({ hostId, workspaceId: key.split("/").at(-1)! }, "55555555-5555-4555-8555-555555555555");
 const opened: string[] = [];
 const list = (...rows: ReturnType<typeof there>[]): MachineWorkspaceList => ({ accountId: ME, organizationId: null, rows, onOpen: key => { opened.push(key); } });
 
@@ -141,6 +145,23 @@ describe("a filter", () => {
 });
 
 describe("a computer's agent that waits for the person", () => {
+  it("is found by ⇧⌘U whenever the badge counts it, and its chat opens as a click on its notification does", async () => {
+    const links: unknown[] = [], stop = await onLocalNavigation(link => { links.push(link); });
+    const next = async () => { const found = openNextChatNeedingYou(); await settle(); return [found, io.badge.at(-1), links.splice(0)]; };
+    await show(list(there(1, "waits", 0), there(2, "finished", 5)));
+    expect(await next()).toEqual([false, 0, []]);
+    await says(1, "approval");
+    // Past filters and the closed list, as the badge.
+    await views({ prStates: ["open"] });
+    await show(list(there(1, "waits", 0), there(2, "finished", 5)), true);
+    expect(await next()).toEqual([true, 1, [{ kind: "remote", destination: chatOf(key(1)) }]]);
+    await says(1, null);
+    await act(async () => { noteChatsFinished([chatOf(key(2))]); });
+    expect(await next()).toEqual([true, 1, [{ kind: "remote", destination: chatOf(key(2)) }]]);
+    expect(opened).toEqual([]);
+    stop();
+  });
+
   it("counts in the Dock's badge once, until it's answered, also while the list is closed or filtered", async () => {
     await show(list(there(1, "waits", 0), there(2, "works", 0)));
     expect(io.badge.at(-1)).toBe(0);
@@ -155,7 +176,7 @@ describe("a computer's agent that waits for the person", () => {
   });
 
   it("counts one that finished until it's read, also while its computer is offline: its chat is kept here", async () => {
-    const chat = remoteScopedId({ hostId, workspaceId: key(1).split("/").at(-1)! }, "55555555-5555-4555-8555-555555555555");
+    const chat = chatOf(key(1));
     await show(list(there(1, "finished", 5), there(2, "rests", 5)));
     await act(async () => { noteChatsFinished([chat]); });
     expect(io.badge.at(-1)).toBe(1);

@@ -44,6 +44,7 @@ import { Folder } from "lucide-react";
 
 import { type Workspace } from "../platform/git";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
+import { openNotifiedChat } from "../platform/notify-user";
 import { isElectron, isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
 import { anyWorkspaceNeedsYou, dockBadgeCount, useDockBadge } from "./dock-badge";
 import { isFeatureEnabled } from "../config/release-channel";
@@ -943,21 +944,18 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     }).flatMap(item => item.kind === "workspace" ? [item.workspace] : item.kind === "machine" ? [item.row.workspace] : []),
     [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
   );
-  // ⇧⌘U and its palette row reach the selected owner's workspaces in every
-  // shown placement, past repository and status filters, grouping and
-  // collapsed sections.
-  const ownerWorkspaces = useMemo(
-    () => rowsShownForPlacements(realWorkspaces, hiddenPlacements),
-    [hiddenPlacements, realWorkspaces],
-  );
+  // ⇧⌘U and its palette row reach the workspaces that the badges count: the
+  // selected owner's in every shown placement, past repository and status
+  // filters, grouping and collapsed sections. A chat on another computer opens
+  // as a click on its notification does.
   useEffect(() => {
     connectNextChatNeedingYou({
       organizationId: ownerOrganizationId,
-      workspaces: ownerWorkspaces,
-      open: (workspace, chatId) => openWorkspace(workspace, { chatId }),
+      workspaces: countedWorkspaces,
+      open: (workspace, chatId) => isRemoteDestinationValue(chatId) ? void openNotifiedChat({ chatId }) : openWorkspace(workspace, { chatId }),
     });
     return () => connectNextChatNeedingYou(null);
-  }, [openWorkspace, ownerOrganizationId, ownerWorkspaces]);
+  }, [countedWorkspaces, openWorkspace, ownerOrganizationId]);
   // ⌘N opens a new tab on Create for the current repository.
   const handleNewTab = useCallback(
     () => openNewShellTab(contextProject?.id ?? null),

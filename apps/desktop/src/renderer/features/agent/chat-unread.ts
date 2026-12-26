@@ -277,16 +277,23 @@ export function useRemoteWorkspaceUnread(key: string): boolean {
   );
 }
 
-let elsewhere: { of: ReadonlySet<string>; workspaces: ReadonlySet<string> } | null = null;
-/** The same, read now. The sidebar asks for all its rows each time it draws, so the chats are gone through once for each change. */
-export function remoteWorkspaceUnread(key: string): boolean {
+let elsewhere: { of: ReadonlySet<string>; workspaces: ReadonlyMap<string, string[]> } | null = null;
+/** The unread chats of a workspace on another computer. The sidebar asks for all its rows each time it draws, so the chats are gone through once for each change. */
+export function remoteUnreadChats(key: string): readonly string[] {
   const of = current(), at = parseRemoteWorkspaceKey(key);
-  if (elsewhere?.of !== of) elsewhere = { of, workspaces: new Set([...of].flatMap((id) => {
-    const chat = parseRemoteScopedId(id);
-    return chat ? [remoteWorkspaceKey(chat)] : [];
-  })) };
-  return at !== null && elsewhere.workspaces.has(remoteWorkspaceKey(at));
+  if (elsewhere?.of !== of) {
+    const workspaces = new Map<string, string[]>();
+    for (const id of of) {
+      const chat = parseRemoteScopedId(id), workspace = chat && remoteWorkspaceKey(chat);
+      if (workspace) workspaces.set(workspace, [...workspaces.get(workspace) ?? [], id]);
+    }
+    elsewhere = { of, workspaces };
+  }
+  return at && elsewhere.workspaces.get(remoteWorkspaceKey(at)) || [];
 }
+
+/** Whether there is one, read now. */
+export const remoteWorkspaceUnread = (key: string): boolean => remoteUnreadChats(key).length > 0;
 
 /** Test-only reset for the module state. */
 export function resetChatUnreadForTests(): void {
