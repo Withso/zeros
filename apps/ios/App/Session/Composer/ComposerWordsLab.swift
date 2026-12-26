@@ -29,7 +29,7 @@ struct ComposerWordsLab: View {
                 if name == "words-try" { tools }
                 card.padding(.horizontal, ComposerSize.openMargin).padding(.bottom, 12)
             }
-            .toolbar { Button("Next", image: "lucide-ellipsis", action: next).accessibilityIdentifier("lab-next") }
+            .toolbar { Button("Next", image: ImageResource(name: "lucide-ellipsis", bundle: .main), action: next).accessibilityIdentifier("lab-next") }
         }
     }
 
