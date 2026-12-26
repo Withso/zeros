@@ -40,7 +40,8 @@ function fixture() {
   for (const row of runs) replies[`/actions/workflows/${row.path.split("/").at(-1)}/runs?head_sha=${sha}&per_page=100`] =
     { total_count: 1, workflow_runs: [row] };
   for (const status of ["waiting", "requested", "pending", "in_progress", "queued"])
-    replies[`/actions/runs?status=${status}&per_page=100`] = { total_count: 0, workflow_runs: [] };
+    for (const file of ["release-alpha.yml", "release.yml", "release-promote.yml", "runtime-release.yml", "controlled-cutover.yml", "relay-production.yml"])
+      replies[`/actions/workflows/${file}/runs?status=${status}&per_page=100`] = { total_count: 0, workflow_runs: [] };
 
   const receipt = { release: identityPin(alpha).release!, fingerprint: "1".repeat(64) };
   const alphaReceipt = vi.fn(async (_source: string) => receipt);
@@ -137,11 +138,21 @@ test("the release branch must match but a longer name is irrelevant", async () =
   branch.object.sha = old;
   expect((await f.check()).ok).toBe(false);
 });
+test("reads only the six release workflows in all five active states", async () => {
+  const f = fixture(), seen: string[] = [];
+  const read = f.readers.github;
+  f.readers.github = async path => {
+    if (path.includes("runs?status=")) seen.push(path);
+    return read(path);
+  };
+  await f.check();
+  expect(seen.sort()).toEqual(Object.keys(f.replies).filter(path => path.includes("runs?status=")).sort());
+});
 test("a changing queue that agrees on the second read allows release", async () => {
   const f = fixture(), read = f.readers.github;
   let calls = 0;
   f.readers.github = async path => {
-    if (path === "/actions/runs?status=queued&per_page=100" && ++calls === 1)
+    if (path === "/actions/workflows/release.yml/runs?status=queued&per_page=100" && ++calls === 1)
       return { total_count: 1, workflow_runs: [] };
     return read(path);
   };
@@ -153,7 +164,7 @@ test("a queue that disagrees three times stays unreadable", async () => {
   const f = fixture(), read = f.readers.github;
   let calls = 0;
   f.readers.github = async path => {
-    if (path === "/actions/runs?status=queued&per_page=100")
+    if (path === "/actions/workflows/release.yml/runs?status=queued&per_page=100")
       return { total_count: ++calls, workflow_runs: [] };
     return read(path);
   };
@@ -164,7 +175,7 @@ test("a queue that disagrees three times stays unreadable", async () => {
 test("an incomplete status page and a waiting release both fail closed", async () => {
   const f = fixture();
   const pending = { total_count: 1, workflow_runs: [{ id: 9, path: ".github/workflows/release-promote.yml", status: "waiting" }] };
-  f.replies["/actions/runs?status=waiting&per_page=100"] = pending;
+  f.replies["/actions/workflows/release-promote.yml/runs?status=waiting&per_page=100"] = pending;
   expect((await f.check()).text).toMatch(/release-promote.yml[\s\S]*\nNO$/);
   pending.workflow_runs = [];
   expect((await f.check()).text).toMatch(/couldn't be read[\s\S]*\nNO$/);
@@ -212,7 +223,7 @@ test("a Production change prevents a stale YES", async () => {
 });
 test("a second, waiting Alpha release outside this commit is informational", async () => {
   const f = fixture();
-  f.replies["/actions/runs?status=pending&per_page=100"] = { total_count: 1,
+  f.replies["/actions/workflows/release-alpha.yml/runs?status=pending&per_page=100"] = { total_count: 1,
     workflow_runs: [{ id: 16, path: ".github/workflows/release-alpha.yml", status: "pending", head_sha: next }] };
   expect((await f.check()).text).toMatch(/release-alpha.yml.*16[\s\S]*\nYES$/);
 });

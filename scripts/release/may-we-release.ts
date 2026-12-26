@@ -17,8 +17,8 @@ import { changedFiles, classifyChanges } from "./source";
 
 const repository = "Withso/zeros";
 const checks = [...REQUIRED_CI, { file: "release-alpha.yml", name: "Release (alpha)" }];
-const releases = new Set(["release.yml", "release-promote.yml", "runtime-release.yml",
-  "controlled-cutover.yml", "relay-production.yml"].map(file => `.github/workflows/${file}`));
+const releases = ["release-alpha.yml", "release.yml", "release-promote.yml", "runtime-release.yml",
+  "controlled-cutover.yml", "relay-production.yml"];
 const states = ["queued", "requested", "pending", "waiting", "in_progress"];
 const commit = z.object({ sha: z.string().regex(SHA) });
 const ref = z.object({ ref: z.string(), object: commit });
@@ -62,12 +62,12 @@ async function autoMerges(read: Readers["github"], facts: string[]) {
   throw Error();
 }
 
-async function activeRuns(read: Readers, status: string) {
+async function activeRuns(read: Readers, file: string, status: string) {
   // Runs can change state between GitHub counting the queue and returning its rows.
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await read.pause(250);
-    const page = active.parse(await read.github(`/actions/runs?status=${status}&per_page=100`));
-    if (page.workflow_runs.length === page.total_count) return page.workflow_runs;
+    const page = active.parse(await read.github(`/actions/workflows/${file}/runs?status=${status}&per_page=100`));
+    if (page.workflow_runs.length === page.total_count && page.workflow_runs.every(row => row.path === `.github/workflows/${file}`)) return page.workflow_runs;
   }
   throw Error();
 }
@@ -169,9 +169,9 @@ export async function checkRelease(version: string, read: Readers) {
     inspect("The changes on main", () => verifyMain(main)),
     inspect("The changes waiting for auto-merge", () => autoMerges(github, facts)),
     ...states.map(status => inspect(`The ${status.replace("_", " ")} workflows`, async () => {
-      for (const row of await activeRuns(read, status)) {
-        if (row.path === ".github/workflows/release-alpha.yml") facts.push(`release-alpha.yml run ${row.id} is ${status.replace("_", " ")}.`);
-        if (releases.has(row.path)) reasons.push(`${row.path.split("/").at(-1)} run ${row.id} is ${status.replace("_", " ")}.`);
+      const pages = await Promise.all(releases.map(file => activeRuns(read, file, status)));
+      for (const row of pages.flat()) {
+        (row.path === ".github/workflows/release-alpha.yml" ? facts : reasons).push(`${row.path.split("/").at(-1)} run ${row.id} is ${status.replace("_", " ")}.`);
       }
     })),
     ...[`tags/v${version}`, `heads/release/${version}`].map(name => inspect(name, async () => {
