@@ -55,7 +55,7 @@ private struct SessionPlanWords: View {
                 place
                 Image("lucide-maximize-2").font(.callout).accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 9) {
                 if plan.steps.isEmpty { Text(verbatim: plan.title) }
                 ForEach(Array(plan.steps.prefix(SessionPlan.shown).enumerated()), id: \.offset) { index, step in
                     row(Text(verbatim: String(index + 1)), Text(verbatim: step))

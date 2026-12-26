@@ -43,8 +43,7 @@ import ZerosCore
         let screen = try await SessionTestPhone("composer-83"), model = screen.model
         try await sessionWait { screen.cards == [.ask] }
         #expect(SessionAnswering.placeholder(model) == "Your answer")
-        let picture = DraftAttachment(id: "picture", name: "Loader.png", state: .ready(SessionAsksRoom.picture))
-        #expect(SessionAnswering.take(model.store.draft, [picture], in: model))
+        #expect(SessionAnswering.take(model.store.draft, files: SendContent(text: "", attachments: [SessionAsksRoom.picture]), in: model))
         try await sessionWait { screen.cards.contains(.ask) == false && !model.desk.outgoing.isEmpty }
         #expect(model.desk.outgoing.count == 1)
         await screen.close()
@@ -53,7 +52,7 @@ import ZerosCore
     @Test(.timeLimit(.minutes(1))) func anApprovalTakesNoWords() async throws {
         let screen = try await SessionTestPhone("composer-84"), model = screen.model
         try await sessionWait { screen.cards == [.ask] }
-        #expect(!SessionAnswering.take(model.store.draft, [], in: model))
+        #expect(!SessionAnswering.take(model.store.draft, in: model))
         #expect(SessionAnswering.placeholder(model) == nil)
         await screen.close()
     }
@@ -123,7 +122,7 @@ import ZerosCore
         let screen = try await SessionTestPhone("120"), model = screen.model
         try await sessionWait { screen.cards == [.error] }
         #expect(model.desk.offers.agents.map(\.id) == ["claude"], "A chat keeps its agent")
-        #expect(model.desk.offers.agents.first?.models.map(\.name) == ["Claude Opus 5.5", "Claude Sonnet 5.5"])
+        #expect(model.desk.offers.agents.first?.models.map(\.name) == ["Opus 5.5", "Sonnet 5.5"])
         let trouble = try #require(model.desk.trouble)
         SessionModelChoice(model.desk) { model.desk.act(.chooseModel, on: trouble) }.choose("claude-sonnet-5-5", "claude")
         #expect(model.store.picked?.model == "claude-sonnet-5-5")

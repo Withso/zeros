@@ -26,6 +26,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
     /// The same for as long as it is the same trouble, so that one you put away stays away.
     let id: String
     let kind: Kind
+    /// The model that can't run now.
+    var missingModel: String? { if case .modelUnavailable(let name) = kind { name } else { nil } }
 
     /// The one thing the card says now. Everything about a turn goes by what came after your newest message, so the card
     /// leaves with the next one; lost work stays until you say that you saw it.

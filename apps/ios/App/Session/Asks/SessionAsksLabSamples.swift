@@ -661,7 +661,7 @@ final class SessionAsksRoom {
         let said = Notice(text: text)
         notice = said
         Task {
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(6))
             if notice == said { notice = nil }
         }
     }

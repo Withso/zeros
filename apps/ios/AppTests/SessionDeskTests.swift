@@ -867,10 +867,11 @@ import ZerosCore
 
     @Test(.timeLimit(.minutes(1))) func anotherModelIsChosenFirstAndThenItGoesOnce() async throws {
         let screen = try await screen([.failed("Fix the login page"), .notice("model-unavailable")])
-        #expect(try trouble(screen).kind == .modelUnavailable("Claude Opus 5.5"))
+        #expect(try trouble(screen).kind == .modelUnavailable("Opus 5.5"))
         let card = try trouble(screen)
         #expect(screen.desk.offers.agents.map(\.id) == ["claude"], "A chat keeps its agent")
-        #expect(screen.desk.offers.agents[0].models.map(\.name) == ["Claude Opus 5.5", "Claude Sonnet 5.5"])
+        #expect(screen.desk.offers.agents[0].models.map(\.name) == ["Opus 5.5", "Sonnet 5.5"])
+        #expect(screen.desk.offers.without(card.missingModel).agents[0].models.map(\.name) == ["Sonnet 5.5"])
         // Chosen twice before the menu has closed.
         for _ in 0..<2 {
             screen.desk.pick("sonnet", of: "claude")
@@ -881,12 +882,17 @@ import ZerosCore
         #expect(await server.accepted.map(\.model) == ["sonnet"])
     }
 
+    @Test func theOnlyModelStaysInTheMenu() {
+        let offers = SessionOffers(agents: [.init(id: "claude", name: "Claude Code", models: [.init(id: "opus", name: "Opus 5.5")])])
+        #expect(offers.without("Opus 5.5") == offers && offers.without(nil) == offers)
+    }
+
     /// The workspace's list of models comes after the chat: the card then has the model's name and not its id.
     @Test(.timeLimit(.minutes(1))) func aModelGetsItsNameOnceTheListIsRead() async throws {
         let screen = try await screen([.failed("Fix the login page"), .notice("model-unavailable")], options: false)
         #expect(try trouble(screen).kind == .modelUnavailable("opus"))
         await screen.workspaces.loadAgentOptions(SessionTestServer.key.workspace)
-        #expect(try trouble(screen).kind == .modelUnavailable("Claude Opus 5.5"))
+        #expect(try trouble(screen).kind == .modelUnavailable("Opus 5.5"))
     }
 
     @Test(.timeLimit(.minutes(1))) func compactingPutsTheCardAwayOnlyWhenTheWorkspaceTakesIt() async throws {
