@@ -4,20 +4,24 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
-/** Characters without a look. Joiners stay, as emoji and some scripts need them. */
-const UNSEEN = /[\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E0FFF}]/gu;
-export const withoutUnseen = (text: string) => text.replace(UNSEEN, "");
+/** Characters without a look. Joiners stay, as emoji and some scripts need them, and so do the flags of England, Scotland and Wales. */
+const UNSEEN = /\u{1F3F4}[\u{E0061}-\u{E007A}]{5}\u{E007F}|[\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E0FFF}]/gu;
+export const withoutUnseen = (text: string) => text.replace(UNSEEN, found => found.startsWith("\u{1F3F4}") ? found : "");
 /** Comments, also one that never ends, and what a browser takes for one. */
 const UNSEEN_HTML = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?:[!?]|\/[^A-Za-z])[^>]*(?:>|$)/g;
 /** A text without any of these has nothing to hide. */
 const CAN_HIDE = /<(?:[!?]|\/[^A-Za-z])|\]:|\||```|~~~/;
-/** Bold and struck text hides nothing, and long runs of it take seconds. */
-const MARKDOWN = { extensions: [gfm(), { disable: { null: ["attention", "strikethrough"] } }], mdastExtensions: [gfmFromMarkdown()] };
-const COSTLY = /[|>[]/g;
+/** Bold text, struck text and mail addresses hide nothing, and long runs of them take seconds. */
+const MARKDOWN = {
+  extensions: [gfm(), { disable: { null: ["attention", "strikethrough"] } }],
+  mdastExtensions: [gfmFromMarkdown().map(extension => ({ ...extension, transforms: [] }))],
+};
+/** The time to read a text grows with the square of these. What begins a comment counts twice. */
+const COSTLY = /[|>\]\n]|<(?=[!?])|(?<=<)[!?]/g;
 /** So many quotes and lists in each other, begun in one line. */
 const DEEP = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+){100}/m;
-/** The time to read a text grows with the square of these. All texts of an issue share it: far more than people write. */
-export const roomToRead = () => ({ left: 12_000 });
+/** All texts of an issue share this: two seconds or so, and far more than people write. */
+export const roomToRead = () => ({ left: 6_000 ** 2 });
 
 type Page = ReturnType<typeof fromMarkdown>;
 type Node = Page | Page["children"][number];
@@ -123,8 +127,9 @@ export function shownOnGithub(text: string, room = roomToRead()): string {
   const source = text.replace(/\r\n?/g, "\n");
   let shown = "", at = 0;
   if (CAN_HIDE.test(source)) try {
-    room.left -= source.match(COSTLY)?.length ?? 0;
-    if (room.left < 0 || DEEP.test(source.replace(/^[-* \t]+$/gm, ""))) throw new RangeError();
+    const cost = (source.match(COSTLY)?.length ?? 0) ** 2;
+    if (cost > room.left || DEEP.test(source.replace(/^[-* \t]+$/gm, ""))) throw new RangeError();
+    room.left -= cost;
     for (const [from, to, instead = ""] of edits(source)) if (to > at) {
       shown += source.slice(at, Math.max(at, from)) + (from < at ? "" : instead);
       at = to;

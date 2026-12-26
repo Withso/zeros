@@ -57,16 +57,20 @@ describe("the text that GitHub shows of an issue", () => {
   });
   it("is without characters that nobody sees, but with whole emoji and joined scripts", () => shown([
     ["Hi\u{E0049}\u{E0067} \u202Ethere\u200B 👩\u200D💻 ❤\uFE0F می\u200Cخواهم", "Hi there 👩\u200D💻 ❤\uFE0F می\u200Cخواهم"],
+    ["\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} \u{1F3F4}"],
     ["\u200B```\n<!-- hidden -->\n```", "```\n\n```"],
   ]));
-  it("is there soon whatever was written, or not at all", () => {
-    const started = performance.now(), tooMuch = "This text is too complex to read here. It is on GitHub.";
-    for (const part of ["*a_ ", "a\n\n", "!", "- a\n", "<? ", "` `` ``` "]) expect(shownOnGithub(`${part.repeat(Math.ceil(16_000 / part.length))}]:`)).not.toBe(tooMuch);
-    for (const part of ["> ", "+ ", "1. ", "|a|b|c|\n|-|-|\n", "[a]("]) expect(shownOnGithub(`${part.repeat(12_001)}<!-- hidden -->`)).toBe(tooMuch);
-    expect(performance.now() - started).toBeLessThan(4_000);
+  it("is there soon, or not at all where the time to read it would grow too long", () => {
+    const tooMuch = "This text is too complex to read here. It is on GitHub.", long = (start: string, part: string, length: number) => `${start}${part.repeat(Math.ceil(length / part.length))} ]:`;
+    for (const [start, part] of [["", "> "], ["", "+ "], ["", "1. "], ["", "]"], ["", "\\]"], ["", "a]("], ["a ", "<? "], ["a ", "<!-- "], ["|a|\n|-|\n", "x\n"], ["|a|b|\n|-|-|\n", "a|b\n"]] as const)
+      expect(shownOnGithub(long(start, part, 65_000)), part).toBe(tooMuch);
+    const started = performance.now();
+    for (const [start, part, length] of [["", "a_", 65_000], ["", "a@", 65_000], ["", "!", 65_000], ["", "` `` ``` ", 65_000], ["", "- a\n", 16_000], ["a ", "<!X ", 8_000], ["|a|\n|-|\n", "x\n", 6_000]] as const)
+      expect(shownOnGithub(long(start, part, length)), part).not.toBe(tooMuch);
+    expect(performance.now() - started).toBeLessThan(8_000);
   });
-  it("counts all texts of an issue together", () => {
-    const room = roomToRead(), table = "|a|b|\n|-|-|\n".repeat(1_000);
-    expect([shownOnGithub(table, room), shownOnGithub("Fine", room), shownOnGithub("|".repeat(7_000), room)].map(text => text.length > 60 || text)).toEqual([true, "Fine", "This text is too complex to read here. It is on GitHub."]);
+  it("counts all texts of an issue together, but not those that are left out", () => {
+    const room = roomToRead(), table = "|a|b|\n|-|-|\n".repeat(600);
+    expect(["Try `a | b`", table, "|".repeat(6_000), "Try `a | b`"].map(text => shownOnGithub(text, room).slice(0, 11))).toEqual(["Try `a | b`", "|a|b|\n|-|-|", "This text i", "Try `a | b`"]);
   });
 });

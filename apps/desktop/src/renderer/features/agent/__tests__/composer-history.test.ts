@@ -255,6 +255,20 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name)]).toEqual(["Work on issue #2", ["notes.md", "log.txt", "issue-2.md"]]);
   });
 
+  it("keeps a file of the person's own with the name of the one that is replaced", async () => {
+    await render(cwd);
+    act(() => { api.clear(); });
+    await act(async () => { await api.insertFiles([new File(["own"], "issue-1.md", { type: "text/markdown" })]); });
+    const place = (number: number, before?: number) => act(() => { api.insertTextAttachment({ sourceKey: `issue:${number}`, name: `issue-${number}.md`, text: "x", after: `Work on issue #${number}` },
+      before ? { insteadOf: `issue-${before}.md` } : { atEnd: true }); });
+    const names = () => api.serialize()!.attachments.map(({ name }) => name);
+    place(1);
+    place(1, 1);
+    expect(names()).toEqual(["issue-1.md", "issue-1.md"]);
+    place(2, 1);
+    expect([names(), api.serialize()!.displayText.trim(), api.serialize()!.attachments[0]!.sourceKey]).toEqual([["issue-1.md", "issue-2.md"], "Work on issue #2", undefined]);
+  });
+
   it("swaps the file under its key without a moment in which neither is there", async () => {
     await render(cwd);
     act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "a.md", text: "x" }); });

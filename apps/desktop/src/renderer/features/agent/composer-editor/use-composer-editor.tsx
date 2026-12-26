@@ -1269,13 +1269,17 @@ export function useComposerEditor(
       // one step: drawing the new chip flushes React, and a page that mirrors
       // this box would put the half-done text back.
       const transaction = ed.chain().command(({ tr, commands }) => {
-        for (const hit of findAttachmentsBySourceKey(tr.doc, input.sourceKey)) tr.delete(hit.from, hit.to);
-        const insteadOf = options?.insteadOf, gone: { from: number; to: number }[] = [];
+        const hits = findAttachmentsBySourceKey(tr.doc, input.sourceKey), insteadOf = options?.insteadOf;
+        for (const hit of hits) tr.delete(hit.from, hit.to);
+        const words: { from: number; to: number }[] = [], files: ((typeof words)[number] & { placed: boolean })[] = [];
         if (insteadOf) tr.doc.descendants((node, from) => {
-          if (node.type.name === "attachment" ? node.attrs.name === insteadOf : node.isText && node.text!.trim())
-            gone.push({ from, to: from + node.nodeSize });
+          const to = from + node.nodeSize;
+          if (node.type.name !== "attachment") { if (node.isText && node.text!.trim()) words.push({ from, to }); }
+          else if (node.attrs.name === insteadOf) files.push({ from, to, placed: !!node.attrs.sourceKey });
         });
-        for (const { from, to } of gone.reverse()) tr.delete(from, to);
+        // A file of the person's own can have the same name. A restored draft no longer says which one was placed here.
+        const file = files.findLast(({ placed }) => placed) ?? (hits.length && input.name === insteadOf ? undefined : files.at(-1));
+        for (const { from, to } of [...words, ...file ? [file] : []].sort((a, b) => b.from - a.from)) tr.delete(from, to);
         // At the end, a delivery from outside the editor never replaces text the
         // user had selected in it before looking away.
         return options?.atEnd || insteadOf
