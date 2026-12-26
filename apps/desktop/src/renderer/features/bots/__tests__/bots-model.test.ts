@@ -11,6 +11,7 @@ import {
   changeModel,
   directoryBots,
   dockKind,
+  fastHint,
   fitChoice,
   fitEffort,
   isAccessLost,
@@ -23,6 +24,7 @@ import {
   recoveryOf,
   retryableTurn,
   sendBlocker,
+  shownBot,
   sidebarBots,
   sidebarWord,
   threadEntries,
@@ -63,6 +65,18 @@ describe("lists", () => {
     expect(directoryBots(bots, "archived", "").map((entry) => entry.id)).toEqual(["Atlas"]);
     expect(directoryBots(bots, "personal", "  sco ").map((entry) => entry.id)).toEqual(["Scout"]);
     expect(directoryBots(bots, "archived", "scout")).toEqual([]);
+  });
+
+  it("shows the chosen Bot, else the first active one, and none in All Bots", () => {
+    const shown = (selected: string | null, view: "bot" | "all" = "bot", list = bots) => shownBot(list, { selected, view })?.id ?? null;
+    expect(shown("Paused")).toBe("Paused");
+    expect(shown("Atlas")).toBe("Atlas");
+    expect(shown(null)).toBe("Scout");
+    expect(shown("gone")).toBe("Scout");
+    expect(shown("Paused", "all")).toBeNull();
+    expect(shown(null, "bot", [bots[1]!])).toBeNull();
+    expect(shown("Scout", "bot", [])).toBeNull();
+    expect(shownBot(undefined, { selected: "Scout", view: "bot" })).toBeNull();
   });
 
   it("names only states the owner acts on in the sidebar", () => {
@@ -134,6 +148,27 @@ describe("model choices", () => {
     expect(changeAgent(OPTIONS, fast, "cursor")).toEqual({ agent: "cursor", model: "auto", effort: null, fast: false });
   });
 
+  it("says beside Fast which models have it, by family when all of a family do", () => {
+    const model = (label: string, supportsFast: boolean) => ({ id: label, label, effortLevels: [], defaultEffort: null, supportsFast });
+    const hint = (claude: ReturnType<typeof model>[], cursor: ReturnType<typeof model>[] = [], agent: "claude" | "cursor" = "claude") => fastHint({
+      agents: [
+        { id: "claude", defaultModel: "", models: claude },
+        { id: "cursor", defaultModel: "", models: cursor },
+      ],
+    }, agent);
+    const opus = model("Claude Opus 5.5", true), older = model("Claude Opus 5", true), sonnet = model("Claude Sonnet 5.5", false);
+    expect(hint([opus, sonnet])).toBe("Opus only");
+    expect(hint([opus, older, sonnet])).toBe("Opus only");
+    expect(hint([opus, model("Claude Opus 5", false), sonnet])).toBe("Opus 5.5 only");
+    // The chosen agent's own models come first; another agent's only when it has none.
+    expect(hint([opus, sonnet], [model("Auto", true)])).toBe("Opus only");
+    expect(hint([opus, sonnet], [model("Auto", false)], "cursor")).toBe("Opus only");
+    expect(hint([model("Claude Fable 5.2", true), model("Claude Fable 5", false), opus, older, sonnet])).toBe("Fable 5.2 and Opus only");
+    // Too many to say in a menu row, or none at all: the described reason remains.
+    expect(hint([model("A 1", true), model("B 1", true), model("C 1", true)])).toBeNull();
+    expect(hint([sonnet])).toBeNull();
+  });
+
   it("names a saved Bot's model in the catalog's words", () => {
     expect(profileModelSummary("claude", "not-in-catalog", "medium", false)).toBe("not-in-catalog Medium");
     expect(profileModelSummary("claude", "claude-opus-5-5[1m]", "medium", false)).not.toContain("claude-opus");
@@ -202,11 +237,13 @@ describe("recovery and retry", () => {
     expect(recoveryOf(undefined)).toBeNull();
   });
 
-  it("shows one surface: Restore, then a blocked send, then Recover, then the queue, then Paused", () => {
+  it("shows one surface: Restore, then Recover, then a blocked send, then the queue, then Paused", () => {
     const base = { lifecycle: "active" as const, blocked: false, recovery: null, queueLength: 0 };
     expect(dockKind(base)).toBeNull();
     expect(dockKind({ ...base, lifecycle: "archived", blocked: true, recovery: "replace", queueLength: 2 })).toBe("restore");
-    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("blocker");
+    expect(dockKind({ ...base, blocked: true })).toBe("blocker");
+    // A lost machine refuses every send: nothing replaces Recover, and a held send joins its card.
+    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("recovery");
     // Recover shows with a queue, and the card keeps the queued messages.
     expect(dockKind({ ...base, recovery: "restart", queueLength: 2 })).toBe("recovery");
     expect(dockKind({ ...base, queueLength: 2, lifecycle: "paused" })).toBe("queue");

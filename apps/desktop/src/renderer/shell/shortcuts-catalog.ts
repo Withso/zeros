@@ -463,7 +463,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       {
         id: "copy-link",
         label: "Copy chat or workspace link",
-        keys: ["⇧⌘C"],
+        keys: ["⌃⌘C"],
         keywords: ["share", "url", "deep link", "clipboard"],
       },
       {

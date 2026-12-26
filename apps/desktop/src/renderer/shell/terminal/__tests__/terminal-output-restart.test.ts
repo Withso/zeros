@@ -237,6 +237,23 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     }
   });
 
+  it("copies the selected output on Command+C and leaves Control+Command+C to Copy link", async () => {
+    const term = await mount(folder, createSession(folder));
+    Object.assign(term, { hasSelection: () => true, getSelection: () => "selected output" });
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    try {
+      const press = (modifiers: KeyboardEventInit) => term.keepsKey({ key: "c", code: "KeyC", ...modifiers });
+      expect(press({ metaKey: true, ctrlKey: true }).event.defaultPrevented).toBe(false);
+      expect(writeText).not.toHaveBeenCalled();
+      expect(press({ metaKey: true }).forwarded).toBe(false);
+      expect(press({ ctrlKey: true }).forwarded).toBe(false);
+      expect(writeText.mock.calls).toEqual([["selected output"], ["selected output"]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("uses legacy Enter until the program enables disambiguation, and restores it on pop", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id);

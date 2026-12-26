@@ -70,6 +70,7 @@ const thread = {
 
 function fixture(
   extra: (path: string, body: Record<string, unknown>) => Response | undefined,
+  token = "synthetic-token",
 ) {
   const fetch = vi.fn(
     async (url: string | URL | Request, init?: RequestInit) => {
@@ -99,7 +100,7 @@ function fixture(
   );
   const api = new CloudGithubApi({
     apiBaseUrl: "https://api.github.com",
-    token: "synthetic-token",
+    token,
     fetch,
     assertCurrent: async () => {},
   });
@@ -184,6 +185,13 @@ describe("cloud published review", () => {
         },
       ],
     });
+  });
+  it("offers a retry of the annotations only when one can help", async () => {
+    const denied = (path: string) => path.endsWith("/check-runs") ? new Response(null, { status: 403 }) : undefined;
+    expect((await fixture(denied).api.get(target, 7)).annotationError)
+      .toBe("Some check annotations could not be loaded. Refresh to try again.");
+    expect((await fixture(denied, "github_pat_fixture").api.get(target, 7)).annotationError)
+      .toBe("This GitHub token can't read check annotations. Open GitHub to see them.");
   });
   it("rejects pages from different revisions", async () => {
     const { api } = fixture((path) =>

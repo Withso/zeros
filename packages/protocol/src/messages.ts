@@ -99,6 +99,8 @@ export interface BridgeRegistryAgent {
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;
+  /** The same for Google Cloud Vertex AI. Google credentials stay with the CLI. */
+  vertexRegion?: string;
   /** Present when Zeros could not execute the authentication probe. This is an
    * infrastructure result, not proof that the provider rejected credentials;
    * `authenticated` is intentionally absent in this state. */
@@ -154,6 +156,8 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;
+  /** The same for Google Cloud Vertex AI. Google credentials stay with the CLI. */
+  vertexRegion?: string;
   /** See BridgeRegistryAgent.authenticationUnavailableReason. */
   authenticationUnavailableReason?: string;
   /** See BridgeRegistryAgent.runtimeUnavailableReason — set when the agent's own
