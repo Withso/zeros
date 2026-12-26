@@ -22,9 +22,13 @@ export interface HostTerminalScope {
 const unavailable = () => new Error("terminal-unavailable");
 const owner = (s: HostTerminalScope) => JSON.stringify([s.controllerId, s.grantEpoch, s.workspaceId, s.bindingGeneration]);
 const HOST_TERMINALS = 32;
+// Keep work over nights and weekends, but a lost device must eventually free its slots and let the computer update.
+const DEVICE_AWAY_MS = 7 * 24 * 60 * 60_000;
 const LIMIT = 256 * 1024;
 
 interface Active {
+  controllerId: string;
+  awayUntil: number;
   ready: boolean;
   pty: IsolatedPty;
   owner: string;
@@ -37,6 +41,7 @@ interface Active {
 /** The process lifetime belongs to a single grant and binding. Output is
  * bounded in memory, never broadcast or written to the operation journal. */
 export class HostTerminals {
+  private readonly connected = new Set<string>();
   private readonly sessions = new Map<string, Active>();
   /** Each shell's folder until its process exits, closed or not. */
   private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string; owner: string }>();
@@ -44,6 +49,17 @@ export class HostTerminals {
   constructor(private readonly spawn?: IsolatedShell) {}
 
   get hasIsolatedShell() { return !!this.spawn; }
+
+  connectionChanged(controllerId: string, connected: boolean) {
+    if (connected) this.connected.add(controllerId);
+    else this.connected.delete(controllerId);
+    const now = performance.now();
+    for (const session of this.sessions.values()) {
+      if (session.controllerId !== controllerId) continue;
+      if (now >= session.awayUntil) session.close();
+      else session.awayUntil = connected ? Infinity : now + DEVICE_AWAY_MS;
+    }
+  }
 
   recheck() {
     for (const session of this.sessions.values()) session.live();
@@ -89,11 +105,14 @@ export class HostTerminals {
       return this.sessions.delete(terminalId);
     };
     const session: Active = {
+      // A device can disconnect while the host prepares its checkout, before the shell opens.
+      controllerId: scope.controllerId,
+      awayUntil: this.connected.has(scope.controllerId) ? Infinity : performance.now() + DEVICE_AWAY_MS,
       ready: false, pty, owner: key, output: "", next: 0,
       live: () => {
         if (!this.sessions.has(terminalId)) return false;
         try {
-          if (!this.stopped && performance.now() < deadline && authorized()) return true;
+          if (!this.stopped && performance.now() < Math.min(deadline, session.awayUntil) && authorized()) return true;
         } catch { /* loss of the authority store terminates the shell */ }
         session.close();
         return false;

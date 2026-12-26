@@ -212,6 +212,7 @@ export interface HostEnginePort {
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
+  terminalConnection?(controllerId: string, connected: boolean): void;
   recheckTerminals?(): void;
   recheckAgents?(): void;
   readonly signInEnabled?: boolean;

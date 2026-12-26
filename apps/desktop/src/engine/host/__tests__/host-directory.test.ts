@@ -336,15 +336,29 @@ async function terminalHost(kind: "organization" | "personal") {
     if (command.operation === "PTY_LIST") return pool.list(scope, command.params);
     return pool.control(scope, command);
   };
-  Object.assign(host.port, { recheckTerminals: () => pool.recheck() });
+  const terminalConnection = vi.fn((id: string, connected: boolean) => pool.connectionChanged(id, connected));
+  Object.assign(host.port, { recheckTerminals: () => pool.recheck(), terminalConnection });
   await answered(host);
   const id = await workspaceOf(host, host.people.arun);
   const device = await connect(host, "arun");
   const open = () => device.change("PTY_CREATE", id, { cols: 80, rows: 24 });
-  return { host, device, id, open, killed };
+  return { host, device, id, open, killed, terminalConnection };
 }
 
 describe("workspace terminals on an enrolled computer", () => {
+  it("marks a device away only when its last admitted connection closes", async () => {
+    const { host, device, terminalConnection } = await terminalHost("organization");
+    const { controllerId } = host.people.arun;
+    const second = await connect(host, "arun");
+    device.client.close();
+    await vi.waitFor(() => expect(host.services.transport.connected(controllerId)).toBe(1));
+    expect(terminalConnection.mock.calls).toEqual([[controllerId, true]]);
+    second.client.close();
+    await vi.waitFor(() => expect(terminalConnection).toHaveBeenLastCalledWith(controllerId, false));
+    await connect(host, "arun");
+    expect(terminalConnection).toHaveBeenLastCalledWith(controllerId, true);
+  });
+
   it("keeps the failed reply and four-entry list an older device understands", async () => {
     const { device, id, open, killed } = await terminalHost("organization");
     for (let i = 0; i < 4; i++) expect(await open()).toMatchObject({ ok: true });

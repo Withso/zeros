@@ -61,6 +61,59 @@ it("allows a fifth workspace and counts all devices toward 32 until a shell exit
   expect(await open(other)).toHaveProperty("terminalId");
 });
 
+const DAY = 24 * 60 * 60_000;
+
+async function away() {
+  // Step across days between the monitor's checks without running hundreds of thousands of ticks.
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => { clock.mockRestore(); });
+  let print!: (data: string) => void;
+  const user = scope(), pool = new HostTerminals(() => {
+    let exit!: () => void;
+    return { write() {}, resize() {}, onData(cb) { print = cb; }, onExit(cb) { exit = cb; }, kill() { exit(); } };
+  });
+  onTestFinished(() => pool.stop());
+  const connected = (online: boolean) => pool.connectionChanged(user.controllerId, online);
+  connected(true);
+  const shell = await pool.open(user, "checkout", { cols: 80, rows: 24 }, () => true);
+  const later = (ms: number) => { now += ms; pool.recheck(); };
+  later(14 * DAY);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  connected(false);
+  return { pool, user, shell, connected, print, later };
+}
+
+it("keeps the shell and output overnight and through weeks connected without viewing it", async () => {
+  const { pool, user, shell, connected, print, later } = await away();
+  later(DAY / 2);
+  print("built");
+  connected(true);
+  later(14 * DAY);
+  expect(pool.list(user, shell)).toMatchObject({ output: "built" });
+});
+
+it("reclaims a shell after seven days away even if it prints and another device connects", async () => {
+  const { pool, shell, print, later } = await away();
+  later(7 * DAY - 1);
+  print("still running");
+  pool.connectionChanged(randomUUID(), true);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  later(1);
+  expect(pool.activeForUpdate).toBe(false);
+});
+
+it("counts from the latest disconnect even when the return was between two checks", async () => {
+  const { pool, shell, connected, later } = await away();
+  later(6 * DAY);
+  connected(true);
+  connected(false);
+  later(7 * DAY - 1);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  later(1);
+  expect(pool.activeForUpdate).toBe(false);
+});
+
 it("isolates output and control by controller, grant and binding and stops on lost authority", async () => {
   let emit!: (output: string) => void;
   let ended!: () => void;
