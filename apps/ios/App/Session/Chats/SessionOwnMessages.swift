@@ -40,7 +40,7 @@ struct SessionOwnMessages: View {
     @State private var opened = Date()
 
     var body: some View {
-        SessionSheet(title: String(localized: "Your messages")) {
+        SessionSheet(title: String(localized: "Your messages"), detents: [.fraction(0.68), .large]) {
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .tint(ZerosColor.ink)
