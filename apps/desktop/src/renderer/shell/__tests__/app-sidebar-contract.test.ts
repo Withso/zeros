@@ -405,7 +405,7 @@ describe("sidebar collapse and geometry", () => {
     expect(classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS")).toMatch(/\bh-7\b/);
     expect(SIDEBAR).toContain('<div className="flex flex-col gap-0.5">');
     expect(SIDEBAR).toContain('className="flex flex-col gap-0.5 empty:hidden"');
-    expect(SIDEBAR).toContain('{section.id === null ? "My workspaces" : section.label}');
+    expect(SIDEBAR).toContain("label={section.label}");
     expect(SIDEBAR).toContain("setSidebarSectionCollapsed(id, !collapsed)");
     expect(SIDEBAR).toContain('level="section"');
     const header = classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS").split(/\s+/);

@@ -113,6 +113,8 @@ import { sidebarWorkspaceActivity } from "../shell/sidebar-workspace-activity";
 import { myUserId, sharingOrganization } from "../platform/team-sharing-state";
 import { sidebarSectionLookup } from "./cloud-workspace-creators";
 import { pinnedWorkspaceIds } from "./pinned-workspaces";
+import { shownSections } from "./sidebar-section-actions";
+import { ownSections } from "./sidebar-sections";
 import { getSidebarListPreferences, sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "./sidebar-list-preferences";
 import {
   dedupePendingCreates,
@@ -208,10 +210,12 @@ function pickRepointTarget(leaving: Workspace): {
   });
   const islandOf = (workspace: Workspace) => getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const activeAtByWorkspaceId = sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder);
+  const own = ownSections(shownSections().owner);
   const shown = filterSidebarWorkspaces(rowsShownForPlacements(cached, hidden), view, signalOf, undefined, islandOf);
   const listed = shown.some((workspace) => workspace.id === leaving.id) ? shown : [...shown, leaving];
   const sections = buildSidebarSections({
-    sectionOf: sidebarSectionLookup(getCloudWorkspaceDocuments(), myUserId(), pinnedWorkspaceIds()),
+    sectionOf: sidebarSectionLookup(getCloudWorkspaceDocuments(), myUserId(), pinnedWorkspaceIds(), own),
+    ownSections: own,
     sharing: sharingOrganization(organizationId),
     filter,
     sort: preferences.sort,

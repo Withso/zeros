@@ -14,6 +14,7 @@ import {
   type SettingsSectionAvailability,
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
+import type { OwnSection } from "../state/sidebar-sections";
 import { projectDisplayName } from "../state/project-identity";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
@@ -70,6 +71,7 @@ export type PaletteIcon =
   | "keyboard"
   | "feedback"
   | "sidebar"
+  | "section"
   | "workbench"
   | "terminal"
   | "browser"
@@ -671,7 +673,7 @@ export type PaletteTarget =
   | { type: "settings"; section: PaletteSettingsSection }
   | { type: "theme"; mode: "light" | "dark" | "system" }
   | { type: "open-in"; app: DetectedOpenApp }
-  | { type: "design"; run: () => void };
+  | { type: "design" | "section"; run: () => void };
 
 export interface PaletteEntry {
   id: string;
@@ -1122,6 +1124,29 @@ export function actionPaletteEntries(
     category: "actions",
     target: { type: "action", action: action.id },
   }));
+}
+
+/** The person's own sidebar sections: a new one, where the page has the list to
+ * name it in, and the open workspace into or out of one. */
+export function sectionPaletteEntries({ sections, current, movable, nameable, create, move, remove }: {
+  sections: readonly OwnSection[];
+  /** The section the open workspace is in. */
+  current: OwnSection | null;
+  /** The open workspace can go in a section. */
+  movable: boolean;
+  nameable: boolean;
+  create: () => void;
+  move: (section: OwnSection) => void;
+  remove: (section: OwnSection) => void;
+}): PaletteEntry[] {
+  const entry = (id: string, label: string, run: () => void, extra?: Partial<PaletteEntry>): PaletteEntry =>
+    ({ id: `section:${id}`, category: "actions", group: "Workspace actions", label, icon: "section", keywords: ["sidebar section"], searchOnly: true, target: { type: "section", run }, ...extra });
+  return [
+    ...(nameable ? [entry("new", "New section", create, { group: "View", searchOnly: false, keywords: ["sidebar", "group", "folder", "label"] })] : []),
+    ...(movable ? sections.filter(section => section !== current).map(section =>
+      entry(`move:${section.id}`, `Move workspace to ${section.name}`, () => move(section))) : []),
+    ...(movable && current ? [entry("remove", `Remove workspace from ${current.name}`, () => remove(current))] : []),
+  ];
 }
 
 export function settingsPaletteEntries(
