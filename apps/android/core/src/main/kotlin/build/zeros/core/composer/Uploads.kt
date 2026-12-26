@@ -45,19 +45,6 @@ public class UploadRefused(
     public val code: String,
 ) : IOException(code)
 
-/** The copies of files that lie on this phone. */
-public fun interface TileFiles {
-    /**
-     * [length] bytes from [offset] on. Null when the file isn't there any more, or is shorter. Waits while the file is
-     * still being copied. Throws [IOException] when it can't be read now.
-     */
-    public suspend fun read(
-        place: String,
-        offset: Long,
-        length: Int,
-    ): ByteArray?
-}
-
 /** What a tile waits for before its upload starts or goes on. */
 public enum class WaitsFor { Turn, Connection, Workspace }
 
@@ -197,7 +184,7 @@ public class Uploads(
             val bytes = read(upload, minOf(upload.size - upload.sent, chunkBytes.toLong()).toInt())
             if (bytes == null) {
                 startOver(upload)
-                return TileState.NotFound
+                return find(upload) ?: TileState.NotFound
             }
             val answer = send(upload, bytes)
             if (answer?.pending == false) return answer.ready

@@ -255,6 +255,12 @@ class UploadsTest {
             advanceTimeBy(1.minutes)
             phone.assertAsked()
 
+            // A person has the same tries again.
+            phone.uploads.retry("film")
+            advanceTimeBy(1.minutes)
+            assertEquals(TileState.Failed, phone.state("film"))
+            phone.assertAsked("film?", "film?", "film?", "film?")
+
             phone.workspace.troubles.clear()
             phone.keep(film.copy(state = TileState.Failed), next)
             phone.assertAsked("next 0+4")
@@ -321,6 +327,15 @@ class UploadsTest {
             phone.files.places["/files/cut"] = ByteArray(2)
             phone.keep(cut)
             assertEquals(TileState.NotFound, phone.state("cut"))
+
+            // The app was closed before it knew that this one had arrived.
+            val page = phone.files.tile("page", size = 3)
+            phone.keep(page)
+            phone.keep()
+            advanceTimeBy(1.minutes)
+            phone.files.places.clear()
+            phone.keep(page)
+            assertEquals(TileState.Ready::class, phone.state("page")?.let { it::class })
         }
 
     @Test
