@@ -11,6 +11,7 @@ import { acceptChatSenders, chatKeyFor, clearChatSenders } from "../../../platfo
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { messageToEditorContent, useComposerEditor, type ComposerEditorApi } from "../composer-editor";
 import type { SuggestionStore } from "../composer-editor/suggestion";
+import { buildReviewRequest } from "../../../shell/pr/repository-prompt-text";
 import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "../prompt-recall";
 import { useQueuedEdit, useQueueRows } from "../use-queued-edit";
 
@@ -269,6 +270,15 @@ describe("which prompts come back", () => {
       prompt("7", "Implement the attached approved plan."), prompt("8", "Implement the approved plan."), prompt("9", "Approved the plan"), prompt("10", "Rejected the plan"),
       said("11"),
     ])).toEqual(["Mine"]);
+  });
+
+  it("leaves out what the Review button asked, and keeps the same words from the person", () => {
+    const { text, displayText } = buildReviewRequest({ agentId: "cursor", baseBranch: "main", instructions: "Focus on tests." });
+    expect(texts([
+      prompt("1", displayText!, { retryText: text }),
+      prompt("2", `${displayText} in api`, { retryText: `This is about the repository in \`api/\` only.\n\n${text}` }),
+    ])).toEqual([]);
+    expect(texts([prompt("1", displayText!), prompt("2", `${displayText} in @api`, { retryText: "Review changes in /repo/api" }), prompt("3", text, { retryText: text })])).toHaveLength(3);
   });
 
   it("brings no frame of the canvas back that went along by itself", () => {

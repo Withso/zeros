@@ -6,6 +6,7 @@ import { parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { chatKeyFor, chatSender } from "../../platform/chat-senders";
 import { lookupChatSender } from "../../platform/chat-senders-lookup";
 import { myUserId } from "../../platform/team-sharing-state";
+import { isReviewRequest } from "../../shell/pr/repository-prompt-text";
 import { loadWorkspaceFileRead } from "../../shell/workspace-file-data-cache";
 import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import { readAgentAttachmentFile } from "./attachment-file-reader";
@@ -23,7 +24,7 @@ export function ownPrompts(messages: readonly AgentMessage[], mine: (message: Ag
   const own = new Map<string, AgentTextMessage>();
   for (const message of [...messages].reverse()) {
     if (message.kind !== "text" || message.role !== "user" || message.autoAction || message.localFrom || message.localNote || transcriptParentId(message) ||
-      PLAN_BUTTONS.has(message.text)) continue;
+      PLAN_BUTTONS.has(message.text) || isReviewRequest(message)) continue;
     const prompt = { ...message, ...withoutAutomaticDesignFrames(message) }, text = prompt.text.trim(), files = prompt.attachments ?? [];
     const key = JSON.stringify([text, files.map(file => file.attachmentId ?? file.diskPath ?? file.name)]);
     if ((text || files.length) && !own.has(key) && mine(message)) own.set(key, prompt);
