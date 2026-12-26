@@ -149,6 +149,7 @@ function gnomeSuspend(deps: Deps) {
   };
 }
 
+/** logind's inhibitors ignore the power source, so this one is held only while the computer is plugged in. */
 function holdLinux(log: (line: string) => void, deps: Deps): PowerAssertion {
   const gnome = gnomeSuspend(deps);
   let held: PowerAssertion | undefined;
