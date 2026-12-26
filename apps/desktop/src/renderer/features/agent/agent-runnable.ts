@@ -19,8 +19,8 @@ export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
   if (a.cloud) return false;
   if (a.credentialOptional && a.installed) return true;
   if (a.authenticated === true) return true;
-  // A configured Bedrock route can retry after an external AWS refresh.
-  if (a.id === "claude" && a.bedrockRegion) return true;
+  // A company cloud can retry after its sign-in was refreshed outside Zeros.
+  if (a.id === "claude" && (a.bedrockRegion || a.vertexRegion)) return true;
   // An unavailable auth probe is infrastructure uncertainty, not a negative
   // credential verdict. Keep an installed provider sendable so the real
   // admission failure (for example an unavailable execution prerequisite)

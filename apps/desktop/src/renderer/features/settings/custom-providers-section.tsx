@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ChevronLeft, ChevronRight, MoreHorizontal } from "lucide-react";
+import { CLAUDE_ROUTE_NAMES, type ClaudeRoute } from "@zeros/protocol/claude-route";
 import type {
   CodexProvider,
   ProviderInventory,
@@ -32,10 +33,13 @@ import {
   type ProviderKind,
 } from "./custom-provider-form";
 
-export type ClaudeBedrock = {
+/** A company cloud that Claude can run through, with this computer's credentials. */
+export type ClaudeRouteOption = {
+  id: ClaudeRoute;
+  description: string;
   selected: boolean;
+  detail: string;
   fields: (onSaved: () => void) => ReactNode;
-  region?: string;
 };
 const saveWarnings: Record<ProviderSaveWarning, string> = {
   default: "Provider saved. Could not change the default.",
@@ -45,7 +49,7 @@ const saveWarnings: Record<ProviderSaveWarning, string> = {
     "Provider saved. Could not check the AWS GovCloud requirements.",
 };
 type Editor = {
-  kind: "choose" | "claude" | ProviderKind;
+  kind: "choose" | ClaudeRoute | ProviderKind;
   current?: CodexProvider;
   fromPicker?: boolean;
 };
@@ -65,11 +69,11 @@ function providerCache(manage?: ManageProvider) {
 
 export function CustomProvidersSection({
   manage,
-  bedrock,
+  claudeRoutes,
   scopeKey,
 }: {
   manage?: ManageProvider;
-  bedrock?: ClaudeBedrock;
+  claudeRoutes?: ClaudeRouteOption[];
   scopeKey: string;
 }) {
   const cache = useMemo(() => providerCache(manage), [manage]);
@@ -125,7 +129,7 @@ export function CustomProvidersSection({
       setBusy(false);
     }
   }
-  if (!bedrock && !inventory?.supported) {
+  if (!claudeRoutes && !inventory?.supported) {
     if (read.error)
       return (
         <div className="flex items-center justify-between gap-3">
@@ -139,11 +143,13 @@ export function CustomProvidersSection({
       );
     return null;
   }
+  const selectedRoute = claudeRoutes?.find((row) => row.selected);
+  const editedRoute = claudeRoutes?.find((row) => row.id === editor?.kind);
   const title =
     editor?.kind === "choose"
       ? "Add provider"
-      : editor?.kind === "claude"
-        ? "Amazon Bedrock"
+      : editedRoute
+        ? CLAUDE_ROUTE_NAMES[editedRoute.id]
         : (providerKinds.find((row) => row.id === editor?.kind)?.label ??
           "Custom provider");
   return (
@@ -152,23 +158,21 @@ export function CustomProvidersSection({
       className="mt-4 flex min-w-0 flex-col gap-3"
     >
       <h3 className="text-fg1 text-sm font-medium">Custom providers</h3>
-      {rows.length === 0 && !bedrock?.selected && (
+      {rows.length === 0 && !selectedRoute && (
         <p className="text-fg2 text-xs">
-          {bedrock
-            ? "Connect Amazon Bedrock with AWS credentials from this computer."
+          {claudeRoutes
+            ? "Connect Amazon Bedrock or Google Cloud Vertex AI with credentials from this computer."
             : "Connect a gateway, Amazon Bedrock or Google Cloud Vertex AI."}
         </p>
       )}
-      {bedrock?.selected && (
+      {selectedRoute && (
         <Button
           variant="secondary"
           className="justify-between"
-          onClick={() => edit({ kind: "claude" })}
+          onClick={() => edit({ kind: selectedRoute.id })}
         >
-          Amazon Bedrock{" "}
-          <span className="text-fg2">
-            {bedrock.region ?? "AWS credentials"}
-          </span>
+          {CLAUDE_ROUTE_NAMES[selectedRoute.id]}{" "}
+          <span className="text-fg2 min-w-0 truncate">{selectedRoute.detail}</span>
         </Button>
       )}
       {rows.map((provider) => {
@@ -319,15 +323,12 @@ export function CustomProvidersSection({
               }
             >
               {editor.kind === "choose"
-                ? (bedrock
-                    ? [
-                        {
-                          id: "claude" as const,
-                          label: "Amazon Bedrock",
-                          description:
-                            "Use AWS credentials from this computer.",
-                        },
-                      ]
+                ? (claudeRoutes
+                    ? claudeRoutes.map((row) => ({
+                        id: row.id,
+                        label: CLAUDE_ROUTE_NAMES[row.id],
+                        description: row.description,
+                      }))
                     : providerKinds
                   ).map((row) => (
                     <Button
@@ -353,8 +354,8 @@ export function CustomProvidersSection({
                       <ChevronRight className="size-4 shrink-0" />
                     </Button>
                   ))
-                : editor.kind === "claude"
-                  ? bedrock?.fields(() =>
+                : editor.kind === "bedrock" || editor.kind === "vertex"
+                  ? editedRoute?.fields(() =>
                       setEditor((active) =>
                         active === editor ? null : active,
                       ),

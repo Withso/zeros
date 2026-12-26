@@ -16,6 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { leavesBoldKeyToTheApp, refusesBoldText } from "@/renderer/shared/lib/plain-text-editor-keys";
 import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Editor, Range } from "@tiptap/core";
@@ -871,7 +872,8 @@ export function useComposerEditor(
       handleDOMEvents: {
         compositionstart: () => { ime.onCompositionStart(); return false; },
         compositionend: () => { ime.onCompositionEnd(); return false; },
-        keydown: (_view, event) => ime.shouldIgnoreKeyDown(event),
+        keydown: (_view, event) => ime.shouldIgnoreKeyDown(event) || leavesBoldKeyToTheApp(event),
+        beforeinput: (_view, event) => refusesBoldText(event),
         keyup: (_view, event) => { ime.onKeyUp(event); return false; },
         copy: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),

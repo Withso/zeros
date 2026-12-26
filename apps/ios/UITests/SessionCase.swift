@@ -38,4 +38,22 @@ final class SessionFrameTests: SessionCase {
         shoot(app, "session-01-chat")
         XCTAssertFalse(app.buttons["session-switcher"].exists, "Today’s screen opened instead of the new one")
     }
+
+    /// Session 13: a workspace opens on its chat, and one swipe from the left edge is Home again.
+    @MainActor func testHomeOpensTheChatAndSwipesBack() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-new-session"]
+        app.launch()
+        let row = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        for _ in 1...2 {
+            row.tap()
+            XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 10), "The chat didn’t open")
+            XCTAssertFalse(row.isHittable)
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "The swipe didn’t lead straight to Home")
+        }
+        shoot(app, "session-13-home-after-the-swipe")
+    }
 }
