@@ -7,7 +7,10 @@ import ZerosCore
 @MainActor @Observable
 final class SessionChat {
     private(set) var page: SessionPage?
-    private(set) var tasks: [SessionTask] = []
+    /// What the workspace says goes on in the background. `followTasks` keeps it.
+    var tasks: [SessionTask] = []
     /// The run that background tasks belong to, for their output and their stop.
-    @ObservationIgnored private(set) var executionID: String?
+    @ObservationIgnored var executionID: String?
+    /// What else is known of the background work, and how you left its card.
+    var background = SessionBackground()
 }
