@@ -165,7 +165,7 @@ describe("the keys as text", () => {
         if (!/\.tsx?$/.test(file) || /__tests__|harnesses|design-palette\.ts/.test(file)) continue;
         const code = (await readFile(new URL(`${folder}/${file}`, root), "utf8")).replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/.*$/gm, "");
         for (const key of keys) {
-          if (new RegExp(`(?<![⌃⌥⇧⌘])${key.replace(/[.]/g, "\\.")}(?![A-Za-z0-9])`).test(code)) typed.push(`${folder}/${file}: ${key}`);
+          if (new RegExp(`(?<![⌃⌥⇧⌘])${key.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![A-Za-z0-9])`).test(code)) typed.push(`${folder}/${file}: ${key}`);
         }
       }
     }
