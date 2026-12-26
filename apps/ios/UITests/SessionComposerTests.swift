@@ -98,6 +98,11 @@ final class SessionComposerTests: SessionCase {
                                (9, "writing-while-it-works"), (12, "words-selected"), (22, "a-quote"), (23, "a-comment"),
                                (30, "a-long-text")] {
             let app = open(number)
+            // A tap on the selected words brings Apple's menu.
+            if number == 12 {
+                text(app).coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 230, dy: 12)).tap()
+                _ = app.menuItems.firstMatch.waitForExistence(timeout: 3)
+            }
             shoot(app, String(format: "composer-%02d-%@", number, name), settled: composer(app))
             switch number {
             case 4: XCTAssertEqual(text(app).frame.height, 144, accuracy: 1)
@@ -121,6 +126,8 @@ final class SessionComposerTests: SessionCase {
         size.tap()
         waitFor("the field is as high as the chat") { composer(app).frame.height > small.height + 80 }
         shoot(app, "composer-05-whole-height", settled: composer(app))
+        // Right under the title: 4 to the field, and 14 to its words.
+        XCTAssertEqual(text(app).frame.minY, app.navigationBars.firstMatch.frame.maxY + 18, accuracy: 3)
         XCTAssertEqual(composer(app).frame.maxY, small.maxY, accuracy: 1)
         size.tap()
         waitFor("and six lines again") { abs(composer(app).frame.height - small.height) < 1 }

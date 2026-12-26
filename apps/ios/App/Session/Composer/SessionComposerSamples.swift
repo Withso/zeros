@@ -21,16 +21,19 @@ extension SessionSample {
             "file.read": ["kind": "text", "content": "struct ActivityLead: View {\n    let since: Date\n}\n"],
             "pullRequests": ["pullRequests": [["number": 1604, "title": "Bottom bar on iPad", "isDraft": false],
                                               ["number": 1611, "title": "Icons in the menu", "isDraft": false]]],
+            // Every file is there at once.
+            "attachment.write": ["relativePath": ".context/attachments/sample", "absolutePath": "/workspace/.context/attachments/sample"],
             "branchPullRequests": ["result": [["number": 1602, "title": "Icons on Home", "state": "merged"]]],
         ]
         sample.otherChats = [other("bottom-bar", "Bottom bar", hours: 24), other("release-notes", "Release notes", hours: 48)]
+        sample.workspace["github"] = .null
         switch number {
         case 6:
             sample.messages = []
             sample.title = "New chat"
             sample.chat = ["agentId": nil, "agentName": nil, "model": nil]
         case 8, 9, 11, 51: sample.live = .working
-        case 49: sample.workspace = ["state": "stopped"]
+        case 49: sample.workspace["state"] = "stopped"
         case 48: sample.online = false
         // No answer comes, so the list can't load.
         case 55: sample.answers["file.tree"] = nil

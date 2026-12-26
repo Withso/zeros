@@ -86,20 +86,24 @@ import ZerosCore
     @Test(.timeLimit(.minutes(1))) func aMessageIsChangedInTheFieldAndWhatStoodThereComesBack() async throws {
         let screen = try await SessionTestPhone("91"), model = screen.model
         try await sessionWait { model.desk.messages.count == 3 }
-        let file = DraftAttachment(id: "picture", name: "Loader.png", state: .ready(SessionAsksRoom.picture))
-        model.store.draft = "half a thought"
-        model.store.attachments = [file]
+        await model.composer.load()
+        model.composer.text = ComposerText("half a thought")
+        model.composer.restore("", [SessionAsksRoom.picture])
+        try await sessionWait { model.composer.items.count == 1 }
+        let picture = model.composer.items.map(\.id)
         let second = model.desk.messages[1].id
         model.desk.act(.edit(second))
         #expect(model.editing?.message == .queued(id: second) && model.fieldFocused)
-        #expect(model.store.draft == "then open a pull request" && model.store.attachments.isEmpty)
+        try await sessionWait { model.composer.text.copied == "then open a pull request" }
+        #expect(model.composer.items.isEmpty)
 
         // The screen is made again while you change it, as when you go back and come again.
         #expect(SessionModel(store: model.store, scope: model.scope).editing?.message == .queued(id: second))
 
         await model.desk.sender.stopEditing()
         model.endEditing()
-        #expect(model.editing == nil && model.store.draft == "half a thought" && model.store.attachments == [file])
+        #expect(model.editing == nil && model.composer.text.copied == "half a thought")
+        #expect(model.composer.items.map(\.id) == picture)
         await screen.close()
     }
 
