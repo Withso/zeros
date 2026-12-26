@@ -329,13 +329,16 @@ function publishRefreshForWorkspaceIds(
       // change to the workspace reaches each repository's own key.
       .flatMap(id => [id, ...cloudRepositoryTargets(id)]),
   );
+  const repositories = new Set([...workspaceIds].flatMap(cloudRepositoryTargets));
   if (workspaceIds.size === 0) {
     publishRefresh(undefined, true);
     return;
   }
   for (const workspaceId of workspaceIds) {
     invalidateWorkingDirectoriesReadCache(undefined, workspaceId);
-    const cwds = Array.from(knownCwdsByWorkspaceId.get(workspaceId) ?? []);
+    const known = knownCwdsByWorkspaceId.get(workspaceId) ?? [];
+    // One repository of a workspace of several is read under its own key; the surfaces above it know the project folder.
+    const cwds = [...new Set(repositories.has(workspaceId) ? [...known, workspaceId] : known)];
     for (const cwd of cwds) invalidateWorkspaceFiles(cwd);
     if (cwds.length === 0) {
       invalidateWorkspaceFileData(undefined, workspaceId);
