@@ -92,7 +92,9 @@ final class SessionModel {
     var isWorking: Bool { store.sender.atWork }
 
     /// The cards above the field fold while this is true.
-    var isWriting: Bool { fieldFocused || !showsCards && !composer.isEmpty }
+    var isWriting: Bool {
+        fieldFocused || field.showsPhotos || field.voice.active || !showsCards && !composer.isEmpty
+    }
 
     /// The agent to listen to for live questions, while a turn runs or the chat ends in one.
     var listensTo: String? { desk.listening }

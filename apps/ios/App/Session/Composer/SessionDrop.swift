@@ -19,7 +19,7 @@ private struct SessionDrop: ViewModifier {
                                         landing: landing) { model.composer.landed($0, $1) }
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY + $0.safeAreaInsets.top } action: { field.top = $0 }
+            .onGeometryChange(for: CGFloat.self) { max($0.frame(in: .global).minY, $0.safeAreaInsets.top) } action: { field.top = $0 }
             .sheet(isPresented: $field.showsPhotos) { ComposerPhotos(model: model) }
     }
 
