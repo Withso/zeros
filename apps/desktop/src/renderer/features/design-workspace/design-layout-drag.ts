@@ -2,6 +2,7 @@ import type {
   DesignRuntimeNodeDetails,
   DesignRuntimeNodeMove,
 } from "@zeros/protocol/design-runtime";
+import { designComponentSlotOf } from "@zeros/protocol/design-runtime";
 import { canInsertDesignFrame } from "./design-frame-insertion";
 import { borderSize, cssSize, designFlowTransformStyles, designIntrinsicSizing, designLayoutMode } from "./design-layout-values";
 import {
@@ -76,6 +77,100 @@ export function designLayoutDropSourceStyles(
   return styles;
 }
 
+const inFlow = (child: DesignRuntimeNodeDetails) =>
+  child.visible && !["absolute", "fixed"].includes(child.styles.position ?? "");
+const inVisualOrder = (children: readonly DesignRuntimeNodeDetails[]) =>
+  [...children].sort((a, b) => Number(a.styles.order || 0) - Number(b.styles.order || 0));
+
+/** Where a layer put at `point` goes among a flow parent's children, given in
+ * their visual order: beside the nearest one, on the side the point is on. */
+export function designFlowPlace(
+  parent: DesignRuntimeNodeDetails,
+  children: readonly DesignRuntimeNodeDetails[],
+  point: Point,
+): { nearest: DesignRuntimeNodeDetails; beforeId: string | null; end: boolean; column: boolean } | null {
+  const flow = designLayoutMode(parent.styles.display ?? "");
+  const column =
+    flow === "flex" &&
+    (parent.styles.flexDirection ?? "row").startsWith("column");
+  const reverse =
+    flow === "flex" &&
+    (parent.styles.flexDirection ?? "").endsWith("reverse");
+  const rtl = parent.styles.direction === "rtl";
+  const flipped = reverse !== (!column && rtl);
+  const wrapped =
+    flow === "grid" || (parent.styles.flexWrap ?? "nowrap") !== "nowrap";
+  const center = (child: DesignRuntimeNodeDetails) => ({
+    x: child.rect.x + child.rect.width / 2,
+    y: child.rect.y + child.rect.height / 2,
+  });
+  const distance = (child: DesignRuntimeNodeDetails) => {
+    const mid = center(child);
+    if (!wrapped) return Math.abs(column ? point.y - mid.y : point.x - mid.x);
+    const dx = Math.max(
+      child.rect.x - point.x,
+      0,
+      point.x - child.rect.x - child.rect.width,
+    );
+    const dy = Math.max(
+      child.rect.y - point.y,
+      0,
+      point.y - child.rect.y - child.rect.height,
+    );
+    return (
+      Math.hypot(dx, dy) +
+      Math.hypot(point.x - mid.x, point.y - mid.y) / 10000
+    );
+  };
+  let nearest: DesignRuntimeNodeDetails | undefined;
+  let nearestDistance = Infinity;
+  for (const child of children) {
+    const candidateDistance = distance(child);
+    if (candidateDistance < nearestDistance) {
+      nearest = child;
+      nearestDistance = candidateDistance;
+    }
+  }
+  if (!nearest) return null;
+  const mid = center(nearest);
+  const end = column ? point.y > mid.y : point.x > mid.x;
+  return {
+    nearest,
+    beforeId: end !== flipped
+      ? (children[children.indexOf(nearest) + 1]?.oid ?? null)
+      : nearest.oid,
+    end,
+    column,
+  };
+}
+
+/** Where a drawn layer joins its parent's flow. */
+export interface DesignDrawnPlace {
+  beforeId: string | null;
+  /** The CSS order beside it, when it has one. */
+  order: number;
+}
+
+/** A layer drawn into a row, column or grid goes where the person points.
+ * Null where it keeps the exact place it was drawn at, or goes last. */
+export async function designDrawnPlace(
+  runtime: { supports?(method: string): boolean; getLayoutTargets(): Promise<readonly DesignRuntimeNodeDetails[]> },
+  parent: DesignRuntimeNodeDetails,
+  point: Point,
+): Promise<DesignDrawnPlace | null> {
+  if (designComponentSlotOf(parent.oid) !== null || designLayoutMode(parent.styles.display ?? "") === "none" ||
+    !runtime.supports?.("getLayoutTargets")) return null;
+  const targets = await runtime.getLayoutTargets().catch(() => []);
+  const children = inVisualOrder(targets.filter((target) => target.layout?.parentId === parent.oid && inFlow(target)));
+  const place = designFlowPlace(parent, children, point);
+  if (!place) return null;
+  const orderOf = (child: DesignRuntimeNodeDetails | undefined) => Math.trunc(Number(child?.styles.order)) || 0;
+  const order = orderOf(place.nearest), next = children.find(({ oid }) => oid === place.beforeId);
+  // The next one seen may stand earlier in the source with an order of its
+  // own. Then nothing of this order follows, so the end is the right place.
+  return { beforeId: next && orderOf(next) === order ? next.oid : null, order };
+}
+
 /** Build ancestry, stacking, and flow order once per gesture. Pointer samples
  * only perform hit testing and a linear nearest-slot search. */
 export function createDesignLayoutDropResolver(
@@ -95,16 +190,7 @@ export function createDesignLayoutDropResolver(
   const flowChildren = new Map(
     [...byParent].map(([id, siblings]) => [
       id,
-      siblings
-        .filter(
-          (child) =>
-            child.oid !== node.oid &&
-            child.visible &&
-            !["absolute", "fixed"].includes(child.styles.position ?? ""),
-        )
-        .sort(
-          (a, b) => Number(a.styles.order || 0) - Number(b.styles.order || 0),
-        ),
+      inVisualOrder(siblings.filter((child) => child.oid !== node.oid && inFlow(child))),
     ]),
   );
   const contains = (
@@ -329,57 +415,12 @@ export function createDesignLayoutDropResolver(
     if (["absolute", "fixed"].includes(node.styles.position ?? ""))
       Object.assign(styles, designFlowTransformStyles(node));
     const children = flowChildren.get(parent.oid) ?? [];
-    const column =
-      flow === "flex" &&
-      (parent.styles.flexDirection ?? "row").startsWith("column");
-    const reverse =
-      flow === "flex" &&
-      (parent.styles.flexDirection ?? "").endsWith("reverse");
-    const rtl = parent.styles.direction === "rtl";
-    const flipped = reverse !== (!column && rtl);
-    const wrapped =
-      flow === "grid" || (parent.styles.flexWrap ?? "nowrap") !== "nowrap";
-    const center = (child: DesignRuntimeNodeDetails) => ({
-      x: child.rect.x + child.rect.width / 2,
-      y: child.rect.y + child.rect.height / 2,
-    });
-    const distance = (child: DesignRuntimeNodeDetails) => {
-      const mid = center(child);
-      if (!wrapped) return Math.abs(column ? point.y - mid.y : point.x - mid.x);
-      const dx = Math.max(
-        child.rect.x - point.x,
-        0,
-        point.x - child.rect.x - child.rect.width,
-      );
-      const dy = Math.max(
-        child.rect.y - point.y,
-        0,
-        point.y - child.rect.y - child.rect.height,
-      );
-      return (
-        Math.hypot(dx, dy) +
-        Math.hypot(point.x - mid.x, point.y - mid.y) / 10000
-      );
-    };
-    let nearest: DesignRuntimeNodeDetails | undefined;
-    let nearestDistance = Infinity;
-    for (const child of children) {
-      const candidateDistance = distance(child);
-      if (candidateDistance < nearestDistance) {
-        nearest = child;
-        nearestDistance = candidateDistance;
-      }
-    }
-    let beforeId: string | null = null;
+    const place = designFlowPlace(parent, children, point);
+    const beforeId = place?.beforeId ?? null;
     let indicator: DesignLayoutDrop["indicator"];
-    if (nearest) {
-      const mid = center(nearest);
-      const after = (column ? point.y > mid.y : point.x > mid.x) !== flipped;
-      beforeId = after
-        ? (children[children.indexOf(nearest) + 1]?.oid ?? null)
-        : nearest.oid;
+    if (place) {
+      const { nearest, end, column } = place;
       const rect = nearest.rect;
-      const end = after !== flipped;
       indicator = column
         ? {
             x: rect.x,
