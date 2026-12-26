@@ -519,6 +519,8 @@ const EMPTY_COMPONENT_VARIANTS: Record<string, string> = Object.freeze({});
 export const EMPTY_NODE_IDS: readonly string[] = Object.freeze([]);
 /** The canvas runs 12 documents at most, and the rest is for what is on screen. */
 const MAX_ACROSS_FILES = 8;
+/** How long a layer drawn in a frame waits for that frame's page. */
+const DRAWN_IN_FRAME_READY_MS = 10_000;
 const EMPTY_SELECTED_TARGETS: ReturnType<typeof designWorkspaceView>["selectedTargets"] = Object.freeze([]);
 /** The origin marker keeps a constant screen size, so on a selection only a few
  * marker-widths across it stops reading as a pivot and starts covering the
@@ -8635,6 +8637,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ? {
             runtime: designFrameRuntime(workspaceId, owner.file),
             nodeId: `${activeTool}-${crypto.randomUUID()}`,
+            connecting: null as Promise<void> | null,
             parent: null as DesignRuntimeNodeDetails | null,
             place: undefined as DesignDrawnPlace | null | undefined,
             pending: null as { x: number; y: number } | null,
@@ -8660,7 +8663,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       };
       const queueLiveInsert = () => {
         if (!owner || !liveInsert || liveInsert.cancelled || liveInsert.disabled || !liveInsert.pending) return;
-        if (liveInsert.task) return;
+        if (liveInsert.task || liveInsert.connecting) return;
         const runtime = liveInsert.runtime;
         if (!runtime?.supports("previewInsert") || runtime.sourceVersion !== owner.sourceVersion) {
           liveInsert.disabled = true;
@@ -8705,7 +8708,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (liveInsert.pending && !liveInsert.cancelled) queueLiveInsert();
         });
       };
+      // A frame nobody selected shows its picture. Its page starts now, and
+      // the layer drawn meanwhile waits for it.
+      if (owner && liveInsert && !liveInsert.runtime) {
+        setNestLiveFile(owner.file);
+        liveInsert.connecting = waitForDesignFrameRuntime(workspaceId, owner.file, DRAWN_IN_FRAME_READY_MS).then((runtime) => {
+          liveInsert.runtime = runtime;
+          liveInsert.connecting = null;
+          queueLiveInsert();
+        });
+      }
+      const releaseLiveFrame = () => setNestLiveFile((file) => file === owner?.file ? null : file);
       const settleLiveInsert = async () => {
+        await liveInsert?.connecting;
         while (liveInsert?.task) {
           await liveInsert.task.catch(() => {});
         }
@@ -8790,8 +8805,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         cleanup(false);
         activateTool("select");
         if (owner) {
+          creatingFrameRef.current = true;
           void (async () => {
-            await settleLiveInsert();
+            await settleLiveInsert().finally(() => { creatingFrameRef.current = false; });
             const prepared = liveInsert?.parent && liveInsert.runtime
               ? { runtime: liveInsert.runtime, parent: liveInsert.parent, nodeId: liveInsert.nodeId, place: liveInsert.place }
               : undefined;
@@ -8804,7 +8820,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               prepared,
               activeTool === "rectangle" ? "Rectangle" : undefined,
             );
-          })().finally(hideCreationDraft);
+          })().finally(() => {
+            hideCreationDraft();
+            releaseLiveFrame();
+          });
         } else {
           // The hand-off belongs to this canvas lifetime: a reply that lands
           // after the surface hid or changed owner only clears the draft.
@@ -8824,6 +8843,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           }
         }
         cleanup();
+        releaseLiveFrame();
       };
 
       gestureCancelRef.current?.();
@@ -10014,9 +10034,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (!workspaceId || !active) return;
           const target = event.target instanceof Element ? event.target : null;
           // Only a frame's own chrome (its title) is selection intent. Passing
-          // over a frame's pixels must not turn a passive frame into an editor.
-          const file = target?.closest("[data-design-frame-chrome]")
-            ? target.closest<HTMLElement>("[data-design-frame]")?.dataset.designFrame ?? null
+          // over a frame's pixels must not turn a passive frame into an editor,
+          // unless the tool in hand draws a layer there.
+          const draws = activeTool === "frame" || activeTool === "rectangle";
+          const file = draws || target?.closest("[data-design-frame-chrome]")
+            ? target?.closest<HTMLElement>("[data-design-frame]")?.dataset.designFrame ?? null
             : null;
           // A selected frame already has its editor.
           if (file && view.selectedTargets.some((selected) => selected.frame === file)) return;
