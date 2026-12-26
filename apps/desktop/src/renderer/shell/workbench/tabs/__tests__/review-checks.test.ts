@@ -89,6 +89,26 @@ describe("pull request checks", () => {
     expect(counts).toEqual(["1failed", "1running", "1expected", "1passed"]);
   });
 
+  it("says what a list the token can't read in full leaves out, and links to it on GitHub", async () => {
+    const annotations = { get: () => undefined, load: vi.fn() };
+    const partial = async (checks: PrCheck[], mergeableState: string) => act(async () => root.render(createElement(ReviewChecksSection, {
+      data: { ...result(checks), partial: { refused: ["statuses"], unseen: ["ci-ok"] } },
+      loading: false, error: null, prNumber: 7, branch: "topic", onAddToChat: () => {}, onRetry: () => {},
+      checkAnnotations: annotations, mergeableState, checksUrl: "https://github.com/fixture/repository/pull/7/checks",
+    })));
+    const note = () => host.querySelector("[data-review-checks-partial]");
+    await partial([check("test", "failure", { checkRunId: 41 })], "unstable");
+    expect(note()?.querySelector("p")?.textContent).toBe(
+      "Some checks may be missing. This GitHub token can’t read every check. " +
+      "Give it read access to Commit statuses to show more. Required but not shown: ci-ok.");
+    expect(note()?.querySelector("a")?.getAttribute("href")).toBe("https://github.com/fixture/repository/pull/7/checks");
+    // GitHub refuses the token annotations too, so the row doesn't open to ask for them.
+    expect(host.querySelector("[data-review-check-disclosure]")).toBeNull();
+    await partial([], "unstable");
+    expect(note()?.textContent).toContain("A check hasn’t passed.");
+    expect(host.textContent).not.toContain("No checks reported yet");
+  });
+
   it("shows runs waiting for approval with a clock and their own count, not as running or failed", async () => {
     await render(result([
       check("test", "failure"),

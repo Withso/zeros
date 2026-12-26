@@ -712,7 +712,7 @@ export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignProp
         if (event.target instanceof Node && pages.contains(event.target)) event.preventDefault();
         else onInteractOutside?.(event);
       }}>
-      <PanelHeader size="panel" divider={false} className="pl-1.5">
+      <PanelHeader size="panel" divider={false} data-design-card-head="" className="pl-1.5">
         <PopoverClose asChild>
           <IconButton label="Back"><ArrowLeft /></IconButton>
         </PopoverClose>

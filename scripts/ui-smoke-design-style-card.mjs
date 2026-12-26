@@ -166,17 +166,11 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   const free = await frame();
   await page.mouse.move(free.x + 40, free.bottom + 40);
   await page.mouse.wheel(30, 0);
-  await expect(card).toHaveAttribute("data-aside", "");
-  await shown();
-  check("moving the canvas puts it away until it rests", await beside());
+  check("moving the canvas takes it along", await card.getAttribute("data-aside") === null && await beside());
   const inView = await surface(page, "read");
   await surface(page, "view", { ...inView, panX: inView.panX + 3000 });
   await page.waitForTimeout(400);
-  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
-  await canvas.focus();
-  await page.keyboard.press("s");
-  await settled();
-  check("and S brings it to the edge, all of it in the window", (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
+  check("it waits at the edge when its frame leaves the view, all of it in the window", await card.getAttribute("data-aside") === null && (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
   await surface(page, "view", inView);
   await settled();
 
