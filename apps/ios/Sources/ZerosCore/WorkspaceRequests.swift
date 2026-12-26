@@ -63,7 +63,7 @@ public struct WorkspaceCall: Sendable, Equatable {
         "messages.changes", "messages.rowPart", "messages.search", "messages.window", "messages.windowOlder",
         "messages.windowPart", "model.list", "repository.list", "settings.read", "settings.resolve", "skills.list",
         "turns.commits", "turns.diff", "turns.get", "turns.list", "workspace.get", "workspace.list",
-        "workspace.resources",
+        "workspace.resources", "workspace.setupInfo",
     ]
 
     public func encoded(id: String, at date: Date) throws -> String {

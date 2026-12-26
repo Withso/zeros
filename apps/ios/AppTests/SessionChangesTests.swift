@@ -281,7 +281,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
 
         func ask(_ op: String, _ params: [String: CloudJSONValue]) async throws -> CloudJSONValue {
             asked.append((op, params))
-            if asleep { throw WorkspaceAsleep() }
+            if asleep { throw WorkspaceRequestFailure.asleep }
             var name = op
             for key in ["repository", "filePath", "path"] { if case .string(let part)? = params[key] { name += " " + part } }
             guard let answer = answers[name] else { throw ShellError.missingFixture }

@@ -2,11 +2,8 @@ import Foundation
 import Observation
 import ZerosCore
 
-/// A request to the open workspace itself: the operation, what it needs, and its answer.
+/// A request to the open workspace itself: the operation, what it needs, and its answer. It never starts the computer.
 typealias WorkspaceAsk = @MainActor (_ op: String, _ params: [String: CloudJSONValue]) async throws -> CloudJSONValue
-
-/// The workspace's computer isn't running. Asking never starts it.
-nonisolated struct WorkspaceAsleep: Error {}
 
 /// The files a workspace changed, and the lines of each. They come from its computer, so it has to run.
 @MainActor @Observable
@@ -119,7 +116,7 @@ final class ChangesWork {
             asleep = false
             return answer
         } catch {
-            asleep = error is WorkspaceAsleep
+            asleep = error as? WorkspaceRequestFailure == .asleep
             throw error
         }
     }

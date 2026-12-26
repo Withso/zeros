@@ -3,6 +3,10 @@ import UIKit
 import ZerosCore
 
 extension View {
+    /// What a session does for its workspace while it is on screen: it asks what needs a yes, and keeps the pull requests,
+    /// the changed files and the list of chats up to date.
+    func sessionWorkspace(_ model: SessionModel) -> some View { sessionFollowsWork(model).sessionQuestions(model) }
+
     /// Apple's alerts for what needs a yes: renaming and closing a chat, merging, archiving. A sheet has its own, because
     /// the screen below it can't show one while it is open. The screen's also keeps the chats up to date while it shows.
     func sessionQuestions(_ model: SessionModel, inSheet: Bool = false) -> some View {
@@ -179,9 +183,15 @@ private struct SessionOnScreen: ViewModifier {
             }
             #if DEBUG
             .task {
-                guard let model, let question = SessionSample.chosen?.question else { return }
-                if case .merge = question { await model.work.pull?.read() }
-                model.work.question = question
+                guard let model, let sample = SessionSample.chosen else { return }
+                if let question = sample.question {
+                    if case .merge = question { await model.work.pull?.read() }
+                    model.work.question = question
+                }
+                // What is new doesn't come: the chat was read, and is read again in vain.
+                guard sample.failing.contains(.news) else { return }
+                while model.page == nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+                await model.store.open()
             }
             #endif
     }

@@ -356,7 +356,7 @@ final class SessionStore {
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
                                       isPersonal: organization.isPersonal, now: now, views: views)
-        next.slug = organization.slug
+        next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -376,8 +376,8 @@ final class OrganizationStores {
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
     let icons: RepositoryIcons
-    /// The organization's name in links to the web, as the account last gave it.
-    var slug: String?
+    /// The organization as the account was last read: its name in links, and what it and you may do.
+    var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
@@ -400,6 +400,8 @@ final class OrganizationStores {
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) },
                              drafts: drafts)
+        let bridges = chats.bridges
+        workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.

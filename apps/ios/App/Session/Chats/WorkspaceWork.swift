@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import ZerosCore
 
 /// What the parts of a session know of its workspace beside the chat: its pull requests, changed files and setup, and
@@ -59,6 +60,7 @@ final class WorkspaceWork {
     func say(closed chat: WorkspaceChat) {
         forgetting?.cancel()
         closed = chat
+        AccessibilityNotification.Announcement(SessionNotices.closed(chat) {}.spoken).post()
         forgetting = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
             if self?.closed == chat { self?.closed = nil }

@@ -64,7 +64,9 @@ final class WorkspaceStore {
     @ObservationIgnored private var edits: [(id: UUID, chat: ChatCacheKey, edit: CloudChatEdit)] = []
     @ObservationIgnored private var works: [ChatCacheKey.Workspace: WorkspaceWork] = [:]
     /// Asks the open workspace itself, over its live connection.
-    @ObservationIgnored var ask: @MainActor (ChatCacheKey.Workspace, String, [String: CloudJSONValue]) async throws -> CloudJSONValue
+    @ObservationIgnored var ask: @MainActor (ChatCacheKey.Workspace, String, [String: CloudJSONValue]) async throws -> CloudJSONValue = { _, _, _ in
+        throw WorkspaceRequestFailure.unavailable
+    }
     /// Sessions started on this phone: their first message creates them. Kept after the server lists them, until the
     /// workspace is revoked or the account's stores are reset.
     private var started: Set<ChatCacheKey> = []
@@ -152,7 +154,6 @@ final class WorkspaceStore {
         self.now = now
         self.uuid = uuid
         self.views = views
-        ask = { try await WorkspaceOneShot.ask($1, $2, of: $0, over: transport, uuid: uuid) }
         savedReads = saved.map { SavedCopy(journal: $0, owner: owner) }
         if let savedReads { readUnread(savedReads) }
         if let saved = views?.current {

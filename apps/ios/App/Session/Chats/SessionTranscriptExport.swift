@@ -9,7 +9,7 @@ extension SessionModel {
     var chatLink: URL? {
         guard isListed, !isClosed, let row, row.privateOwnerUserId == nil,
               let channel = AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "") else { return nil }
-        return ChatLink.url(app: channel.webApp, organization: scope.slug, workspace: row.number, chat: key.chatID)
+        return ChatLink.url(app: channel.webApp, organization: scope.organization()?.slug, workspace: row.number, chat: key.chatID)
     }
 
     func copyLink() {

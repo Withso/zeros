@@ -69,19 +69,20 @@ private struct SessionPullRequestWords: View {
     private var words: some View { Text(verbatim: face.words).font(.callout).foregroundStyle(ZerosColor.ink) }
 }
 
-/// A capsule 44 high: glass, or white for the one step that finishes the work. The glass stands behind the words, for
-/// the reason `SessionCard` gives.
+/// A capsule at least 44 high: glass, or white for the one step that finishes the work. The glass stands behind the
+/// words, for the reason `SessionCard` gives.
 struct SessionPillStyle: ButtonStyle {
     var bright = false
+    var radius: CGFloat = 22
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(maxWidth: .infinity, minHeight: 44)
             .background {
-                if bright { Capsule().fill(ZerosColor.ink) } else { SessionCardGlass(radius: 22) }
+                if bright { Capsule().fill(ZerosColor.ink) } else { SessionCardGlass(radius: radius) }
             }
-            .contentShape(.rect(cornerRadius: 22))
+            .contentShape(.rect(cornerRadius: radius))
             .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
     }
 }

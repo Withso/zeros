@@ -74,11 +74,13 @@ final class SessionModel {
     /// You may read here and not write.
     var isViewOnly: Bool {
         guard let row else { return false }
-        return !row.access(for: workspace.account.accountID).allowsExecution
+        return scope.organization()?.viewOnly == true || !row.access(for: workspace.account.accountID).allowsExecution
     }
-    /// Whether there is a message field. An archived workspace and one you may only read have none, and questions there
-    /// show without buttons.
-    var canWrite: Bool { row != nil && !isArchived && !isViewOnly }
+    /// The organization turned Cloud workspaces off. What is there can still be read.
+    var isCloudOff: Bool { scope.organization()?.workspaceCapabilities.cloud == false }
+    /// Whether there is a message field. An archived workspace, a closed chat and one you may only read have none, and
+    /// questions there show without buttons.
+    var canWrite: Bool { row != nil && !isArchived && !isViewOnly && !isCloudOff && !isClosed }
 
     /// The agent works on this chat, or your message is on its way to it.
     var isWorking: Bool { store.sender.atWork }

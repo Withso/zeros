@@ -219,11 +219,23 @@ extension AgentTask {
 /// What a setup printed: a terminal's output, as plain text.
 public enum SetupLog {
     public static let tailLines = 200
+    /// Colours, and what moves the cursor or names the window.
+    private static var escapes: some RegexComponent { /\u{1B}(?:\[[0-?]*[ -\/]*[@-~]|\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\))/ }
 
     public static func plain(_ log: String) -> String {
-        var text = log.replacing(/\u{1B}(?:\[[0-?]*[ -\/]*[@-~]|\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\))/, with: "")
+        var text = log.replacing(escapes, with: "")
         text = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         return text
+    }
+
+    /// The lines as a terminal leaves them: a progress line that was written over and over shows only how it ended.
+    public static func lines(_ log: String) -> [String] {
+        let text = log.replacing(escapes, with: "").replacingOccurrences(of: "\r\n", with: "\n")
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            String(line.split(separator: "\r").last ?? "")
+        }
+        while let last = lines.last, last.allSatisfy(\.isWhitespace) { lines.removeLast() }
+        return lines
     }
 
     /// The last lines, without empty ones at the end.
