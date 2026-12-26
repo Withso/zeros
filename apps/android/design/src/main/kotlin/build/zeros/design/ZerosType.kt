@@ -16,6 +16,7 @@ public object ZerosType {
     public val small: TextStyle = style(size = 14, line = 20)
     public val smallLabel: TextStyle = small.copy(fontWeight = FontWeight.Medium)
     public val part: TextStyle = style(size = 13, line = 20, FontWeight.Medium)
+    public val note: TextStyle = style(size = 13, line = 18)
     public val caption: TextStyle = style(size = 12, line = 16, FontWeight.Medium)
 
     /** For code only. The licence of the typeface lies in this part's assets, so every copy of the app carries it. */
