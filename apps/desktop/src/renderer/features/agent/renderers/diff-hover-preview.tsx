@@ -8,6 +8,7 @@
 // ──────────────────────────────────────────────────────────
 
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -283,8 +284,9 @@ export const DiffHoverPreview = memo(function DiffHoverPreview({
       }
     >
       {showPath && (
-        <div className="border-border2 bg-bg1 text-fg2 shrink-0 truncate border-b px-3 py-2 font-mono text-xs">
-          {path}
+        <div className="border-border2 bg-bg1 text-fg2 shrink-0 border-b px-3 py-2 font-mono text-xs wrap-anywhere">
+          {/* A long path wraps between its folders, or anywhere if one alone is too long. */}
+          {path.split("/").map((part, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{part}</Fragment>)}
         </div>
       )}
       {/* @pierre owns visual-line measurement in overflow:"wrap" mode. This
