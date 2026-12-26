@@ -66,7 +66,9 @@ class MainActivity : ComponentActivity() {
                             onSignOut = model::signOut,
                             workspace =
                                 if (BuildConfig.SESSIONS) {
-                                    { organization, id, onBack -> SessionScreen(organization, id, onBack) }
+                                    { organization, id, connection, onBack ->
+                                        SessionScreen(organization, id, connection, onBack)
+                                    }
                                 } else {
                                     null
                                 },

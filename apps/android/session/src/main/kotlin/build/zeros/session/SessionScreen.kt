@@ -8,6 +8,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.design.ZerosLoader
 
@@ -16,6 +17,7 @@ import build.zeros.design.ZerosLoader
 public fun SessionScreen(
     home: OrganizationHome,
     workspaceId: String,
+    connection: Connection,
     onBack: () -> Unit,
 ) {
     val state by home.state.collectAsState()

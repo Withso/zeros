@@ -26,7 +26,7 @@ public fun AccountScreen(
     isSigningOut: Boolean,
     onSignOut: () -> Unit,
     /** An open workspace of an organization, by its ID, with the way back. Null as long as the app can't open one. */
-    workspace: (@Composable (OrganizationHome, id: String, onBack: () -> Unit) -> Unit)? = null,
+    workspace: (@Composable (OrganizationHome, id: String, Connection, onBack: () -> Unit) -> Unit)? = null,
 ) {
     val place by home.place.collectAsState()
     val organizations by home.organizations.collectAsState()
@@ -46,7 +46,7 @@ public fun AccountScreen(
         actions = actions,
         workspace =
             workspace?.let { open ->
-                { id, onBack -> (place as? AccountPlace.Inside)?.let { open(it.home, id, onBack) } }
+                { id, onBack -> (place as? AccountPlace.Inside)?.let { open(it.home, id, connection, onBack) } }
             },
     )
 }
