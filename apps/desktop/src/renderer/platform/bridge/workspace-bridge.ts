@@ -1279,13 +1279,23 @@ export async function bridgeGitDiff(
       base: args.base,
       head: args.head,
       rawPatch: args.rawPatch,
+      // The desktop's raw patch readers parse the text themselves. Older
+      // engines ignore the extra flag and still return both representations.
+      ...(args.rawPatch ? { patchOnly: true } : {}),
       ...(args.fullContext ? { fullContext: true } : {}),
       ...(args.ignoreWhitespace ? { ignoreWhitespace: true } : {}),
       summaryLimit: args.summaryLimit,
       ...(args.history ? { history: args.history } : {}),
     },
     GIT_READ_TIMEOUT_MS,
-  )) as {
+  ).catch((error: unknown) => {
+    // Even a single patch can overflow the frame after JSON escaping.
+    // Keep the list usable and let each visible file load independently.
+    if (args.summaryLimit && error instanceof WorkspaceOpError && error.code === "GIT_OUTPUT_TOO_LARGE") {
+      return bridgeGitDiff(bridge, { ...args, summaryLimit: 0 });
+    }
+    throw error;
+  })) as {
     hunks: Hunk[];
     patch?: string;
     files?: DiffFileSummary[];
