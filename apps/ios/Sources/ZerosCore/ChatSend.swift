@@ -29,9 +29,13 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     fileprivate var queuedBody: Data?
     /// The server took this message under its id and never ran it, so a retry needs an id of its own.
     public fileprivate(set) var spent = false
+    /// It goes at this time and not before, and what stands behind it waits too.
+    public fileprivate(set) var notBefore: Date?
 
-    public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date) {
+    public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
+                notBefore: Date? = nil) {
         self.id = id
+        self.notBefore = notBefore
         body = pending.body
         self.text = text
         self.attachments = attachments
@@ -52,7 +56,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent
+        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore
     }
 
     // A queue saved by an earlier version has no attachment names.
@@ -68,6 +72,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         steer = try container.decodeIfPresent(Bool.self, forKey: .steer) ?? false
         queuedBody = try container.decodeIfPresent(Data.self, forKey: .queuedBody)
         spent = try container.decodeIfPresent(Bool.self, forKey: .spent) ?? false
+        notBefore = try container.decodeIfPresent(Date.self, forKey: .notBefore)
     }
 
     fileprivate mutating func unsteer() {
@@ -94,6 +99,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
 
     /// The request as it was queued, without what Send now added.
     public var plainBody: Data { queuedBody ?? body }
+
+    func waits(at now: Date) -> Bool { state == .waiting && !steer && notBefore.map { $0 > now } == true }
 }
 
 /// What one post of a queued message proved.
@@ -224,12 +231,16 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// The message to post now, if any. `busy`: the chat has a turn running or waiting that this phone did not start.
     /// A Send now message goes first and doesn't wait for the running turn; only a Stop on its way holds it.
-    public func next(busy: Bool) -> QueuedSend? {
+    public func next(busy: Bool, at now: Date = Date()) -> QueuedSend? {
         guard pendingStop == nil else { return nil }
         if let steer = entries.first(where: { $0.steer && $0.state == .waiting }) { return steer }
-        guard !busy, pause == nil, delivered == nil, let head = entries.first, head.state == .waiting else { return nil }
+        guard !busy, pause == nil, delivered == nil, let head = entries.first, head.state == .waiting,
+              !head.waits(at: now) else { return nil }
         return head
     }
+
+    /// When the first message may go, while it waits for a time of its own.
+    public func wakes(after now: Date) -> Date? { entries.first.flatMap { $0.waits(at: now) ? $0.notBefore : nil } }
 
     /// Send now while a turn runs. The message never reached the server (it is still waiting), so its saved request
     /// can still change: `body` is the same request marked as a steer, under the same id. Persist before posting.
@@ -238,6 +249,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         if !entries[index].steer { entries[index].queuedBody = entries[index].body }
         entries[index].body = body
         entries[index].steer = true
+        entries[index].notBefore = nil
         return true
     }
 
@@ -259,7 +271,16 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// A message the person sent resumes a queue paused by Stop, as on the Mac.
     public mutating func enqueue(_ send: QueuedSend) {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
-        entries.append(send)
+        if send.notBefore != nil {
+            // What waited behind the turn that ended still waits behind its continuation.
+            let posted = entries.lastIndex(where: { !$0.editable || $0.steer }).map { $0 + 1 } ?? 0
+            entries.insert(send, at: posted)
+        } else if let later = entries.firstIndex(where: { $0.notBefore != nil && $0.state == .waiting }) {
+            // Words sent now don't wait for one that has a time.
+            entries.insert(send, at: later)
+        } else {
+            entries.append(send)
+        }
         pausedAfterStop = false
         pausedAfterError = nil
         lastEnd = nil
@@ -374,6 +395,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
         let posted = entries.lastIndex(where: { !$0.editable }).map { $0 + 1 } ?? 0
         entries.insert(send, at: max(min(index, entries.count), posted))
+    }
+
+    /// Send now, or a change of mind: it no longer waits for its time.
+    public mutating func forgetTime(_ id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return }
+        entries[index].notBefore = nil
     }
 
     public mutating func moveToTop(_ id: String) {

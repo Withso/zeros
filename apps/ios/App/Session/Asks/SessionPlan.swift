@@ -42,15 +42,15 @@ nonisolated struct SessionPlan: Equatable, Sendable {
                 return
             }
             if fenced { return }
-            if let match = text.wholeMatch(of: /#{1,6}\s+(.+?)(?:\s+#+)?/) {
+            if let match = text.wholeMatch(of: #/#{1,6}\s+(.+?)(?:\s+#+)?/#) {
                 heading = heading ?? String(match.1)
                 ended = !steps.isEmpty
                 return
             }
-            if first == nil, !text.isEmpty { first = text.replacing(/^(?:[-*+]|\d{1,9}[.)])\s+/, with: "") }
+            if first == nil, !text.isEmpty { first = text.replacing(#/^(?:[-*+]|\d{1,9}[.)])\s+/#, with: "") }
             guard !ended else { return }
             let depth = line.prefix(while: \.isWhitespace).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
-            if let match = text.wholeMatch(of: /([-*+]|\d{1,9}[.)])\s+(.+)/) {
+            if let match = text.wholeMatch(of: #/([-*+]|\d{1,9}[.)])\s+(.+)/#) {
                 let numbered = match.1.first?.isNumber == true
                 let list = list ?? (depth, numbered)
                 self.list = list
@@ -70,19 +70,19 @@ nonisolated struct SessionPlan: Equatable, Sendable {
     /// The words without Markdown's marks. What stands in backticks is taken as it is: `snake_case` keeps its lines.
     static func plain(_ markdown: String) -> String {
         var codes: [String] = []
-        var text = markdown.replacing(/(`+)(.+?)\1/) { match in
+        var text = markdown.replacing(#/(`+)(.+?)\1/#) { match in
             codes.append(String(match.2).trimmingCharacters(in: .whitespaces))
             return "\u{E000}\(codes.count - 1)\u{E001}"
         }
-        text = text.replacing(/^\[[ xX]\]\s+/, with: "")
-            .replacing(/!?\[([^\]]*)\]\([^)]*\)/) { String($0.1) }
-            .replacing(/<(https?:[^>\s]+)>/) { String($0.1) }
-            .replacing(/(\*\*|__)(\S|\S.*?\S)\1/) { String($0.2) }
-            .replacing(/~~(.+?)~~/) { String($0.1) }
-            .replacing(/\*(\S|\S.*?\S)\*/) { String($0.1) }
-            .replacing(/(^|[\s(])_(\S|\S.*?\S)_(?=$|[\s.,:;!?)])/) { "\($0.1)\($0.2)" }
-            .replacing(/\\([^\w\s])/) { String($0.1) }
-        return text.replacing(/\x{E000}(\d+)\x{E001}/) { match in
+        text = text.replacing(#/^\[[ xX]\]\s+/#, with: "")
+            .replacing(#/!?\[([^\]]*)\]\([^)]*\)/#) { String($0.1) }
+            .replacing(#/<(https?:[^>\s]+)>/#) { String($0.1) }
+            .replacing(#/(\*\*|__)(\S|\S.*?\S)\1/#) { String($0.2) }
+            .replacing(#/~~(.+?)~~/#) { String($0.1) }
+            .replacing(#/\*(\S|\S.*?\S)\*/#) { String($0.1) }
+            .replacing(#/(^|[\s(])_(\S|\S.*?\S)_(?=$|[\s.,:;!?)])/#) { "\($0.1)\($0.2)" }
+            .replacing(#/\\([^\w\s])/#) { String($0.1) }
+        return text.replacing(#/\x{E000}(\d+)\x{E001}/#) { match in
             Int(match.1).flatMap { codes.indices.contains($0) ? codes[$0] : nil } ?? ""
         }
         .trimmingCharacters(in: .whitespaces)

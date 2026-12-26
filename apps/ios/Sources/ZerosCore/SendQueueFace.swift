@@ -10,6 +10,8 @@ public struct SendQueueFace: Sendable, Equatable {
         case workspace, connection
         /// The server is being updated.
         case maintenance
+        /// A time that you agreed to.
+        case until(Date)
         /// Resume.
         case pausedByStop, pausedByError
         /// The phone doesn't know whether the first message arrived.
@@ -33,7 +35,7 @@ public struct SendQueueFace: Sendable, Equatable {
     public var loads: Bool {
         switch wait {
         case .workspace, .connection, .maintenance: true
-        case .agent, .pausedByStop, .pausedByError, .unconfirmed, .refused: false
+        case .agent, .until, .pausedByStop, .pausedByError, .unconfirmed, .refused: false
         }
     }
 
@@ -41,7 +43,7 @@ public struct SendQueueFace: Sendable, Equatable {
     public var isBad: Bool {
         switch wait {
         case .unconfirmed, .refused: true
-        case .agent, .workspace, .connection, .maintenance, .pausedByStop, .pausedByError: false
+        case .agent, .workspace, .connection, .maintenance, .until, .pausedByStop, .pausedByError: false
         }
     }
 
@@ -63,6 +65,8 @@ public struct SendQueueFace: Sendable, Equatable {
         public var running = true
         /// This chat may go on with another agent: it has not run yet.
         public var canChooseAgent = false
+        /// The phone's time.
+        public var at = Date()
 
         public init() {}
     }
@@ -88,6 +92,8 @@ public struct SendQueueFace: Sendable, Equatable {
         } else if let pause = queue.pause {
             wait = pause == .stop ? .pausedByStop : .pausedByError
             (action, first) = (.resume, entries.first?.id)
+        } else if let time = queue.wakes(after: now.at) {
+            (wait, action, first) = (.until(time), nil, entries.first?.id)
         } else {
             let next = now.held ? entries.first : nil
             wait = next == nil && !now.running ? .workspace : .agent
@@ -111,7 +117,8 @@ public struct SendQueueFace: Sendable, Equatable {
         }
         let steering = queue.entries.filter { $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) }
         shown += steering.map { .init(id: $0.id, text: $0.text, sending: true) }
-        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.entries.first, !head.steer else { return shown }
+        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.entries.first, !head.steer,
+              !head.waits(at: now.at) else { return shown }
         switch head.state {
         case .waiting, .sending: shown.append(.init(id: head.id, text: head.text, sending: true))
         case .unconfirmed where now.confirming: shown.append(.init(id: head.id, text: head.text, sending: true))

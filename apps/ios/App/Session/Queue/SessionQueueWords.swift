@@ -32,11 +32,19 @@ nonisolated struct SessionQueueWords: Equatable {
         case .workspace: String(localized: "Waiting for the workspace")
         case .connection: String(localized: "Waiting for connection")
         case .maintenance: String(localized: "Waiting for Zeros")
+        case .until(let time): sends(at: time)
         case .pausedByStop: String(localized: "Paused after Stop")
         case .pausedByError: String(localized: "Paused after an error")
         case .unconfirmed: String(localized: "Not sure if it arrived")
         case .refused: why ?? String(localized: "Couldn’t be sent")
         }
+    }
+
+    /// "Sends at 4:00 PM", with the day when it isn't today.
+    private static func sends(at time: Date) -> String {
+        let clock = time.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(time) { return String(localized: "Sends at \(clock)") }
+        return String(localized: "Sends on \(time.formatted(.dateTime.weekday(.wide))) at \(clock)")
     }
 
     private static func button(_ action: SendQueueFace.Action) -> String {

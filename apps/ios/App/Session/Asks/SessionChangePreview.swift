@@ -132,7 +132,7 @@ nonisolated struct SessionFileLines: Equatable, Sendable {
         // part, such as Codex's "Moved to", is no line of the file.
         var old = 0, new = 0, oldLeft = 0, newLeft = 0
         for row in rows {
-            if row.hasPrefix("@@ "), let part = row.firstMatch(of: /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/) {
+            if row.hasPrefix("@@ "), let part = row.firstMatch(of: #/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/#) {
                 if !lines.isEmpty { lines.append(ToolDiff.Line(change: .gap, number: nil, text: "")) }
                 old = Int(part.1) ?? 0
                 new = Int(part.3) ?? 0

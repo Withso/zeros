@@ -160,6 +160,8 @@ final class ChatSender {
     private var refreshing = false
     /// The next try for a message that never left, while nothing else brings one.
     private var again: Task<Void, Never>?
+    /// The moment the first message waits for.
+    private var wake: Task<Void, Never>?
     private var tries = 0
     private let retryDelay: Duration
     private var lastSave: Task<Void, any Error>?
@@ -229,6 +231,7 @@ final class ChatSender {
         now.confirming = confirming
         now.running = running
         now.canChooseAgent = canChooseAgent
+        now.at = self.now()
         return now
     }
 
@@ -258,7 +261,8 @@ final class ChatSender {
         try await send(SendContent(text: text, attachments: attachments), options: options)
     }
 
-    func send(_ content: SendContent, options: SendOptions) async throws {
+    /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
+    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil) async throws {
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
         submitting = true
@@ -279,7 +283,7 @@ final class ChatSender {
         do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
         let wasPaused = queue.pausedAfterStop
         stopNote = nil
-        queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created))
+        queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time))
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -299,8 +303,11 @@ final class ChatSender {
     func drain() async {
         guard loaded, valid, !draining else { return }
         draining = true
-        defer { draining = false }
-        while valid, !holdsQueue, editing == nil, let head = queue.next(busy: busy) {
+        defer {
+            draining = false
+            wakeLater()
+        }
+        while valid, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
             queue.begin(head.id)
             do { try await persist() } catch {
                 queue.settle(head.id, .neverLeft, at: now())
@@ -357,6 +364,20 @@ final class ChatSender {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, valid, unreachable || maintenance else { return }
             await drain()
+        }
+    }
+
+    /// Comes back when the first message may go, if it waits for a time.
+    private func wakeLater() {
+        wake?.cancel()
+        wake = nil
+        guard valid, let time = queue.wakes(after: now()) else { return }
+        let left = Duration.seconds(max(time.timeIntervalSince(now()), 0))
+        wake = Task { [weak self] in
+            // Its clock also runs while the app sleeps, so it is on time as soon as the app is back.
+            try? await Task.sleep(for: left, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            await self?.drain()
         }
     }
 
@@ -609,8 +630,8 @@ final class ChatSender {
 
     /// Sends the last turn's message once more, as a new message: the turn that failed stays in the chat. `continuing`:
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
-    /// chat, for a turn whose message this phone doesn't hold.
-    func tryAgain(continuing: Bool, original: String?, options: SendOptions) async throws {
+    /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
+    func tryAgain(continuing: Bool, original: String?, options: SendOptions, at time: Date? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
@@ -622,7 +643,7 @@ final class ChatSender {
         }
         do {
             try await send(continuing ? content.continued(Self.continuation, shown: String(localized: "Continue")) : content,
-                           options: options)
+                           options: options, at: time)
         } catch {
             if let end { queue.bringBack(end) }
             throw error
@@ -680,6 +701,7 @@ final class ChatSender {
             guard let request, let pending = try? CloudPendingSend(request.steering),
                   queue.sendNow(id, body: pending.body) else { return }
         } else {
+            queue.forgetTime(id)
             queue.moveToTop(id)
         }
         // As on the Mac, Send now also lifts a pause after Stop, even when the stream still shows the stopped turn.
@@ -741,6 +763,7 @@ final class ChatSender {
         valid = false
         editing = nil
         again?.cancel()
+        wake?.cancel()
     }
 
     /// Saves run in the order they were asked for, and each call returns once its snapshot is durable: `snapshot`, or

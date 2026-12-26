@@ -346,6 +346,56 @@ import ZerosCore
         #expect(await server.accepted.count == 1)
     }
 
+    // MARK: A message with a time
+
+    @Test func aMessageForLaterGoesOnceAtItsTimeAlsoAfterARelaunch() async throws {
+        let sender = try await waiting("one", "two")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        await server.end(try #require(sender.queue.delivered?.id), "failed", ["begun": true])
+        await sender.refreshDelivered()
+        let time = clock.now.addingTimeInterval(3600)
+        try await sender.tryAgain(continuing: true, original: nil, options: SendOptions(), at: time)
+        await sender.drain()
+        // It stands first, what waited stays behind it, and nothing goes.
+        #expect(sender.queue.entries.map(\.text) == ["Continue", "two"] && sender.queue.lastEnd == nil)
+        #expect(SendQueueFace(sender.queue, sender.surroundings(inChat: true))?.wait == .until(time))
+        #expect(SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: true)).isEmpty)
+        #expect(await server.accepted.count == 1)
+        let again = self.sender()
+        await again.load()
+        #expect(again.queue.wakes(after: clock.now) == time)
+        #expect(await server.accepted.count == 1)
+        // Words sent now don't wait for it.
+        try await again.send("three", options: SendOptions())
+        try await waitUntil { again.queue.delivered?.text == "three" }
+        clock.skip(3600)
+        try await runAll(again)
+        #expect(await server.ran == ["one", "three", ChatSender.continuation + "one", "two"])
+    }
+
+    @Test func aMessageForLaterGoesByItselfWhenItsTimeHasCome() async throws {
+        let sender = sender()
+        await sender.load()
+        clock.steps = 0.001
+        try await sender.send(SendContent(text: "later"), options: SendOptions(), at: clock.now.addingTimeInterval(0.05))
+        await sender.posting?.value
+        #expect(await server.posts.isEmpty)
+        clock.skip(1)
+        try await waitUntil { await server.accepted.count == 1 }
+    }
+
+    @Test func aMessageForLaterCanGoNow() async throws {
+        let sender = sender()
+        await sender.load()
+        try await sender.send(SendContent(text: "later"), options: SendOptions(), at: clock.now.addingTimeInterval(3600))
+        await sender.posting?.value
+        #expect(await server.posts.isEmpty)
+        await sender.sendNow(try id(sender, "later"))
+        try await runAll(sender)
+        #expect(await server.ran == ["later"])
+    }
+
     // MARK: No connection, and Zeros being updated
 
     @Test func aMessageThatNeverLeftGoesByItselfOnceTheServerIsBack() async throws {
@@ -490,7 +540,9 @@ import ZerosCore
 
 private final class Clock {
     private var time = 1.0
-    var now: Date { time += 1; return Date(timeIntervalSince1970: time) }
+    var steps = 1.0
+    var now: Date { time += steps; return Date(timeIntervalSince1970: time) }
+    func skip(_ seconds: Double) { time += seconds }
 }
 
 private struct Seeded: RandomNumberGenerator {

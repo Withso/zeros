@@ -211,8 +211,8 @@ nonisolated struct SessionConnectedTool: Equatable, Sendable {
             tool = Self.words(named.tool)
             return
         }
-        guard let match = approval.call.title.wholeMatch(of: /(?:MCP )?mcp__(.+?)__(.+)/) else { return nil }
-        let name = match.1.replacing(/_[0-9a-f]{32}$/, with: "").replacing("_", with: " ")
+        guard let match = approval.call.title.wholeMatch(of: #/(?:MCP )?mcp__(.+?)__(.+)/#) else { return nil }
+        let name = match.1.replacing(#/_[0-9a-f]{32}$/#, with: "").replacing("_", with: " ")
         server = Self.capitalized(String(name))
         tool = Self.words(String(match.2))
     }
@@ -222,9 +222,9 @@ nonisolated struct SessionConnectedTool: Equatable, Sendable {
     static func words(_ name: String) -> String {
         guard !name.contains(where: \.isWhitespace) else { return capitalized(name) }
         // Only a name in one piece is taken apart at its capitals, so that "get_GitHub_PR" keeps "GitHub".
-        let joined = name.replacing(/[_\-.]+/, with: " ")
-        let spaced = joined == name ? name.replacing(/([a-z0-9])([A-Z])/) { "\($0.1) \($0.2)" } : joined
-        let parts = spaced.split(separator: " ").map { $0.wholeMatch(of: /[A-Z][a-z]+/) == nil ? String($0) : $0.lowercased() }
+        let joined = name.replacing(#/[_\-.]+/#, with: " ")
+        let spaced = joined == name ? name.replacing(#/([a-z0-9])([A-Z])/#) { "\($0.1) \($0.2)" } : joined
+        let parts = spaced.split(separator: " ").map { $0.wholeMatch(of: #/[A-Z][a-z]+/#) == nil ? String($0) : $0.lowercased() }
         return parts.isEmpty ? name : capitalized(parts.joined(separator: " "))
     }
 
