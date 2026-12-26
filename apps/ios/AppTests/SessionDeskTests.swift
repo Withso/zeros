@@ -850,6 +850,51 @@ import ZerosCore
         try await sessionWait { await server.accepted.count == 1 }
     }
 
+    // MARK: What VoiceOver hears
+
+    /// Every change of the queue once, in the words of the Accessibility board, and not again while it stays.
+    @Test func theQueueTellsOnceWhatChanged() async throws {
+        let desk = try await screen().desk
+        func says(_ old: SessionCardsHeard.Queue?, _ new: SessionCardsHeard.Queue?, isRead: Bool = true) -> String? {
+            desk.spoken(from: SessionCardsHeard(queue: old, isRead: isRead), to: SessionCardsHeard(queue: new, isRead: true))
+        }
+        #expect(says(nil, .queued(1)) == "Queued." && says(.queued(1), .queued(1)) == nil && says(.queued(1), .queued(2)) == "Queued.")
+        #expect(says(.queued(2), .queued(1)) == nil && says(.queued(1), nil) == nil)
+        #expect(says(.queued(2), .stopped(2)) == "Stopped. 2 messages paused." && says(.stopped(2), .stopped(3)) == nil)
+        #expect(says(nil, .stopped(1)) == "Stopped. 1 message paused.")
+        #expect(says(nil, .notSent) == "Not sent." && says(.notSent, .notSent) == nil)
+        #expect(says(.queued(1), .unsure) == "Not sure if it arrived" && says(.unsure, .unsure) == nil)
+        #expect(says(nil, .queued(2), isRead: false) == nil, "What waited before you opened the chat is no news")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func theCardInFrontTellsItsTitleOnceAndThatAnAnswerDidNotArrive() async throws {
+        let before = SessionCardsHeard(isRead: true)
+        let screen = try await asking(.approval("a")), desk = screen.desk
+        let first = desk.heard
+        #expect(desk.spoken(from: before, to: first) == "Do you want to run this command?")
+        #expect(desk.spoken(from: first, to: first) == nil)
+        // Another one behind it changes nothing in front.
+        worker.ask(.approval("b", title: "Edit"))
+        try await sessionWait { screen.asks.waiting.count == 2 }
+        #expect(desk.heard == first)
+        worker.settle("a", nil)
+        try await sessionWait { screen.asks.waiting.count == 1 }
+        let second = desk.heard
+        #expect(second != first && desk.spoken(from: first, to: second) != nil)
+        var refused = second
+        refused.problem = "Pick a route"
+        #expect(desk.spoken(from: second, to: refused) == "Pick a route" && desk.spoken(from: refused, to: refused) == nil)
+        #expect(desk.spoken(from: refused, to: second) == nil, "Going again is no news")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func whatWentWrongIsToldOnceAndBeforeTheQueue() async throws {
+        let screen = try await screen([.failed("Fix the login page"), .notice("model-unavailable")]), desk = screen.desk
+        var before = SessionCardsHeard(isRead: true)
+        before.queue = .queued(1)
+        #expect(desk.spoken(from: before, to: desk.heard) == "Opus 5.5 isn’t available")
+        #expect(desk.spoken(from: desk.heard, to: desk.heard) == nil)
+    }
+
     /// What waits behind the turn that failed waits for Resume, whatever becomes of the retry.
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedLeavesThePauseAfterTheError() async throws {
         let screen = try await screen()

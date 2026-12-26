@@ -236,7 +236,7 @@ struct SessionOpenPageCard: View {
     var body: some View {
         SessionCard {
             SessionCardFit(maxHeight: maxHeight) {
-                SessionCardTitle(title: title) { place }
+                SessionCardTitle(title: Text(verbatim: Self.title(server))) { place }
                 SessionCodeBox(text: page.host() ?? page.absoluteString)
                 if let problem = SessionAnswerProblem.text(state) {
                     SessionCardNote(text: problem, bad: true)
@@ -254,8 +254,8 @@ struct SessionOpenPageCard: View {
         .accessibilityIdentifier("ask-page")
     }
 
-    private var title: Text {
-        if let server { Text("\(server) needs you to sign in") } else { Text("A connected tool needs you to sign in") }
+    static func title(_ server: String?) -> String {
+        if let server { String(localized: "\(server) needs you to sign in") } else { String(localized: "A connected tool needs you to sign in") }
     }
 }
 
