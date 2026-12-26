@@ -53,6 +53,9 @@ public struct ComposerPill: Codable, Sendable, Hashable {
 /// order of `pills`, which is also how a text view holds its attachments.
 public struct ComposerText: Codable, Sendable, Equatable {
     public static let mark: Character = "\u{FFFC}"
+    /// The words are read scalar by scalar: an accent or vowel sign written right behind a pill would otherwise make
+    /// one character with its mark, and the pill would be gone.
+    static let markScalar: Unicode.Scalar = "\u{FFFC}"
 
     public private(set) var string: String
     public private(set) var pills: [ComposerPill]
@@ -61,8 +64,8 @@ public struct ComposerText: Codable, Sendable, Equatable {
     public init(_ string: String = "", pills: [ComposerPill] = []) {
         var left = pills[...]
         var kept: [ComposerPill] = []
-        self.string = String(string.filter { character in
-            guard character == Self.mark else { return true }
+        self.string = String(string.unicodeScalars.filter { scalar in
+            guard scalar == Self.markScalar else { return true }
             guard let pill = left.popFirst() else { return false }
             kept.append(pill)
             return true
@@ -70,23 +73,39 @@ public struct ComposerText: Codable, Sendable, Equatable {
         self.pills = kept
     }
 
+    /// From words and pills in order. A mark inside the words stands for nothing and is dropped.
+    public init(_ parts: [Part]) {
+        var string = String.UnicodeScalarView()
+        var pills: [ComposerPill] = []
+        for part in parts {
+            switch part {
+            case .words(let words): string.append(contentsOf: words.unicodeScalars.filter { $0 != Self.markScalar })
+            case .pill(let pill):
+                string.append(Self.markScalar)
+                pills.append(pill)
+            }
+        }
+        self.string = String(string)
+        self.pills = pills
+    }
+
     public enum Part: Sendable, Equatable { case words(String), pill(ComposerPill) }
 
     /// The words and pills in order.
     public var parts: [Part] {
         var parts: [Part] = []
-        var words = ""
+        var words = String.UnicodeScalarView()
         var left = pills[...]
-        for character in string {
-            guard character == Self.mark, let pill = left.popFirst() else {
-                words.append(character)
+        for scalar in string.unicodeScalars {
+            guard scalar == Self.markScalar, let pill = left.popFirst() else {
+                words.append(scalar)
                 continue
             }
-            if !words.isEmpty { parts.append(.words(words)) }
-            words = ""
+            if !words.isEmpty { parts.append(.words(String(words))) }
+            words.removeAll()
             parts.append(.pill(pill))
         }
-        if !words.isEmpty { parts.append(.words(words)) }
+        if !words.isEmpty { parts.append(.words(String(words))) }
         return parts
     }
 
