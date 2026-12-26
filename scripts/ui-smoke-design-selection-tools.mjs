@@ -50,6 +50,18 @@ async function crowded({ page, check, tools, panel, back, shot }) {
   check("a click leaves them under the pointer, and the next one closes the panel", after.x === before.x && after.y === before.y,
     JSON.stringify({ before, after }));
 
+  const under = () => page.evaluate(([left, top]) => !document.elementFromPoint(left, top)?.closest("[data-design-selection-tools]"), middle(before));
+  await page.mouse.move(...middle(before));
+  const free = [await under()];
+  await page.keyboard.down("Shift");
+  free.push(await under());
+  await page.mouse.click(...middle(before));
+  await page.keyboard.up("Shift");
+  // The click takes the frame out of the selection.
+  await expect(tools).toBeHidden();
+  check("with Shift held a click reaches what lies under them", free.join() === "false,true" && await panel.isHidden(), free.join());
+  await surface(page, "select", "home.html");
+
   await view(0.6, 40, 40);
   await back();
   await page.mouse.move(700, 850);

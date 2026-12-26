@@ -562,6 +562,16 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   // React may have replaced an outline without moving it.
   useLayoutEffect(() => { watchRef.current?.(); });
 
+  // With Shift or Command held a click adds or enters a layer, also one that
+  // lies under the tools.
+  useLayoutEffect(() => {
+    const reach = (event: Event) => elementRef.current?.toggleAttribute("data-reaching",
+      (event instanceof KeyboardEvent || event instanceof PointerEvent) && (event.shiftKey || event.metaKey || event.ctrlKey));
+    const options = { capture: true, passive: true } as const, types = ["keydown", "keyup", "pointermove", "blur"] as const;
+    for (const type of types) window.addEventListener(type, reach, options);
+    return () => { for (const type of types) window.removeEventListener(type, reach, options); };
+  }, []);
+
   return (
     <Toolbar
       ref={elementRef}
@@ -572,7 +582,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       data-measuring={measuring ? "" : undefined}
       // A click leaves the keyboard with the canvas.
       onMouseDown={(event) => event.preventDefault()}
-      className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-moving-along:pointer-events-none data-out:pointer-events-none data-out:opacity-0 data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
+      className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-moving-along:pointer-events-none data-out:pointer-events-none data-out:opacity-0 data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none data-reaching:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
       {mainAction ? (
         <Tooltip label={mainName ? `${mainName} · ${mainAction}` : mainAction} side="bottom">
