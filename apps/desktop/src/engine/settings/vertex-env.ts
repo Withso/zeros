@@ -4,6 +4,7 @@ import { claudeRouteFlag } from "@zeros/protocol/claude-route";
 import { VERTEX_DEFAULT_REGION, VERTEX_PROJECT_PATTERN, VERTEX_REGION_PATTERN, VERTEX_UNSET_REGION } from "@zeros/protocol/claude-vertex";
 import { loginShellEnv } from "../env/login-shell-env";
 import { clearAnthropicCredentials, fileSignal, type ClaudeUserSettings } from "./bedrock-env";
+import { spawnEnvNameHazard } from "./env-names";
 
 /** Project only the non-secret route inputs from Claude's own user settings. */
 export function claudeUserVertexSettings(settings?: ClaudeUserSettings) {
@@ -45,13 +46,15 @@ export function vertexSignInMissing(settings?: ClaudeUserSettings, platform = pr
   return fileSignal(credentialFile(settings)) === null;
 }
 
-/** `picked`: the person chose Google Cloud in Zeros. A setup made by hand
- * outside Zeros keeps the region and other choices it already runs with. */
+/** `enabled` is undefined while nothing decided for or against the route: one that
+ * the person saved as plain variables, say in Zeros' Environment settings, then
+ * keeps running as it is. `picked`: the person chose Google Cloud in Zeros. */
 export function applyVertexEnv(
   env: Record<string, string>,
-  enabled: boolean,
+  enabled: boolean | undefined,
   { picked = false, project, region }: { picked?: boolean; project?: string; region?: string } = {},
 ): void {
+  if (enabled === undefined) return;
   if (!enabled) {
     if (claudeRouteFlag(env.CLAUDE_CODE_USE_VERTEX) || claudeRouteFlag(process.env.CLAUDE_CODE_USE_VERTEX))
       env.CLAUDE_CODE_USE_VERTEX = "0";
@@ -59,11 +62,17 @@ export function applyVertexEnv(
   }
   // Only this computer supplies Google variables here, never the checkout. Claude
   // still reads its own settings, which can select Vertex even in a checkout.
-  for (const key of Object.keys(env)) {
+  for (const key of Object.keys({ ...process.env, ...env })) {
     if (!isVertexEnvKey(key)) continue;
-    const value = trusted(key);
-    if (value === undefined || (picked && (OTHER_ROUTES.includes(key) || (region && key.startsWith("VERTEX_REGION_"))))) delete env[key];
-    else env[key] = value;
+    // Claude's process also inherits this computer's environment, so switch these off by value.
+    if (picked && OTHER_ROUTES.includes(key)) env[key] = "0";
+    else if (picked && region && key.startsWith("VERTEX_REGION_")) env[key] = "";
+    // A checkout cannot set a guarded name, so its value is the person's own.
+    else if (key in env && !spawnEnvNameHazard(key)) {
+      const value = trusted(key);
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
   }
   env.CLAUDE_CODE_USE_VERTEX = "1";
   if (project) env.ANTHROPIC_VERTEX_PROJECT_ID = project;
@@ -76,13 +85,11 @@ export function applyVertexEnv(
 /** Claude prefers some of these to Vertex. */
 const OTHER_ROUTES = ["CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE"];
 const VERTEX_ENV_NAMES = new Set([
-  ...OTHER_ROUTES, "CLOUD_ML_REGION", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
-  "GOOGLE_APPLICATION_CREDENTIALS", "google_application_credentials", "GOOGLE_API_CERTIFICATE_CONFIG",
-  "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+  ...OTHER_ROUTES, "CLOUD_ML_REGION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
 ]);
 
-/** Names that choose Claude's Google project, region, endpoint or sign-in. An
- * app's own Google settings, such as a storage bucket, are not among them. */
+/** Names that choose Claude's Google project, region or endpoint. An app's own
+ * Google settings, such as a storage bucket or a key file, are not among them. */
 export function isVertexEnvKey(key: string): boolean {
   return VERTEX_ENV_NAMES.has(key) ||
     /^(?:ANTHROPIC_VERTEX_|ANTHROPIC_GOOGLE_CLOUD_|VERTEX_REGION_|GCE_METADATA_|GOOGLE_EXTERNAL_ACCOUNT_)/.test(key);

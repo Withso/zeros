@@ -238,7 +238,8 @@ export function turnFailureForCard(input: {
 }
 
 function vertexFailure(raw: string, kind: string): Pick<TurnFailure, "remedy" | "title" | "message"> | undefined {
-  if (!/\bGoogle Cloud Vertex AI\b/i.test(raw)) return;
+  // Zeros names the route it set up. Claude's own settings can also turn it on.
+  if (!/\bGoogle Cloud (?:Vertex AI|credentials|authentication failed)\b/i.test(raw)) return;
   if (isVertexModelMissing(raw)) return {
     remedy: "vertex-model", title: "Model unavailable on Google Cloud",
     message: "Enable this model in Google Cloud, or choose another. Newer models need the region global, us or eu.",
@@ -246,15 +247,15 @@ function vertexFailure(raw: string, kind: string): Pick<TurnFailure, "remedy" | 
   if (isVertexProjectMissing(raw)) return {
     remedy: "vertex", title: "Google Cloud project missing", message: "Add a project ID in Claude settings, then retry.",
   };
-  if (kind === "auth-required" || kind === "cloud-credentials-unavailable") return {
-    remedy: "vertex", title: "Google Cloud credentials need attention",
-    message: "Run gcloud auth application-default login in a terminal, or replace your key file if you use one. Then retry.",
-  };
   // Google names the permission, API or terms that are missing, so show its own words.
   if (isVertexAccessError(raw)) return {
     remedy: "vertex", title: "Google Cloud refused the request",
     message: failureLine(/\bAPI Error: 403\s+([^\n]+)/.exec(raw)?.[1] ?? "").slice(0, 1000) ||
       "Check the project's permissions and model access in Google Cloud.",
+  };
+  if (kind === "auth-required" || kind === "cloud-credentials-unavailable") return {
+    remedy: "vertex", title: "Google Cloud credentials need attention",
+    message: "Run gcloud auth application-default login in a terminal, or replace your key file if you use one. Then retry.",
   };
 }
 

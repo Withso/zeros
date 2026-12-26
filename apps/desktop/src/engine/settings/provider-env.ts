@@ -165,12 +165,15 @@ export function applyUserProviderConfig(
     // A route picked in Zeros replaces the other one from the environment.
     const bedrock = aws?.enabled ?? (allowed && (choice("bedrock") ??
       (choice("vertex") !== true && claudeRouteFlag(process.env.CLAUDE_CODE_USE_BEDROCK))));
-    // Claude prefers Bedrock when both are on.
-    const vertex = !bedrock && (google?.enabled ?? (allowed && (choice("vertex") ??
-      (choice("bedrock") !== true && claudeRouteFlag(process.env.CLAUDE_CODE_USE_VERTEX)))));
+    // Claude prefers Bedrock when both are on. With no choice made in Zeros, a
+    // route set up as plain variables stays on: turning it off would send that
+    // person's work to Anthropic instead.
+    const picked = choice("vertex");
+    const vertex = bedrock ? false : google?.enabled ?? (picked !== undefined ? picked && allowed
+      : (allowed && claudeRouteFlag(process.env.CLAUDE_CODE_USE_VERTEX)) || undefined);
     applyBedrockEnv(env, bedrock, aws?.region ?? value("aws_region"), aws?.profile ?? value("aws_profile"));
     applyVertexEnv(env, vertex, {
-      picked: choice("vertex") === true,
+      picked: picked === true,
       project: google?.project ?? value("vertex_project"),
       region: google?.region ?? value("vertex_region"),
     });

@@ -63,6 +63,13 @@ describe("persistent turn failure card", () => {
     expect(html).toContain("Retry");
     expect(html).not.toMatch(/API Error|--model|IAM|Sign in|new chat/);
   });
+  it.each([
+    ["Could not load Google Cloud credentials · Could not load the default credentials.", "Google Cloud credentials need attention"],
+    ["Google Cloud authentication failed · check GCP IAM permissions · API Error: 403 Permission denied.", "Google Cloud refused the request"],
+  ])("recognizes Google Cloud turned on in Claude's own settings: %s", (message, title) => {
+    expect(turnFailureForCard({ events: [], turnId: "u1", provider: "claude", status: "failed",
+      fallback: { kind: "auth-required", message } as never })).toMatchObject({ remedy: "vertex", title });
+  });
   it("keeps other Google Cloud errors on their own cards", () => {
     const failure = turnFailureForCard({ events: [{ ...notice, message: "Google Cloud Vertex AI: This image format is not supported" }],
       turnId: "u1", provider: "claude" })!;

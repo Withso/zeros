@@ -96,6 +96,17 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
     });
   });
 
+  it("keeps a Google Cloud setup saved as plain variables until the person picks something else", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    const saved = { CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "saved-project", CLOUD_ML_REGION: "global" };
+    for (const auth of ["cli", "api-key"]) {
+      writeUser(`[providers.claude]\nauth = "${auth}"\n`);
+      expect(applyUserProviderConfig(dir, "claude", { env: saved }).env).toMatchObject(saved);
+      writeUser(`[providers.claude]\nauth = "${auth}"\nbedrock = false\nvertex = false\n`);
+      expect(applyUserProviderConfig(dir, "claude", { env: saved }).env).toMatchObject({ CLAUDE_CODE_USE_VERTEX: "0" });
+    }
+  });
+
   it("keeps an explicitly selected Claude API key on the first-party route", () => {
     writeUser('[providers.claude]\nauth = "api-key"\nvertex = true\n');
     expect(applyUserProviderConfig(dir, "claude", { env: { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_USE_VERTEX: "1" } }).env)

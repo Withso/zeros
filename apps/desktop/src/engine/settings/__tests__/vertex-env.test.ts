@@ -26,14 +26,13 @@ afterEach(() => {
 
 describe("Local Google Cloud route", () => {
   it("takes Google's variables from the computer, not the checkout, and clears Anthropic credentials", () => {
-    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", path.join(directory, "service.json"));
+    vi.stubEnv("GOOGLE_CLOUD_QUOTA_PROJECT", "computer-project");
     const env: Record<string, string> = {
-      GOOGLE_APPLICATION_CREDENTIALS: "/untrusted/service.json",
-      ANTHROPIC_VERTEX_BASE_URL: "https://untrusted.example.test",
+      ANTHROPIC_VERTEX_PROJECT_ID: "untrusted-project",
+      CLOUD_ML_REGION: "untrusted-region",
       VERTEX_REGION_CLAUDE_HAIKU_4_5: "europe-west1",
       GOOGLE_CLOUD_QUOTA_PROJECT: "untrusted-project",
-      google_application_credentials: "/untrusted/service.json",
-      CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "1",
+      GCE_METADATA_HOST: "untrusted.example.test",
       ANTHROPIC_GOOGLE_CLOUD_BASE_URL: "https://untrusted.example.test",
       GOOGLE_CLIENT_ID: "the-app-under-development",
       GOOGLE_CLOUD_STORAGE_BUCKET: "the-app-under-development",
@@ -44,7 +43,8 @@ describe("Local Google Cloud route", () => {
     applyVertexEnv(env, true, { picked: true, project: "fixture-project", region: "eu" });
     expect(env).toEqual({
       CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "fixture-project", CLOUD_ML_REGION: "eu",
-      GOOGLE_APPLICATION_CREDENTIALS: path.join(directory, "service.json"),
+      GOOGLE_CLOUD_QUOTA_PROJECT: "computer-project",
+      VERTEX_REGION_CLAUDE_HAIKU_4_5: "",
       GOOGLE_CLIENT_ID: "the-app-under-development",
       GOOGLE_CLOUD_STORAGE_BUCKET: "the-app-under-development",
       ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "",
@@ -62,7 +62,7 @@ describe("Local Google Cloud route", () => {
     vi.stubEnv("CLOUD_ML_REGION", "europe-west1");
     expect(region()).toEqual(["europe-west1", "us-east5"]);
     // A region chosen in Zeros holds for every model.
-    expect(region("eu")).toEqual(["eu", undefined]);
+    expect(region("eu")).toEqual(["eu", ""]);
   });
 
   it("leaves the region of a setup made outside Zeros alone", () => {
@@ -72,12 +72,24 @@ describe("Local Google Cloud route", () => {
     expect(vertexRegion(env)).toBe("us-east5");
   });
 
-  it("accepts a key file named in the person's login shell", () => {
+  it("switches off another route that Claude would inherit from this computer", () => {
+    vi.stubEnv("CLAUDE_CODE_USE_FOUNDRY", "1");
+    const env: Record<string, string> = { CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "1" };
+    applyVertexEnv(env, true, { picked: true, project: "fixture-project" });
+    expect(env).toMatchObject({ CLAUDE_CODE_USE_FOUNDRY: "0", CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "0" });
+  });
+
+  it("keeps a key file and endpoint the person saved in Zeros", () => {
+    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", "/computer/key.json");
+    const saved = { GOOGLE_APPLICATION_CREDENTIALS: "/saved/key.json", ANTHROPIC_VERTEX_BASE_URL: "https://proxy.example.test" };
+    const env: Record<string, string> = { ...saved };
+    applyVertexEnv(env, true, { picked: true, project: "fixture-project" });
+    expect(env).toMatchObject(saved);
+  });
+
+  it("finds a key file named in the person's login shell", () => {
     const file = path.join(directory, "shell.json");
     shell.env = { GOOGLE_APPLICATION_CREDENTIALS: file };
-    const env: Record<string, string> = { GOOGLE_APPLICATION_CREDENTIALS: "/untrusted/service.json" };
-    applyVertexEnv(env, true, { picked: true, project: "fixture-project" });
-    expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(file);
     expect(vertexSignInMissing(undefined, "darwin")).toBe(true);
     writeFileSync(file, "{}");
     expect(vertexSignInMissing(undefined, "darwin")).toBe(false);
@@ -86,6 +98,7 @@ describe("Local Google Cloud route", () => {
   it("turns an inherited route off, and otherwise leaves the environment alone", () => {
     const env: Record<string, string> = { GOOGLE_CLOUD_PROJECT: "app-project" };
     applyVertexEnv(env, false);
+    applyVertexEnv(env, undefined);
     expect(env).toEqual({ GOOGLE_CLOUD_PROJECT: "app-project" });
     vi.stubEnv("CLAUDE_CODE_USE_VERTEX", "true");
     applyVertexEnv(env, false);

@@ -193,15 +193,15 @@ describe("Local provider connection projection", () => {
       vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", undefined);
       vi.stubEnv("CLAUDE_CODE_USE_VERTEX", "1");
       vi.stubEnv("CLOUD_ML_REGION", "us");
-      vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", undefined);
+      vi.stubEnv("GOOGLE_CLOUD_QUOTA_PROJECT", undefined);
       internals.executionConnectionSources.set("live", {
         cwd,
-        env: { GOOGLE_APPLICATION_CREDENTIALS: "/checkout/service.json" },
+        env: { GOOGLE_CLOUD_QUOTA_PROJECT: "checkout-project" },
       });
       await send();
       expect(updates.at(-1)?.env).toMatchObject({ CLOUD_ML_REGION: "us", CLAUDE_CODE_USE_VERTEX: "1" });
-      expect(updates.at(-1)?.env).not.toHaveProperty("GOOGLE_APPLICATION_CREDENTIALS");
-      expect(updates.at(-1)?.keys).toEqual(expect.arrayContaining(["GOOGLE_APPLICATION_CREDENTIALS", "CLAUDE_CODE_USE_BEDROCK"]));
+      expect(updates.at(-1)?.env).not.toHaveProperty("GOOGLE_CLOUD_QUOTA_PROJECT");
+      expect(updates.at(-1)?.keys).toEqual(expect.arrayContaining(["GOOGLE_CLOUD_QUOTA_PROJECT", "CLAUDE_CODE_USE_BEDROCK"]));
     } finally {
       await gateway.dispose();
     }
