@@ -5,7 +5,7 @@ import ZerosCore
 extension SessionSample {
     nonisolated static func chats(_ name: String) -> SessionSample? {
         switch name {
-        default: nil
+        default: changes(name) ?? notices(name)
         }
     }
 }

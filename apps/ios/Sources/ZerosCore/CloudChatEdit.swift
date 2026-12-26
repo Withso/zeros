@@ -60,3 +60,67 @@ public struct CloudMember: Decodable, Sendable, Identifiable {
 }
 
 public struct CloudMembers: Decodable, Sendable { public let members: [CloudMember] }
+
+/// A chat of a workspace, as its lists show it.
+public struct WorkspaceChat: Equatable, Sendable, Identifiable {
+    public let id: String
+    /// Nil until the server or a person named it.
+    public let title: String?
+    public let isClosed: Bool
+    /// When something last happened in it. For a closed chat that is when it was closed, as nothing happens in it since.
+    public let date: Date?
+}
+
+extension CloudChatSummary {
+    init(id: String, historyCache: CloudChatHistoryCache?, fields: [String: CloudJSONValue]) {
+        self.id = id
+        self.historyCache = historyCache
+        self.fields = fields
+    }
+
+    public var isClosed: Bool { fields["archived"] == .bool(true) }
+
+    /// A chat people talk in, not a terminal or a side question.
+    public var isChat: Bool {
+        guard case .string(let kind)? = fields["kind"] else { return true }
+        return kind == "chat"
+    }
+
+    public var chat: WorkspaceChat {
+        func text(_ key: String) -> String? {
+            guard case .string(let value)? = fields[key], !value.allSatisfy(\.isWhitespace) else { return nil }
+            return value
+        }
+        func date(_ key: String) -> Date? {
+            switch fields[key] {
+            case .integer(let value): Date(timeIntervalSince1970: Double(value) / 1000)
+            case .number(let value): Date(timeIntervalSince1970: value / 1000)
+            default: nil
+            }
+        }
+        return WorkspaceChat(id: id, title: text("title"), isClosed: isClosed, date: date("updatedAt") ?? date("createdAt"))
+    }
+
+    func applying(_ edit: CloudChatEdit, at date: Date) -> CloudChatSummary {
+        var fields = fields
+        switch edit {
+        case .rename(let title): fields["title"] = .string(title)
+        case .closed(let closed):
+            fields["archived"] = .bool(closed)
+            fields["updatedAt"] = .integer(Int64(date.timeIntervalSince1970 * 1000))
+        }
+        return CloudChatSummary(id: id, historyCache: historyCache, fields: fields)
+    }
+}
+
+extension CloudChatListResult {
+    /// The list with a change this phone made, until the server's next list.
+    public func applying(_ edit: CloudChatEdit, to chat: String, at date: Date) -> CloudChatListResult {
+        CloudChatListResult(chats: chats.map { $0.id == chat ? $0.applying(edit, at: date) : $0 }, chatDeletions: chatDeletions)
+    }
+
+    /// The chats people talk in, the one something happened in last first.
+    public func chats(closed: Bool) -> [WorkspaceChat] {
+        chats.filter { $0.isChat && $0.isClosed == closed }.map(\.chat).sorted { ($0.date ?? .distantPast, $1.id) > ($1.date ?? .distantPast, $0.id) }
+    }
+}

@@ -125,11 +125,14 @@ nonisolated extension SessionSample {
 /// The example account with one workspace, "iOS native redesign", that holds a `SessionSample`. Everything the sample
 /// doesn't speak of comes from the example account.
 actor SessionSampleTransport: ShellTransport {
-    private let sample: SessionSample
+    let sample: SessionSample
     private let base: FixtureTransport
     private var sent: [CloudPromptReceipt] = []
     private var sends = 0
     private var epoch = 0
+    /// What was done to the workspace and its chats since the app opened.
+    var changes: [String: CloudJSONValue] = [:]
+    var edits: [String: [CloudChatEdit]] = [:]
 
     init(_ sample: SessionSample, base: FixtureTransport) {
         self.sample = sample
@@ -147,7 +150,7 @@ actor SessionSampleTransport: ShellTransport {
         row["name"] = "iOS native redesign"
         row["repository"] = "example/zeros"
         row["branch"] = "zeros/ios-native-redesign"
-        return row.merging(sample.workspace) { $1 }
+        return row.merging(sample.workspace) { $1 }.merging(changes) { $1 }
     }
 
     private func isSample(_ key: ChatCacheKey.Workspace) -> Bool { key.workspaceID == Self.workspaceID }
@@ -183,7 +186,15 @@ actor SessionSampleTransport: ShellTransport {
             "agentName": "Claude Code", "model": "claude-opus-5-5", "createdAt": .integer(Int64(SessionSample.time(ago: 3_600))),
             "historyCache": ["revision": 1, "messageCount": .integer(Int64(sample.messages.count))],
         ]
-        let chats = [summary.merging(sample.chat) { $1 }] + sample.otherChats
+        let chats = ([summary.merging(sample.chat) { $1 }] + sample.otherChats).map { chat -> [String: CloudJSONValue] in
+            guard case .string(let id)? = chat["id"] else { return chat }
+            return edits[id, default: []].reduce(into: chat) { chat, edit in
+                switch edit {
+                case .rename(let title): chat["title"] = .string(title)
+                case .closed(let closed): chat["archived"] = .bool(closed)
+                }
+            }
+        }
         return try answer(["result": ["chats": .array(chats.map { .object($0) }), "chatDeletions": []]])
     }
 
@@ -265,7 +276,7 @@ actor SessionSampleTransport: ShellTransport {
 
 /// The sample workspace's live connection: ready at once, then the sample's frames, and an answer to each request.
 nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
-    private let sample: SessionSample
+    let sample: SessionSample
     private let feed: AsyncStream<Data>.Continuation
     private var incoming: AsyncStream<Data>.Iterator
 
@@ -305,7 +316,7 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
         case "WORKSPACE_REQUEST":
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
-            if case .object(let params) = frame["params"], case .string(let value) = params["path"] { path = " " + value }
+            if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
             if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {
