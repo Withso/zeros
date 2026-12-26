@@ -203,7 +203,7 @@ import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "./project-page";
 import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
-import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
+import { keepSettingsInShellTab, leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
 import { prefetchReadyCopy } from "./ready-copy-section";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
@@ -841,7 +841,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
             role="tablist"
             aria-label="Settings sections"
           >
-            <OrganizationSwitcher />
+            <OrganizationSwitcher onOrganizationChanged={keepSettingsInShellTab} />
             {unified ? (
               <>
                 {unifiedGroups.map((group) => {

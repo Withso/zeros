@@ -20,6 +20,8 @@ export interface ShellTabsActions {
   goBack(): boolean;
   /** Open a workspace as the sidebar does; false before the sidebar connects. */
   openWorkspace(workspace: WorkspaceNavigationTarget): boolean;
+  /** The Settings switcher changed organization without navigating. */
+  keepSettings(): void;
   /** Leave Settings for the page this tab came from; false when the
    * workspace store's own return origin is this tab's. */
   leaveSettings(): boolean;
@@ -45,6 +47,10 @@ export function goBackInShellHistory(): boolean {
 
 export function openShellWorkspace(workspace: WorkspaceNavigationTarget): boolean {
   return actions?.openWorkspace(workspace) ?? false;
+}
+
+export function keepSettingsInShellTab(): void {
+  actions?.keepSettings();
 }
 
 /** Back out of Settings in the tab on screen. Several tabs can show Settings
