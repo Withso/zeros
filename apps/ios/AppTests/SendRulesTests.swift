@@ -400,6 +400,22 @@ import ZerosCore
 
     // MARK: The workspace didn't start
 
+    @Test func aMessageTheAgentWasAtWorkOnDoesNotComeBackWhenItsWorkspaceFails() async throws {
+        let sender = try await waiting("one", "two")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        let old = try #require(sender.queue.delivered?.id)
+        sender.live = .working
+        #expect(sender.queue.delivered?.began == true)
+        // The server says "didn't start" for every turn of a workspace that failed.
+        await server.end(old, "cancelled", ["startFailed": true])
+        await sender.refreshDelivered()
+        // It may have done half its work: the turn ended with an error, and nothing offers to send it as if it never ran.
+        #expect(!sender.queue.entries.contains { $0.text == "one" })
+        #expect(sender.queue.lastEnd?.id == old && sender.queue.lastEnd?.kind == .failed)
+        #expect(await server.accepted.filter { $0.words == "one" }.count == 1)
+    }
+
     @Test func aMessageWhoseWorkspaceDidNotStartComesBackFirstAndGoesUnderANewID() async throws {
         let sender = try await waiting("one", "two")
         sender.live = nil
