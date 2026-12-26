@@ -66,6 +66,7 @@ import {
   designResizeAnchor,
   designResizeLayoutOffset,
   designRotatedResizeOrigin,
+  designLayerIsDrawn,
   designSelectionBox,
   designSelectionBoxBounds,
   designSelectionBoxCorners,
@@ -968,6 +969,17 @@ describe("design rotated selection geometry", () => {
     originX: 0.5,
     originY: 0.5,
   };
+
+  it("tells a layer without a place from one that is only small", () => {
+    const nowhere = { x: 0, y: 0, width: 0, height: 0 };
+    // "100%" of a hidden layer reaches us as 100.
+    expect(designLayerIsDrawn({ rect: nowhere, box: { width: 100, height: 80 }, styles: { display: "none" } })).toBe(false);
+    // A layer in a hidden parent is not hidden itself.
+    expect(designLayerIsDrawn({ rect: nowhere, box: { width: 100, height: 0 }, styles: { display: "flex" } })).toBe(false);
+    expect(designLayerIsDrawn({ rect: nowhere, box: { width: 0, height: 0 }, styles: { display: "block" } })).toBe(true);
+    expect(designLayerIsDrawn({ rect: { ...nowhere, y: 20 }, box: { width: 100, height: 80 } })).toBe(true);
+    expect(designLayerIsDrawn({ rect: { ...nowhere, width: 100, height: 80 }, box: { width: 100, height: 80 } })).toBe(true);
+  });
 
   it("falls back to the axis-aligned rect and its computed pivot", () => {
     expect(

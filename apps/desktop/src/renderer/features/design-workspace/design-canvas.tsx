@@ -153,6 +153,7 @@ import {
   designGestureRectUnchanged,
   designRotatedResizeOrigin,
   designRotationCornerCursorAngle,
+  designLayerIsDrawn,
   designSelectionBox,
   designSelectionBoxBounds,
   designSelectionClickIntent,
@@ -3527,7 +3528,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       ) {
         return false;
       }
-      if (isDesignComponentPartNodeId(selectedNodeDetails.oid)) return true;
+      if (isDesignComponentPartNodeId(selectedNodeDetails.oid) || !designLayerIsDrawn(selectedNodeDetails)) return true;
       // An axis a control drives does not resize from the keyboard either:
       // that key does nothing, and the other axis still resizes.
       const bound = designBoundSizeAxes(workspaceId, selectedFrame, selectedNodeDetails.oid);
@@ -10159,7 +10160,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             // pixels while a structural generation revalidates. Exact new
             // details replace these nodes in place after the runtime is ready.
             const selectedElements = selected
-              ? selectedNodeDetailsList
+              ? selectedNodeDetailsList.filter(designLayerIsDrawn)
               : EMPTY_NODE_DETAILS;
             const selectedElement =
               selectedElements.find(
@@ -10179,7 +10180,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               view.selectedTargets.some(target => target.frame === file);
             const secondaryElements = (prepared && frameHasSelection ? view.selectedTargets : EMPTY_SELECTED_TARGETS).filter(target => target.frame === file && target.nodeId &&
               !selectedElements.some(details => details.oid === target.nodeId)).map(target => secondaryTargetDetails[`${file}\u0000${target.nodeId}`])
-              .filter((details): details is DesignRuntimeNodeDetails => Boolean(details && details.sourceVersion === description.sourceVersion));
+              .filter((details): details is DesignRuntimeNodeDetails => Boolean(details && details.sourceVersion === description.sourceVersion && designLayerIsDrawn(details)));
             const editingText = inlineTextEdit?.frame === file;
             const renaming = renamingFrame === file;
             const drawFrame = (chromeBelowHover: React.ReactNode, chromeAboveHover: React.ReactNode) => (

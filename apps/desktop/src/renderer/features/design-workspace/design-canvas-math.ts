@@ -1042,6 +1042,19 @@ function originFractionFromComputed(
   return Number.isFinite(parsed) ? parsed / size : fallback;
 }
 
+/** Whether the layer has a place in its frame. A hidden one, or one inside a
+ * hidden parent, has none: the browser then reports an empty rect and leaves
+ * its sizes as they are written ("100%"), which are no pixels. */
+export function designLayerIsDrawn(details: {
+  rect: DesignCanvasRect;
+  box?: Pick<DesignSelectionBox, "width" | "height">;
+  styles?: Record<string, string>;
+}): boolean {
+  if (details.styles?.display === "none") return false;
+  const { x, y, width, height } = details.rect;
+  return !(details.box && x === 0 && y === 0 && width === 0 && height === 0 && (details.box.width > 0 || details.box.height > 0));
+}
+
 /** Resolve one node's selection geometry. Runtimes that predate the transform
  * aware box still report their pivot through computed `transform-origin`, so
  * the origin marker stays correct even when the outline cannot rotate. */

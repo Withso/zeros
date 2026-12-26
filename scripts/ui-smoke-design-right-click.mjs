@@ -78,8 +78,18 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await row(/^Hide/).click();
   await expect.poll(hidden).toBe(true);
   await expect(canvas).toBeFocused();
+  // It has no place, so it gets no box and no handles. Its tools stand at its frame.
+  const box = page.locator('[data-design-element-overlay="home-heading"]'), tools = page.locator("[data-design-selection-tools]");
+  await expect(box).toHaveCount(0);
+  const frameBox = await page.locator('[data-design-frame="home.html"]').boundingBox();
+  await expect.poll(async () => {
+    const place = await tools.boundingBox();
+    return !!place && Math.abs(place.x + place.width / 2 - frameBox.x - frameBox.width / 2) < 2;
+  }).toBe(true);
+  check("a hidden layer has no selection box", (await selection()).layers.join() === "home-heading");
   await page.keyboard.press("Shift+H");
   await expect.poll(hidden).toBe(false);
+  await expect(box).toHaveCount(1);
   check("Hide takes a layer out of view, and its key brings it back", (await selection()).layers.join() === "home-heading");
 
   const label = await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').boundingBox();
