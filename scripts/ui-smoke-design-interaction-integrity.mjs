@@ -488,6 +488,26 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await expect(page.getByText("This text is no longer in the frame")).toBeVisible();
   await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
   check("a text an agent took away meanwhile ends its field", await page.getByRole("button", { name: "Copy your words" }).isVisible());
+  // Today's Design tab and the new one edit a text in two ways.
+  for (const tab of ["", "&newDesignTab&panelClosed"]) {
+    await open(`${tab}&engineDelayMs=80`);
+    await select("action");
+    await page.evaluate(() => { window.__zerosHarnessRefuseTextEdits = true; });
+    await type(" refused");
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("The save was refused.")).toBeVisible();
+    await expect(editor).toHaveText(/ refused$/);
+    // The field paints the words, so the frame's own may not show under them.
+    await page.waitForTimeout(300);
+    await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+    await page.evaluate(() => { window.__zerosHarnessRefuseTextEdits = false; });
+    await editor.focus();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await expect(layer("action")).toHaveText(/ refused$/);
+    await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  }
+  check("words of a refused save are shown once, and can be saved again", true);
 }
 
 export async function runDesignInteractionIntegritySmoke(context) {

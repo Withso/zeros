@@ -2462,16 +2462,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
         }
       } catch (textError) {
-        // The words of a marked text stay hidden: the field paints them on.
-        if (edit.kind === "existing" && !marked) {
-          void clearDesignNodeTextPreviewTransient({
-            workspaceId,
-            frame: edit.frame,
-            sourceVersion: edit.sourceVersion,
-            runtime: edit.runtime,
-            nodeId: edit.nodeId,
-          }).catch(() => {});
-        }
+        // The text in the frame stays hidden: the field goes on painting the words.
         // An agent took the text away meanwhile. No save can bring the words
         // into the frame, so the field ends and hands them out.
         const left = edit.kind === "existing" ? designRuntimeFrameState(workspaceId, edit.frame)?.snapshot?.tree : undefined;
