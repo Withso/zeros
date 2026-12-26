@@ -344,13 +344,56 @@ describe("Local Cursor host retirement", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
-  it("does not end a background child after a launch receipt", async () => {
+  it("checks shell evidence again if a new scan starts during checkpoint validation", async () => {
+    const { sessionId, dispose, checkpoint } = await finished();
+    const state = adapter["sessions"].get(sessionId)!;
+    const scan = { tasks: [], look: async () => {}, close: () => {}, confirmedIdle: true };
+    state.backgroundShells = scan as unknown as typeof state.backgroundShells;
+    checkpoint.mockImplementationOnce(async () => { scan.confirmedIdle = false; return "saved-root"; });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+    scan.confirmedIdle = true;
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("accepts only the same child's native completion after a background handoff", async () => {
+    const task = (callId: string, agentId: string, isBackground: boolean) =>
+      sdk.send.mockImplementationOnce(async (_message, callbacks: CursorSdkSendOptions) => ({
+        ...run(),
+        stream: async function* () {
+          await callbacks.onDelta?.({ update: { type: "tool-call-completed", callId,
+            toolCall: { type: "task", args: { agentId }, result: { status: "success", value: { agentId, isBackground } } } } });
+          yield { type: "status", status: "FINISHED" };
+        },
+      }));
+    task("launch", "child", true);
+    const { dispose, send } = await finished();
+    for (const [call, child] of [["other", "child"], ["launch", "other"]] as const) {
+      task(call, child, false);
+      await send();
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      expect(dispose).not.toHaveBeenCalled();
+    }
+    task("launch", "child", false);
+    await send();
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("keeps a background launch alive even with an incomplete mirror (%s)", async mirror => {
     sdk.send.mockImplementationOnce(async (_message, callbacks: CursorSdkSendOptions) => ({
       ...run(),
       stream: async function* () {
         await callbacks.onDelta?.({ update: { type: "tool-call-completed", callId: "call",
           toolCall: { type: "task", args: { agentId: "child" },
             result: { status: "success", value: { isBackground: true, agentId: "child" } } } } });
+        if (mirror) await callbacks.onDelta?.({ update: { type: "tool-call-completed", callId: "call",
+          toolCall: { type: "task", result: { status: "success", value: { agentId: "child" } } } } });
         yield { type: "status", status: "FINISHED" };
       },
     }));

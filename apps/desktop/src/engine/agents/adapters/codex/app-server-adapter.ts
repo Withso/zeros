@@ -728,6 +728,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, CodexSession>();
   private readonly providerLogs = new Map<string, (message: string) => void>();
+  private readonly wakingCompactions = new Map<string, { wake: Promise<CodexSession>; start: Promise<void> }>();
   /** Survives the temporary absence of a session during a connection restart. */
   private readonly promptCancellations = new Map<string, Set<AbortController>>();
   private readonly toolAuthFlights = new Map<
@@ -1534,6 +1535,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
     prompts.add(cancellation);
     this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
     try {
+      const compaction = this.wakingCompactions.get(opts.sessionId);
+      if (compaction) {
+        // A refused compact belongs to its caller. A failed wake belongs
+        // to both callers and must not trigger another resume or a new chat.
+        await compaction.start.catch(() => {});
+        if (cancellation.signal.aborted || !this.sessions.has(opts.sessionId))
+          return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
+        const resumed = await compaction.wake;
+        if (cancellation.signal.aborted || this.sessions.get(opts.sessionId) !== resumed)
+          return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
+      }
       const result = await this.promptWithCancellation(opts, cancellation.signal);
       const session = this.sessions.get(opts.sessionId);
       if (session && result.stopReason === "end_turn") this.armIdle(session);
@@ -1976,8 +1988,25 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async compactContext(opts: { sessionId: string }): Promise<void> {
     const current = this.sessions.get(opts.sessionId);
     if (!current) throw codexDisconnectedFailure();
-    const session = current.idleStop ? await this.wake(current) : current;
-    this.ctx.localRuntimeClocks?.changed(opts.sessionId);
+    const pending = this.wakingCompactions.get(opts.sessionId);
+    if (pending) return pending.start;
+    if (!current.idleStop) return this.startCompaction(current);
+    // Keep a send behind the native acknowledgement, including the interval
+    // between publishing the new session and finishing thread/compact/start.
+    const wake = this.wake(current);
+    const start = wake.then(session => {
+      if (current.cancelRequested || session.cancelRequested || this.sessions.get(opts.sessionId) !== session) return;
+      return this.startCompaction(session);
+    }, error => {
+      if (!current.cancelRequested) throw error;
+    });
+    this.wakingCompactions.set(opts.sessionId, { wake, start });
+    try { await start; }
+    finally { this.wakingCompactions.delete(opts.sessionId); }
+  }
+
+  private async startCompaction(session: CodexSession): Promise<void> {
+    this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
     if (!session.runtimeAlive) throw codexDisconnectedFailure();
     // User-initiated → the contextCompaction item this triggers renders as
     // a STANDALONE transcript row (rawInput.trigger "manual"), not inside
@@ -4093,10 +4122,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     response?: RequestPermissionResponse,
   ): boolean {
     const pending = session.pendingApprovals.get(permissionId);
+    if (!pending || !session.pendingApprovals.delete(permissionId)) return false;
     this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
-    if (!pending || !session.pendingApprovals.delete(permissionId)) {
-      return false;
-    }
     try {
       if (response) {
         const codexResponse = mapResponseToCodexDecision(pending, response);

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapterContext, ContentBlock, ProviderCredentialUpdate } from "../../../types";
 
 const rt = vi.hoisted(() => ({
+  compact: vi.fn(async () => ({})),
   replies: new Map<string, unknown>(),
   stop: null as null | (() => Promise<void>),
   boots: [] as Array<{
@@ -54,6 +55,7 @@ vi.mock("../app-server", () => ({
       };
       rt.boots.push(record);
       const request = vi.fn(async (method: string) => {
+        if (method === "thread/compact/start") return rt.compact();
         if (rt.replies.has(method)) return rt.replies.get(method);
         if (method === "thread/turns/list") return { data: [{ id: "saved-turn", status: "completed" }] };
         if (method === "thread/read") return { thread: { id: rt.startedThread(boot), path: "/fixture/thread", ephemeral: false, status: { type: "idle" } } };
@@ -127,6 +129,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   rt.boots = [];
+  rt.compact.mockReset();
   rt.replies.clear();
   rt.stop = null;
   vi.useRealTimers();
@@ -426,6 +429,77 @@ describe("finished Local Codex threads", () => {
     state.translator.failMcpOauthLogin("server", login);
     state.translator.handle("item/started", { threadId: "thread-1", item: { id: "sleep", type: "sleep" } });
     await advance();
+  });
+
+  it.each([true, false])("resets only the owner of a settled permission (stale id %s)", async stale => {
+    const { adapter, child } = await finished();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    await adapter.prompt({ sessionId, prompt: TEXT("another") });
+    const other = adapter["sessions"].get(sessionId)!;
+    if (!stale) other.pendingApprovals.set("approval", {
+      method: "item/commandExecution/requestApproval", params: {}, runtime: other.runtime,
+    });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(adapter.respondToPermission({
+      permissionId: "approval", response: { outcome: { outcome: "cancelled" } },
+    })).toBe(!stale);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+    expect(rt.boots[1]!.disposed).toBe(stale);
+    if (!stale) {
+      await vi.advanceTimersByTimeAsync(1_799_998);
+      expect(rt.boots[1]!.disposed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rt.boots[1]!.disposed).toBe(true);
+    }
+  });
+
+  it("waits for the compact acknowledgement when a send joins its wake", async () => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    let release!: () => void;
+    const ack = new Promise<object>(resolve => { release = () => resolve({}); });
+    rt.compact.mockReturnValueOnce(ack);
+    const compacting = adapter.compactContext({ sessionId });
+    const next = send();
+    try {
+      await vi.waitFor(() => expect(rt.compact).toHaveBeenCalledOnce());
+      expect(rt.boots[1]!.turns).toEqual([]);
+    } finally { release(); await compacting; await next; }
+    expect(rt.boots[1]!.turns).toHaveLength(1);
+  });
+
+  it("reports a refused compact only to its caller after the thread wakes", async () => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    rt.compact.mockRejectedValueOnce(new Error("compact refused"));
+    const [compact, next] = await Promise.allSettled([adapter.compactContext({ sessionId }), send()]);
+    expect(compact.status).toBe("rejected");
+    expect(next).toMatchObject({ status: "fulfilled", value: { stopReason: "end_turn" } });
+  });
+
+  it("does not retry a refused wake from a prompt waiting for compaction", async () => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    rt.resumeFailure = new Error("no rollout found for thread id thread-1");
+    const results = await Promise.allSettled([adapter.compactContext({ sessionId }), send()]);
+    expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+    expect(rt.compact).not.toHaveBeenCalled();
+    expect(rt.boots).toHaveLength(2);
+    rt.resumeFailure = null;
+    await expect(send()).resolves.toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it.each(["cancel", "disposeSession"] as const)("%s during compaction wake leaves no late compact request", async action => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    const compacting = adapter.compactContext({ sessionId });
+    const next = send().catch(error => error);
+    if (action === "cancel") await adapter.cancel({ sessionId });
+    else await adapter.disposeSession(sessionId);
+    await compacting;
+    expect(await next).toMatchObject({ stopReason: "cancelled" });
+    expect(rt.compact).not.toHaveBeenCalled();
   });
 
   it("starts over after fresh work and isolates two executions", async () => {

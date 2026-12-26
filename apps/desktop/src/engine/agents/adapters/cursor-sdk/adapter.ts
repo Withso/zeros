@@ -1183,7 +1183,7 @@ function usedUnder(
 interface Session {
   hostState?: CursorSessionRuntime["hostState"];
   completedRunId?: string;
-  unfinishedChild?: boolean;
+  unfinishedChildren?: Set<string>;
   sleeping?: { stop: Promise<void>; runId: string; checkpoint: string };
   /** Zeros-owned live execution route; deliberately not the SDK agent id. */
   zerosSessionId: string;
@@ -1220,6 +1220,7 @@ interface Session {
   promptsInFlight: number;
   compacting?: {
     settled: Promise<void>;
+    wakeFailure?: unknown;
     stop: AbortController;
     flush: () => Promise<void>;
   };
@@ -1514,6 +1515,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   private sessionBackgroundShells(executionId: string, { cwd, env }: { cwd: string; env?: Record<string, string> }, { pid, providerHome }: CursorSessionRuntime): Pick<Session, "backgroundShells"> {
     if (!pid || onCursorHost(env)) return {};
     return { backgroundShells: new CursorBackgroundShells({ home: providerHome ?? env?.HOME ?? homedir(), cwd, dataDir: env?.CURSOR_DATA_DIR, cursor: pid,
+      onScanRecovered: () => this.ctx.localRuntimeClocks?.changed(executionId),
       changed: () => this.emitBackgroundTasks(executionId) }) };
   }
 
@@ -2787,7 +2789,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       this.sessions.get(id) === session && !session.disposing && !session.sleeping &&
       !session.promptsInFlight && !session.activeRun && !session.preparingPrompt && !session.configurationRefresh &&
       !session.compacting && !session.cancelRequested && !session.interruptedTurn &&
-      !session.unfinishedChild && !session.pendingSteers?.size && !session.mcpSignIns?.size && !session.pendingToolApprovals?.size &&
+      !session.unfinishedChildren?.size && !session.pendingSteers?.size && !session.mcpSignIns?.size && !session.pendingToolApprovals?.size &&
       !session.backgroundShells?.tasks.length && session.completedRunId === runId &&
       session.agent.agentId === agentId && hostState.idle() && !!this.ctx.localRuntimeIdle?.(id, agentId),
     async () => {
@@ -2796,6 +2798,11 @@ export class CursorSdkAdapter implements AgentAdapter {
       checkpoint = await hostState.checkpoint(session.cwd, agentId, runId);
       return !!checkpoint;
     }, () => {
+      // A late scan can start while the host is reading its checkpoint.
+      if (session.backgroundShells && !session.backgroundShells.confirmedIdle) {
+        this.armIdle(session);
+        return;
+      }
       // The dedicated client fences callbacks by transport and lazily
       // respawns with the same environment and execution boundary.
       session.sleeping = { stop: stopIdleRuntime(disposeRuntime), runId, checkpoint: checkpoint! };
@@ -2839,6 +2846,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         if (signal.aborted || session.disposing || this.sessions.get(opts.sessionId) !== session) {
           return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
         }
+        if (compaction.wakeFailure) throw compaction.wakeFailure;
       }
       return await this.runPrompt(opts);
     } finally {
@@ -3234,7 +3242,8 @@ export class CursorSdkAdapter implements AgentAdapter {
             ownsUpdates: () => this.sessions.get(opts.sessionId) === session && session.activeRun === run,
           });
         } finally {
-          if (this.ctx.localRuntimeIdle && translator.hasUnfinishedChild) session.unfinishedChild = true;
+          if (this.ctx.localRuntimeIdle && this.sessions.get(opts.sessionId) === session && session.activeRun === run)
+            translator.reconcileUnfinishedChildren(session.unfinishedChildren ??= new Set());
           transcripts.dispose();
         }
         if (session.activeRun === run) {
@@ -3468,11 +3477,9 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (session.promptsInFlight > 0 || session.compacting || session.activeRun || session.preparingPrompt || session.configurationRefresh) {
       throw new Error("Cursor is busy. Wait for the current run to finish before compacting context.");
     }
-    if (session.sleeping) await this.ensureSessionConfiguration(session);
     this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
     session.completedRunId = undefined;
-    const agent = session.agent;
-    if (!agent.summarize) throw new Error("Cursor SDK context compaction is unavailable.");
+    let agent = session.agent;
     session.cancelRequested = false;
     let run: SdkRun | undefined;
     const ownsSession = () => this.sessions.get(opts.sessionId) === session && !session.disposing && session.agent === agent;
@@ -3480,13 +3487,21 @@ export class CursorSdkAdapter implements AgentAdapter {
       onLog: this.providerLog(session.agent.agentId),
       emit: event => { if (ownsSession()) this.ctx.emit.onSessionUpdate(AGENT_ID, event); } });
     let releasePrompts!: () => void;
-    const compaction = {
+    const compaction: NonNullable<Session["compacting"]> = {
       settled: new Promise<void>(resolve => { releasePrompts = resolve; }),
       stop: new AbortController(),
       flush: () => translator.flushSubagents({ readFinal: false, ownsUpdates: ownsSession }),
     };
+    // A send or Stop can arrive while the saved agent is still reopening.
     session.compacting = compaction;
     try {
+      if (session.sleeping) {
+        try { await this.ensureSessionConfiguration(session); }
+        catch (error) { compaction.wakeFailure = error; throw error; }
+        agent = session.agent;
+        if (!ownsSession() || session.cancelRequested) return;
+      }
+      if (!agent.summarize) throw new Error("Cursor SDK context compaction is unavailable.");
       session.instructed = false;
       run = await agent.summarize();
       if (!ownsSession() || session.cancelRequested) { await run.cancel().catch(() => {}); return; }
