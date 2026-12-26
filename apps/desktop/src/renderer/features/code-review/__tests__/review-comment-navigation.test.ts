@@ -17,7 +17,10 @@ beforeEach(() => vi.mocked(openChangesAtRepositoryPath).mockReset().mockReturnVa
 describe.each(["/personal/repo", "/organization/repo", "cloud://organization/workspace"])("opening a comment in %s", (cwd) => {
   it("opens a line comment at its line and side in Changes", () => {
     expect(revealReviewComment(cwd, reference)).toBe(true);
-    expect(openChangesAtRepositoryPath).toHaveBeenCalledWith(cwd, "src/a.ts");
+    expect(openChangesAtRepositoryPath).toHaveBeenLastCalledWith(cwd, "src/a.ts", null);
+    // Its pull request names the repository, for a workspace of several.
+    revealReviewComment(cwd, { ...reference, url: "https://github.com/withso/web/pull/42#discussion_r1" });
+    expect(openChangesAtRepositoryPath).toHaveBeenLastCalledWith(cwd, "src/a.ts", "withso/web");
     expect(currentReviewCommentReveal()).toMatchObject({ owner: "owner-1", path: "src/a.ts", side: "old", line: 4 });
   });
 

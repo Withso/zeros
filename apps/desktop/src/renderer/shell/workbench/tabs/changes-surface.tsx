@@ -50,6 +50,7 @@ import React, {
 import { FileDiff, Folders, Search } from "lucide-react";
 
 import { selectActiveFolder, useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store";
+import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
@@ -677,7 +678,7 @@ export function ChangesSurface({
     (file: ChangedFile) => {
       const intent = changeOpenIntent(model.scope, model.turnFilter, file);
       if (dirtyEditorIds.has(tab.id) && file.path !== selected) {
-        openInWorkbench(file.path, intent);
+        openInWorkbench(inWorkspaceFolder(folder, file.path).path, intent);
         return;
       }
       applySelection(file.path, intent);
@@ -690,6 +691,7 @@ export function ChangesSurface({
       tab.id,
       selected,
       openInWorkbench,
+      folder,
       applySelection,
     ],
   );
@@ -745,7 +747,7 @@ export function ChangesSurface({
         return;
       }
       if (dirtyEditorIds.has(tab.id) && path !== selected) {
-        openInWorkbench(path, opts);
+        openInWorkbench(inWorkspaceFolder(folder, path).path, opts);
         return;
       }
       applySelection(path, opts);
@@ -757,6 +759,7 @@ export function ChangesSurface({
       tab.id,
       selected,
       openInWorkbench,
+      folder,
       applySelection,
     ],
   );
