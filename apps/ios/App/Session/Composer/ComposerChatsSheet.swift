@@ -27,6 +27,7 @@ struct ComposerChatsSheet: View {
                 group("This workspace", here) { RowAge.words($0.usedAt) }
                 group("Other workspaces", elsewhere) { "\($0.repository) · \(RowAge.words($0.usedAt))" }
             }
+            .listSectionSpacing(0)
             .overlay {
                 if !search.isEmpty, here.isEmpty, elsewhere.isEmpty { ContentUnavailableView.search(text: search) }
             }
@@ -55,8 +56,11 @@ struct ComposerChatsSheet: View {
     @ViewBuilder private func group(_ title: LocalizedStringKey, _ chats: [ComposerChat],
                                     detail: @escaping (ComposerChat) -> String) -> some View {
         if !chats.isEmpty {
-            Section(title) {
+            Section {
                 ForEach(chats) { chat in row(chat, detail: detail(chat)) }
+            } header: {
+                Text(title).boardFont(14).foregroundStyle(ZerosColor.quiet)
+                    .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 10, trailing: 16))
             }
         }
     }
@@ -67,7 +71,7 @@ struct ComposerChatsSheet: View {
             if isPicked { picked.removeAll { $0 == chat.id } } else { picked.append(chat.id) }
         } label: {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: chat.title).font(.body).foregroundStyle(ZerosColor.ink)
                     Text(verbatim: detail).boardFont(14).foregroundStyle(ZerosColor.quiet)
                 }
@@ -75,9 +79,13 @@ struct ComposerChatsSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 ComposerCheck(isOn: isPicked)
             }
+            .padding(.vertical, 8)
+            .frame(minHeight: 58)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .alignmentGuide(.listRowSeparatorTrailing) { $0.width + 16 }
         .accessibilityAddTraits(isPicked ? .isSelected : [])
         .accessibilityIdentifier("chat-" + chat.id)
     }

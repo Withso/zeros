@@ -86,9 +86,9 @@ extension SessionSample {
             composer.addQuote("I would switch them too")
             model.fieldFocused = true
         case 23:
-            composer.show(ComposerText("do what this comment says"), [])
-            composer.addText("use the token here", kind: .comment, name: "pr1598-ActivityLead.swift-L42.md",
-                             label: "Maya: use the token here", detail: "ActivityLead.swift, line 42")
+            composer.show(ComposerText("can you fix this one?"), [])
+            composer.addText("use the shared timing", kind: .comment, name: "pr1598-ActivityLead.swift-L42.md",
+                             label: "Maya: use the shared timing", detail: "ActivityLead.swift, line 42")
             model.fieldFocused = true
         case 30:
             composer.show(ComposerText("why does this build fail?"), [])

@@ -111,7 +111,7 @@ final class SessionComposerTests: SessionCase {
             case 8: XCTAssertTrue(app.buttons["stop"].exists && app.buttons["composer-dictate"].exists)
             case 9: XCTAssertTrue(app.buttons["stop"].exists && send(app).isEnabled)
             case 22: XCTAssertTrue(tile(app, "“I would switch them too”").exists)
-            case 23: XCTAssertTrue(tile(app, "Maya: use the token here").exists)
+            case 23: XCTAssertTrue(tile(app, "Maya: use the shared timing").exists)
             case 30: XCTAssertTrue(tile(app, "Pasted text").exists)
             default: break
             }
