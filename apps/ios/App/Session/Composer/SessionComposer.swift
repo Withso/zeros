@@ -363,9 +363,9 @@ struct ComposerSendButton: View {
             .background(isOn && face != .leaving ? ZerosColor.ink : ZerosColor.ink.opacity(0.10), in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape([.interaction, .accessibility], .circle)
-            .padding((side - ComposerSize.touch) / 2)
         }
         .buttonStyle(.plain)
+        .composerTouch(side)
         .disabled(!isOn)
         .onChange(of: face == .leaving) { _, leaves in if leaves { since = .now } }
         .accessibilityLabel(face == .leaving ? "Waiting for your files. Tap to stop." : face == .change ? "Save the change" : "Send")

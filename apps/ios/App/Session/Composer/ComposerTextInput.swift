@@ -100,11 +100,12 @@ final class ComposerTextInput: UITextView {
     }
 
     func wordsChanged() {
-        evenOut()
         measured = nil
         hint.isHidden = textStorage.length > 0
         setNeedsLayout()
         report()
+        // UIKit selects what came back right after it.
+        if undoManager?.isUndoing == true { Task { undone() } }
     }
 
     func moveSelection(to range: NSRange) {
@@ -130,6 +131,16 @@ final class ComposerTextInput: UITextView {
         // Before, there was no keyboard to open and no screen to take half of.
         show(field)
         invalidateIntrinsicContentSize()
+    }
+
+    /// The space beside a deleted pill may go along, and undo selects both. Selected is the pill.
+    private func undone() {
+        guard isFirstResponder, selectedRange.length == 2 else { return }
+        let places = [selectedRange.location, selectedRange.location + 1]
+        guard let place = places.first(where: { pill(at: $0) != nil }),
+              let other = places.first(where: { pill(at: $0) == nil }),
+              (textStorage.string as NSString).character(at: other) == 0x20 else { return }
+        moveSelection(to: NSRange(location: place, length: 1))
     }
 
     // MARK: The words and pills
@@ -158,7 +169,7 @@ final class ComposerTextInput: UITextView {
     private func attributes(of pill: ComposerPill) -> [NSAttributedString.Key: Any] {
         let attachment = ComposerPillAttachment(pill, style: style)
         attachment.accessibilityLabel = pill.label
-        return style.pill(attachment)
+        return style.words.merging([.attachment: attachment]) { $1 }
     }
 
     /// In UIKit's own way of typing, so that undo takes it back. That way takes only letters; the pills' marks get
@@ -191,18 +202,6 @@ final class ComposerTextInput: UITextView {
         scrollRangeToVisible(selectedRange)
     }
 
-    /// Words that came right behind a pill in another way than by typing may be as low and as small as its mark.
-    private func evenOut() {
-        guard markedTextRange == nil else { return }
-        let words = style.words, height = words[.baselineOffset] as? CGFloat
-        textStorage.enumerateAttribute(.baselineOffset, in: whole) { value, range, _ in
-            guard value as? CGFloat != height else { return }
-            for place in range.lowerBound..<range.upperBound where pill(at: place) == nil {
-                textStorage.addAttributes(words, range: NSRange(location: place, length: 1))
-            }
-        }
-    }
-
     private func restyle() {
         style = ComposerTextStyle(traitCollection)
         let pills = pills
@@ -216,9 +215,7 @@ final class ComposerTextInput: UITextView {
     }
 
     private func showHint() {
-        var look = style.words
-        look[.foregroundColor] = style.color("fg3")
-        hint.attributedText = NSAttributedString(string: field.placeholder, attributes: look)
+        hint.attributedText = NSAttributedString(string: field.placeholder, attributes: style.hint)
         measured = nil
         setNeedsLayout()
     }
@@ -306,17 +303,6 @@ final class ComposerTextInput: UITextView {
                               dy: lines.layoutFragmentFrame.minY + textContainerInset.top)
     }
 
-    /// Beside a pill UIKit makes the cursor as high as the pill's mark, which is a hair.
-    override func caretRect(for position: UITextPosition) -> CGRect {
-        var caret = super.caretRect(for: position)
-        let place = offset(from: beginningOfDocument, to: position), height = style.font.lineHeight
-        guard caret.height < height / 2,
-              let pill = [place - 1, place].lazy.filter({ $0 >= 0 && self.pill(at: $0) != nil }).compactMap(frame(ofPillAt:)).first
-        else { return caret }
-        (caret.origin.y, caret.size.height) = (pill.midY - height / 2, height)
-        return caret
-    }
-
     // MARK: Touching a pill
 
     /// The pill under a finger. While words are selected a touch may be for their handles, so there is none.
@@ -388,6 +374,12 @@ final class ComposerTextInput: UITextView {
             command.wantsPriorityOverSystemBehavior = true
             return command
         }
+    }
+
+    /// On iOS 27 Escape doesn't come as one of the commands above.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if field.isListOpen, presses.contains(where: { $0.key?.keyCode == .keyboardEscape }), field.key(.close) { return }
+        super.pressesBegan(presses, with: event)
     }
 
     @objc private func pressed(_ command: UIKeyCommand) {

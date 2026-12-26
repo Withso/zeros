@@ -108,6 +108,11 @@ private struct ComposerViewer: UIViewControllerRepresentable {
             page.previewItemURL = file
         }
 
+        /// Without this a swipe down doesn't close a viewer that stands over SwiftUI.
+        func previewController(_ controller: QLPreviewController, transitionViewFor item: any QLPreviewItem) -> UIView? {
+            controller.isBeingDismissed ? controller.view : nil
+        }
+
         func previewControllerDidDismiss(_ controller: QLPreviewController) {
             shown = nil
             viewer.open = nil

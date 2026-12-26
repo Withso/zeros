@@ -30,6 +30,12 @@ extension View {
     }
 }
 
+extension View {
+    /// Around a round button: its touch is wider than what you see, and the row counts what you see. Inside the button it
+    /// would cut the touch off.
+    func composerTouch(_ side: CGFloat = ComposerSize.button) -> some View { padding((side - ComposerSize.touch) / 2) }
+}
+
 /// A round button of the field: +, the microphone, the arrow that opens it to its whole height.
 struct ComposerRoundButton: View {
     let image: String
@@ -41,6 +47,7 @@ struct ComposerRoundButton: View {
     var body: some View {
         Button(action: action) { ComposerRoundFace(image: image, side: side, filled: filled) }
             .buttonStyle(.plain)
+            .composerTouch(side)
             .accessibilityLabel(label)
     }
 }
@@ -58,7 +65,5 @@ struct ComposerRoundFace: View {
             .background(ZerosColor.ink.opacity(filled ? 0.10 : 0), in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape([.interaction, .accessibility], .circle)
-            // The touch is wider than what you see, and the row counts what you see.
-            .padding((side - ComposerSize.touch) / 2)
     }
 }

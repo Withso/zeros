@@ -158,13 +158,16 @@ final class ComposerTilesTests: XCTestCase {
         add(tree)
         app.swipeLeft()
         shoot("41-the-next-one")
-        // Apple's own ×. Swiping down closes it too, but not by every drag of a test.
         app.navigationBars.buttons.firstMatch.tap()
         waitFor("the × closes it") { first.isShown }
         shoot("41-closed")
         tapLeft(tile(app, "Photo 1"))
         waitFor("it opens a second time") { !first.isShown }
         XCTAssertEqual(events(app), ["open shot", "open photo1"])
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
+            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        waitFor("swiping down closes it") { first.isShown }
     }
 
     @MainActor func testPastedTextOpensInTheViewer() {

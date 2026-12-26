@@ -38,12 +38,12 @@ struct ComposerMenuLab: View {
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("menu-field")
             HStack(spacing: 10) {
-                ComposerRoundFace(image: "lucide-plus")
+                ComposerRoundFace(image: "lucide-plus").composerTouch()
                 ComposerModelMenu(menu: menu, choose: choose)
                 if menu.isPlan { ComposerPlanChip { choose(ComposerAgentMenu.planOff) } }
                 Spacer(minLength: 0)
-                ComposerRoundFace(image: "lucide-mic", filled: false)
-                ComposerRoundFace(image: "lucide-arrow-up")
+                ComposerRoundFace(image: "lucide-mic", filled: false).composerTouch()
+                ComposerRoundFace(image: "lucide-arrow-up").composerTouch()
             }
             .padding(.horizontal, 10)
         }
