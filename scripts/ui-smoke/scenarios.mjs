@@ -60,6 +60,7 @@ export const scenarioRegistry = [
   fresh("local-links", "local-links", "runLocalLinksSmoke", 1080, 1000),
   fresh("text-selection", "text-selection", "runTextSelectionSmoke", 1440, 1100),
   fresh("chat-selection", "chat-selection", "runChatSelectionSmoke", 1100, 760),
+  fresh("chat-find", "chat-find", "runChatFindSmoke", 1200, 820),
   fresh(
     "git-review-actions",
     "git-review-actions",

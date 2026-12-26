@@ -55,7 +55,7 @@ import { editSeedSource } from "./edit-seed";
 import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { isPristineEditDraft } from "./edit-draft-content";
 import { registerLiveEditDraft } from "./edit-live-drafts";
-import type { Turn } from "./turn-grouping";
+import { turnKey, type Turn } from "./turn-grouping";
 import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "./chat-selection";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
@@ -174,6 +174,7 @@ export const TurnContainer = memo(function TurnContainer({
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
+      data-turn-key={turnKey(turn)}
       data-transcript-content-id={
         transcriptPaintBenchmarkEnabled && showContent ? turn.userPrompt?.id : undefined
       }
@@ -366,7 +367,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
         autoAction ? "bg-accent-bg text-accent-on-bg font-medium" : "bg-bg2",
       )}
     >
-      <PromptFold surfaceActive={surfaceActive}>
+      <PromptFold messageId={messageId} surfaceActive={surfaceActive}>
         {AutoIcon ? (
           <div className="flex items-start gap-1.5">
             <AutoIcon
@@ -436,7 +437,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
               PROMPT_SURFACE_RADIUS,
             )}
           >
-            <PromptFold surfaceActive={surfaceActive}>{forwardedDraft}</PromptFold>
+            <PromptFold messageId={messageId} surfaceActive={surfaceActive}>{forwardedDraft}</PromptFold>
           </div>
         </div>
       )}

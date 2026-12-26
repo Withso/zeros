@@ -24,6 +24,7 @@ const originalOrder = [
   "local-links",
   "text-selection",
   "chat-selection",
+  "chat-find",
   "git-review-actions",
   "code-review",
   "review-composer-in-view",
