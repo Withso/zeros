@@ -52,8 +52,8 @@ final class SessionModel {
 
     var sheet: SessionDestination?
     var pushed: SessionDestination?
-    /// Over the whole screen: pictures.
-    var cover: SessionDestination?
+    /// Pictures over the whole screen.
+    var cover: SessionPictureShow?
     /// A second sheet over the first, such as a file opened from a group's steps.
     var over: SessionDestination?
 

@@ -52,14 +52,14 @@ extension SessionSample {
 
     /// Frame 22: a file of the workspace.
     private nonisolated static var file: SessionSample {
-        let path = "apps/ios/App/Design/ActivityLead.swift"
+        let path = "apps/ios/App/Design/ActivityLead.swift", bytes = CloudJSONValue.integer(Int64(lead.utf8.count))
         return SessionSample(messages: [
             .user("what draws the mark at the start of a row?", ["attachments": [
-                ["name": "ActivityLead.swift", "mimeType": "text/x-swift", "kind": "file", "size": 611, "diskPath": .string(path),
+                ["name": "ActivityLead.swift", "mimeType": "text/x-swift", "kind": "file", "size": bytes, "diskPath": .string(path),
                  "attachmentId": "lead"],
             ]]),
             .agent("[ActivityLead.swift](\(path)) does, with the same pattern as the Mac."),
-        ], answers: ["file.read " + path: ["kind": "text", "path": .string(path), "bytes": 611, "content": .string(lead)]])
+        ], answers: ["file.read " + path: ["kind": "text", "path": .string(path), "bytes": bytes, "content": .string(lead)]])
     }
 
     private nonisolated static func asleep(_ sample: SessionSample) -> SessionSample {

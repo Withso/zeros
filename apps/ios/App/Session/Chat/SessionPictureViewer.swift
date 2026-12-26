@@ -1,6 +1,16 @@
 import SwiftUI
 import ZerosCore
 
+/// Pictures to look at, and the one to begin with.
+struct SessionPictureShow: Identifiable {
+    let pictures: [SessionPicture]
+    let index: Int
+    /// Where each picture stands in the chat, under its own id.
+    let space: Namespace.ID?
+
+    var id: String { pictures[index].id }
+}
+
 /// Pictures over the whole screen: swipe to the next one, pinch or tap twice to look closer, pull down to close. Apple's
 /// Quick Look can't be it: it wants every picture as a file first, and brings its own bars, title and "Done".
 struct SessionPictureViewer: View {
@@ -14,11 +24,11 @@ struct SessionPictureViewer: View {
     @Namespace private var own
     @Environment(\.dismiss) private var dismiss
 
-    init(pictures: [SessionPicture], at index: Int, model: SessionModel, space: Namespace.ID? = nil) {
-        self.pictures = pictures
+    init(_ show: SessionPictureShow, model: SessionModel) {
         self.model = model
-        self.space = space
-        _current = State(initialValue: index)
+        pictures = show.pictures
+        space = show.space
+        _current = State(initialValue: show.index)
     }
 
     private var index: Int { min(max(0, current ?? 0), pictures.count - 1) }

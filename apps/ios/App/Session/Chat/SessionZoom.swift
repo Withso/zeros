@@ -65,7 +65,7 @@ final class SessionZoomView: UIScrollView, UIScrollViewDelegate {
             laidOut = bounds.size
             zoomScale = 1
             let fitted = SessionZoomFit.size(of: image.size, in: bounds.size)
-            picture.frame = CGRect(origin: .zero, size: fitted)
+            picture.bounds = CGRect(origin: .zero, size: fitted)
             contentSize = fitted
             minimumZoomScale = 1
             maximumZoomScale = SessionZoomFit.closest(image.size, fitted: fitted)
@@ -79,9 +79,7 @@ final class SessionZoomView: UIScrollView, UIScrollViewDelegate {
 
     /// What is smaller than the screen stands in its middle.
     private func centre() {
-        let side = max(0, (bounds.width - contentSize.width) / 2), top = max(0, (bounds.height - contentSize.height) / 2)
-        let inset = UIEdgeInsets(top: top, left: side, bottom: top, right: side)
-        if contentInset != inset { contentInset = inset }
+        picture.center = CGPoint(x: max(bounds.width, contentSize.width) / 2, y: max(bounds.height, contentSize.height) / 2)
     }
 
     @objc private func tappedOnce() { tap() }

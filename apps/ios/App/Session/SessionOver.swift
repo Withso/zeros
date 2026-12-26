@@ -12,12 +12,11 @@ private struct SessionOver: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: item(\.over)) { $0.content() }
-            .fullScreenCover(item: item(\.cover)) { $0.content() }
-    }
-
-    /// Nothing here while the other one is in front.
-    private func item(_ path: ReferenceWritableKeyPath<SessionModel, SessionDestination?>) -> Binding<SessionDestination?> {
-        Binding { (model.sheet != nil) == inSheet ? model[keyPath: path] : nil } set: { model[keyPath: path] = $0 }
+            .sheet(item: Binding { inSheet ? model.over : nil } set: { model.over = $0 }) { $0.content() }
+            // Nothing here while the other one is in front.
+            .fullScreenCover(item: Binding { (model.sheet != nil) == inSheet ? model.cover : nil } set: { model.cover = $0 }) {
+                SessionPictureViewer($0, model: model)
+            }
+            .onDisappear { if inSheet { model.over = nil } }
     }
 }

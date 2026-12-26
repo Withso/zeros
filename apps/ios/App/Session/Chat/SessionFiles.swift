@@ -168,7 +168,7 @@ final class SessionFiles {
 
     private func load(_ picture: SessionPicture, _ size: Size) async throws -> UIImage {
         let key = picture.key
-        if size != .whole, whole.object(forKey: key as NSString) == nil, let image = try await unchanged(picture) {
+        if size != .whole, whole.object(forKey: key as NSString) == nil, let image = try await unchanged(picture, size) {
             remember(image, key, size)
             return image
         }
@@ -182,13 +182,17 @@ final class SessionFiles {
     }
 
     /// The small copy from before, if the picture is still the same: then it isn't read again.
-    private func unchanged(_ picture: SessionPicture) async throws -> UIImage? {
+    private func unchanged(_ picture: SessionPicture, _ size: Size) async throws -> UIImage? {
         let key = picture.key
+        guard let fact = facts[key], let image = await saved(picture) else { return nil }
+        // The copy of a tile is too coarse for the chat.
+        let wanted = min(CGFloat(size.rawValue), max(fact.size.width, fact.size.height))
+        guard max(image.size.width, image.size.height) >= wanted * 0.9 else { return nil }
         switch picture.source {
         case .data: return nil
-        case .web: return await saved(picture)
+        case .web: return image
         case .path(let path):
-            guard !isAsleep(), let version = facts[key]?.version, let image = await saved(picture) else { return nil }
+            guard !isAsleep(), let version = fact.version else { return nil }
             switch try await turns.take({ try await self.reader.read(path, attachment: picture.id, having: version) }) {
             case .unchanged:
                 facts[key]?.checkedAt = now()

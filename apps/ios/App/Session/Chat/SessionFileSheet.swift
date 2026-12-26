@@ -8,6 +8,7 @@ struct SessionFileSheet: View {
     let line: Int?
     let attachment: String?
     let model: SessionModel
+    private let folder: String?
     @State private var content: Content?
     @State private var failure: SessionFileFailure?
     @State private var tries = 0
@@ -22,14 +23,22 @@ struct SessionFileSheet: View {
 
     private var name: String { SessionFilePlaces.name(of: path) }
 
+    init(path: String, line: Int?, attachment: String?, model: SessionModel) {
+        self.path = path
+        self.line = line
+        self.attachment = attachment
+        self.model = model
+        folder = SessionFilePlaces(model.row).folder(of: path)
+    }
+
     var body: some View {
         SessionSheet(title: name, detents: [.large]) {
-            page
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationSubtitle(Text(verbatim: SessionFilePlaces(model.row).folder(of: path) ?? ""))
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) { SessionShareButton(file: file, name: name, picture: picture) }
-                }
+            Group {
+                if let folder { page.navigationSubtitle(Text(verbatim: folder)) } else { page }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { SessionShareButton(file: file, name: name, picture: picture) }
+            }
         }
         .task(id: SessionPictureAsk(key: path, tries: tries, runs: model.isRunning)) { await load() }
         .onDisappear { if let file { SessionShareFiles.remove([file]) } }
@@ -37,7 +46,9 @@ struct SessionFileSheet: View {
 
     private var picture: UIImage? { if case .picture(let image)? = content { image } else { nil } }
 
-    @ViewBuilder private var page: some View {
+    private var page: some View { shown.frame(maxWidth: .infinity, maxHeight: .infinity) }
+
+    @ViewBuilder private var shown: some View {
         switch content {
         case .text(let text) where text.rows == 0:
             SessionQuietWords("This file is empty")

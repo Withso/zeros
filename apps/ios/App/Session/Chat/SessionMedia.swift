@@ -123,6 +123,7 @@ struct SessionFileCard: View {
     var note: Text?
     var icon = "lucide-file-text"
     let open: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: open) {
@@ -132,7 +133,7 @@ struct SessionFileCard: View {
                     Text(verbatim: name).boardFont(14).foregroundStyle(ZerosColor.ink).truncationMode(.middle)
                     if let note { note.boardFont(12, relativeTo: .caption).foregroundStyle(ZerosColor.secondary) }
                 }
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
             }
             .padding(.leading, 10).padding(.trailing, 12).padding(.vertical, 8)
             .frame(minHeight: 52)
@@ -162,8 +163,6 @@ extension SessionModel {
     /// out of its place and goes back into it.
     func open(pictures: [SessionPicture], at index: Int, from space: Namespace.ID? = nil) {
         guard pictures.indices.contains(index) else { return }
-        cover = SessionDestination(id: "pictures-\(pictures[index].id)") {
-            AnyView(SessionPictureViewer(pictures: pictures, at: index, model: self, space: space))
-        }
+        cover = SessionPictureShow(pictures: pictures, index: index, space: space)
     }
 }

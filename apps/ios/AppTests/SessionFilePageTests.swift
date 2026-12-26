@@ -105,4 +105,20 @@ nonisolated struct SessionFilePageTests {
         SessionShareFiles.remove([file])
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
+
+    @Test func theSamplesHoldWhatTheFramesShow() throws {
+        for name in ["picture-18", "photos-20", "photo-21", "file-22", "file-asleep", "picture-asleep"] {
+            #expect(SessionSample.media(name)?.messages.isEmpty == false, "\(name)")
+        }
+        #expect(SessionFileText(SessionSample.lead).lines == 28)
+        // Every photo and file that was sent can be read.
+        let sample = try #require(SessionSample.media("photos-20"))
+        let row = SessionRow(id: "m", kind: "text", payload: sample.messages[0].payload, createdAt: nil)
+        let sent = try #require(row.fields["attachments"]?.arrayValue)
+        #expect(sent.count == 4)
+        for attachment in sent {
+            let path = try #require(attachment.objectValue?["diskPath"]?.text)
+            #expect(sample.answers["file.read " + path] != nil, "\(path)")
+        }
+    }
 }
