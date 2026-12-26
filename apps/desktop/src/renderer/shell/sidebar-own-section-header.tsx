@@ -1,14 +1,15 @@
 // ============================================
 // COMPONENTS: SidebarSectionNameInput, SidebarOwnSectionHeader
 // PURPOSE: The header of a section the person made: its name field, its menu
-//          (⋯ on hover and focus, and right-click), and folding.
+//          (⋯ on hover and focus, and right-click), its filter mark, and folding.
 // USED IN: AppSidebar
 // ============================================
 
 import { useRef, useState, type ReactNode } from "react";
-import { Ellipsis, Pencil, Trash2 } from "lucide-react";
+import { Ellipsis, ListFilter, Pencil, Trash2 } from "lucide-react";
 
 import { renameOwnSection, SECTION_NAME_LIMIT, setOwnSectionCollapsed, type OwnSection } from "../state/sidebar-sections";
+import { OWN_SECTION_VIEW_DEFAULTS, ownSectionFilterCount } from "../state/sidebar-section-view";
 import { useInlineNameField } from "../shared/lib/use-inline-name-field";
 import { cn } from "../shared/ui/cn";
 import { getLastInputModality } from "../shared/ui/overlay-focus";
@@ -17,8 +18,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { toast } from "../shared/ui/primitives/elements";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Input } from "../shared/ui/primitives/input";
+import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { SidebarGroupHeader } from "./sidebar-group-header";
 import { SIDEBAR_ROW_ACTION_CLS } from "./sidebar-repository-header";
+import { SidebarSectionFilterItems, SidebarSectionViewItems } from "./sidebar-section-view-items";
+import { ContextMenuRows } from "./sidebar-view-menu-rows";
+import type { SidebarFilterCounts } from "./sidebar-view-model";
 
 const NAME_TOAST = "sidebar-section-name";
 /** A right-click menu can leave a trailing click on the header it covered. */
@@ -75,10 +80,14 @@ export function SidebarSectionNameInput({ name, failure, onSave, onDone }: {
   );
 }
 
-export function SidebarOwnSectionHeader({ owner, section, count, controls, actions, className, onDelete }: {
+export function SidebarOwnSectionHeader({ owner, section, count, total, filterCounts, controls, actions, className, onDelete }: {
   owner: string;
   section: OwnSection;
   count: number;
+  /** Its workspaces, when a filter hides some of them. */
+  total?: number;
+  /** What each choice of its own filter would show. */
+  filterCounts: () => SidebarFilterCounts;
   /** Id of the element holding the section's rows. */
   controls: string;
   /** The filter menu, while this is the first header in the list. */
@@ -88,6 +97,15 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
 }) {
   const [renaming, setRenaming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement | null>(null);
+  const markRef = useRef<HTMLButtonElement | null>(null);
+  const openedOnMark = useRef(false);
+  const filtered = ownSectionFilterCount(section.view ?? OWN_SECTION_VIEW_DEFAULTS) > 0;
+  // The mark comes and goes once its menu, or ⋯, has closed: earlier would move the open menu.
+  const [markedAtOpen, setMarkedAtOpen] = useState(filtered);
+  const marked = menuOpen ? markedAtOpen : filtered || filterOpen;
+  const viewItems = <SidebarSectionViewItems owner={owner} section={section} counts={filterCounts} />;
   const menuClosedAt = useRef(0);
   // Rename waits for the menu to close and give up focus; Delete leaves nothing to return it to.
   const afterClose = useRef<(() => void) | null>(null);
@@ -103,8 +121,17 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
     event.preventDefault();
     action();
   };
+  /** The mark goes with its filter, and focus then moves on to ⋯. */
+  const focusMark = (event: Event) => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    (filtered ? markRef : menuRef).current?.focus();
+  };
   return (
-    <ContextMenu onOpenChange={open => { if (!open && getLastInputModality() === "pointer") menuClosedAt.current = Date.now(); }}>
+    <ContextMenu onOpenChange={open => {
+      if (open) openedOnMark.current = document.activeElement === markRef.current;
+      else if (getLastInputModality() === "pointer") menuClosedAt.current = Date.now();
+    }}>
       <ContextMenuTrigger asChild disabled={renaming}>
         <div className={cn("min-w-0", className)}>
           <SidebarGroupHeader
@@ -112,6 +139,7 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
             label={section.name}
             titled
             count={count}
+            total={total}
             expanded={!section.collapsed}
             controls={controls}
             onToggle={() => {
@@ -133,9 +161,10 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
             actions={(
               <>
                 {!renaming && (
-                  <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                  <DropdownMenu open={menuOpen} onOpenChange={open => { setMarkedAtOpen(marked); setMenuOpen(open); }}>
                     <DropdownMenuTrigger asChild>
                       <IconButton
+                        ref={menuRef}
                         type="button"
                         size="compact"
                         className={cn(SIDEBAR_ROW_ACTION_CLS, "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 group-has-focus-visible/header:opacity-100")}
@@ -144,10 +173,38 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
                         <Ellipsis strokeWidth={1.5} />
                       </IconButton>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-52" onContextMenu={event => event.stopPropagation()} onCloseAutoFocus={closeFocus}>
+                    <DropdownMenuContent align="start" className="w-56" onContextMenu={event => event.stopPropagation()} onCloseAutoFocus={closeFocus}>
                       <DropdownMenuItem onSelect={rename}><Pencil /><span>Rename…</span></DropdownMenuItem>
                       <DropdownMenuSeparator />
+                      {viewItems}
+                      <DropdownMenuSeparator />
                       <DropdownMenuItem variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+                {!renaming && marked && (
+                  <DropdownMenu open={filterOpen} onOpenChange={setFilterOpen}>
+                    <Tooltip label={`Filter ${section.name}`} side="bottom" disabled={filterOpen}>
+                      <DropdownMenuTrigger asChild>
+                        <IconButton
+                          ref={markRef}
+                          type="button"
+                          size="compact"
+                          className={cn(SIDEBAR_ROW_ACTION_CLS, filtered && "text-accent-text hover:text-accent-text data-[state=open]:text-accent-text")}
+                          label={`Filter ${section.name}`}
+                          data-sidebar-section-filter=""
+                        >
+                          <ListFilter strokeWidth={1.5} />
+                        </IconButton>
+                      </DropdownMenuTrigger>
+                    </Tooltip>
+                    <DropdownMenuContent
+                      align="start"
+                      className="w-56"
+                      onContextMenu={event => event.stopPropagation()}
+                      onCloseAutoFocus={focusMark}
+                    >
+                      <SidebarSectionFilterItems owner={owner} section={section} counts={filterCounts} />
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
@@ -158,8 +215,13 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
           />
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent onCloseAutoFocus={closeFocus}>
+      <ContextMenuContent className="w-56" onCloseAutoFocus={event => {
+        closeFocus(event);
+        if (openedOnMark.current) focusMark(event);
+      }}>
         <ContextMenuItem onSelect={rename}><Pencil /><span>Rename…</span></ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuRows>{viewItems}</ContextMenuRows>
         <ContextMenuSeparator />
         <ContextMenuItem variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></ContextMenuItem>
       </ContextMenuContent>

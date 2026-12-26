@@ -184,20 +184,16 @@ import {
   sidebarDefaultGroups,
   pendingGroupOf,
   filterSidebarWorkspaces,
+  sidebarFilterCounts,
   sidebarViewFilters,
-  workspacePullRequests,
   observeSidebarSetupFailures,
   sidebarWorkspaceComparator,
 } from "./sidebar-view-model";
 import {
-  SIDEBAR_AGENT_STATUS_FILTERS,
-  SIDEBAR_PR_FILTERS,
   setSidebarSectionCollapsed,
-  type SidebarAgentStatusFilter,
   type SidebarExtraGrouping,
   type SidebarGroupingId,
   type SidebarOwnerFilter,
-  type SidebarPrFilter,
 } from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
@@ -612,16 +608,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       .sort((a, b) => compareWorkspaces(a.workspace, b.workspace));
   }, [compareWorkspaces, pairedRows, repositoryIds, sharing, signalOfWorkspace, view]);
   const menuCounts = useMemo(() => {
-    const statuses = Object.fromEntries(SIDEBAR_AGENT_STATUS_FILTERS.map(status => [status, 0])) as Record<SidebarAgentStatusFilter, number>;
-    const prStates = Object.fromEntries(SIDEBAR_PR_FILTERS.map(state => [state, 0])) as Record<SidebarPrFilter, number>;
-    for (const { workspace } of pairedRows) statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
-    for (const workspace of rowsShownForPlacements(realWorkspaces, hiddenPlacements)) {
-      statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
-      const tones = new Set(workspacePullRequests(workspace, islandOf(workspace)).map(pull => pull.tone));
-      if (tones.size === 0) prStates.none += 1;
-      for (const tone of tones) prStates[tone] += 1;
-    }
-    return { statuses, prStates };
+    const counts = sidebarFilterCounts(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace, islandOf);
+    for (const { workspace } of pairedRows) counts.statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
+    return counts;
   }, [hiddenPlacements, islandOf, pairedRows, realWorkspaces, signalOfWorkspace]);
   // The Group menu's list: the current grouping's groups, in painted order,
   // counted over the workspaces the filters leave.
@@ -687,6 +676,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       ...viewArgs,
       sectionOf,
       ownSections: personSections,
+      allWorkspaces: realWorkspaces,
       sharing,
     });
   }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, personSections, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
@@ -1477,13 +1467,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                       {...headerProps}
                       owner={filterOwner}
                       section={personSection}
-                      onDelete={() => {
-                        // Its rows, also the ones a filter hides, and the children listed under them.
-                        const listed = new Set(items.map(item => item.kind === "workspace" ? item.workspace.id : null));
-                        deleteSection(filterOwner, personSection, realWorkspaces
-                          .filter(workspace => sectionOf(workspace) === personSection.id || listed.has(workspace.id))
-                          .map(workspace => sharing ? sharingOwnerOf(workspace) : "mine"));
-                      }}
+                      total={section.hidden?.length ? items.length + section.hidden.length : undefined}
+                      filterCounts={() => sidebarFilterCounts(section.workspaces ?? [], signalOfWorkspace, islandOf)}
+                      onDelete={() => deleteSection(filterOwner, personSection,
+                        [...items.flatMap(item => item.kind === "workspace" ? [item.workspace] : []), ...section.hidden ?? []]
+                          .map(workspace => sharing ? sharingOwnerOf(workspace) : "mine"))}
                     />
                   ) : (
                     <SidebarGroupHeader
@@ -1547,7 +1535,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                 <span className="min-w-0 truncate">{pendingOnly.name}</span>
               </div>
             )}
-            {listFiltered && listedItems.length === 0 && remoteRows.length === 0 && !liveLoading && (
+            {(listFiltered || sections.some(section => section.hidden?.length)) && listedItems.length === 0 && remoteRows.length === 0 && !liveLoading && (
               <div className="px-2 py-2 text-xs text-fg3" role="status">
                 No workspaces match these filters
               </div>
