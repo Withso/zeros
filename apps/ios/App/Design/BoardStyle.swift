@@ -392,13 +392,19 @@ struct QuietScreen<Control: View>: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
-                control().buttonStyle(.glass)
+                control().buttonStyle(.glass(glass))
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
             // Measured from the top of the screen or sheet; higher where large text needs the room.
             .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : place) - space.safeAreaInsets.top))
         }
+    }
+
+    /// The board's grey. iOS 26 makes the plain glass darker than what it lies on, so the button would be only an edge;
+    /// iOS 27 gives it the grey by itself and would multiply a tint into it.
+    private var glass: Glass {
+        if #available(iOS 27, *) { .regular } else { .regular.tint(Color(red: 48 / 255, green: 48 / 255, blue: 50 / 255).opacity(0.62)) }
     }
 }
 
@@ -450,36 +456,6 @@ struct QuietButtonWords: View {
         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
             .multilineTextAlignment(.center)
             .frame(minWidth: 112, minHeight: 28)
-    }
-}
-
-/// Home's one notice, as on the board: a small glass pill in the middle under the bar, which scrolls with the list.
-struct HomeNoticePill: View {
-    /// Its row in the list.
-    static let row = "home-notice"
-    static let height: CGFloat = 52
-    let notice: HomeNotice
-    let retry: () -> Void
-
-    var body: some View {
-        Group {
-            if notice == .notUpToDate {
-                Button(action: retry) { pill(.regular.interactive()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Not up to date. Try again")
-            } else {
-                pill(.regular)
-            }
-        }
-        .padding(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16))
-        .frame(maxWidth: .infinity)
-    }
-
-    private func pill(_ glass: Glass) -> some View {
-        NoticePill(words: notice.words, glass: glass)
-            // Lower than a touch target by itself.
-            .padding(.vertical, 4)
-            .contentShape(.rect)
     }
 }
 

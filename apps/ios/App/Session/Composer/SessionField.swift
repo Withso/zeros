@@ -130,12 +130,17 @@ extension SessionModel {
 
     // MARK: Sending
 
-    var canSendMessage: Bool { composer.canSend && sendOptions != nil }
+    /// While as many messages wait as can, only an answer or a change to one of them goes.
+    var canSendMessage: Bool {
+        composer.canSend && sendOptions != nil && (editing != nil || desk.takesWords || !store.sender.queue.isFull)
+    }
 
     func send() {
         let composer = composer
         guard !composer.isLeaving else { return composer.send { _ in } }
         guard canSendMessage else { return }
+        field.showsPhotos = false
+        if said?.id.hasPrefix("removed-") == true { dismissSaid() }
         if composer.items.isEmpty, SessionAnswering.take(composer.text.sent, in: self) { return composer.clear() }
         if composer.items.isEmpty, editing == nil,
            let action = SlashCommands.action(sending: composer.text, agent: agent), perform(action) {

@@ -40,8 +40,9 @@ import ZerosCore
         #expect(try await happened(), what)
     }
 
-    private func arrived() async throws -> Int {
-        try await transport.prompts(key, query: .init(chatId: key.chatID, after: "0", includePayload: .omitted)).items.count
+    /// The stand-in for the server refuses to list a chat that got no message yet.
+    private func arrived() async -> Int {
+        (try? await transport.prompts(key, query: .init(chatId: key.chatID, after: "0", includePayload: .omitted)))?.items.count ?? 0
     }
 
     @Test func theMessageGoesOnceEvenWhenAskedTwice() async throws {
@@ -50,9 +51,9 @@ import ZerosCore
         async let second: Void = scope.shared?.send() ?? ()
         _ = await (first, second)
         try await until("it is gone from the shared folder") { try await left() == 0 }
-        try await until("it arrived") { try await arrived() == 1 }
+        try await until("it arrived") { await arrived() == 1 }
         await scope.shared?.send()
-        #expect(try await arrived() == 1)
+        #expect(await arrived() == 1)
         // What you were writing there is untouched.
         #expect(scope.chats.store(for: key)?.composer.isEmpty == true)
     }
@@ -85,7 +86,7 @@ import ZerosCore
         try await until("it left the shared folder") { try await left() == 0 }
         #expect(field.items.map(\.name) == ["notes.txt"] && field.items.first?.state == .notFound)
         #expect(field.text == ComposerText("mine"))
-        #expect(try await arrived() == 0)
+        #expect(await arrived() == 0)
     }
 
     @Test func whatYouLostAccessToIsErased() async throws {

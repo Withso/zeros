@@ -15,21 +15,24 @@ nonisolated struct ComposerTextStyle: Sendable {
         line = UIFontMetrics(forTextStyle: .body).scaledValue(for: 24, compatibleWith: traits)
     }
 
+    /// How far below its letters a line reaches: TextKit adds the font's leading there, also to a line of a set height.
+    /// So the height is set to that much less, and the letters stand in the middle of the line. Letters raised to the
+    /// middle by hand would lift the pills out of their line.
+    var below: CGFloat { font.leading - font.descender }
+
     /// What every letter has.
-    var words: [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = line
-        paragraph.maximumLineHeight = line
-        // TextKit leaves what a line has over above its letters. This puts them in its middle.
-        return [.font: font, .foregroundColor: color("fg1"), .paragraphStyle: paragraph,
-                .baselineOffset: (line - font.lineHeight) / 2]
+    var words: [NSAttributedString.Key: Any] { words(line - font.leading) }
+
+    /// The same for a label, which stands in the middle of its line by itself.
+    var hint: [NSAttributedString.Key: Any] {
+        words(line).merging([.foregroundColor: color("fg3"), .baselineOffset: (line - font.lineHeight) / 2]) { $1 }
     }
 
-    /// What a pill has. It isn't raised as the words are, or it would stand that much above its line. Letters that
-    /// aren't raised need room below them, so those of the pill's mark, which nobody sees, are as small as can be. The
-    /// line of 24 stays, and the pill fills it.
-    func pill(_ attachment: ComposerPillAttachment) -> [NSAttributedString.Key: Any] {
-        words.merging([.attachment: attachment, .font: font.withSize(1), .baselineOffset: 0]) { $1 }
+    private func words(_ height: CGFloat) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = height
+        paragraph.maximumLineHeight = height
+        return [.font: font, .foregroundColor: color("fg1"), .paragraphStyle: paragraph]
     }
 
     func color(_ name: String) -> UIColor { UIColor(Color(name)).resolvedColor(with: traits) }
@@ -52,13 +55,13 @@ nonisolated final class ComposerPillAttachment: NSTextAttachment {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// Exactly as high as the line and as far below its letters as they reach themselves. Anything more would move the
-    /// words of the lines that have a pill. Never wider than most of the line, so a word still fits beside it.
+    /// Exactly the line, from its top to its bottom. Anything more would move the words of the lines that have a pill.
+    /// Never wider than most of the line, so a word still fits beside it.
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
         let width = max(style.line, min(style.width(of: pill), (proposedLineFragment.width * 0.82).rounded(.down)))
-        return CGRect(x: 0, y: style.font.descender, width: width, height: style.line)
+        return CGRect(x: 0, y: -style.below, width: width, height: style.line)
     }
 
     override func image(for bounds: CGRect, attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
@@ -105,8 +108,10 @@ nonisolated extension ComposerTextStyle {
             let square = CGRect(x: 6 * scale, y: (line - side) / 2, width: side, height: side)
             draw(icon, in: square, over: selected ? dark : nil)
 
+            // As low as the words beside it.
             let start = square.maxX + 5 * scale
-            let name = CGRect(x: start, y: (line - pillFont.lineHeight) / 2, width: width - 8 * scale - start,
+            let top = line - below - pillFont.ascender
+            let name = CGRect(x: start, y: top, width: width - 8 * scale - start,
                               height: pillFont.lineHeight.rounded(.up))
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingMiddle

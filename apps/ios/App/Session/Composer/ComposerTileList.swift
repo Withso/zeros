@@ -1,15 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// Marks a tile that you move, so the chat doesn't take it for something new: `ComposerDropCatcher` passes it by.
-struct ComposerTileDrag {
-    let id: String
-
-    static func isIn(_ session: any UIDropSession) -> Bool {
-        session.items.contains { $0.localObject is ComposerTileDrag }
-    }
-}
-
 /// The row as Apple's collection view: only that lets a tile open a menu when you hold it, and move when you then drag
 /// it, with the others making room and the row scrolling along at its edges.
 struct ComposerTileList: UIViewRepresentable {

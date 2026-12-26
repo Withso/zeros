@@ -55,6 +55,7 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("offline-5")
         wait(app.staticTexts["You’re offline"], "Being offline has no words")
         XCTAssertTrue(app.buttons["Try again"].isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)["session-notice"].exists, "Offline is said twice")
         shoot(app, "session-05-offline")
     }
 

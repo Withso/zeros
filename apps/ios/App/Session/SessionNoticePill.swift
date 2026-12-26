@@ -24,7 +24,8 @@ struct SessionNoticeBar: View {
     let model: SessionModel
 
     var body: some View {
-        let notice = model.notice
+        // Where the chat can't be shown, its own line in the middle says why.
+        let notice = SessionTimelineState.current(model).isQuiet ? nil : model.notice
         VStack(spacing: 0) {
             if let notice {
                 SessionNoticePill(notice: notice)
