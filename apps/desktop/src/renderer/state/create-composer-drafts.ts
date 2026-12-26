@@ -1,10 +1,11 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { isAttachmentSourceId, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 import { useCallback, useSyncExternalStore } from "react";
 import { registerAttachmentSourceOwner } from "../features/agent/attachment-source-retention";
 import type { ComposerAttachment } from "../features/agent/composer-attachments";
-import { composerDraftHasPayload } from "./composer-draft-payload";
+import { composerDraftHasPayload, joinComposerDrafts } from "./composer-draft-payload";
 import { isRemoteDestinationValue } from "./remote-destination";
-import type { ComposerDraft } from "./store";
+import type { ChatEffort, ComposerDraft } from "./store";
 
 export const CREATE_DRAFT_STORAGE_KEY = "zeros:create-composer-drafts:v1";
 export const MAX_CREATE_DRAFTS = 128;
@@ -27,6 +28,26 @@ export interface CreateDraftRecord {
 export interface CreateComposerDraft extends ComposerDraft {
   /** Local directory references belong to the same unsent document as pills. */
   additionalDirectories?: string[];
+  /** The model picked for this text. Without one it goes to the default. */
+  choice?: CreateModelChoice;
+}
+/** Never with a permission mode: that one starts anew each time. */
+export interface CreateModelChoice {
+  agentId: string;
+  agentName: string;
+  model: string | null;
+  modelLabel?: string;
+  effort: ChatEffort;
+  speed: ChatSpeed;
+}
+
+const EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"] satisfies ChatEffort[];
+const isName = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 512;
+/** One this version can't read is left out, never the text it belongs to. */
+function modelChoice(value: unknown): CreateModelChoice | undefined {
+  const { agentId, agentName, model, modelLabel, effort, speed } = (value ?? {}) as Partial<CreateModelChoice>;
+  if (!isName(agentId) || !isName(agentName) || model !== null && !isName(model) || !EFFORTS.includes(effort!)) return undefined;
+  return { agentId, agentName, model, ...(isName(modelLabel) ? { modelLabel } : {}), effort: effort!, speed: chatSpeed(speed) };
 }
 
 function hasPayload(draft: CreateComposerDraft | undefined): boolean {
@@ -95,8 +116,9 @@ function validDraft(value: unknown): value is CreateComposerDraft {
 }
 
 function draftJson(draft: CreateComposerDraft): string {
+  const choice = modelChoice(draft.choice);
   return JSON.stringify({ text: draft.text, json: draft.json ?? null, attachments: draft.attachments.map(attachmentMetadata),
-    ...(draft.additionalDirectories?.length ? { additionalDirectories: draft.additionalDirectories } : {}) });
+    ...(draft.additionalDirectories?.length ? { additionalDirectories: draft.additionalDirectories } : {}), ...(choice ? { choice } : {}) });
 }
 
 /** Bounded metadata only. An exhausted quota never evicts another unsent draft
@@ -198,6 +220,20 @@ export class CreateComposerDraftStore {
     }
     this.changed(from);
     this.changed(to);
+    return true;
+  }
+  /** The project of `from` is gone and Create opens another one: its words move there, after a text that is
+   * there already. False leaves both as they are. */
+  moveInto(from: string, to: string): boolean {
+    const fromScope = parseCreateComposerDraftKey(from), toScope = parseCreateComposerDraftKey(to);
+    const words = this.get(from)?.draft, own = this.get(to)?.draft;
+    if (from === to || !words || !toScope || fromScope?.owner !== toScope.owner || fromScope.placement !== toScope.placement) return false;
+    if (!hasPayload(own)) return this.carry(from, to);
+    const directories = [...new Set([...own!.additionalDirectories ?? [], ...words.additionalDirectories ?? []])], choice = words.choice ?? own!.choice;
+    try {
+      this.set(to, { ...joinComposerDrafts(own, words)!, ...(directories.length ? { additionalDirectories: directories } : {}), ...(choice ? { choice } : {}) });
+    } catch { return false; }
+    this.delete(from);
     return true;
   }
   subscribe(listener: (key: string) => void): () => void {

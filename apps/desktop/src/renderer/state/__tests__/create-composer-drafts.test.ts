@@ -92,6 +92,29 @@ describe("Create drafts before a workspace exists", () => {
     expect(store.hasDraft("org-a")).toBe(true);
   });
 
+  it("moves the words of a removed project behind the text that is there, only for the same owner, and deletes nothing it can't move", () => {
+    const disk = storage(), store = open(disk);
+    const from = key("org-a", "acme/shop", "cloud"), to = key("org-a", "acme/web", "cloud"), choice = { agentId: "codex", agentName: "Codex", model: "deep", effort: "high" as const, speed: "off" as const };
+    const file = (id: string) => ({ id, name: `${id}.md`, kind: "file" as const, mimeType: "text/markdown", size: 1, data: "", validation: { ok: true as const }, delivery: "reference" as const });
+    store.set(from, { ...draft("Plan it"), attachments: [file("plan")], choice });
+    store.set(to, { ...draft("Fix the menu"), attachments: [file("menu")] });
+    for (const elsewhere of [key("org-b", "acme/web", "cloud"), key("org-a", "acme/web", "local"), from]) expect(store.moveInto(from, elsewhere)).toBe(false);
+    expect(store.get(from)?.draft.text).toBe("Plan it");
+    expect(store.moveInto(from, to)).toBe(true);
+    store.flush();
+    for (const read of [store, open(disk)]) {
+      expect(read.drafts()).toHaveLength(1);
+      expect(read.get(to)?.draft).toMatchObject({ text: "Fix the menu\n\nPlan it", attachments: [{ id: "menu" }, { id: "plan" }], choice,
+        json: { content: [{ content: [{ text: "Fix the menu" }] }, { type: "paragraph" }, { content: [{ text: "Plan it" }] }] } });
+    }
+    // Together they are too much for one draft: both stay as they are.
+    const long = "a".repeat(300_000);
+    store.set(from, draft(long));
+    store.set(to, draft(long));
+    expect(store.moveInto(from, to)).toBe(false);
+    expect([store.get(from)?.draft.text.length, store.get(to)?.draft.text.length]).toEqual([300_000, 300_000]);
+  });
+
   it("restores text, editor order and attachment recovery metadata after restart, without serializing bytes", () => {
     const disk = storage(), first = open(disk);
     const input = draft("read this");
@@ -247,6 +270,21 @@ describe("Create drafts before a workspace exists", () => {
     expect(open(disk).get(key())?.draft.text).toBe("old");
     expect(store.flush()).toBe(true);
     expect(open(disk).get(key())?.draft.text).toBe("new");
+  });
+
+  it("keeps the model picked for a text, reads drafts without one, and never loses a text over it", () => {
+    const disk = storage(), choice = { agentId: "codex", agentName: "Codex", model: "deep", effort: "low" as const, speed: "fast" as const };
+    disk.setItem(CREATE_DRAFT_STORAGE_KEY, JSON.stringify({ version: 1, entries: [[key(), { revision: 1, draft: draft("old") }],
+      [key("local", "/broken"), { revision: 2, draft: { ...draft("kept"), choice: { agentId: 3 } } }]] }));
+    const store = open(disk);
+    expect(store.drafts().map(({ text, choice }) => [text, choice])).toEqual([["old", undefined], ["kept", undefined]]);
+    store.set(key(), { ...draft("old"), choice: { ...choice, permissionMode: "full" } as typeof choice });
+    // A choice alone is no draft.
+    expect(store.set(key("local", "/other"), { ...draft(""), choice })).toBeUndefined();
+    store.flush();
+    expect(open(disk).get(key())?.draft).toEqual({ ...draft("old"), choice });
+    // What a version without it reads is as before.
+    expect(JSON.parse(disk.getItem(CREATE_DRAFT_STORAGE_KEY)!)).toMatchObject({ version: 1, entries: [[key(), { draft: draft("old") }], [key("local", "/broken"), { draft: draft("kept") }]] });
   });
 
   it("ignores malformed records and refuses oversized documents without replacing the last draft", () => {

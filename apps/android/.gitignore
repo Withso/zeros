@@ -3,6 +3,8 @@
 /build/
 /app/build/
 /cloud/build/
+/composer/build/
 /core/build/
 /design/build/
+/home/build/
 /local.properties

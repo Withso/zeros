@@ -15,6 +15,9 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountData
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthFailure
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.SavedChats
+import build.zeros.core.chat.Transcript
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -35,7 +38,8 @@ public class AccountStore(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clock: Clock = Clock.systemUTC(),
 ) : AccountData,
-    SavedReads {
+    SavedReads,
+    SavedChats {
     private val context = context.applicationContext
     private val folder = context.noBackupFilesDir.resolve("accounts")
     private val lane = Mutex()
@@ -56,7 +60,10 @@ public class AccountStore(
             val current = me.organizations.mapTo(mutableSetOf()) { it.id.lowercase() }
             organizations[account] = current
             val row = row(SavedReadOwner.Account, ME, WireJson.encodeToString(me), clock.instant())
-            ignoringFailure { database(account).savedReads().openAs(row, current) }
+            ignoringFailure {
+                database(account).chats().eraseOrganizationsExcept(current)
+                database(account).savedReads().openAs(row, current)
+            }
         }
 
     override suspend fun me(account: AccountKey): MeResponse? =
@@ -124,6 +131,65 @@ public class AccountStore(
                     erased = erased.map { row(it.owner, it.name) },
                     saved = saved.map { row(it.owner, it.name, it.value.orEmpty(), at) },
                 )
+            }
+        }
+
+    override suspend fun transcript(
+        account: AccountKey,
+        chat: ChatAddress,
+    ): Transcript? =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn null
+            try {
+                ignoringFailure { database(account).chats().read(chat.name) }
+            } catch (_: SerializationException) {
+                null
+            }
+        }
+
+    override suspend fun save(
+        account: AccountKey,
+        chat: ChatAddress,
+        transcript: Transcript,
+        last: Transcript?,
+    ): Boolean =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn false
+            ignoringFailure { database(account).chats().save(chat.name, transcript, last) } != null
+        }
+
+    override suspend fun erase(
+        account: AccountKey,
+        chat: ChatAddress,
+    ): Unit =
+        inTurn {
+            if (account !in admitted) return@inTurn
+            ignoringFailure { database(account).chats().erase(chat.name) }
+        }
+
+    override suspend fun eraseWorkspace(
+        account: AccountKey,
+        placement: Placement,
+        workspaceId: String,
+    ): Unit =
+        inTurn {
+            if (account !in admitted) return@inTurn
+            ignoringFailure {
+                database(account).chats().eraseWorkspace(placement.wireName, workspaceId.lowercase())
+            }
+        }
+
+    override suspend fun eraseOthers(
+        account: AccountKey,
+        organizationId: String,
+        placement: Placement,
+        workspaceIds: Set<String>,
+    ): Unit =
+        inTurn {
+            if (account !in admitted) return@inTurn
+            val kept = workspaceIds.mapTo(mutableSetOf()) { it.lowercase() }
+            ignoringFailure {
+                database(account).chats().eraseWorkspacesExcept(organizationId.lowercase(), placement.wireName, kept)
             }
         }
 

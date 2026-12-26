@@ -1690,6 +1690,17 @@
   cursor: var(--design-tool-cursor, crosshair) !important;
 }
 
+/* A drawing tool draws there too: a press never takes the selection's handles. */
+[data-design-canvas-viewport]:where([data-design-active-tool="frame"], [data-design-active-tool="rectangle"], [data-design-active-tool="text"])
+  :where(
+    [data-design-resize-edge],
+    [data-design-resize-handle],
+    [data-design-radius-handle],
+    [data-design-inline-spacing]
+  ) {
+  pointer-events: none !important;
+}
+
 /* While the canvas pans (Hand tool or a held Space), handles show the hand
  * and a selected live page lets the drag through to the canvas. */
 [data-design-canvas-viewport].cursor-grab

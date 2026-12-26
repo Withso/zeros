@@ -1,3 +1,4 @@
+import { describeWorkbenchFailure } from "../../../shell/workbench/tab-status-model";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -101,6 +102,18 @@ const soon = () => vi.advanceTimersByTimeAsync(200);
 const writes = () => computer.changes.filter(([operation]) => operation === "PTY_WRITE").map(([, params]) => params.data);
 
 describe("a terminal on a paired computer", () => {
+  it.each([
+    ["workspace-terminal-limit", "Four terminals are open in this workspace. Close one and try again."],
+    ["host-terminal-limit", "Too many terminals are open on studio. Close one and try again."],
+    ["host-operation-failed", "Couldn't load the terminal."], // Older computer.
+  ])("offers a retry after %s without displaying arbitrary host text", async (code, message) => {
+    computer.answer = () => ({ ok: false, reason: "failed", error: { code, message: "untrusted" } });
+    const error = await open().catch(error => error);
+    expect(describeWorkbenchFailure("terminal", error)).toMatchObject({ tone: "error", action: "Retry", message });
+    computer.answer = undefined;
+    expect(await open()).toMatchObject({ sessionId: tab });
+  });
+
   it("opens there, shows what it prints, and takes typing, a new size and closing", async () => {
     const stop = watchRemoteTerminalView(tab, true);
     expect(await open()).toMatchObject({ sessionId: tab, cwd: key, cols: 80, rows: 24 });

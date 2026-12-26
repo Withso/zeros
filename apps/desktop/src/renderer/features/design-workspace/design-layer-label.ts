@@ -88,14 +88,15 @@ export function designFrameLayerLabel(
 /** Names are authored metadata; the type vocabulary above still owns icons
  * and editing capabilities, regardless of what a person calls the layer. */
 export function designRuntimeLayerDisplayName(
-  layer: DesignRuntimeLayerLabelInput & { name?: string | null; layerName?: string },
+  layer: DesignRuntimeLayerLabelInput & { oid?: string; name?: string | null; layerName?: string },
 ): string {
   const authored = layer.layerName?.trim();
   if (authored) return authored;
   const name = layer.name?.trim();
-  return name && name !== layer.tag
-    ? name
-    : designRuntimeLayerLabel(layer);
+  if (name && name !== layer.tag) return name;
+  const label = designRuntimeLayerLabel(layer);
+  // The frame on screen gets the name from the file with its next document.
+  return label === "Frame" && layer.oid?.startsWith("rectangle-") ? "Rectangle" : label;
 }
 
 export function designFrameDisplayName(frame: {

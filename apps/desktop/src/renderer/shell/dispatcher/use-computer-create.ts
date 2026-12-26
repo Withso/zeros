@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
-import { withPick } from "../../platform/bridge/remote-chat-queues";
+import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { type RemoteChatChoice, withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
@@ -12,7 +13,7 @@ import { remoteBox } from "../../features/remote-hosts/letters-only";
 import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
-import { createDrafts, remoteDraftKey, type RemoteCreateDraft } from "../../features/remote-hosts/remote-create-drafts";
+import { createDrafts, type KeptChoice, remoteDraftKey, type RemoteCreateDraft, type RemoteDraftScope } from "../../features/remote-hosts/remote-create-drafts";
 import { createContent, filesAreReady, keptFiles } from "../../features/remote-hosts/remote-create-files";
 import {
   createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
@@ -38,6 +39,7 @@ const EMPTY: RemoteCreateDraft = { text: "" };
 const mark = ({ text, files = [] }: RemoteCreateDraft) => JSON.stringify([text, files.map(file => file.attachmentId)]);
 const written = (typed: ReturnType<ComposerEditorApi["serialize"]>): RemoteCreateDraft =>
   typed ? { text: typed.isEmpty ? "" : typed.displayText, files: keptFiles(typed.attachments) } : EMPTY;
+const choiceOf = (agent: RemoteAgentProvider, { modelId = null, effort, speed }: Partial<RemoteChatChoice>): KeptChoice => ({ agent, modelId, ...(effort && { effort }), ...(speed && { speed }) });
 const NO_ROWS: ReturnType<NonNullable<ReturnType<typeof activeRemoteHostBridge>>["rows"]["view"]> = [];
 
 export interface RemoteRepository {
@@ -89,17 +91,40 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const begins = beginningOf(base, target, sources.defaultBranch);
   const pickBase = (next: DispatcherBase | null) => pick({ base: next && repository ? { repositoryId: repository.repositoryId, base: next } : null });
   const pickTarget = (next: string | null) => pick({ target: next && repository ? { repositoryId: repository.repositoryId, branch: next } : null });
-  const agentIn = (rows: typeof agents) => agentForNewChat(rows?.filter(row => !agentReason(row)) ?? [], picked.agent ?? null);
+  const [last, setLast] = useState<RemoteDraftScope | null>(picked.repositoryId ? { account, hostId, repositoryId: picked.repositoryId } : null);
+  /** The box's repository isn't offered any more, and words for it stand there. */
+  const gone = last?.repositoryId && last.account === account && last.hostId === hostId && createDrafts.get(last) && !repositories.some(row => row.repositoryId === last.repositoryId) ? last : null;
+  const goneFlow = gone && createFor(gone)?.snapshot().phase;
+  /** Offline its list may be an old one, and a message on its way belongs to its own repository. */
+  const waits = !!gone && (!host?.connected || (!!goneFlow && goneFlow !== "failed"));
+  const shownId = waits ? gone.repositoryId : repository?.repositoryId ?? null;
+  const scope = useMemo(() => ({ account, hostId, repositoryId: shownId }), [account, hostId, shownId]);
+  const saved = !empty && createDrafts.get(scope) || EMPTY, { text } = saved;
+  /** A text brings its own model, while its computer still has it. */
+  const keptIn = (rows: typeof agents): KeptChoice | undefined => {
+    const { choice } = saved, row = choice && rows?.find(row => row.provider === choice.agent);
+    return row && !agentReason(row) && (choice.modelId === null || !row.models || row.models.some(({ id }) => id === choice.modelId)) ? choice : undefined;
+  };
+  const agentIn = (rows: typeof agents) => agentForNewChat(rows?.filter(row => !agentReason(row)) ?? [], keptIn(rows)?.agent ?? picked.agent ?? null);
+  const picksIn = (rows: typeof agents, provider: RemoteAgentProvider) => {
+    const kept = keptIn(rows), picks = choices[provider] ?? {};
+    if (kept?.agent !== provider) return picks;
+    const { agent: _, speed, ...model } = kept;
+    return withPick(picks, { ...model, speed: chatSpeed(speed) });
+  };
   const agent = agentIn(agents), [asking, setAsking] = useState(false), [unread, setUnread] = useState<string>();
   useOwnModels();
-  const choice = agent ? startChoice(agent, choices[agent.provider] ?? {}) : { modeId: null, modelId: null }, shown = agent && !empty ? shownModel(agent, choice) : undefined;
-  const pickModel = (provider: RemoteAgentProvider, change: ModelChange) => pick({ agent: provider, choices: { ...choices, [provider]: withPick(choices[provider] ?? {}, change) } });
+  const choice = agent ? startChoice(agent, picksIn(agents, agent.provider)) : { modeId: null, modelId: null }, shown = agent && !empty ? shownModel(agent, choice) : undefined;
+  const pickModel = (provider: RemoteAgentProvider, change: ModelChange) => {
+    const next = withPick(choices[provider] ?? {}, change);
+    if (saved !== EMPTY) createDrafts.set(scope, { ...saved, choice: choiceOf(provider, next) });
+    pick({ agent: provider, choices: { ...choices, [provider]: next } });
+  };
   const offered = useMemo(() => offeredAgents(agents ?? []), [agents]);
   const catalog = useMemo(() => offeredCatalog(offered.find(row => row.id === agent?.provider)?.models ?? []), [agent?.provider, offered]);
 
-  const scope = useMemo(() => ({ account, hostId, repositoryId: repository?.repositoryId ?? null }), [account, hostId, repository?.repositoryId]);
   const answer = useFilesAnswer(bridge, hostId, active && !!host?.connected), takesFiles = answer ?? bridge?.takesFiles(hostId) ?? false;
-  const flow = createFor(scope), saved = !empty && createDrafts.get(scope) || EMPTY, { text } = saved;
+  const flow = createFor(scope);
   /** What the box shows. Files that their computer doesn't take stay out of it. */
   const draft = takesFiles ? saved : { text }, drafted = mark(draft);
   const preview = useCreateAttachmentPreview(active, remoteDraftKey(scope));
@@ -119,7 +144,8 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       const typed = serialize();
       if (!typed) return;
       const now = written(typed);
-      if (mark(now) !== drafted) createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files });
+      if (mark(now) !== drafted) createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files,
+        choice: saved.choice ?? (picked.agent && choiceOf(picked.agent, choices[picked.agent] ?? {})) });
       preview.changed(typed.attachments);
     },
     initialContent: useRef(createContent(draft)).current,
@@ -137,21 +163,26 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
 
   const chooseRepository = (repositoryId: string) => {
     const next = { ...scope, repositoryId };
-    // What is typed goes along, unless something is waiting there already.
-    if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents) {
-      createDrafts.set(next, saved);
-      createDrafts.delete(scope);
+    if (waits) {
+      createDrafts.moveInto(gone, next);
+      setLast(next);
     }
+    // What is typed goes along, unless something is waiting there already.
+    else if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents)
+      createDrafts.moveInto(scope, next);
     pick({ repositoryId });
   };
   // Written before a repository was known, here or for another place.
   useEffect(() => {
     if (!scope.repositoryId || empty) return;
-    const before = { ...scope, repositoryId: null }, written = createDrafts.get(before);
-    if (!written) return;
-    if (!createDrafts.get(scope)) createDrafts.set(scope, written);
-    createDrafts.delete(before);
+    createDrafts.moveInto({ ...scope, repositoryId: null }, scope);
   }, [scope, empty]);
+  // Where nobody may run an agent the box is hidden, so the words wait for the next repository.
+  useLayoutEffect(() => {
+    if (waits || (gone && empty)) return;
+    if (gone) createDrafts.moveInto(gone, scope);
+    setLast(scope);
+  }, [empty, gone, scope, waits]);
   const holding = phase !== undefined && phase !== "failed";
   const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;
@@ -205,7 +236,7 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       // With a list, the line under the box says that none can.
       if (!starter) return rows ? undefined : setUnread(refusalText(undefined));
     }
-    const { provider: agentId } = starter, choice = startChoice(starter, choices[agentId] ?? {});
+    const { provider: agentId } = starter, choice = startChoice(starter, picksIn(lists?.view(hostId)?.agents ?? agents, agentId));
     // Its workspace is there: another try is only for what is missing in it.
     if (flow?.snapshot().workspaceId) return retryCreate(flow, { agentId, choice, hold });
     startCreate({ ...made, agentId, choice, hold });
