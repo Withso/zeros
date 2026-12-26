@@ -71,6 +71,15 @@ describe("where a drawn layer lands", () => {
     const first = { ...c, styles: { ...c.styles, order: "-1" } };
     expect(await drawn(root, [a, b, { ...first, rect: { ...first.rect, x: -110 } }], -90)).toEqual({ beforeId: "c", order: -1 });
   });
+  it("lands between two layers that stand in another order in the source", async () => {
+    const ordered = (child: DesignRuntimeNodeDetails, order: string, x: number) =>
+      ({ ...child, rect: { ...child.rect, x }, styles: { ...child.styles, order } });
+    const row = [ordered(a, "3", 240), ordered(b, "1", 0), ordered(c, "2", 120)];
+    expect(await drawn(root, row, 105)).toEqual({ beforeId: null, order: 1 });
+    expect(await drawn(root, row, 125)).toEqual({ beforeId: "c", order: 2 });
+    expect(await drawn(root, row, 215)).toEqual({ beforeId: null, order: 2 });
+    expect(await drawn(root, row, 245)).toEqual({ beforeId: "a", order: 3 });
+  });
   it("keeps its exact place in a frame without auto layout, and goes last where nothing can be measured", async () => {
     expect(await drawn(node("root", null, 0, 0, 600, 400, "block"), [a, b], 10)).toBeNull();
     expect(await drawn(root, [], 10)).toBeNull();

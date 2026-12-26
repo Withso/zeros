@@ -650,7 +650,14 @@ export async function runDesignWordsWithoutTextSmoke({ page, check }) {
     await page.waitForTimeout(600);
     await page.keyboard.press("r");
     await expect(canvas).toHaveAttribute("data-design-active-tool", "rectangle");
-    await page.keyboard.press("Escape");
+    const frame = page.locator('[data-design-frame="home.html"]'), width = (await frame.boundingBox()).width;
+    for (const [zoom, larger] of [["Shift+Digit0", true], ["Shift+Digit1", false]]) {
+      await page.keyboard.press("v");
+      await page.keyboard.press(zoom);
+      await expect.poll(async () => (await frame.boundingBox()).width > width * 2).toBe(larger);
+      await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
+      await page.waitForTimeout(400);
+    }
   }
   check("words typed beside a text neither change the design nor take a tool, and a single letter still does", true);
 }

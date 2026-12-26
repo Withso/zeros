@@ -163,7 +163,12 @@ export async function designDrawnPlace(
   const targets = await runtime.getLayoutTargets().catch(() => []);
   const children = inVisualOrder(targets.filter((target) => target.layout?.parentId === parent.oid && inFlow(target)));
   const place = designFlowPlace(parent, children, point);
-  return place && { beforeId: place.beforeId, order: Math.trunc(Number(place.nearest.styles.order)) || 0 };
+  if (!place) return null;
+  const orderOf = (child: DesignRuntimeNodeDetails | undefined) => Math.trunc(Number(child?.styles.order)) || 0;
+  const order = orderOf(place.nearest), next = children.find(({ oid }) => oid === place.beforeId);
+  // The next one seen may stand earlier in the source with an order of its
+  // own. Then nothing of this order follows, so the end is the right place.
+  return { beforeId: next && orderOf(next) === order ? next.oid : null, order };
 }
 
 /** Build ancestry, stacking, and flow order once per gesture. Pointer samples

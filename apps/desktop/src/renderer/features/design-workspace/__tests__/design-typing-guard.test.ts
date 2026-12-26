@@ -42,7 +42,7 @@ beforeEach(() => {
   window.addEventListener("keydown", listen);
   stop = guardDesignTyping({
     owns: ({ target }) => target === canvas,
-    command: ({ key }) => key === "v" ? "back" : "AH".includes(key) ? "saves" : "htfarslS".includes(key) ? "changes" : null,
+    command: ({ key }) => key === "v" ? "back" : "AH".includes(key) ? "saves" : "htfarslS!]".includes(key) ? "changes" : null,
     remember: () => { const before = tool; return () => { tool = before; }; },
   });
 });
@@ -107,6 +107,15 @@ describe("shortcuts", () => {
     press("v", 1_000);
     for (const key of ["Delete", "h", "Enter", "r", " "]) press(key, 80);
     expect(pressed).toEqual(["v", "Delete", "h", "Enter", "r", " "]);
+  });
+  it("may be followed at once by a key that zooms or brings to the front", () => {
+    press("r", 1_500);
+    for (const key of ["v", "!", "]"]) press(key);
+    expect(pressed).toEqual(["r", "v", "!", "]"]);
+    expect(tool).toBe("v");
+    type("hello!");
+    expect(pressed).not.toContain("l");
+    expect(pressed.filter((key) => key === "!")).toHaveLength(1);
   });
   it("count one letter pressed again and again as no word, and leave other keys alone", () => {
     press("s", 1_000);

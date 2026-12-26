@@ -7213,6 +7213,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     owns: ({ target }) => !gestureCancelRef.current && !isEditableHotkeyTarget(target) && (target === document.body ? designFocusOwnerRef.current
       : target instanceof Node && !!viewportRef.current?.contains(target) && !(target instanceof Element && target.closest("[data-design-canvas-ask]"))),
     command: (event) => {
+      if (!/^\p{L}$/u.test(event.key)) return designCameraShortcut(event) || (newDesignTab && (designStackShortcut(event) || "+=-".includes(event.key))) ? "changes" : null;
       const one = (letters: string) => letters.split("").some((letter) => matchesShortcutLetter(event, letter));
       if (event.shiftKey) return one(newDesignTab ? "ahn" : "an") ? "saves" : newDesignTab && one("s") ? "changes" : null;
       return one("v") ? "back" : one(newDesignTab ? "htfarsl" : "htfar") ? "changes" : null;

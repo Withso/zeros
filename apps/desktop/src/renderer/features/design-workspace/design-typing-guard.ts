@@ -25,7 +25,7 @@ export type DesignLetterCommand = "changes" | "saves" | "back";
 export interface DesignTypingHost {
   /** Whether a key without a text field would be a command of the canvas. */
   owns(event: KeyboardEvent): boolean;
-  /** What this letter does as a command. */
+  /** What this key does as a command. */
   command(event: KeyboardEvent): DesignLetterCommand | null;
   /** Reads what single letters change, and gives back what puts it right. */
   remember(): () => void;
@@ -66,7 +66,8 @@ export function guardDesignTyping({ owns, command, remember }: DesignTypingHost)
     const now = event.timeStamp, letter = LETTER.test(event.key);
     if (now - last > (word ? REST_MS : RHYTHM_MS)) rest();
     if (word) { last = now; claim(event); return; }
-    if (TYPED.has(event.key) && letters <= QUICK_SAVES) { act(); rest(); return; }
+    // So are the keys that zoom or bring to the front.
+    if ((TYPED.has(event.key) || (!letter && !other && command(event))) && letters <= QUICK_SAVES) { act(); rest(); return; }
     if (event.repeat) return;
     if (!letter && !letters) return;
     // One letter pressed again and again is no word.
