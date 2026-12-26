@@ -44,8 +44,8 @@ nonisolated enum SessionTaskWatch: Equatable, Sendable {
                    stored: @autoclosure () -> Set<String>, _ background: SessionBackground) -> Self {
         switch state {
         case .running?: break
-        case .stopped?, .stopping?: return .asleep
-        default: return .rest
+        case nil, .creating?, .starting?: return .rest
+        default: return .asleep
         }
         guard let agent else { return .rest }
         let hears = turnRuns || tasksGoOn || background.owed || !stored().isSubset(of: background.leftovers)

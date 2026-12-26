@@ -20,7 +20,8 @@ struct SessionHelperPage: View {
                     items(helper)
                 }
             }
-            .padding(.horizontal, SessionMetrics.margin).padding(.top, 10).padding(.bottom, 30)
+            // Apple's bar ends 10 points under its buttons, so 4 more make the 14 of the frame.
+            .padding(.horizontal, SessionMetrics.margin).padding(.top, 4).padding(.bottom, 30)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .sessionFollowsEnd(helper?.state == .running)

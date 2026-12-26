@@ -36,7 +36,8 @@ struct SessionHelpersTests {
     }
 
     @Test func aTaskFindsItsHelper() {
-        let rows = rows([helper("mac", line: "Reading run-stream.tsx", task: "a1")], [task("a1", .agent, name: "Agent"), task("b1", command: "pnpm dev")])
+        let rows = rows([helper("mac", line: "Reading run-stream.tsx", task: "a1")],
+                        [task("a1", .agent, name: "Agent"), task("b1", command: "pnpm dev")])
         #expect(rows.agents == [.init(id: "a1", name: "Mac", line: "Reading run-stream.tsx", since: 2_000, opens: .helper("mac"))])
         #expect(rows.tasks == [.init(id: "b1", name: "pnpm dev", line: "Running", since: 2_000, opens: .task("b1"))])
     }

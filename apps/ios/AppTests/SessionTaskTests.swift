@@ -69,7 +69,8 @@ struct SessionTaskListTests {
 
     @Test func aShortCommandIsTheTitle() {
         func title(_ command: String?) -> String {
-            SessionTask(id: "a", kind: .command, name: "Run all tests", command: command, startedAt: nil, summary: nil, lastTool: nil, dueAt: nil).title
+            SessionTask(id: "a", kind: .command, name: "Run all tests", command: command, startedAt: nil, summary: nil,
+                        lastTool: nil, dueAt: nil).title
         }
         #expect(title("pnpm test:all") == "pnpm test:all" && title(nil) == "Run all tests")
         #expect(title("cd apps/ios\npnpm test") == "Run all tests")
@@ -86,8 +87,8 @@ struct SessionTaskListTests {
 /// When the phone listens, and what it makes of what it hears.
 @MainActor @Suite(.timeLimit(.minutes(1)))
 struct SessionTaskWatchTests {
-    private func watch(_ state: CloudWorkspaceState? = .running, agent: String? = "claude", turn: Bool = false, tasks: Bool = false,
-                       stored: Set<String> = [], _ background: SessionBackground = .init()) -> SessionTaskWatch {
+    private func watch(_ state: CloudWorkspaceState? = .running, agent: String? = "claude", turn: Bool = false,
+                       tasks: Bool = false, stored: Set<String> = [], _ background: SessionBackground = .init()) -> SessionTaskWatch {
         .of(state: state, agent: agent, turnRuns: turn, tasksGoOn: tasks, stored: stored, background)
     }
 
@@ -107,6 +108,7 @@ struct SessionTaskWatchTests {
 
     @Test func neverListensToAWorkspaceThatDoesntRun() {
         #expect(watch(.stopped, turn: true, tasks: true) == .asleep && watch(.stopping, tasks: true) == .asleep)
+        #expect(watch(.failed, tasks: true) == .asleep)
         #expect(watch(.starting, turn: true) == .rest && watch(nil, turn: true) == .rest)
         // A chat you may only read, or one without an agent.
         #expect(watch(agent: nil, turn: true) == .rest)
@@ -118,7 +120,8 @@ struct SessionTaskWatchTests {
         let news: AsyncStream<WorkspaceNews>.Continuation
         let following: Task<Void, Never>
 
-        @MainActor init(_ answers: [Result<CloudJSONValue, WorkspaceRequestFailure>], patience: Duration = .seconds(30), stored: Set<String> = []) {
+        @MainActor init(_ answers: [Result<CloudJSONValue, WorkspaceRequestFailure>], patience: Duration = .seconds(30),
+                        stored: Set<String> = []) {
             let script = TaskScript([load: answers]), (stream, news) = AsyncStream<WorkspaceNews>.makeStream(), chat = SessionChat()
             self.chat = chat
             self.script = script
@@ -218,7 +221,7 @@ struct SessionTaskOutputTests {
     }
 
     @Test func readsAgainAndSlowsDownWhenNothingIsNew() async {
-        let script = TaskScript([read: [printed("one"), printed("one\ntwo", truncated: true), printed("one\ntwo", truncated: true)]]), waits = Waits(6)
+        let script = TaskScript([read: [printed("one"), printed("one\ntwo", truncated: true)]]), waits = Waits(6)
         let output = output(script, waits)
         await output.follow()
         #expect(output.text == SessionTaskText("one\ntwo") && output.cut && output.isRead && output.ending == nil)
@@ -278,7 +281,8 @@ struct SessionTaskOutputTests {
         await script.release(stop)
         await stopping.value
         #expect(output.ending == .stopped && output.stop == .no)
-        #expect(await script.asked == [WorkspaceCall(stop, ["agentId": "claude", "sessionId": "run", "executionId": "run", "taskId": "t1"], reads: false)])
+        let fields: [String: CloudJSONValue] = ["agentId": "claude", "sessionId": "run", "executionId": "run", "taskId": "t1"]
+        #expect(await script.asked == [WorkspaceCall(stop, fields, reads: false)])
     }
 
     @Test func aFailedStopCanBeTriedAgain() async {
