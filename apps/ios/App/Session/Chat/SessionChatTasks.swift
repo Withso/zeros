@@ -176,14 +176,14 @@ private struct SessionTaskFollower: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
-        content.task(id: scenePhase == .background ? .rest : model.taskWatch) {
-            guard scenePhase != .background else { return }
-            await model.chat.followTasks(model)
-        }
+        let watch = scenePhase == .background ? .rest : model.taskWatch
+        content
+            .task(id: watch) { if watch != .rest { await model.chat.followTasks(model) } }
+            .task(id: watch) { if watch != .rest { await model.chat.followRows(model) } }
     }
 }
 
 extension View {
-    /// Keeps `model.chat.tasks` up to date from here. One view of an open session does it.
+    /// Keeps `model.chat.tasks` and its newest rows up to date from here. One view of an open session does it.
     func sessionFollowsTasks(_ model: SessionModel) -> some View { modifier(SessionTaskFollower(model: model)) }
 }
