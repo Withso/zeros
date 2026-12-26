@@ -73,6 +73,8 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("new-7")
         XCTAssertFalse(element(app, "session-skeleton").waitForExistence(timeout: 2), "Nothing is loading")
         XCTAssertFalse(element(app, "session-timeline").exists)
+        XCTAssertEqual(app.buttons["session-title"].firstMatch.label, "New chat")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "A new chat waits for your words")
         shoot(app, "session-07-new")
     }
 

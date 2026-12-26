@@ -138,6 +138,8 @@ import ZerosCore
     @Test func aNewChatStandsOnTopUntilTheServerListsIt() async throws {
         let place = try await Place("chats-idle", chat: "brand-new"), model = place.model
         #expect(!model.isListed && model.listedChat.name == "New chat" && place.open.first == "brand-new" && place.open.count == 3)
+        let words = SessionTitleMenu.words(model)
+        #expect(words.title == "New chat" && words.place == SessionTitleMenu.title(model) && words.detail == model.row?.repository.repositoryName)
         #expect(model.isBlank)
         model.newChat()
         #expect(place.gone.isEmpty, "An empty new chat is there already")

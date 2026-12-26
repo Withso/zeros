@@ -44,7 +44,7 @@ struct SessionWordsView: View {
             .frame(width: width > 24 ? width - 24 : nil)
             .frame(maxHeight: 360, alignment: .top)
             .clipped()
-            .background(ZerosColor.surface)
+            .background(Color("bg3"))
     }
 }
 

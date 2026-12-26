@@ -21,6 +21,10 @@ struct SessionTimeline: View {
             case .chat: SessionTimelineScroll(model: model)
             }
         }
+        // A new chat has nothing to read, so you write at once.
+        .onChange(of: state == .empty && model.canWrite ? model.key : nil, initial: true) { _, new in
+            if new != nil { model.fieldFocused = true }
+        }
         // Both change by themselves: what didn't load is tried again when you come back, and when the network does.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, state == .failed || state == .offline { retry() }
