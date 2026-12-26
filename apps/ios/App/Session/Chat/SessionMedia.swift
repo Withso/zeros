@@ -153,7 +153,7 @@ extension SessionModel {
     /// Opens a file of the workspace as a sheet, at a line if one is named. `attachment`: the id of one you sent.
     func open(file path: String, line: Int? = nil, attachment: String? = nil) {
         let file = SessionDestination(id: "file-\(path)-\(line ?? 0)") {
-            AnyView(SessionFileSheet(path: path, line: line, attachment: attachment, model: self))
+            AnyView(SessionFilePage(path: path, line: line, attachment: attachment, model: self))
         }
         // From a sheet, such as a group's steps, it opens over that sheet.
         if sheet == nil { sheet = file } else { over = file }

@@ -3,7 +3,7 @@ import ZerosCore
 
 /// A file of the workspace as it is now, over the chat: its name and folder, its text with line numbers and colours, or
 /// its picture.
-struct SessionFileSheet: View {
+struct SessionFilePage: View {
     let path: String
     let line: Int?
     let attachment: String?
