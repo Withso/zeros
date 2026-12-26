@@ -70,10 +70,13 @@ private struct SessionSourceRows: View {
 
     var body: some View {
         Section {
-            SessionLinkRow(title: "Repository", value: source.repository.repositoryName, url: source.page)
-            SessionBranchRow(branch: source.branch)
-            SessionFactRow(title: "Started from", value: source.base)
-            if let request = source.request { SessionLinkRow(title: "Pull request", value: request, url: source.pull?.url) }
+            Group {
+                SessionLinkRow(title: "Repository", value: source.repository.repositoryName, url: source.page)
+                SessionBranchRow(branch: source.branch)
+                SessionFactRow(title: "Started from", value: source.base)
+                if let request = source.request { SessionLinkRow(title: "Pull request", value: request, url: source.pull?.url) }
+            }
+            .factRow()
         }
     }
 }
@@ -89,10 +92,13 @@ private struct SessionWorkspaceRows: View {
 
     var body: some View {
         Section {
-            if let state = SessionWorkspaceWords.state(row) { SessionFactRow(title: "State", value: state) }
-            SessionFactRow(title: "Runs in", value: String(localized: "Zeros Cloud"))
-            if let who = isYours ? String(localized: "You") : maker { SessionFactRow(title: "Made by", value: who) }
-            if let made { SessionFactRow(title: "Made on", value: SessionDay.moment(made)) }
+            Group {
+                if let state = SessionWorkspaceWords.state(row) { SessionFactRow(title: "State", value: state) }
+                SessionFactRow(title: "Runs in", value: String(localized: "Zeros Cloud"))
+                if let who = isYours ? String(localized: "You") : maker { SessionFactRow(title: "Made by", value: who) }
+                if let made { SessionFactRow(title: "Made on", value: SessionDay.moment(made)) }
+            }
+            .factRow()
         }
         .task(id: row.creatorUserId) {
             guard !isYours, let creator = row.creatorUserId else { return }
@@ -136,8 +142,12 @@ private struct SessionFactRow: View {
         }
         .font(.body)
         .frame(minHeight: 48).contentShape(.rect)
-        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
     }
+}
+
+private extension View {
+    /// On the row itself: a list doesn't look for it inside a button or a link.
+    func factRow() -> some View { listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)) }
 }
 
 private struct SessionLinkRow: View {
@@ -172,7 +182,7 @@ private struct SessionBranchRow: View {
         .accessibilityHint("Copies the branch’s name")
         .task(id: copied) {
             guard copied > 0 else { return }
-            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
             copied = 0
         }
     }

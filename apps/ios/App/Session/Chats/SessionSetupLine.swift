@@ -106,7 +106,6 @@ struct SessionSetupSheet: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .background(ZerosColor.canvas)
         }
         .task(id: tries) { await setup.follow() }
     }
