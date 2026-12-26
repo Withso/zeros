@@ -210,24 +210,30 @@ export function ViewedToggle({
 
 // ── misc ─────────────────────────────────────────────────────
 
-function FilePath({ path }: { path: string }) {
+const splitPath = (path: string) => {
   const nameStart = path.lastIndexOf("/") + 1;
+  return { folder: path.slice(0, nameStart), name: path.slice(nameStart) };
+};
+
+function FilePath({ folder, name }: { folder: string; name?: string }) {
   return (
     <span className="flex min-w-0">
-      {nameStart > 0 && <TruncateStart>{path.slice(0, nameStart)}</TruncateStart>}
-      <span data-file-name="" className="text-fg1 max-w-full shrink-0 truncate">{path.slice(nameStart)}</span>
+      {folder && <TruncateStart>{folder}</TruncateStart>}
+      {name && <span data-file-name="" className="text-fg1 max-w-full shrink-0 truncate">{name}</span>}
     </span>
   );
 }
 
-/** A file's path, its folder in the row's color and its name in fg1. The folder gives way first, from its start; a moved file shows both paths. */
+/** A file's path, its folder in the row's color and its name in fg1. The folder gives way first, from its start. A moved file shows where it was, too; its name only once unless that changed. */
 export function FilePathLabel({ path, oldPath }: { path: string; oldPath?: string | null }) {
-  if (!oldPath || oldPath === path) return <FilePath path={path} />;
+  const current = splitPath(path);
+  if (!oldPath || oldPath === path) return <FilePath {...current} />;
+  const old = splitPath(oldPath);
   return (
     <span className="flex min-w-0">
-      <FilePath path={oldPath} />
+      <FilePath folder={old.folder} name={old.folder && old.name === current.name ? undefined : old.name} />
       <span className="shrink-0 px-1.5">→</span>
-      <FilePath path={path} />
+      <FilePath {...current} />
     </span>
   );
 }

@@ -30,11 +30,21 @@ it("shortens the folder from its start and never the name before it", () => {
   expect(names()[0]!.className).toContain("shrink-0");
 });
 
-it("keeps both names of a moved file", () => {
+it("keeps both names of a renamed file", () => {
+  act(() => root.render(createElement(FilePathLabel, { path: "src/session/Dialog.tsx", oldPath: "src/legacy/Modal.tsx" })));
+  expect(host.textContent).toBe("src/legacy/Modal.tsx→src/session/Dialog.tsx");
+  expect(names().map((node) => node.textContent)).toEqual(["Modal.tsx", "Dialog.tsx"]);
+});
+
+it("names a file once when only its folder changed", () => {
   act(() => root.render(createElement(FilePathLabel, { path: "src/session/Dialog.tsx", oldPath: "src/legacy/Dialog.tsx" })));
-  expect(host.textContent).toBe("src/legacy/Dialog.tsx→src/session/Dialog.tsx");
   expect(folders()).toEqual(["src/legacy/", "src/session/"]);
-  expect(names()).toHaveLength(2);
+  expect(names().map((node) => node.textContent)).toEqual(["Dialog.tsx"]);
+});
+
+it("shows an edited file's path once, though its patch names it twice", () => {
+  act(() => root.render(createElement(FilePathLabel, { path: "docs/README.md", oldPath: "docs/README.md" })));
+  expect(host.textContent).toBe("docs/README.md");
 });
 
 it("shortens a very long name without a folder at its end", () => {
