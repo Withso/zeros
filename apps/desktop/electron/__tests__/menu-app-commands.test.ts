@@ -78,17 +78,17 @@ describe("app menu commands", () => {
       const item = (label: string) => items.find((entry) => entry.label === label);
       expect(["Actual Size", "Zoom In", "Zoom Out"].map((label) => item(label)?.accelerator))
         .toEqual(["CmdOrCtrl+0", "CmdOrCtrl+=", "CmdOrCtrl+-"]);
-      click(item("Zoom In"), true);
+      click(item("Zoom In"));
       expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(1.1);
       expect(readPersistedAppZoom(mocks.userData)).toBe(1.1);
       mocks.contents.zoom = 1.1;
-      click(item("Zoom Out"), true);
+      click(item("Zoom Out"));
       expect(mocks.contents.send.mock.calls).toEqual([
         ["zeros:event", { name: "app-zoom-changed", payload: 1.1 }],
         ["zeros:event", { name: "app-zoom-changed", payload: 1 }],
       ]);
       mocks.contents.zoom = 0.8;
-      click(item("Zoom Out"), false);
+      click(item("Zoom Out"));
       expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(0.8);
       expect(mocks.contents.send).toHaveBeenCalledTimes(2);
     } finally {
