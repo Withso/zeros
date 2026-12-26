@@ -1755,6 +1755,7 @@ function AgentChatBody({
           agents={agentsList}
           agentsPending={agentsWaking}
           agentsFailed={agentsFailed}
+          place={JSON.stringify([chatId, chatThread.folder])}
           organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
