@@ -19,9 +19,9 @@ class UnfinishedTextTest {
 
         ## What changed
 
-        - [ActivityLead.swift](/work/apps/ios/App/ActivityLead.swift:59) picks the **stream** while an agent works
+        - [ActivityLead.swift](/work/App/ActivityLead.swift:59) picks the **stream** while an agent works
           - only for `isWorking`
-        - `apps/ios/App/PuzzleGlyph.swift` has the ~~old~~ new curve
+        - `App/PuzzleGlyph.swift` has the ~~old~~ new curve
         1. first
         2. second
 

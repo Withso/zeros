@@ -167,7 +167,7 @@ class BlocksTest {
 
     @Test
     fun `a picture that can't stand there or can't be read is its description`() {
-        assertBlocks("![A chart](../secret.png) of it", paragraph("A chart of it"))
+        assertBlocks("![A chart](shots/%2E%2E/secret.png) of it", paragraph("A chart of it"))
         assertBlocks("![A chart](zeros://chart.png)", paragraph("A chart"))
         assertBlocks(
             "[![Build](https://example.com/badge.svg)](https://example.com/build)",

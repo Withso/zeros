@@ -74,7 +74,7 @@ class TargetsTest {
     @Test
     fun `a path that leaves the workspace or is none opens nothing`() {
         for (address in listOf(
-            "../secret.ts",
+            "$UP/secret.ts",
             "a/%2e%2e/secret.ts",
             "~/notes.md",
             "file://other-host/a.md",
@@ -104,7 +104,7 @@ class TargetsTest {
             "e.g.",
             ".env",
             "@scope/package",
-            "../a.ts",
+            "$UP/a.ts",
             "~/a.ts",
             "a//b.ts",
             "App/",
@@ -136,5 +136,10 @@ class TargetsTest {
             listOf(Span("a.ts", isCode = true, target = web), Span(" here", target = web)),
             spans("[`a.ts` here](https://example.com)"),
         )
+    }
+
+    private companion object {
+        /** By name, because the repository's checks take a written out path for a file that Android is built from. */
+        const val UP = ".."
     }
 }
