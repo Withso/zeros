@@ -20,6 +20,7 @@ export interface TranscriptAttachmentOptions extends TranscriptAuthority {
   client: WorkspaceRuntimeClient;
   timeoutMs?: number;
   probe?: boolean;
+  localToolId?: string;
   historyPayloads?: Map<string, string>;
   onSource?: (source: "worker" | "control-plane" | undefined) => void;
 }
@@ -69,7 +70,7 @@ function settled<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undef
   });
 }
 
-export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSCRIPT_TIMEOUT_MS, onSource, historyPayloads, probe }: TranscriptAttachmentOptions): WorkspaceClientTransport {
+export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSCRIPT_TIMEOUT_MS, onSource, historyPayloads, probe, localToolId }: TranscriptAttachmentOptions): WorkspaceClientTransport {
   const lifetime = new AbortController();
   const end = () => lifetime.abort();
   if (signal.aborted) end();
@@ -106,6 +107,8 @@ export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSC
       if (!wire) return refuse("unsupported");
       if (probe && sent.accepted.scope.placement === "local" && wire.op === "messages.windowOlder")
         wire.params = { ...(wire.params as WireRecord), probe: true };
+      if (localToolId && sent.accepted.scope.placement === "local" && wire.op === "messages.window")
+        wire.params = { ...(wire.params as WireRecord), localToolId };
       const response = await settled(client.request(wire as Parameters<WorkspaceRuntimeClient["request"]>[0],
         { timeoutMs, signal: lifetime.signal, historyCurrent: sent.current, historyPayloads, historyScope: workspaceScopeKey(sent.accepted.scope) }), lifetime.signal);
       if (lifetime.signal.aborted || session !== sent) return refuse("stale-connection");
@@ -131,15 +134,16 @@ type NativePageOptions = { timeoutMs: number; signal: AbortSignal; historyCurren
 type PageSource = "worker" | "control-plane";
 
 export async function readDesktopTranscript<T>(
-  client: WorkspaceRuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string; probe?: true },
-  timeoutMs: number, native: (options: NativePageOptions) => Promise<T>,
+  client: WorkspaceRuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string; probe?: true; localToolId?: string },
+  timeoutMs: number, native: (options: NativePageOptions) => Promise<T>, cancelled?: AbortSignal,
 ) {
   const target = parseCloudScopedId(chatId);
   const folder = target ? cloudWorkspaceKey(target) : undefined;
   const execution = attachmentKey(client, folder);
   const access = client.transcriptAccess(chatId);
   const authority = access.authority === "legacy" ? undefined : access.authority;
-  const signal = authority ? AbortSignal.any([access.signal, authority.signal]) : access.signal;
+  const lifetime = authority ? AbortSignal.any([access.signal, authority.signal]) : access.signal;
+  const signal = cancelled ? AbortSignal.any([lifetime, cancelled]) : lifetime;
   signal.throwIfAborted();
   const scope = authority ? WorkspaceScopeSchema.safeParse(authority.scope()).data : undefined;
   if (authority && !scope) throw new Error("Transcript scope is unavailable");
@@ -167,7 +171,7 @@ export async function readDesktopTranscript<T>(
     // Keep independently framed Local payloads outside the portable wire
     // envelope. Restore them only after the reader accepts the page and IDs.
     const historyPayloads = target ? undefined : new Map<string, string>();
-    const transport = transcriptAttachment({ client, scope: authority.scope, signal, timeoutMs, historyPayloads, probe: cursor.probe, onSource: value => { source = value; } });
+    const transport = transcriptAttachment({ client, scope: authority.scope, signal, timeoutMs, historyPayloads, probe: cursor.probe, localToolId: cursor.localToolId, onSource: value => { source = value; } });
     const opened = await openWorkspaceReader(transport, scope, ["transcript"], signal);
     if (!opened.ok) throw new Error("Transcript connection unavailable: " + opened.code);
     try {
@@ -188,7 +192,8 @@ export async function readDesktopTranscript<T>(
       opened.value.close();
     }
   };
-  const window = target ? await read() : await client.localTranscriptPage(
+  // The live tool queue owns cancellation and coalescing per result.
+  const window = target || cursor.localToolId ? await read() : await client.localTranscriptPage(
     JSON.stringify([identity, execution, limit, cursor.beforeMsgId, timeoutMs, cursor.probe]), authority.signal, read);
   if (!current()) throw new Error("Transcript access changed");
   return { window, source };

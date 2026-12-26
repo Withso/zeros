@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { LocalToolResults } from "../local-tool-results";
 import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
 import { BLANK, canBatchLocalTranscriptUpdate, useSessionsStore } from "../sessions-store";
 import { createRunningChatAdoption } from "../adopt-running-chats";
@@ -73,7 +74,9 @@ function harness() {
   };
   let onSend: ((message: Record<string, unknown>) => void) | undefined;
   const send = vi.fn((message: Record<string, unknown>) => onSend?.(message));
+  const readLocalTool = vi.fn();
   const bridge = {
+    readLocalTool,
     on(type: string, handler: Handler) {
       const set = handlers.get(type) ?? new Set<Handler>();
       set.add(handler);
@@ -101,6 +104,7 @@ function harness() {
   const trackAgentPermissionDecided = vi.fn();
   const context: Record<string, unknown> = {
     cloudPrompts: { observe: vi.fn() },
+    LocalToolResults, getStore: useSessionsStore.getState, subscribeChatsInView: () => () => {}, chatInView: () => true,
     bridge, document, flushLocalNotificationsRef, isCloudWorkspace, isRemoteSession, executionIdentities, slotIdentities, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
     markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided, trackAgentPromptFinished: vi.fn(),
@@ -127,7 +131,7 @@ function harness() {
   let notifications = 0;
   const unsubscribe = useSessionsStore.subscribe(() => { notifications += 1; });
   return {
-    emit, send, release, activity, producedOutput,
+    emit, send, release, activity, producedOutput, readLocalTool,
     frame() {
       const callbacks = [...frames.values()];
       frames.clear();
@@ -223,6 +227,31 @@ afterEach(() => {
 });
 
 describe("agent notifications while animation frames are suspended", () => {
+  const remote = { owner: "remote", cwd: "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555",
+      chat: "remote-chat", route: "remote-execution" };
+  it.each([...placements, remote])("$owner only fetches Local results and keeps the next reply in order", async placement => {
+    open(placement, "codex");
+    useSessionsStore.getState().patchSession(placement.chat, { transcriptState: "resident" });
+    const h = start();
+    const event = (update: object) => ({
+      agentId: "codex", chatId: placement.chat, notification: { sessionId: placement.route, update: { toolCallId: "a", ...update } },
+    });
+    h.readLocalTool.mockResolvedValue({ id: "tool-a", kind: "tool", toolCallId: "a", title: "Inspect",
+      status: "completed", rawOutput: "full", createdAt: 1, updatedAt: 2 });
+    h.emit("AGENT_SESSION_UPDATE", event({ sessionUpdate: "tool_call", title: "Inspect", status: "in_progress" }));
+    h.emit("AGENT_SESSION_UPDATE", { ...event({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: "fallback" }),
+      localToolResult: "tool-a" });
+    h.emit("AGENT_SESSION_UPDATE", chunk(placement, "later"));
+    h.frame();
+    await Promise.resolve();
+    const local = placement.owner !== "cloud" && placement.owner !== "remote";
+    expect(h.readLocalTool).toHaveBeenCalledTimes(local ? 1 : 0);
+    expect(slot(placement.chat).messages).toMatchObject([
+      { id: "tool-a", status: "completed", rawOutput: local ? "full" : "fallback" },
+      { kind: "text", text: "later" },
+    ]);
+  });
+
   it.each(placements)("$owner answers a chat-policy permission at once", (placement) => {
     open(placement);
     allowShell(placement);
@@ -239,8 +268,6 @@ describe("agent notifications while animation frames are suspended", () => {
   });
 
   it("never answers a chat-policy permission for a remote session", () => {
-    const remote = { owner: "remote", cwd: "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555",
-      chat: "remote-chat", route: "remote-execution" };
     open(remote);
     allowShell(remote);
     const h = start();

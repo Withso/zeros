@@ -4,6 +4,7 @@ import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, CloudPromptReceiptFrameSchema, CloudPro
   type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure, resetCloudConnectBackoff } from "./cloud-connect-backoff";
 // Shared desktop/Linux transport. Environment ports carry no workspace authority.
+import { restoreLocalOutput, type LocalToolFrame } from "../../../../shared/local-tool-output";
 import type { BridgeMessage } from "./messages";
 import { createMessageId } from "./messages";
 import { BRIDGE_GREETING_VERSION } from "@zeros/protocol/version";
@@ -49,7 +50,10 @@ export function parseInboundBridgeWebSocketFrame(
   }
   try {
     const message = safeParseBridgeMessage(JSON.parse(raw) as unknown);
-    return message?.source === "engine" ? message : null;
+    if (message?.source !== "engine") return null;
+    if (message.type === "AGENT_SESSION_UPDATE" && "localToolCopies" in message &&
+        (!Array.isArray(message.localToolCopies) || !restoreLocalOutput(message as LocalToolFrame))) return null;
+    return message;
   } catch {
     return null;
   }

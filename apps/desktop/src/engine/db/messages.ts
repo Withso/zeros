@@ -511,6 +511,14 @@ export function windowOlderChatMessages(
   return windowChatMessagesPage(chatId, limit, cursor.ord, include).messages;
 }
 
+/** A live result can be several bounded pages behind the newest message. */
+export function windowToolMessage(chatId: string, msgId: string) {
+  flushStreamingChatMessages(chatId);
+  const row = openZerosDb().prepare(`${WINDOW_COLUMNS} WHERE chat_id = ? AND msg_id = ? AND kind = 'tool'`)
+    .get(chatId, msgId) as MsgDbRow | undefined;
+  return row && persisted(row);
+}
+
 /** Read the same projection as the page. A deletion or a newer revision
  * invalidates the offset, even if the replacement has exactly the same size. */
 export function windowMessagePayload(chatId: string, msgId: string, after: number) {

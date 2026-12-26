@@ -27,6 +27,7 @@ import {
 } from "@zeros/protocol/schemas";
 import { ENGINE_PORT_SPAN } from "../runtime";
 import { TERMINAL_HISTORY_SNAPSHOT_PATH } from "../../../shared/terminal-history";
+import { localToolJson } from "./local-tool-result";
 import type { EngineMessage } from "../types";
 import type { Transport, TransportClient } from "./types";
 
@@ -168,8 +169,12 @@ const NON_ASCII = /[\u0080-\uffff]/g;
  * text mostly in another script stays as written: it is two-byte either way,
  * and escaping would only grow it. */
 export function engineMessageJson(message: unknown): string {
-  const text = JSON.stringify(message);
-  if (text.length < ENGINE_ASCII_MESSAGE_MIN) return text;
+  const update = (message as EngineMessage | null)?.type === "AGENT_SESSION_UPDATE";
+  const text = update
+    ? localToolJson(message as Extract<EngineMessage, { type: "AGENT_SESSION_UPDATE" }>)
+    : JSON.stringify(message);
+  // A tool update already checked its UTF-8 budget. Don't grow it past the limit.
+  if (text.length < ENGINE_ASCII_MESSAGE_MIN || (update && text.length > MAX_BRIDGE_FRAME_BYTES / 6)) return text;
   // UTF-8 bytes beyond one per character: none when every character is ASCII.
   const extra = Buffer.byteLength(text, "utf8") - text.length;
   if (extra === 0 || extra > text.length / 64) return text;

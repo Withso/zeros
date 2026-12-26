@@ -411,6 +411,7 @@ import {
   windowChatMessagesPage,
   windowOlderChatMessages,
   previousMessageHeader,
+  windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
   searchMessages,
@@ -4528,6 +4529,12 @@ export class WorkspaceService {
           return { messages: header ? [header] : [] };
         }
         const budget = new TranscriptPage();
+        if (op === "messages.window" && params.localToolId !== undefined && opts.hostLocalResources && !opts.remote) {
+          const row = windowToolMessage(chatId, reqStr(params, "localToolId"));
+          if (!row) return { messages: [] };
+          budget.include(row);
+          return budget.finish([row]);
+        }
         const page = op === "messages.window"
           ? windowChatMessagesPage(chatId, limit, optNum(params, "before"), budget.include)
           : { messages: windowOlderChatMessages(chatId, limit, reqStr(params, "beforeMsgId"), budget.include) };

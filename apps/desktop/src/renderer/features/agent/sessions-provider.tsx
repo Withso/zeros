@@ -39,7 +39,6 @@ import type {
   AgentAgentInitializedMessage,
   AgentErrorMessage,
   AgentGoalChangedMessage,
-  AgentSessionUpdateMessage,
   AgentConfigurationProvenanceMessage,
   AgentModeChangedMessage,
   AgentMemoryResetCompleteMessage,
@@ -84,7 +83,9 @@ import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
 import { mergeStreamingWindow } from "./cloud-stream-gap";
-import { subscribeChatsInView } from "./chat-unread";
+import type { LocalToolFrame } from "../../../../shared/local-tool-output";
+import { LocalToolResults } from "./local-tool-results";
+import { chatInView, subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -938,9 +939,15 @@ export function AgentSessionsProvider({
     });
     const unsubChats = useWorkspaceStore.subscribe((next, previous) => { if (next.chats !== previous.chats) adoption.chatsChanged(); });
 
+    const readTool = (bridge as Partial<Pick<WorkspaceRuntimeClient, "readLocalTool">>).readLocalTool?.bind(bridge);
+    const localTools = readTool ? new LocalToolResults(getStore,
+      chatId => document.visibilityState !== "hidden" && chatInView(chatId),
+      readTool) : null;
+    const offTools = localTools && subscribeChatsInView(localTools.shown);
+    if (localTools) document.addEventListener("visibilitychange", localTools.shown);
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
-      const msg = raw as AgentSessionUpdateMessage;
+      const msg = raw as LocalToolFrame;
       const state = useSessionsStore.getState();
       const sessionUpdate = msg.notification.update as {
         sessionUpdate?: string;
@@ -1105,6 +1112,18 @@ export function AgentSessionsProvider({
           su === "tool_call"
         )
           turnProducedOutputRef.current.set(chatId, true);
+      }
+      if (localTools && msg.localToolResult && chatId && !parseCloudScopedId(chatId) &&
+          !isCloudWorkspace(state.sessions[chatId]?.cwd ?? "") && !isRemoteSession(chatId, sourceExecution, ...slotIdentities(state.sessions[chatId]))) {
+        const update = msg.notification.update;
+        if ((update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "tool_call") &&
+            msg.localToolResult === `tool-${update.toolCallId}`) {
+          // Publish the start first, even if both frames arrived in one paint.
+          if (update.sessionUpdate === "tool_call") updateBuffer.push({ ...msg.notification, chatId } as SessionNotification);
+          scheduler.flushNow();
+          localTools.changed(chatId, sourceExecution, msg.localToolResult, update.toolCallId, msg.notification);
+          return;
+        }
       }
       // Carry the engine's chatId through the rAF buffer so applyBridgeUpdate
       // routes by it too (same anti-drop reasoning as above).
@@ -1285,6 +1304,11 @@ export function AgentSessionsProvider({
       scheduler.flushNow();
       unsubChats();
       unsubUpdate();
+      offTools?.();
+      if (localTools) {
+        document.removeEventListener("visibilitychange", localTools.shown);
+        localTools.stop();
+      }
       unsubCreated();
       unsubLoaded();
       unsubOutboxReady();
