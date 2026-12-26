@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import SwiftUI
+import UIKit
 import ZerosCore
 
 /// The message field in a chat, with what a drawing holds: `-session-sample composer-35`. What a drawing shows only
@@ -26,8 +27,9 @@ extension SessionSample {
         switch number {
         case 6:
             sample.messages = []
+            sample.title = "New chat"
             sample.chat = ["agentId": nil, "agentName": nil, "model": nil]
-        case 8, 9, 11: sample.live = .working
+        case 8, 9, 11, 51: sample.live = .working
         case 49: sample.workspace = ["state": "stopped"]
         case 48: sample.online = false
         // No answer comes, so the list can't load.
@@ -46,14 +48,17 @@ extension SessionSample {
     private nonisolated static func other(_ id: String, _ title: String, hours: Double) -> [String: CloudJSONValue] {
         ["id": .string(id), "title": .string(title), "agentId": "claude", "agentName": "Claude Code", "model": "claude-opus-5-5",
          "createdAt": .integer(Int64(time(ago: hours * 3_600))), "updatedAt": .integer(Int64(time(ago: hours * 3_600))),
-         "historyCache": ["revision": 1, "messageCount": 2]]
+         "historyCache": ["revision": 1, "messageCount": .integer(Int64(finished.count))]]
     }
 
     /// Puts into the field what the drawing holds.
     @MainActor static func fill(_ model: SessionModel) async {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let flag = arguments.firstIndex(of: "-session-sample"), arguments.indices.contains(flag + 1),
-              let number = composerNumber(arguments[flag + 1]) else { return }
+        guard let flag = arguments.firstIndex(of: "-session-sample"), arguments.indices.contains(flag + 1) else { return }
+        // What an earlier test copied would offer itself above the field.
+        UIPasteboard.general.items = []
+        ComposerPasteOffer.shared.look()
+        guard let number = composerNumber(arguments[flag + 1]) else { return }
         let composer = model.composer
         switch number {
         case 2, 6: model.fieldFocused = true
@@ -92,7 +97,7 @@ extension SessionSample {
             await keep(tiles, in: composer)
             composer.show(ComposerText(tiles.words), tiles.items, waits: tiles.waits)
             if number == 50 { composer.note = .leftOut(12) }
-            if number != 41 { model.fieldFocused = true }
+            if ![41, 51].contains(number) { model.fieldFocused = true }
             if number == 10 { model.send() }
         default: break
         }

@@ -33,7 +33,9 @@ final class SessionField {
 
     /// From the field to the safe area below it.
     func gap(_ safeBottom: CGFloat) -> CGFloat {
-        showsPhotos ? panel + ComposerSize.cardGap - safeBottom : BottomGap.of(safeBottom)
+        if showsPhotos { return panel + ComposerSize.cardGap - safeBottom }
+        // A little more above the keyboard than today's field has.
+        return safeBottom < 50 ? BottomGap.of(safeBottom) : 12
     }
 
     /// Between the open field's words and its buttons, and below those.

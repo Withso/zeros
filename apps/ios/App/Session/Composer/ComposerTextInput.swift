@@ -191,7 +191,7 @@ final class ComposerTextInput: UITextView {
         scrollRangeToVisible(selectedRange)
     }
 
-    /// Words that came right behind a pill in another way than by typing may stand as low as the pill.
+    /// Words that came right behind a pill in another way than by typing may be as low and as small as its mark.
     private func evenOut() {
         guard markedTextRange == nil else { return }
         let words = style.words, height = words[.baselineOffset] as? CGFloat
@@ -286,7 +286,7 @@ final class ComposerTextInput: UITextView {
 
     private func layOutSelectedPill() {
         if isFirstResponder { showSelection(selectedPill == nil) }
-        guard isFirstResponder, let pill = selectedPill, let frame = frame(ofPillAt: selectedRange.location) else {
+        guard isFirstResponder, let pill = selectedPill, !pill.isLifted, let frame = frame(ofPillAt: selectedRange.location) else {
             light.isHidden = true
             return
         }
@@ -304,6 +304,17 @@ final class ComposerTextInput: UITextView {
         guard !frame.isEmpty else { return nil }
         return frame.offsetBy(dx: lines.layoutFragmentFrame.minX + textContainerInset.left,
                               dy: lines.layoutFragmentFrame.minY + textContainerInset.top)
+    }
+
+    /// Beside a pill UIKit makes the cursor as high as the pill's mark, which is a hair.
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        var caret = super.caretRect(for: position)
+        let place = offset(from: beginningOfDocument, to: position), height = style.font.lineHeight
+        guard caret.height < height / 2,
+              let pill = [place - 1, place].lazy.filter({ $0 >= 0 && self.pill(at: $0) != nil }).compactMap(frame(ofPillAt:)).first
+        else { return caret }
+        (caret.origin.y, caret.size.height) = (pill.midY - height / 2, height)
+        return caret
     }
 
     // MARK: Touching a pill
@@ -350,9 +361,18 @@ final class ComposerTextInput: UITextView {
         let picture = UIImageView(image: style.image(of: pill.pill, width: frame.width))
         let look = UIPreviewParameters()
         look.backgroundColor = style.color("bg2")
-        look.visiblePath = UIBezierPath(roundedRect: picture.bounds, cornerRadius: style.pillCorner)
+        look.visiblePath = style.pillEdge(picture.bounds)
         return UITargetedPreview(view: picture, parameters: look, target: UIPreviewTarget(
             container: self, center: CGPoint(x: frame.midX, y: frame.midY)))
+    }
+
+    /// Its menu opened, or closed again. Drawn as before, the pill would stand there twice.
+    fileprivate func lift(pillAt lifted: Int?) {
+        for (place, pill) in pills where pill.isLifted != (place == lifted) {
+            pill.isLifted = place == lifted
+            textStorage.edited(.editedAttributes, range: NSRange(location: place, length: 1), changeInLength: 0)
+        }
+        setNeedsLayout()
     }
 
     // MARK: A real keyboard
@@ -450,6 +470,17 @@ private final class ComposerPillTouch: UIView, UIContextMenuInteractionDelegate 
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         guard let menu = input?.menu(ofPillAt: place) else { return nil }
         return UIContextMenuConfiguration(identifier: place as NSNumber, previewProvider: nil) { _ in menu }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                animator: (any UIContextMenuInteractionAnimating)?) {
+        input?.lift(pillAt: place)
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                                animator: (any UIContextMenuInteractionAnimating)?) {
+        let input = input
+        if let animator { animator.addCompletion { input?.lift(pillAt: nil) } } else { input?.lift(pillAt: nil) }
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,

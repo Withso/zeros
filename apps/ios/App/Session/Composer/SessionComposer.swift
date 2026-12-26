@@ -193,8 +193,8 @@ struct SessionComposer: View {
     private var placeholder: String {
         if let asked = SessionAnswering.placeholder(model) { return asked }
         if model.agentMenu?.isPlan == true { return String(localized: "What should the agent plan?") }
-        return model.store.savedAgent == nil && model.page == nil ? String(localized: "Plan, ask, build…")
-                                                                  : String(localized: "Send follow up")
+        let isNew = model.store.savedAgent == nil && model.page?.groups.isEmpty != false
+        return isNew ? String(localized: "Plan, ask, build…") : String(localized: "Send follow up")
     }
 
     // MARK: The buttons
