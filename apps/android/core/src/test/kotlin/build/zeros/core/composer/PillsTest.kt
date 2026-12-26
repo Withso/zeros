@@ -74,6 +74,16 @@ class PillsTest {
     }
 
     @Test
+    fun `the menu of a pill copies where it is`() {
+        val pull = Pill.PullRequest(1598, "Loader for working rows", "https://github.com/withso/zeros/pull/1598")
+
+        assertEquals(
+            listOf("apps/desktop/run-stream.tsx", "docs/", null, skill.path, pull.url),
+            listOf(file, Pill.Folder("docs"), Pill.Command("review"), skill, pull).map { it.place },
+        )
+    }
+
+    @Test
     fun `the file of a skill is called like its folder`() {
         assertEquals("zeros-ui", Pill.File(".claude/skills/zeros-ui/SKILL.md").label)
         assertEquals("SKILL.md", Pill.File("SKILL.md").label)

@@ -2,6 +2,7 @@ package build.zeros.core.composer
 
 import build.zeros.core.WireJson
 import kotlinx.serialization.json.jsonObject
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -30,6 +31,23 @@ class CommandsTest {
         assertTrue("context" in names("claude"))
         assertTrue("ask" in names("cursor"))
         assertEquals(emptyList(), names(""))
+    }
+
+    @Test
+    fun `the lists are the ones of the Mac without what the phone leaves out`() {
+        val source = File("../../../packages/protocol/src/builtin-commands.ts").readText()
+        val leftOut =
+            mapOf(
+                "claude" to setOf("agents", "memory", "add-dir"),
+                "codex" to setOf("goal"),
+                "cursor" to setOf("compact"),
+            )
+
+        for ((agent, missing) in leftOut) {
+            val list = source.substringAfter("  $agent: [").substringBefore("\n  ],")
+            val mac = Regex("name: \"([^\"]+)\"").findAll(list).map { it.groupValues[1] }.toSet()
+            assertEquals(mac - missing, names(agent).toSet() - "visualize", agent)
+        }
     }
 
     @Test

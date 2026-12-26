@@ -411,6 +411,15 @@ class SuggestionsTest {
         }
 
     @Test
+    fun `without an agent there are no commands`() =
+        runTest {
+            val phone = Phone(this)
+
+            assertEquals(SuggestionList.NothingFound, phone.type("/"))
+            assertEquals(emptyList(), phone.asked)
+        }
+
+    @Test
     fun `some commands act at once and the others become a pill`() =
         runTest {
             val phone = Phone(this)

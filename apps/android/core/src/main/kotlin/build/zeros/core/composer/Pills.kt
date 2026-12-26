@@ -26,6 +26,17 @@ public val Pill.label: String
             is Pill.PullRequest -> written
         }
 
+/** What a person can copy to find it again. Null for a command, which lies nowhere. */
+public val Pill.place: String?
+    get() =
+        when (this) {
+            is Pill.File -> path
+            is Pill.Folder -> "$path/"
+            is Pill.Command -> null
+            is Pill.Skill -> path
+            is Pill.PullRequest -> url
+        }
+
 /** Every skill's file has the same name, so its folder says which one it is. */
 private val String.name: String
     get() = substringAfterLast('/').let { if (it == "SKILL.md" && '/' in this) substringBeforeLast('/').name else it }

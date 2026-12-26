@@ -169,7 +169,8 @@ public class Suggestions(
                                 (it.kind == SlashCommand.Kind.Skill) == (tab == CommandTab.Skills)
                         }.matching(typed.query)
                         .map { it.row(agent, typed.query) }
-                if (tab == CommandTab.Commands) rows(rows, KNOWN, false) else rows(rows, answer)
+                val isKnown = tab == CommandTab.Commands || agent.isEmpty()
+                if (isKnown) rows(rows, KNOWN, false) else rows(rows, answer)
             }
 
             Sign.Hash -> {
