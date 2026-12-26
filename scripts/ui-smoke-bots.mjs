@@ -53,6 +53,11 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
         ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
       } } });
     }
+    if (path === base + "/model" && req.method() === "PATCH") {
+      const { expectedRevision, ...choice } = req.postDataJSON();
+      Object.assign(bot, choice, { revision: expectedRevision + 1 });
+      return request.fulfill({ json: { bot } });
+    }
     if (path === base + "/stop" && req.method() === "POST") {
       bot.activity = "idle";
       bot.revision++;
@@ -121,7 +126,10 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await page.keyboard.press("Escape");
     check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
 
-    // New Bot loads organization options at once and has no project picker.
+    // New Bot uses the choices the open Bot has already read, names no project and has no project picker.
+    const optionReads = () => reads.filter(read => read.startsWith(root + "/bots/options"));
+    await expect.poll(() => optionReads().at(-1)).toBe(root + "/bots/options");
+    const readBefore = optionReads();
     await page.locator("[data-bots-new]").first().click();
     const creator = page.locator("[data-bots-creator]");
     await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
@@ -130,7 +138,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
     if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
-    expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
+    expect(optionReads()).toEqual(readBefore);
+    expect(new Set(readBefore)).toEqual(new Set([root + "/bots/options"]));
 
     // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
     // The preview mirrors the selected tile's motion, in the gallery and in Customize.
@@ -271,6 +280,33 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-rail-bots]")).toBeVisible();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
     check("An engineer's Internal switch hides Bots and brings them back", true);
+
+    // The model beside the writing field is a name until the service can change it.
+    const model = page.locator("[data-bot-model-pill]");
+    await expect(model).toBeVisible();
+    await expect(model.locator("[data-bot-model-trigger]")).toHaveCount(0);
+    check("The model stays a name where the service can't change it", true);
+
+    options.modelChange = true;
+    options.agents[0].models.push({ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "medium", supportsFast: false });
+    Object.assign(bot, { agent: "claude", model: "opus", effort: "high", activity: "sleeping" });
+    message.status = "completed";
+    await page.reload();
+    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+    const writesBefore = writes.length, revision = bot.revision;
+    await page.locator("[data-bot-input]").fill("Then check refunds.");
+    await model.locator("[data-bot-model-trigger]").click();
+    await page.locator("[data-bot-model-row='model']").click();
+    if (shots) await page.screenshot({ path: `${shots}/bots-model-menu.png` });
+    await page.locator("[data-bot-model='claude-haiku-5-5']").click();
+    await expect(model).toContainText("Haiku 5.5");
+    await expect(page.locator("[data-bot-input]")).toHaveValue("Then check refunds.");
+    await expect.poll(() => writes.slice(writesBefore)).toEqual([{
+      path: base + "/model", body: { expectedRevision: revision, agent: "claude", model: "claude-haiku-5-5", effort: "high", fast: false },
+    }]);
+    check("Another model is saved from the writing field, and nothing is sent", true);
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);

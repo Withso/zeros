@@ -254,8 +254,9 @@ export function missingBotAgentText(missing: "codex-only" | "none", organization
     : `You have no agent connected${where} yet.`;
 }
 
+/** A model no longer offered keeps the chat catalog's name, else its stored id. */
 export function modelLabel(options: BotOptions | undefined, agent: string, model: string): string {
-  return modelOf(options, agent, model)?.label ?? model;
+  return modelOf(options, agent, model)?.label ?? resolveModelOption(agent, model, null)?.label ?? model;
 }
 
 const shortModelLabel = (label: string) => label.replace(/^Claude\s+/i, "");

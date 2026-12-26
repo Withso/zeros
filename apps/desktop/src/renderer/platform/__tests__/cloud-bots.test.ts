@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AVATAR_COLORS } from "../../features/bots/avatar";
-import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, watchBot } from "../cloud-bots";
+import { changeBotModel, createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, watchBot } from "../cloud-bots";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: request }));
@@ -51,6 +51,16 @@ describe("owner Bot requests", () => {
     expect((await getBot(org, id)).projectId).toBe(project);
     respond({ bot: profileOf(null) });
     expect((await getBot(org, id)).projectId).toBeNull();
+  });
+
+  it("changes the model with exactly the Bot's agent, model, effort and Fast", async () => {
+    const change = { expectedRevision: 3, agent: "claude" as const, model: "m", effort: null, fast: false };
+    respond({ bot: { ...profileOf(null), revision: 4 } });
+    expect((await changeBotModel(org, id, change)).revision).toBe(4);
+    expect(request.mock.lastCall?.[0]).toBe(base + "/model");
+    expect(request.mock.lastCall?.[2]).toMatchObject({ method: "PATCH", body: change });
+    respond({ bot: profileOf(null, randomUUID()) });
+    await expect(changeBotModel(org, id, change)).rejects.toThrow();
   });
 
   it("keeps profile and conversation reads scoped to their destination", async () => {

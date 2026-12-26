@@ -50,8 +50,9 @@ import {
   queueCountLabel,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, readWholeHistory, refreshBot, useBotHistory, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, botKey, readWholeHistory, refreshBot, useBotHistory, useBotOptions, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, setBotDraft } from "./bots-nav";
+import { useBotModelChange } from "./use-bot-model-change";
 
 export interface BotViewProps {
   scope: BotsScope;
@@ -130,13 +131,25 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     }
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const { choice, change: changeModel, saving: savingModel } = useBotModelChange(scope, profile.data);
+  const waitingToSend = useRef(false);
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
-    if (refusesSendRef.current) return;
-    if (!retry && !options.keepDraft) setDraft("");
+    if (refusesSendRef.current || waitingToSend.current) return;
+    if (savingModel.current) {
+      // A model chosen just before counts for this message. If it's refused, the text stays in the field.
+      waitingToSend.current = true;
+      const saved = await savingModel.current;
+      waitingToSend.current = false;
+      if (!saved || refusesSendRef.current) return;
+    }
+    // What was typed while the message waited stays.
+    if (!retry && !options.keepDraft) setDraft(draftRef.current.startsWith(text) ? draftRef.current.slice(text.length).trimStart() : draftRef.current);
     await sendToBot(scope.organizationId, id, key, text, retry ? { retry } : {});
     // Dispatch advances the Bot's revision even when the send is refused.
     refresh();
-  }, [id, key, refresh, scope.organizationId, setDraft]);
+  }, [id, key, refresh, savingModel, scope.organizationId, setDraft]);
 
   const itemOf = (itemId: string): BotQueueItem | undefined => queue.find((item) => item.id === itemId);
 
@@ -152,8 +165,6 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // ── Editing a queued message ──
   const editRef = useRef<QueueEdit | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
   const stashRef = useRef("");
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -251,9 +262,20 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const live = liveActivity({ lifecycle, activity, activityLabel: (history.data as { activityLabel?: string | null } | undefined)?.activityLabel ?? null });
   const name = profile.data?.name ?? summary.name;
   const avatar = profile.data?.avatar ?? summary.avatar;
-  const modelText = profile.data
-    ? profileModelSummary(profile.data.agent, profile.data.model, profile.data.effort, profile.data.fast)
-    : "";
+  const modelText = choice ? profileModelSummary(choice.agent, choice.model, choice.effort, choice.fast) : "";
+  // The model changes between requests, within the Bot's agent, and only where the service can do it.
+  const options = useBotOptions(archived ? null : scope).data;
+  const agentOptions = useMemo(() => {
+    const own = options?.modelChange ? options.agents.filter((entry) => entry.id === profile.data?.agent) : [];
+    return own.length ? { agents: own } : null;
+  }, [options, profile.data?.agent]);
+  const modelMenu = choice && agentOptions ? {
+    options: agentOptions,
+    choice,
+    onChange: changeModel,
+    disabled: lifecycle !== "active" || botIsBusy(activity) || queue.length > 0 ||
+      (!!pending && pending.state !== "blocked"),
+  } : null;
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
@@ -428,6 +450,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             onSubmit={() => void (editing ? endEdit(true) : send(draft))}
             agent={profile.data?.agent ?? ""}
             modelSummary={modelText}
+            modelMenu={modelMenu}
             running={botIsBusy(activity)}
             stopping={busy === "stop"}
             onStop={() => void runAction("stop")}

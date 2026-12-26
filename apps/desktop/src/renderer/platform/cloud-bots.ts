@@ -27,6 +27,8 @@ const model = z.object({
 });
 const repository = z.string().min(1).max(201);
 const options = z.object({
+  // The service can change a saved Bot's model within its agent; an older one doesn't say so.
+  modelChange: z.boolean().optional(),
   agents: z.array(z.object({ id: agent, defaultModel: z.string(), models: z.array(model) })),
 });
 const file = z.object({ id: uuid, name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/) });
@@ -90,6 +92,11 @@ export async function createBot(org: string, input: BotCreate, key: string, sign
 export async function updateBot(org: string, id: string, input: { expectedRevision: number } &
   Partial<Pick<BotProfile, "name" | "instructions" | "avatar">>, signal?: AbortSignal) {
   return (await cloudAccountRequest(path(org, id), profileAt(org, id), write(input, "PATCH"), { signal })).bot;
+}
+/** Takes effect with the next message; it starts nothing. */
+export async function changeBotModel(org: string, id: string,
+  input: { expectedRevision: number } & Pick<BotProfile, "agent" | "model" | "effort" | "fast">, signal?: AbortSignal) {
+  return (await cloudAccountRequest(`${path(org, id)}/model`, profileAt(org, id), write(input, "PATCH"), { signal })).bot;
 }
 export async function getBotMessages(org: string, id: string, after = 0, signal?: AbortSignal) {
   return cloudAccountRequest(`${path(org, id)}/messages?after=${z.number().int().nonnegative().parse(after)}`,

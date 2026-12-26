@@ -150,6 +150,11 @@ export function useNewBotModels(scope: BotsScope) {
   };
 }
 
+/** Read the organization's choices again: one of them was refused. */
+export function refreshBotOptions(scope: BotsScope): void {
+  optionsCache.invalidate(scopeKey(scope));
+}
+
 export function useBotProjects(scope: BotsScope | null, enabled = true) {
   return useRecoveringRead(
     projectsCache,

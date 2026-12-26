@@ -1,10 +1,11 @@
 // A Bot's composer: the chat composer's surface and controls with text only.
 // Enter sends, Shift+Enter breaks the line; while a turn runs Send queues the
 // message and Stop ends only the current request. The model pill names the
-// Bot's agent, model, effort and Fast; it changes only through a new Bot.
+// Bot's agent, model, effort and Fast, and opens New Bot's menu where the
+// service can change them.
 
 import { forwardRef, type KeyboardEvent } from "react";
-import { Square } from "lucide-react";
+import { ChevronDown, Square } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
 import {
@@ -19,6 +20,11 @@ import { Button } from "../../shared/ui/primitives/button";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { AgentIcon } from "../agent/agent-icon";
 import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
+import type { BotOptions } from "../../platform/cloud-bots";
+import { BotModelMenu } from "./bot-model-menu";
+import type { ModelChoice } from "./bots-model";
+
+const MODEL_PILL_CLS = "text-fg2 inline-flex h-7 items-center gap-1.5 px-1.5 text-xs leading-4.5";
 
 export interface BotComposerProps {
   name: string;
@@ -27,6 +33,8 @@ export interface BotComposerProps {
   onSubmit: () => void;
   agent: string;
   modelSummary: string;
+  /** Without it the model is only a name. */
+  modelMenu?: { options: BotOptions; choice: ModelChoice; onChange: (choice: ModelChoice) => void; disabled: boolean } | null;
   /** A turn runs: Stop shows beside Send. */
   running: boolean;
   stopping: boolean;
@@ -45,6 +53,12 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
   const { value, editing, running } = props;
   const canSubmit = value.trim().length > 0 && !props.disabledReason;
   const hint = editing ? "Edit queued message" : props.hint ?? `Message ${props.name}`;
+  const modelName = (
+    <>
+      <AgentIcon agentId={props.agent} iconUrl={null} size={12} />
+      {props.modelSummary}
+    </>
+  );
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
@@ -84,9 +98,17 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
         />
         <PromptInputToolbar>
           <PromptInputTools>
-            <span className="text-fg2 inline-flex h-7 items-center gap-1.5 px-1.5 text-xs leading-4.5" data-bot-model-pill="">
-              <AgentIcon agentId={props.agent} iconUrl={null} size={12} />
-              {props.modelSummary}
+            <span className="inline-flex" data-bot-model-pill="">
+              {props.modelMenu ? (
+                <BotModelMenu
+                  {...props.modelMenu}
+                  triggerClassName={cn(MODEL_PILL_CLS, "rounded-md outline-none enabled:hover:bg-selected-bg enabled:hover:text-fg1 data-[state=open]:bg-selected-bg data-[state=open]:text-fg1 focus-visible:inset-ring focus-visible:inset-ring-accent")}
+                  triggerLabel={`Model: ${props.modelSummary}`}
+                >
+                  {modelName}
+                  {!props.modelMenu.disabled && <ChevronDown className="text-fg3 size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
+                </BotModelMenu>
+              ) : <span className={MODEL_PILL_CLS}>{modelName}</span>}
             </span>
           </PromptInputTools>
           <span className="flex items-center gap-1.5">
