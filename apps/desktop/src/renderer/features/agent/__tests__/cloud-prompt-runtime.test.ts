@@ -734,3 +734,52 @@ it("shows a message kept for a workspace that is still being created in the chat
   expect(projectCloudPromptSession(slot()).messages).toEqual([expect.not.objectContaining({ queued: true })]);
   expect(slot()).toMatchObject({ foregroundTurnId: "first", cloudSendWait: undefined });
 });
+
+/** Another of this person's devices: its own saved messages, the same server. */
+function device() {
+  const records = new Map<string, PromptJournalRecord>();
+  f.journal = { read: async owner => records.get(promptOwnerKey(owner)) ?? emptyPromptJournal(owner),
+    change: async (owner, update) => { const record = update(records.get(promptOwnerKey(owner)) ?? emptyPromptJournal(owner)); records.set(promptOwnerKey(owner), record); return record; },
+    owners: async () => [...records.values()].map(record => record.owner), erase: async owner => { records.delete(promptOwnerKey(owner)); } };
+  return { runtime: new CloudPromptRuntime(), entries: () => records.get(promptOwnerKey(owner))?.entries ?? [] };
+}
+/** The server keeps one message for each id. */
+function keepOneForEachId() {
+  const accept = f.api.enqueue.getMockImplementation()!;
+  f.api.enqueue.mockImplementation(async (payload: CloudV2Prompt) => {
+    const page = await f.api.list(), row = page.items.find((item: CloudV2PromptStatus) => item.receipt.userMessageId === payload.userMessageId);
+    if (row && JSON.stringify(row.payload) !== JSON.stringify(payload)) throw Object.assign(new Error("prompt_conflict"), { status: 409 });
+    return row ? row.receipt : accept(payload);
+  });
+}
+it("leaves one message on the server when two devices resume the same turn in the same moment", async () => {
+  keepOneForEachId();
+  const first = device(), second = device();
+  await first.runtime.send(chatId, { text: "Build it" }, { id: "limited" });
+  const page = await f.api.list(); page.items[0].state = "failed";
+  // Both have read that nothing follows the stopped message before either sends.
+  expect(await first.runtime.recover(chatId, "limited", false)).toBe(false);
+  expect(await second.runtime.recover(chatId, "limited", false)).toBe(false);
+  await Promise.all([first.runtime.recover(chatId, "limited", true, "resume-1-limited"),
+    vi.advanceTimersByTimeAsync(5).then(() => second.runtime.recover(chatId, "limited", true, "resume-1-limited"))]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(page.items.map((item: CloudV2PromptStatus) => item.receipt.userMessageId)).toEqual(["limited", "resume-1-limited"]);
+  for (const { entries } of [first, second])
+    expect(entries().filter(entry => entry.payload.userMessageId.startsWith("resume-")).length).toBeLessThanOrEqual(1);
+});
+it("ends a resume when any later message exists, but still lets the person retry", async () => {
+  const { runtime } = device(), phone = device();
+  await runtime.send(chatId, { text: "Build it" }, { id: "limited" });
+  const page = await f.api.list(); page.items[0].state = "failed";
+  await phone.runtime.send(chatId, { text: "Do this instead" }, { id: "from-the-phone" });
+  // Already answered: a device that never saw it keeps no copy of it, only how far it has read.
+  page.items[1].state = "completed";
+  f.api.enqueue.mockClear();
+  expect(await runtime.recover(chatId, "limited", true, "resume-1-limited")).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.api.enqueue).not.toHaveBeenCalled();
+  expect(await runtime.recover(chatId, "limited", true)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.api.enqueue).toHaveBeenCalledOnce();
+  expect(f.api.enqueue.mock.calls[0]![0].userMessageId).not.toMatch(/^resume-/);
+});

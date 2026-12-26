@@ -20,6 +20,7 @@ import type { BridgeMessage } from "../../platform/bridge/messages";
 import type { CloudPromptReceiptEvent } from "../../platform/bridge/workspace-runtime-client";
 import { accountPresentationOwner, getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { noteLocalChatPrompt } from "./chat-transcript-summaries-cache";
+import { noteCloudMessageSent } from "./limit-resume";
 import { permissionModesAvailable } from "./chat-feature-availability";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
@@ -225,6 +226,7 @@ export class CloudPromptRuntime {
         bubble: { retryText: prepared.text, displayText: prepared.displayText ?? prepared.text, attachments: prepared.bubbleAttachments,
           segments: prepared.segments, ...(options.autoAction ? { autoAction: options.autoAction } : {}) } });
     }, { cancelOnStop: !!input.cloudQueue || !!options.planReview });
+    noteCloudMessageSent(chatId, savedId);
     if (this.coordinator.owns(channel)) {
       const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.payload;
       if (saved && getAccountPresentationOwner() === accountPresentationOwner(owner.backend, owner.accountId))
@@ -293,7 +295,7 @@ export class CloudPromptRuntime {
       return await Promise.race([confirmation, new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 15_000); })]);
     } finally { done = true; clearTimeout(timer); }
   }
-  async recover(chatId: string, messageId: string, retry = false): Promise<boolean> {
+  async recover(chatId: string, messageId: string, retry = false, resumeAs?: string): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), permissionMode = this.permissionMode(chatId, owner);
     // A retry runs on the chat's current agent, which an in-place switch may have changed.
@@ -308,9 +310,14 @@ export class CloudPromptRuntime {
     }
     if (entry.state === "completed") return true;
     if (!retry) return false;
+    // Nobody is there to notice a second copy: a later message, from any of this person's devices, ends the resume.
+    if (resumeAs && (!entry.receipt || BigInt(channel.snapshot.cursor) > BigInt(entry.receipt.sequence) ||
+        channel.snapshot.entries.some(other => !other.receipt))) return true;
     const { permissionMode: _previousMode, ...payload } = entry.payload;
     const retrySelection = payload.planReview ? {} : { ...selection, model: selection.model ?? payload.model };
-    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt" }));
+    const id = resumeAs ?? crypto.randomUUID();
+    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: id, startedAt: Date.now(), mode: "prompt" }));
+    noteCloudMessageSent(chatId, id);
     this.coordinator.wake(channel); return true;
   }
   refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true, "focus"); }

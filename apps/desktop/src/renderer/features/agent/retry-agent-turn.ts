@@ -60,6 +60,9 @@ export interface RetryAgentTurnRequest {
   prompt: AgentTextMessage;
   events: AgentMessage[];
   newChat: boolean;
+  /** Zeros sends the message again by itself, under this id in a cloud workspace. Only what the outbox can check
+   * against other devices is sent there. */
+  resumeAs?: string;
 }
 
 interface RetryDependencies {
@@ -121,10 +124,11 @@ export async function retryAgentTurn(
     // Recovery reads the original receipt first and uses the saved bytes; it
     // neither starts a bridge request nor reconstructs files from an idle VM.
     pending.add(chatId);
-    try { await deps.sessions.recoverCloudPrompt(chatId, prompt.id, true); }
+    try { await deps.sessions.recoverCloudPrompt(chatId, prompt.id, true, ...(request.resumeAs ? [request.resumeAs] : [])); }
     finally { pending.delete(chatId); }
     return;
   }
+  if (request.resumeAs && isCloudWorkspace(source.folder)) return;
   const sourceGeneration = deps.sessions.getSendGeneration(chatId);
   const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";
   if (!ownsSource()) return;

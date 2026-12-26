@@ -603,6 +603,7 @@ describe("unified Settings rail", () => {
     const page = container.textContent!;
     expect([...container.querySelectorAll("h2")].map(h => h.textContent)).toEqual(expect.arrayContaining(["Chat", "Dashboard", "System"]));
     expect(page).toContain("Follow-up messages");
+    expect(page).toContain("Resume chats when usage limits reset");
     expect(page).toContain("Hidden workspaces");
     expect(page).not.toContain("This Mac");
     expect(page).toContain("Restart on update");
