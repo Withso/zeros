@@ -207,8 +207,9 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     const del = text.replaceAll("$*", "kept.txt").replaceAll("$$", "$");
     const left = (...lines: string[]) => {
       for (const folder of [root, src, elsewhere]) writeFileSync(join(folder, "kept.txt"), "");
-      const said = execFileSync(join(system, "cmd.exe"), ["/D", "/Q"], { input: [...lines, del, "echo at [%CD%]", ""].join("\r\n"), encoding: "utf8", windowsHide: true });
-      return [...[root, src, elsewhere].filter(folder => existsSync(join(folder, "kept.txt"))), /at \[(.*)\]/.exec(said)?.[1]];
+      const at = join(elsewhere, "at.txt");
+      execFileSync(join(system, "cmd.exe"), ["/D", "/Q"], { input: [...lines, del, `cd >"${at}"`, ""].join("\r\n"), windowsHide: true });
+      return [...[root, src, elsewhere].filter(folder => existsSync(join(folder, "kept.txt"))), readFileSync(at, "utf8").trim()];
     };
     expect(left(`cd /d "${root}"`)).toEqual([src, elsewhere, root]);
     expect(left(`cd /d "${src}"`)).toEqual([root, elsewhere, src]);
