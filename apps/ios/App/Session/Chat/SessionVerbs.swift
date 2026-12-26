@@ -46,16 +46,17 @@ nonisolated enum SessionVerbs {
         stop stopped stopping|grep searched searching|plan planned planning|scan scanned scanning|commit committed committing|\
         submit submitted submitting|map mapped mapping|drop dropped dropping|strip stripped stripping|trim trimmed trimming|\
         wrap wrapped wrapping|zip zipped zipping|unzip unzipped unzipping|pin pinned pinning|debug debugged debugging|\
-        swap swapped swapping|kill stopped stopping|sum summed summing|view looked looking
+        swap swapped swapping|kill stopped stopping|sum summed summing|view viewed viewing|\
+        log logged logging|format formatted formatting|sleep slept sleeping
         """
 
     private static let regular = """
-        add analyze archive ask attach backup benchmark boot bump calculate call capture change check clean clear clone close \
+        add analyze archive ask attach audit backup benchmark boot bump calculate call capture change check clean clear clone close \
         collect combine commence compare compile complete compress compute configure confirm connect convert correct count \
-        crawl create decode define delete deploy detect determine diff disable display download draft dump edit enable encode \
+        crawl create decode define delete deploy detect determine diff disable display download draft dump echo edit enable encode \
         ensure enumerate estimate evaluate examine execute expand explain explore export extract fetch fill filter finish fix \
-        flash follow force format gather generate group handle help import improve include index initialize inspect install \
-        investigate join kick launch lint list load locate lock log look measure merge migrate mock monitor mount move note \
+        flash follow force gather generate group handle help import improve include index initialize inspect install \
+        investigate join kick launch lint list load locate lock look mark measure merge migrate mock monitor mount move note \
         obtain open optimize order pack parse pass patch pause perform ping poll post prepare preview print probe process \
         produce profile prune publish pull push raise rebase receive record redirect redraw reduce refactor refresh register \
         reinstall release reload remove rename render repair replace replay report reproduce request resolve restart restore \
