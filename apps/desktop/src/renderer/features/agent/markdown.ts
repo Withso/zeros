@@ -19,7 +19,7 @@
 // cleanly once the closing fence lands.
 // ──────────────────────────────────────────────────────────
 
-import { marked, Renderer, type Token, type TokensList } from "marked";
+import { marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import DOMPurify, { type Config } from "dompurify";
 import { fileRefLocation, fileRefPath, type FileRefLocation } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
@@ -40,6 +40,25 @@ marked.use({
   gfm: true,
   breaks: false,
 });
+
+// A table carries its Markdown through the sanitizer in a title only this
+// module can mark, so authored HTML never decides what a table copies.
+const TABLE_SOURCE = crypto.getRandomValues(new Uint32Array(4)).join("-");
+const TABLE_TAG = new RegExp(`<table(?: title="${TABLE_SOURCE}([^"]*)")?([^>]*)>`, "g");
+
+class ProseRenderer extends Renderer {
+  override table(token: Tokens.Table): string {
+    const html = super.table(token);
+    // The address of a reference link ([x][1]) is outside the table.
+    let complete = true;
+    marked.walkTokens([token], (inner) => {
+      if ((inner.type === "link" || inner.type === "image") && inner.raw.endsWith("]")) complete = false;
+    });
+    const source = token.raw.trim().replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    return complete ? html.replace("<table>", () => `<table title="${TABLE_SOURCE}${source}">`) : html;
+  }
+}
+marked.setOptions({ renderer: new ProseRenderer() });
 
 // Hook DOMPurify to set safe link attributes — we want `target=_blank`
 // + `rel=noopener noreferrer` on every <a>, and we want to keep the
@@ -165,7 +184,7 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean;
 
 /** A card too small for a heading hierarchy keeps the heading's words as a
  *  bold paragraph. */
-const headingAsStrongRenderer = new Renderer();
+const headingAsStrongRenderer = new ProseRenderer();
 headingAsStrongRenderer.heading = function ({ tokens }) {
   return `<p><strong>${this.parser.parseInline(tokens)}</strong></p>\n`;
 };
@@ -173,7 +192,7 @@ headingAsStrongRenderer.heading = function ({ tokens }) {
 const GITHUB_ATTACHMENT_URL = /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 function renderGithubVideoMarkdown(input: string): string {
-  const renderer = new Renderer();
+  const renderer = new ProseRenderer();
   const renderParagraph = renderer.paragraph;
   const marker = crypto.randomUUID();
   // The paragraph token distinguishes bare URLs from authored links. Mark
@@ -223,18 +242,16 @@ function renderGithubVideoMarkdown(input: string): string {
  *
  *  Implementation notes:
  *
- *   - Regex over HTML is OK here because marked's output is
- *     deterministic — `<table>` always appears as the literal opening
- *     tag (no attributes from GFM tables), and `</table>` is the
- *     closing tag. DOMPurify still sanitises the result downstream.
- *   - `<div>` and the `class` attribute are in DOMPurify's default
- *     allowlist, so the wrapper survives sanitisation without an
- *     explicit `ADD_TAGS` entry.
+ *   - Runs on sanitized HTML, whose tags are balanced and normalized.
+ *   - `data-table-source` is the table's Markdown, or empty when only the
+ *     rendered table is at hand. Its `<` and `>` stay escaped: later passes
+ *     scan this HTML for tags.
  *   - No-op if the rendered HTML contains no tables. */
 function wrapTablesInScroller(html: string): string {
-  if (!html.includes("<table>")) return html;
+  if (!html.includes("<table")) return html;
   return html
-    .replace(/<table>/g, '<div class="zeros-md-table-wrap"><table>')
+    .replace(TABLE_TAG, (_tag, source: string = "", attributes: string) =>
+      `<div class="zeros-md-table-wrap" data-table-source="${source.replace(/</g, "&lt;").replace(/>/g, "&gt;")}"><table${attributes}>`)
     .replace(/<\/table>/g, "</table></div>");
 }
 

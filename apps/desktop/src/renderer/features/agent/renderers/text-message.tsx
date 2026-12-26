@@ -68,6 +68,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
 import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from "../image-preview-gallery";
+import { tailClosed } from "./text-reveal";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
@@ -411,6 +412,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           workspaceCwd={ctx.attachmentCwd ?? null}
                           workspaceActive={ctx.attachmentImagesActive !== false}
                           openImages
+                          writing={live && i === segments.length - 1 && !tailClosed(text)}
                         />
                       ),
                     )}
