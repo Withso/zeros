@@ -197,6 +197,8 @@ import {
 } from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
+import { useMachineSignals } from "./use-machine-signals";
+import { isRemoteDestinationValue } from "../state/remote-destination";
 import { machineGroups, machineRows, type MachineGroup, type MachineWorkspaceList, type MachineWorkspace } from "./sidebar-machine-workspace";
 import {
   PendingSidebarWorkspaceRow,
@@ -520,16 +522,26 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   // the list is not on screen too.
   const dockBadge = isElectron();
   const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, true);
+  const machines = useRemoteMachines();
+  const pairedRows = useMemo(() => remote && machines.length ? machineRows(remote, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
+    [remote, machines, userId, ownerOrganizationId, projects]);
+  const machineSignals = useMachineSignals(pairedRows);
   // The row's own status inputs, so Group and Filter › Status agree with it.
-  const signalOfWorkspace = useWorkspaceStatusSignals(realWorkspaces, signalLookup);
+  const signalOfListed = useWorkspaceStatusSignals(realWorkspaces, signalLookup);
+  const signalOfWorkspace = useCallback((workspace: Workspace) => machineSignals.get(workspace.id) ?? signalOfListed(workspace), [machineSignals, signalOfListed]);
+  // Every workspace of this owner that can wait on the person, on this Mac, in Cloud or on another computer.
+  const countedWorkspaces = useMemo(
+    () => [...rowsShownForPlacements(realWorkspaces, hiddenPlacements), ...pairedRows.map(row => row.workspace)],
+    [hiddenPlacements, pairedRows, realWorkspaces],
+  );
   const dockBadgeTotal = useMemo(
-    () => dockBadge ? dockBadgeCount(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace) : 0,
-    [dockBadge, hiddenPlacements, realWorkspaces, signalOfWorkspace],
+    () => dockBadge ? dockBadgeCount(countedWorkspaces, signalOfWorkspace) : 0,
+    [countedWorkspaces, dockBadge, signalOfWorkspace],
   );
   useDockBadge(dockBadgeTotal);
   const workspacesAttention = useMemo(
-    () => hidden && anyWorkspaceNeedsYou(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace),
-    [hidden, hiddenPlacements, realWorkspaces, signalOfWorkspace],
+    () => hidden && anyWorkspaceNeedsYou(countedWorkspaces, signalOfWorkspace),
+    [countedWorkspaces, hidden, signalOfWorkspace],
   );
   // "Setup failed" reports one event: once an agent starts working on the
   // workspace or another status takes its place, it has been answered. Only a
@@ -559,7 +571,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   // and the other View-menu groupings, or None.
   const groupingId: SidebarGroupingId | null = sidebarGroupingId(view, listFilter);
   const keepWorkspaceId = useMemo(
-    () => activePage === "workspace" && activeFolder ? (findWorkspaceForFolder(activeFolder, realWorkspaces)?.id ?? null) : null,
+    () => activePage === "workspace" && activeFolder
+      ? (findWorkspaceForFolder(activeFolder, realWorkspaces)?.id ?? (isRemoteDestinationValue(activeFolder) ? activeFolder : null)) : null,
     [activeFolder, activePage, realWorkspaces],
   );
   // A run that fails in a workspace that is not on screen says so once; its
@@ -583,9 +596,19 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     islandOf,
     keepWorkspaceId,
   }), [activeAtByWorkspaceId, groupingId, islandOf, keepWorkspaceId, ownerOf, preferences.sort, projects, signalOfWorkspace, unifiedPlacements, view]);
+  const { compare: compareWorkspaces, placesMachines } = viewArgs;
+  const remoteRows = useMemo(() => {
+    // Nobody says of a workspace there whether it has a pull request or a draft.
+    if (view.prStates.length || view.draftOnly) return NO_MACHINE_WORKSPACES;
+    const shown = new Set(filterSidebarWorkspaces(pairedRows.map(row => row.workspace), view, signalOfWorkspace, sharing ? () => "mine" : undefined));
+    return pairedRows
+      .filter(row => shown.has(row.workspace) && (!repositoryIds.length || (row.projectId !== null && repositoryIds.includes(row.projectId))))
+      .sort((a, b) => compareWorkspaces(a.workspace, b.workspace));
+  }, [compareWorkspaces, pairedRows, repositoryIds, sharing, signalOfWorkspace, view]);
   const menuCounts = useMemo(() => {
     const statuses = Object.fromEntries(SIDEBAR_AGENT_STATUS_FILTERS.map(status => [status, 0])) as Record<SidebarAgentStatusFilter, number>;
     const prStates = Object.fromEntries(SIDEBAR_PR_FILTERS.map(state => [state, 0])) as Record<SidebarPrFilter, number>;
+    for (const { workspace } of pairedRows) statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
     for (const workspace of rowsShownForPlacements(realWorkspaces, hiddenPlacements)) {
       statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
       const tones = new Set(workspacePullRequests(workspace, islandOf(workspace)).map(pull => pull.tone));
@@ -593,7 +616,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       for (const tone of tones) prStates[tone] += 1;
     }
     return { statuses, prStates };
-  }, [hiddenPlacements, islandOf, realWorkspaces, signalOfWorkspace]);
+  }, [hiddenPlacements, islandOf, pairedRows, realWorkspaces, signalOfWorkspace]);
   // The Group menu's list: the current grouping's groups, in painted order,
   // counted over the workspaces the filters leave.
   const menuGroups = useMemo((): SidebarWorkspaceMenuGroups | null => {
@@ -620,13 +643,14 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
         const project = findProjectForFolder(workspace.repoRoot, projects);
         if (project) count(groupOf?.(project.id)?.[0]?.id ?? project.id);
       }
+      for (const { projectId } of remoteRows) if (projectId) count(groupOf?.(projectId)?.[0]?.id ?? projectId);
       return {
         grouping: groupingId,
         items: orderSidebarGroups(heads.map(project => ({ key: project.id, label: projectDisplayName(project, groupOf), count: counts.get(project.id) ?? 0 })), item => item.key, order),
         hidden: hiddenKeys,
       };
     }
-    for (const workspace of shown) {
+    for (const workspace of placesMachines ? [...shown, ...remoteRows.map(row => row.workspace)] : shown) {
       count(extraGroupOf(groupingId, workspace, {
         signal: signalOfWorkspace(workspace),
         activeAt: activeAtByWorkspaceId.get(workspace.id),
@@ -641,7 +665,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     const pinned = groups.filter(group => group.key === ARCHIVED_STATUS_GROUP.key)
       .map(group => ({ key: group.key, label: group.label, pinned: true }));
     return { grouping: groupingId, items: [...orderSidebarGroups(live, item => item.key, order), ...pinned], hidden: hiddenKeys };
-  }, [activeAtByWorkspaceId, groupingId, hiddenPlacements, islandOf, ownerOf, projects, realWorkspaces, repositoryIds, sharing, signalOfWorkspace, unifiedPlacements, view]);
+  }, [activeAtByWorkspaceId, groupingId, hiddenPlacements, islandOf, ownerOf, placesMachines, projects, realWorkspaces, remoteRows, repositoryIds, sharing, signalOfWorkspace, unifiedPlacements, view]);
   const buildSections = useCallback((expanded: ReadonlySet<string>) => {
     const args = {
       expandedWorkspaceIds: expanded,
@@ -652,24 +676,27 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       projects,
       workspaces: filterSidebarWorkspaces(rowsShownForPlacements(realWorkspaces, hiddenPlacements), view, signalOfWorkspace, sharing ? ownerOf : undefined, islandOf),
       pending: rowsShownForPlacements(dedupedPendingCreates, hiddenPlacements),
+      machines: placesMachines ? remoteRows : [],
       ...(unifiedPlacements ? { projectGroupOf: projectGroupLookup(projects) } : {}),
       ...viewArgs,
     };
     return sharing
       ? buildSidebarSharingSections({ ...args, sectionOf })
       : [{ id: null, label: "", entries: buildSidebarWorkspaceEntries(args) }];
-  }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, projects, realWorkspaces, sharing, sectionOf, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
+  }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
   const sections = useMemo(() => buildSections(expandedWorkspaceIds), [buildSections, expandedWorkspaceIds]);
-  const machines = useRemoteMachines();
-  const remoteRows = useMemo(() => {
-    if (!remote || !machines.length || sidebarViewFilters(view)) return [];
-    const rows = machineRows(remote, machines, userId, ownerOrganizationId, projects);
-    return rows.filter(row => !repositoryIds.length || (row.projectId !== null && repositoryIds.includes(row.projectId)));
-  }, [remote, machines, userId, ownerOrganizationId, projects, repositoryIds, view]);
   const remoteArchived = useMemo(() => remote?.archived?.length ? machineRows({ ...remote, rows: remote.archived }, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
   const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
   const listedItems = useMemo(() => sidebarWorkspaceItems(entries), [entries]);
+  /** Those that the list has no place for: under no project shown here, or grouped by what nobody says of them. A
+   *  group that the person hid keeps its rows to itself. */
+  const unplacedRows = useMemo(() => {
+    if (!placesMachines) return remoteRows;
+    if (groupingId !== "repository") return NO_MACHINE_WORKSPACES;
+    const placed = new Set(listedItems.flatMap(item => item.kind === "machine" ? [item.row.key] : []));
+    return remoteRows.filter(row => !placed.has(row.key));
+  }, [groupingId, listedItems, placesMachines, remoteRows]);
   const navigableWorkspaces = useMemo(
     () => listedItems.flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [listedItems],
@@ -820,7 +847,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   // exists. Use the optimistic token until that row replaces it so the selected
   // row is revealable for the entire transition.
   const activeSelectionKey =
-    activeWorkspaceId ?? activePendingCreate?.token ?? null;
+    activeWorkspaceId ?? activePendingCreate?.token ??
+    (activePage === "workspace" && isRemoteDestinationValue(remote?.activeKey) ? remote?.activeKey ?? null : null);
 
   const collapsedRepositories = useCollapsedRepositories();
 
@@ -883,15 +911,20 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     [collapsedRepositories],
   );
 
+  const openMachineWorkspace = useCallback((key: string) => {
+    const row = pairedRows.find(row => row.key === key);
+    if (row && remoteMachines().includes(row.machine) && remote?.organizationId === getActiveOrganizationIdSnapshot()) remote.onOpen(key);
+  }, [pairedRows, remote]);
   const handleSelectWorkspace = useCallback(
     (workspace: Workspace) => {
+      if (isRemoteDestinationValue(workspace.path)) return openMachineWorkspace(workspace.path);
       trackWorkspaceOpened({
         isWorktree: !isLocalMainWorkspace(workspace),
         status: workspace.status,
       });
       openWorkspace(workspace);
     },
-    [openWorkspace],
+    [openMachineWorkspace, openWorkspace],
   );
 
   const handleCreateWorkspace = useCallback(
@@ -906,7 +939,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       collapsedGroups: view.collapsedGroups,
       collapsedRepositories,
       activeSelectionKey,
-    }).flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
+    }).flatMap(item => item.kind === "workspace" ? [item.workspace] : item.kind === "machine" ? [item.row.workspace] : []),
     [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
   );
   // ⇧⌘U and its palette row reach the selected owner's workspaces in every
@@ -1073,10 +1106,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     <SidebarWorkspaceRow key={row.key} workspace={row.workspace} machine={row.machine} mayShare={row.mayShare}
       active={remote?.activeKey === row.key} grouped={grouped} surfaceActive={!hidden}
       compact={preferences.view.compact} chatIds={EMPTY_WORKSPACE_CHAT_IDS} repositoryLead
-      project={projects.find(project => project.id === row.projectId) ?? null} repositoryName={row.repository.name} onArchive={handleArchiveWorkspace} onPrefetch={() => {}} onSelect={() => {
-        if (remoteMachines().includes(row.machine) && remote?.organizationId === getActiveOrganizationIdSnapshot())
-          remote.onOpen(row.key);
-      }} />
+      project={projects.find(project => project.id === row.projectId) ?? null} repositoryName={row.repository.name} onArchive={handleArchiveWorkspace} onPrefetch={() => {}} rowRef={(node) => registerRow(row.key, node)}
+      onSelect={() => openMachineWorkspace(row.key)} />
   );
 
   const renderMachineGroup = ({ key, label, rows }: MachineGroup) => {
@@ -1152,7 +1183,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     const groupId = `sidebar-${section ? `${section}-` : ""}repository-${entry.project.id}`;
     const collapsed = entry.concealed || collapsedRepositories.has(entry.project.id);
     const paired = !entry.concealed && (!section || section === "mine")
-      ? remoteRows.filter(row => row.projectId === entry.project.id) : [];
+      ? unplacedRows.filter(row => row.projectId === entry.project.id) : [];
     return (
       <React.Fragment key={entry.key}>
         <SidebarRepositoryHeader
@@ -1197,6 +1228,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const renderItem = (item: SidebarWorkspaceItem, grouped: boolean, underRepository = false) => {
     const selectionKey = sidebarItemSelectionKey(item);
     const active = activeSelectionKey === selectionKey;
+    if (item.kind === "machine") return renderMachine(item.row, grouped);
     return item.kind === "workspace" ? nestedWorkspaceRow(item, (
       <SidebarWorkspaceRow
         key={item.key}
@@ -1384,8 +1416,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
               const collapsed = preferences.view.collapsedSections.includes(id);
               const items = sidebarWorkspaceItems(section.entries);
               const sectionId = `sidebar-section-${id}`;
-              const paired = id === "mine" ? remoteRows : [];
-              // A project with no workspace of its own here has no header to go under.
+              const paired = id === "mine" ? unplacedRows : [];
+              // One that no project shown here stands for has no header to go under.
               const apart = groupingId === "repository" ? machineGroups(paired.filter(row =>
                 !section.entries.some(entry => entry.kind === "repository" && !entry.concealed && entry.project.id === row.projectId))) : [];
               return (

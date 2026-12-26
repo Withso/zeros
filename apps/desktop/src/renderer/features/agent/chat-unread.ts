@@ -272,15 +272,18 @@ export function useAnyChatUnread(chatIds: readonly string[]): boolean {
 export function useRemoteWorkspaceUnread(key: string): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => {
-      const at = parseRemoteWorkspaceKey(key);
-      return at !== null && [...current()].some((id) => {
-        const chat = parseRemoteScopedId(id);
-        return chat?.hostId === at.hostId && chat.workspaceId === at.workspaceId;
-      });
-    },
+    () => remoteWorkspaceUnread(key),
     () => false,
   );
+}
+
+/** The same, read now. */
+export function remoteWorkspaceUnread(key: string): boolean {
+  const at = parseRemoteWorkspaceKey(key);
+  return at !== null && [...current()].some((id) => {
+    const chat = parseRemoteScopedId(id);
+    return chat?.hostId === at.hostId && chat.workspaceId === at.workspaceId;
+  });
 }
 
 /** Test-only reset for the module state. */
