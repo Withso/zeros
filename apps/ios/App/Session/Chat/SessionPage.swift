@@ -69,6 +69,9 @@ nonisolated struct SessionLive: Equatable, Sendable {
     let since: Int?
     /// The group at work, which a tap opens. Nil when there is nothing to open.
     var work: SessionWork?
+    /// Nothing works, something is waited for: background tasks, or the agent that comes back. The loader stands there
+    /// in place of the agent's mark.
+    var waits = false
 }
 
 /// A photo or file you sent with a message.
