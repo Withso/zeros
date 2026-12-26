@@ -102,6 +102,7 @@ import { GithubWorkspaceMethod, workspaceMethodNames, type GithubPlace } from ".
 import { GithubOwnComputers } from "./github-own-computers";
 import { machineGithubMoved } from "./machine-github-store";
 import { cloudGithubAccountLabel, cloudGithubHealthCopy } from "./cloud-github-health";
+import { CREATE_GITHUB_TOKEN_URL, GITHUB_TOKEN_HINT } from "./github-token-link";
 
 const METHODS = ["gh-cli", "github-app", "pat"] as const;
 
@@ -969,11 +970,7 @@ export function GitHubSection({
                     <Button
                       type="button"
                       variant="ghost"
-                      onClick={() =>
-                        openUrl(
-                          "https://github.com/settings/personal-access-tokens/new",
-                        )
-                      }
+                      onClick={() => openUrl(CREATE_GITHUB_TOKEN_URL)}
                     >
                       Create token
                       <ExternalLink className="size-3.5" aria-hidden="true" />
@@ -1099,11 +1096,7 @@ export function GitHubSection({
                           <Button
                             type="button"
                             variant="ghost"
-                            onClick={() =>
-                              openUrl(
-                                "https://github.com/settings/personal-access-tokens/new",
-                              )
-                            }
+                            onClick={() => openUrl(CREATE_GITHUB_TOKEN_URL)}
                           >
                             Create token
                             <ExternalLink
@@ -1113,10 +1106,13 @@ export function GitHubSection({
                           </Button>
                         </div>
                         <p className="text-fg2 m-0 text-xs">
-                          {workspaceIdentity && owner && place === "shared"
-                            ? "Saving this token selects it for Local and Cloud. You can change either method afterwards."
-                            : "Use a fine-grained token for your repositories."}
+                          {GITHUB_TOKEN_HINT} Outside collaborators can use GitHub CLI instead.
                         </p>
+                        {workspaceIdentity && owner && place === "shared" ? (
+                          <p className="text-fg2 m-0 text-xs">
+                            Saving this token selects it for Local and Cloud. You can change either method afterwards.
+                          </p>
+                        ) : null}
                         <div className="flex items-center gap-2">
                           <div className="relative min-w-0 flex-1">
                             <Input

@@ -123,7 +123,7 @@ import { usePrMergeDenied } from "../../platform/pr-merge-access";
 import { mergeFailureToast } from "../../shell/pr/merge-failure-toast";
 import { noticeBranchDeletion } from "../../shell/pr/branch-deletion-notice";
 import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-method";
-import { allChecksHoldReason, getWaitForAllChecks } from "../settings/wait-for-all-checks";
+import { getWaitForAllChecks, requireEveryCheck } from "../settings/wait-for-all-checks";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
 import { DashboardOrganizationLine } from "./dashboard-organization-line";
@@ -150,7 +150,6 @@ import {
 import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
-  ghPrChecks,
   ghPrMergeDefault,
   workspaceDeleteSnapshot,
   type Workspace,
@@ -1150,14 +1149,9 @@ function DashboardCard({
     if (w.prNumber == null || mergeDenied) return;
     setBusy("merge");
     try {
-      if (getWaitForAllChecks()) {
-        const hold = allChecksHoldReason(await ghPrChecks({ workspaceId: prTarget, prNumber: w.prNumber }));
-        if (hold) throw new Error(hold);
-      }
-      const merged = await ghPrMergeDefault({
-        workspaceId: prTarget,
-        prNumber: w.prNumber,
-      });
+      const target = { workspaceId: prTarget, prNumber: w.prNumber };
+      const pr = getWaitForAllChecks() ? await requireEveryCheck(target) : undefined;
+      const merged = await ghPrMergeDefault(target, pr);
       notifyWorkspacesChanged(w.repoSlug);
       toast.success(`Merged "${row.title}"`);
       noticeBranchDeletion(merged);
