@@ -61,8 +61,11 @@ nonisolated enum SessionStepWords {
     static func firstLine(_ markdown: String, _ limit: Int = 160) -> String? {
         for line in markdown.split(whereSeparator: \.isNewline) {
             let text = line.trimmingCharacters(in: .whitespaces)
-            if text.isEmpty || text.hasPrefix("```") || text.wholeMatch(of: #/[-*_=\s]{3,}/#) != nil { continue }
-            let words = SessionPlan.plain(text.replacing(#/^(?:#{1,6}|>+|[-*+]|\d{1,3}[.)])\s+/#, with: ""))
+            if text.isEmpty || text.hasPrefix("```") || text.allSatisfy({ "-*_= ".contains($0) }) { continue }
+            // Most lines begin with a letter, and then there is no mark of a heading or a list to take off.
+            let isMarked = text.first.map { "#>-*+0123456789".contains($0) } ?? false
+            let line = isMarked ? text.replacing(#/^(?:#{1,6}|>+|[-*+]|\d{1,3}[.)])\s+/#, with: "") : text
+            let words = line.contains { "`*_~[<\\".contains($0) } ? SessionPlan.plain(line) : line
             guard !words.isEmpty else { continue }
             return words.count > limit ? words.prefix(limit).trimmingCharacters(in: .whitespaces) + "…" : words
         }

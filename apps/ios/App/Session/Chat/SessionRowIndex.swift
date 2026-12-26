@@ -112,7 +112,12 @@ nonisolated extension SessionRow {
     var isNotice: Bool {
         guard kind == "text" else { return false }
         if role == "system" || ["wakeupNotice", "localNote", "modelFallback"].contains(where: { fields[$0]?.objectValue != nil }) { return true }
-        return id.hasPrefix("claude-feedback-") || id.contains(#/(?:^|-)unsupported-verification:/#)
+        return isFeedback
+    }
+
+    /// What a hook or a check told the agent. It is a step like any other.
+    var isFeedback: Bool {
+        id.hasPrefix("claude-feedback-") || id.hasPrefix("unsupported-verification:") || id.contains("-unsupported-verification:")
     }
 
     /// It can come after an answer and doesn't make it less of one.

@@ -7,7 +7,7 @@ nonisolated enum SessionPictures {
     static func isMaking(_ row: SessionRow) -> Bool {
         guard row.kind == "tool", row.toolKind != "execute" else { return false }
         return [row.input["tool"]?.text, row.input["toolName"]?.text, row.title].contains { name in
-            name?.wholeMatch(of: #/(?i)(?:(?:mcp__)?[\w-]+__)?(?:generate_? ?image|image_?generation|imagegen|generat(?:e|ing) image)/#) != nil
+            name?.localizedCaseInsensitiveContains("image") == true && name?.wholeMatch(of: #/(?i)(?:(?:mcp__)?[\w-]+__)?(?:generate_? ?image|image_?generation|imagegen|generat(?:e|ing) image)/#) != nil
         }
     }
 

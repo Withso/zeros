@@ -122,7 +122,7 @@ nonisolated struct SessionPageBuilder {
             return
         }
         switch row.kind {
-        case "text" where row.isNotice && !row.id.contains("claude-feedback-") && !row.id.contains("unsupported-verification"):
+        case "text" where row.isNotice && !row.isFeedback:
             if let words = SessionStepWords.firstLine(row.words) { feed.add(.note(id: row.id, text: words)) }
         case "text" where row.isAgentText:
             say(row, at: index, place, into: &feed)
