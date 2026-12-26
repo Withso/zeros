@@ -24,6 +24,7 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
 import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
+import { discardPendingSend } from "./bot-send";
 import { botsOffered } from "./bots-model";
 
 export interface BotsScope {
@@ -160,6 +161,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   const key = scopeKey(scope);
   const list = botsListCache.peekSnapshot(key).data;
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
+  discardPendingSend(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);
