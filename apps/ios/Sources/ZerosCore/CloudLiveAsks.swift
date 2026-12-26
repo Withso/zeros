@@ -703,7 +703,10 @@ public struct LiveAskSession: Sendable, Equatable {
     }
 
     /// Answers that are out with no word yet, for the next socket.
-    public var outstanding: Set<String> { interrupted.union(inFlight.values).subtracting(taken) }
+    public var outstanding: Set<String> {
+        interrupted.union(inFlight.values).union(closing.values.map(\.ask.id))
+            .union(answers.filter { $0.value == .unconfirmed }.keys).subtracting(taken)
+    }
 
     /// The workspace took this phone's answer to it, and its end is still to come.
     public func isTaken(_ askID: String) -> Bool { taken.contains(askID) }

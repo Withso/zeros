@@ -382,11 +382,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// Takes back a message whose save failed, unless something has started posting it since. Only that message goes:
     /// whatever else changed while it saved stays. `wasPaused`: whether Stop held the queue before it was added.
-    @discardableResult public mutating func withdraw(_ id: String, wasPaused: Bool) -> Bool {
+    @discardableResult public mutating func withdraw(_ id: String, wasPaused: Bool, afterError: Bool = false) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .waiting,
               !entries[index].steer else { return false }
         entries.remove(at: index)
         if wasPaused { pausedAfterStop = true }
+        if afterError { pausedAfterError = true }
         return true
     }
 

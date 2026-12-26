@@ -115,7 +115,10 @@ public struct SendQueueFace: Sendable, Equatable {
         if let delivered = queue.delivered, waitingForWorkspace(queue, now) == nil {
             shown.append(.init(id: delivered.id, text: delivered.text))
         }
-        let steering = queue.entries.filter { $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) }
+        let away = !now.online || now.maintenance
+        let steering = queue.entries.filter {
+            $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) && !($0.state == .waiting && away)
+        }
         shown += steering.map { .init(id: $0.id, text: $0.text, sending: true) }
         guard !now.held, now.online, !now.maintenance, now.running, let head = queue.entries.first, !head.steer,
               !head.waits(at: now.at) else { return shown }

@@ -149,7 +149,18 @@ final class ChatSender {
     /// backgrounding mid-send loses the answer often, and nearly always the message arrived.
     var confirming: Bool { awaitingCheck || checking }
     /// A message is being saved. Set before the first suspension, so a second tap can't queue the same text again.
-    private(set) var submitting = false
+    private(set) var submitting = false {
+        didSet {
+            guard !submitting else { return }
+            let next = inLine
+            inLine = []
+            for one in next { one.resume() }
+        }
+    }
+    /// Words that wait until the message before them is saved.
+    @ObservationIgnored private var inLine: [CheckedContinuation<Void, Never>] = []
+    /// The newest message the server took in this launch.
+    private(set) var newest: String?
     private let transport: any ShellTransport
     private let journal: any SendJournal
     private let now: () -> Date
@@ -264,7 +275,9 @@ final class ChatSender {
     /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
     /// `joins`: it goes to the agent at work, as Send now does. Returns the message's id.
     @discardableResult
-    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false) async throws -> String {
+    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
+              waits: Bool = false) async throws -> String {
+        while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
         submitting = true
@@ -283,13 +296,13 @@ final class ChatSender {
                                          bubble: content.bubble)
         let pending: CloudPendingSend
         do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
-        let wasPaused = queue.pausedAfterStop
+        let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time))
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
-            if queue.withdraw(id, wasPaused: wasPaused) {
+            if queue.withdraw(id, wasPaused: wasPaused, afterError: afterError) {
                 try? await persist()
                 throw SendError.notSaved
             }
@@ -343,6 +356,7 @@ final class ChatSender {
             switch outcome {
             case .accepted:
                 tries = 0
+                newest = head.id
                 accepted()
                 continue
             case .lost:
@@ -398,6 +412,7 @@ final class ChatSender {
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, at: now())
                 queue.observe(found, at: now(), pausing: pausesAfterError)
+                newest = entry.id
                 accepted()
                 break
             }

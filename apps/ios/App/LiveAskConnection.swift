@@ -46,6 +46,8 @@ final class LiveAskConnection {
     @ObservationIgnored private var followUps: [String: String] = [:]
     /// Answers out when the socket closed.
     @ObservationIgnored private var interrupted: Set<String> = []
+    /// Asks on screen when the socket closed. One that the workspace doesn't repeat on the next socket has ended.
+    @ObservationIgnored private var missing: [String: LiveAsk] = [:]
     /// Requests about the session itself, by frame id: how each ended.
     @ObservationIgnored private var requests: [String: CheckedContinuation<Bool, Never>] = [:]
     /// An ask left the screen by itself or by an answer. What you wrote on its card is still kept while this runs.
@@ -205,7 +207,7 @@ final class LiveAskConnection {
             let replies = session?.receive(frame) ?? []
             tellEndings()
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
-            if case .loaded = frame { settleFollowUps(run: run) }
+            if case .loaded = frame { settleMissing(run: run) }
             if case .ask(.approval(let approval)) = frame { allowQuietly(approval) }
         }
     }
@@ -226,10 +228,10 @@ final class LiveAskConnection {
 
     /// An answer that was out when the socket closed, to a question that didn't come back: the workspace took it, or
     /// stopped asking. Either way the agent should still read it.
-    private func settleFollowUps(run: Int) {
-        let away = followUps.keys.filter(interrupted.contains)
+    private func settleMissing(run: Int) {
+        let away = interrupted
         interrupted = []
-        guard !away.isEmpty else { return }
+        guard !away.isEmpty || !missing.isEmpty else { return }
         Task {
             // The workspace sends again what it still waits on right after it opened the session.
             try? await Task.sleep(for: .seconds(2))
@@ -237,6 +239,11 @@ final class LiveAskConnection {
             for askID in away where !asks.contains(where: { $0.id == askID }) {
                 if let text = followUps.removeValue(forKey: askID) { says(text) }
             }
+            for (askID, ask) in missing where !asks.contains(where: { $0.id == askID }) {
+                ended(LiveAskSession.Ending(ask: ask, how: away.contains(askID) ? .answeredHere : .ended))
+                kept[askID] = nil
+            }
+            missing = [:]
         }
     }
 
@@ -304,6 +311,7 @@ final class LiveAskConnection {
         quiet = []
         followUps = [:]
         interrupted = []
+        missing = [:]
         for request in requests.values { request.resume(returning: false) }
         requests = [:]
     }
@@ -314,7 +322,10 @@ final class LiveAskConnection {
         guard owner == run, let closing, closing === socket else { return }
         socket = nil
         interrupted.formUnion(session?.outstanding ?? [])
+        for ask in session?.asks ?? [] { missing[ask.id] = ask }
         session?.reset()
+        for request in requests.values { request.resume(returning: false) }
+        requests = [:]
     }
 
     private func nextID() -> String { uuid().uuidString.lowercased() }

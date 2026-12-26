@@ -45,6 +45,8 @@ final class SessionDesk {
     private var unsaved: (@MainActor () -> Void)?
     /// Words that go to the agent once it has your answer to the plan before them, by the plan's ask.
     @ObservationIgnored private var notes: [String: String] = [:]
+    /// Asks whose note is being saved and that have not ended meanwhile.
+    @ObservationIgnored private var saving: Set<String> = []
     @ObservationIgnored private let requests: any SessionTroubleRequests
     @ObservationIgnored private let settings: UserDefaults
 
@@ -60,7 +62,7 @@ final class SessionDesk {
             guard let store else { return }
             let options = Self.options(store, workspaces) ?? SendOptions(continuing: store.metadata)
             Task {
-                do { try await store.sender.send(SendContent(text: text), options: options, joins: true) } catch { self?.hooks.restore(text, []) }
+                do { try await store.sender.send(SendContent(text: text), options: options, joins: true, waits: true) } catch { self?.hooks.restore(text, []) }
             }
         }
         store.asks.ended = { [weak self] in self?.ended($0) }
@@ -95,6 +97,12 @@ final class SessionDesk {
         guard canAct, let agent = store.savedAgent else { return nil }
         let running = sender.shownLive == .working || sender.shownLive == .waiting
         return running || store.transcript.value?.asksQuestion == true || trouble?.kind == .tooLong ? agent : nil
+    }
+
+    /// The server took a message of yours that the chat doesn't show yet: what stands last in it is of an older turn.
+    private var isBehind: Bool {
+        guard let id = sender.newest else { return false }
+        return snapshot?.rows.values.contains { $0.msgId == id } != true
     }
 
     /// Your messages the chat draws before it has them.
@@ -180,7 +188,7 @@ final class SessionDesk {
 
     /// A plan that waits though its turn is over.
     private var setAside: Plan? {
-        guard let page = store.transcript.value, !sender.atWork, outgoing.isEmpty, !sender.submitting else { return nil }
+        guard !isBehind, let page = store.transcript.value, !sender.atWork, outgoing.isEmpty, !sender.submitting else { return nil }
         if let id = page.parkedPlan {
             let plans = page.groups.lazy.flatMap(\.entries).compactMap { entry -> TranscriptPlan? in
                 if entry.id == id, case .plan(let plan) = entry.content { plan } else { nil }
@@ -244,6 +252,8 @@ final class SessionDesk {
     /// `note`: words from the field that go along with a yes.
     func answer(_ plan: Plan, _ answer: SessionPlanAnswer, note: String? = nil) {
         let note = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A late second tap, on a card that is fading away.
+        guard front == .plan(plan) else { return giveBack(note) }
         planFailed = false
         if answer == .approve { leavePlanMode() }
         switch plan.source {
@@ -272,23 +282,29 @@ final class SessionDesk {
                     try await sender.send(message.content, options: message.options ?? SendOptions(continuing: store.metadata))
                 }
             } catch SendError.inProgress {
-                hooks.restore(note, [])
+                giveBack(note)
             } catch {
                 planFailed = true
-                hooks.restore(note, [])
+                giveBack(note)
             }
         }
     }
 
+    private func giveBack(_ note: String) { if !note.isEmpty { hooks.restore(note, []) } }
+
     /// The note is a waiting message at once, so nothing can lose it; it joins the agent when the plan is answered.
     private func follow(_ ask: String, _ note: String) {
         let options = options ?? SendOptions(continuing: store.metadata)
+        saving.insert(ask)
         Task {
             do {
-                let id = try await sender.send(SendContent(text: note), options: options)
+                let id = try await sender.send(SendContent(text: note), options: options, waits: true)
                 // Answered while the note was being saved: it goes now.
-                if asks.waiting.contains(where: { $0.id == ask }) { notes[ask] = id } else if sender.canSteer { await sender.sendNow(id) }
-            } catch { hooks.restore(note, []) }
+                if saving.remove(ask) != nil { notes[ask] = id } else if sender.canSteer { await sender.sendNow(id) }
+            } catch {
+                saving.remove(ask)
+                hooks.restore(note, [])
+            }
         }
     }
 
@@ -372,11 +388,12 @@ final class SessionDesk {
         let options = options ?? SendOptions(continuing: store.metadata)
         Task {
             // The card keeps them until they are sent.
-            do { try await sender.send(files, options: options, joins: true) } catch { couldNotSave { [weak self] in self?.follow(files) } }
+            do { try await sender.send(files, options: options, joins: true, waits: true) } catch { couldNotSave { [weak self] in self?.follow(files) } }
         }
     }
 
     private func ended(_ ending: LiveAskSession.Ending) {
+        saving.remove(ending.ask.id)
         if let note = notes.removeValue(forKey: ending.ask.id), sender.canSteer { Task { await sender.sendNow(note) } }
         switch ending.how {
         case .answeredHere: return
@@ -395,12 +412,12 @@ final class SessionDesk {
 
     var trouble: SessionTrouble? {
         if unsaved != nil { return SessionTrouble(id: "not-saved", kind: .notSaved) }
-        let busy = sender.atWork || sender.submitting || !outgoing.isEmpty
+        let busy = sender.atWork || sender.submitting || !outgoing.isEmpty || (isBehind && sender.queue.lastEnd == nil)
             || SendQueueFace.waitingForWorkspace(sender.queue, surroundings) != nil
         let movedOn = sender.queue.entries.contains { $0.state != .waiting || $0.notBefore != nil }
         guard canAct else { return nil }
         let asked = Seen.Asked(lastEnd: sender.queue.lastEnd, busy: busy, movedOn: movedOn, closed: closed,
-                               agent: agentName(store.savedAgent), model: options?.model,
+                               agent: agentName(store.savedAgent), model: options?.model, offers: agentOptions,
                                lostWork: workspaces.document(key)?.lostWork?.stoppedAt)
         let seen = read()
         if let last = seen.trouble, last.asked == asked { return last.found }
@@ -418,6 +435,7 @@ final class SessionDesk {
             let closed: Set<String>
             let agent: String
             let model: String?
+            let offers: CloudAgentOptions?
             let lostWork: String?
         }
 
@@ -466,7 +484,7 @@ final class SessionDesk {
     func close(_ trouble: SessionTrouble) { closed.insert(trouble.id) }
 
     func act(_ action: SessionTrouble.Action, on trouble: SessionTrouble) {
-        guard !acting else { return }
+        guard !acting, self.trouble == trouble else { return }
         if trouble.kind == .notSaved {
             let retry = unsaved
             unsaved = nil
