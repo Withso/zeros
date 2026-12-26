@@ -184,6 +184,19 @@ struct ComposerTextInputTests {
         }
     }
 
+    @Test func theCursorIsAsHighBesideAPill() throws {
+        func cursor(_ text: ComposerText, at place: Int) throws -> CGRect {
+            let input = try Page(text).input
+            return input.caretRect(for: try #require(input.position(from: input.beginningOfDocument, offset: place)))
+        }
+        let usual = try cursor(ComposerText("change it"), at: 7)
+        for (text, place) in [(ComposerText("change \(mark)", pills: [file]), 8), (ComposerText("\(mark) it", pills: [file]), 0),
+                              (ComposerText("\(mark)\(mark)", pills: [file, folder]), 1)] {
+            let beside = try cursor(text, at: place)
+            #expect(abs(beside.minY - usual.minY) < 1.5 && abs(beside.height - usual.height) < 1.5, "\(beside), \(usual)")
+        }
+    }
+
     @Test func aPillIsFoundWhereItStands() throws {
         let page = try Page(ComposerText("one\ntwo\n\(mark)", pills: [file]))
         let pill = try #require(page.input.frame(ofPillAt: 8)), line = page.input.style.line

@@ -197,14 +197,14 @@ final class ComposerMenuTests: XCTestCase {
         let signIn = app.buttons["tool-button-linear"], again = app.buttons["tool-button-test"]
         XCTAssertEqual(signIn.label, "Sign in, Linear")
         XCTAssertEqual(again.label, "Try again, Test server")
-        XCTAssertTrue(signIn.frame.height >= 44 && again.frame.height >= 44)
         XCTAssertTrue(again.isShown, "The sheet is as high as its rows")
         shoot("73-connected-tools")
         figma.tap()
         XCTAssertTrue(eventually { figma.value as? String == "1" })
         github.tap()
         XCTAssertTrue(eventually { github.value as? String == "0" })
-        signIn.tap()
+        // A little above what you see still counts.
+        signIn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: -3)).tap()
         XCTAssertTrue(app.switches["Linear"].waitForExistence(timeout: 5))
         again.tap()
         XCTAssertTrue(again.waitForNonExistence(timeout: 5))

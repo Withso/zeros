@@ -114,6 +114,9 @@ final class ComposerWordsTests: XCTestCase {
         XCTAssertTrue(press("z", .command, in: app) {
             words(app) == "change ActivityLead.swift and match the timing"
         }, words(app))
+        // The field rises with the keyboard, and the pill would leave the finger.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
         pill(app).press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["Copy path"].waitForExistence(timeout: 5))
         shoot("62-menu")

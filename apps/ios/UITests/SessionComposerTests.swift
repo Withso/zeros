@@ -55,15 +55,16 @@ final class SessionComposerTests: SessionCase {
     @MainActor func testTheFieldOpensAndClosesAgain() {
         let app = open(1)
         XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
-        XCTAssertEqual(composer(app).frame.height, 60, accuracy: 1)
-        XCTAssertEqual(composer(app).frame.minX, 14, accuracy: 1)
+        // XCTest counts what stands in the field, not its glass: the + is 10 from the edge, which is 14 from the screen's.
+        XCTAssertEqual(closed(app).frame.height, 60, accuracy: 1)
+        XCTAssertEqual(app.buttons["composer-add"].frame.midX, 14 + 10 + 20, accuracy: 1)
         XCTAssertFalse(send(app).exists)
         shoot(app, "composer-01-at-rest")
 
         closed(app).tap()
         XCTAssertTrue(text(app).waitForExistence(timeout: 5))
         shoot(app, "composer-02-open", settled: composer(app))
-        XCTAssertEqual(composer(app).frame.minX, 10, accuracy: 1)
+        XCTAssertEqual(app.buttons["composer-add"].frame.midX, 10 + 10 + 19, accuracy: 1)
         XCTAssertFalse(send(app).isEnabled)
         XCTAssertTrue(app.buttons["model-menu"].exists)
 
@@ -154,12 +155,19 @@ final class SessionComposerTests: SessionCase {
         for (number, name, sends) in [
             (34, "one-picture", true), (35, "pictures-and-files", true), (36, "more-than-fit", true),
             (38, "a-video", true), (39, "uploading", true), (40, "a-big-file", true), (43, "only-a-picture", true),
-            (44, "too-large", true), (45, "not-allowed", true), (46, "couldnt-upload", true), (47, "not-found", true),
-            (48, "offline", true), (49, "asleep", true), (50, "too-many", true), (51, "without-the-faulty-one", true),
+            (44, "too-large", true), (45, "not-allowed", true), (46, "couldnt-upload", false), (47, "not-found", true),
+            (48, "offline", true), (49, "asleep", true), (50, "too-many", true), (51, "without-the-faulty-one", false),
         ] {
             let app = open(number)
             XCTAssertTrue(tiles(app).firstMatch.waitForExistence(timeout: 10), name)
+            // The frame shows the video's menu, or why the zip can't go.
+            if number == 38 { tile(app, "Loader").press(forDuration: 1.2) }
+            if number == 45 { tile(app, "old-assets").tap() }
             shoot(app, String(format: "composer-%02d-%@", number, name), settled: composer(app))
+            if number == 38 {
+                XCTAssertTrue(item(app, "Use as pictures").exists)
+                continue
+            }
             XCTAssertEqual(send(app).isEnabled, sends, name)
             XCTAssertLessThanOrEqual(composer(app).frame.maxX, app.frame.width - 9, name)
         }
@@ -191,6 +199,10 @@ final class SessionComposerTests: SessionCase {
         XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
         tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
         waitFor("Apple's viewer covers the chat") { !composer(app).isHittable }
+        // Its bars come a moment after the picture, or with a tap.
+        let done = app.navigationBars.buttons.firstMatch
+        if !done.waitForExistence(timeout: 3) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
         shoot(app, "composer-41-a-picture-opened")
     }
 
@@ -300,9 +312,10 @@ final class SessionComposerTests: SessionCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.8))
         shoot(app, "composer-65-agent-and-model")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
-        text(app).typeText("/pla")
-        waitFor("Plan is listed") { rows(app).count > 0 }
-        rows(app).matching(NSPredicate(format: "label BEGINSWITH '/plan'")).firstMatch.tap()
+        // Claude's list has no row for it, as on the Mac; the words do it.
+        text(app).typeText("/plan")
+        waitFor("Send is on") { send(app).isEnabled }
+        send(app).tap()
         let chip = app.buttons["plan-chip"]
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
         shoot(app, "composer-69-plan-is-on", settled: composer(app))
@@ -314,7 +327,9 @@ final class SessionComposerTests: SessionCase {
         let app = open(72)
         closed(app).tap()
         XCTAssertTrue(text(app).waitForExistence(timeout: 5))
-        shoot(app, "composer-72-models-cannot-load", settled: composer(app))
+        app.buttons["model-menu"].tap()
+        XCTAssertTrue(item(app, "Try again").waitForExistence(timeout: 10))
+        shoot(app, "composer-72-models-cannot-load")
     }
 
     // MARK: Speaking

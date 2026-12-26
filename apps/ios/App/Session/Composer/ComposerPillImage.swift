@@ -25,10 +25,11 @@ nonisolated struct ComposerTextStyle: Sendable {
                 .baselineOffset: (line - font.lineHeight) / 2]
     }
 
-    /// What a pill has: raised as far as the words, so that both have the same line of 24 around them. Were it not, the
-    /// line would be as much higher as they are apart, and the last one would no longer fit into the field.
+    /// What a pill has. It isn't raised as the words are, or it would stand that much above its line. Letters that
+    /// aren't raised need room below them, so those of the pill's mark, which nobody sees, are as small as can be. The
+    /// line of 24 stays, and the pill fills it.
     func pill(_ attachment: ComposerPillAttachment) -> [NSAttributedString.Key: Any] {
-        words.merging([.attachment: attachment]) { $1 }
+        words.merging([.attachment: attachment, .font: font.withSize(1), .baselineOffset: 0]) { $1 }
     }
 
     func color(_ name: String) -> UIColor { UIColor(Color(name)).resolvedColor(with: traits) }
@@ -39,6 +40,8 @@ nonisolated struct ComposerTextStyle: Sendable {
 /// words treat it as any letter.
 nonisolated final class ComposerPillAttachment: NSTextAttachment {
     let pill: ComposerPill
+    /// It stands under your finger with its menu, so its place among the words is empty.
+    var isLifted = false
     private let style: ComposerTextStyle
 
     init(_ pill: ComposerPill, style: ComposerTextStyle) {
@@ -60,12 +63,18 @@ nonisolated final class ComposerPillAttachment: NSTextAttachment {
 
     override func image(for bounds: CGRect, attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                         textContainer: NSTextContainer?) -> UIImage? {
-        style.image(of: pill, width: bounds.width)
+        isLifted ? UIImage() : style.image(of: pill, width: bounds.width)
     }
 }
 
 nonisolated extension ComposerTextStyle {
-    var pillCorner: CGFloat { 8 * scale }
+    private var pillCorner: CGFloat { 8 * scale }
+
+    /// Round corners of 8. Apple's own path with that corner makes a capsule of anything as low as a line.
+    func pillEdge(_ ground: CGRect, inset: CGFloat = 0) -> UIBezierPath {
+        let ground = ground.insetBy(dx: inset, dy: inset), corner = min(pillCorner - inset, ground.width / 2, ground.height / 2)
+        return UIBezierPath(cgPath: CGPath(roundedRect: ground, cornerWidth: corner, cornerHeight: corner, transform: nil))
+    }
 
     private var scale: CGFloat { line / 24 }
     private var pillFont: UIFont { .systemFont(ofSize: 15 * scale) }
@@ -84,11 +93,10 @@ nonisolated extension ComposerTextStyle {
         let format = UIGraphicsImageRendererFormat(for: traits)
         return UIGraphicsImageRenderer(size: ground.size, format: format).image { _ in
             (selected ? ink : ink.withAlphaComponent(0.10)).setFill()
-            UIBezierPath(roundedRect: ground, cornerRadius: pillCorner).fill()
+            pillEdge(ground).fill()
             if !selected {
                 ink.withAlphaComponent(0.18).setStroke()
-                let inside = ground.insetBy(dx: 0.25, dy: 0.25)
-                let edge = UIBezierPath(roundedRect: inside, cornerRadius: pillCorner - 0.25)
+                let edge = pillEdge(ground, inset: 0.25)
                 edge.lineWidth = 0.5
                 edge.stroke()
             }

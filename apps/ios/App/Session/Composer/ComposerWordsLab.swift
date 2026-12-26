@@ -128,7 +128,8 @@ struct ComposerWordsLab: View {
     private static let folder = ComposerPill(kind: .folder, value: "apps/ios/App/Design")
     private static let long = "Go through every place where something loads and use the same loader. Start with "
         + "Home, then Search, then the chat. Take the timing from the Mac and don’t round it. In the chat the running "
-        + "step gets it too, but the finished steps keep their icon"
+        + "step gets it too, but the finished steps keep their icon. Then take the lists of files and pull requests, "
+        + "and the sheet with the steps"
 
     static func sample(_ name: String) -> (text: ComposerText, selection: NSRange) {
         let text = ComposerText(parts(name))
