@@ -155,6 +155,9 @@ private struct ComposerListRow: View {
     private var detail: String? {
         switch row {
         case .path(let path): path.folder
+        // The agents' own line for it is about the model's memory, and too long for a phone.
+        case .command(let command) where command.kind == .command && command.name == "compact":
+            String(localized: "Make room in a long chat")
         case .command(let command): command.description.isEmpty ? nil : command.description
         case .pullRequest: nil
         }
@@ -177,7 +180,7 @@ private struct ComposerListRow: View {
 private extension RepositoryPullRequest.State {
     var tone: Color {
         switch self {
-        case .open: Color("green-text")
+        case .open: ZerosColor.secondary
         case .draft: ZerosColor.quiet
         case .merged: Color("violet-text")
         case .closed: Color("red-text")

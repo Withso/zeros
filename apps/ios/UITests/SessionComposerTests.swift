@@ -126,10 +126,14 @@ final class SessionComposerTests: SessionCase {
     }
 
     @MainActor func testTheLargestText() {
-        let app = open(14, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge")
-        shoot(app, "composer-14-largest-text", settled: composer(app))
-        XCTAssertTrue(send(app).isHittable)
-        XCTAssertLessThanOrEqual(composer(app).frame.height, app.frame.height / 2)
+        for (size, name) in [("M", "large-text"), ("XXXL", "largest-text")] {
+            let app = open(14, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibility" + size)
+            XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+            shoot(app, "composer-14-" + name, settled: composer(app))
+            XCTAssertGreaterThan(text(app).frame.height, 60, "The words grow")
+            XCTAssertTrue(send(app).isHittable)
+            XCTAssertLessThanOrEqual(composer(app).frame.height, app.frame.height / 2)
+        }
     }
 
     @MainActor func testChangingAWaitingMessage() {

@@ -27,7 +27,7 @@ struct ComposerTextView: UIViewRepresentable {
     var pastes: ([NSItemProvider]) -> Void
     /// Words too long for the field.
     var pastesLong: (String) -> Void
-    /// There is more than fits, or no longer.
+    /// The field is as high as it gets by itself, or no longer.
     var overflows: (Bool) -> Void
 
     /// How far the words stand from the view's sides. It is inside the view, so that a tap beside the words counts and

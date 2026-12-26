@@ -50,11 +50,11 @@ nonisolated final class ComposerPillAttachment: NSTextAttachment {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     /// Exactly as high as the line and as far below its letters as they reach themselves. Anything more would move the
-    /// words of the lines that have a pill. Never wider than the line.
+    /// words of the lines that have a pill. Never wider than most of the line, so a word still fits beside it.
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
-        let width = max(style.line, min(style.width(of: pill), proposedLineFragment.width))
+        let width = max(style.line, min(style.width(of: pill), (proposedLineFragment.width * 0.82).rounded(.down)))
         return CGRect(x: 0, y: style.font.descender, width: width, height: style.line)
     }
 
@@ -97,15 +97,29 @@ nonisolated extension ComposerTextStyle {
             let square = CGRect(x: 6 * scale, y: (line - side) / 2, width: side, height: side)
             draw(icon, in: square, over: selected ? dark : nil)
 
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byTruncatingMiddle
             let start = square.maxX + 5 * scale
             let name = CGRect(x: start, y: (line - pillFont.lineHeight) / 2, width: width - 8 * scale - start,
                               height: pillFont.lineHeight.rounded(.up))
-            (pill.label as NSString).draw(in: name, withAttributes: [
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingMiddle
+            (shortened(pill.label, to: name.width) as NSString).draw(in: name, withAttributes: [
                 .font: pillFont, .foregroundColor: selected ? dark : ink, .paragraphStyle: paragraph,
             ])
         }
+    }
+
+    /// A name that doesn't fit, cut before its last word: "ComposerAttachment…Tests.swift". One whose last word would
+    /// take more than half stays whole, and is cut in its middle as it is drawn.
+    func shortened(_ name: String, to width: CGFloat) -> String {
+        func fits(_ name: String) -> Bool { (name as NSString).size(withAttributes: [.font: pillFont]).width <= width }
+        guard !fits(name) else { return name }
+        let end = name.lastIndex(of: ".") ?? name.endIndex
+        guard let start = name[..<end].lastIndex(where: { $0.isUppercase || "-_/ ".contains($0) }),
+              name.distance(from: start, to: name.endIndex) * 2 < name.count else { return name }
+        let last = "…" + name[start...]
+        var first = name[..<start]
+        while !first.isEmpty, !fits(first + last) { first.removeLast() }
+        return first.isEmpty ? name : first + last
     }
 
     /// `over`: the colour of a symbol on the light ground of a selected pill. A file's letter keeps its own.

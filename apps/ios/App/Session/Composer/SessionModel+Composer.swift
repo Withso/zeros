@@ -91,7 +91,7 @@ extension SessionModel {
         present("tools") { SessionToolsSheet(model: self) }
     }
 
-    func showContext() {
+    func showLimits() {
         fieldFocused = false
         present("context") { SessionContextSheet(model: self) }
     }
