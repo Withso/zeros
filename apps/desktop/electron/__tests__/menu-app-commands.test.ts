@@ -37,8 +37,8 @@ async function submenu(label: string): Promise<MenuItemConstructorOptions[]> {
   return template.find((item) => item.label === label)?.submenu as MenuItemConstructorOptions[];
 }
 
-function click(item: MenuItemConstructorOptions | undefined, triggeredByAccelerator: boolean) {
-  (item?.click as unknown as (...args: unknown[]) => void)(item, undefined, { triggeredByAccelerator });
+function click(item: MenuItemConstructorOptions | undefined) {
+  (item?.click as unknown as () => void)();
 }
 
 describe("app menu commands", () => {
@@ -47,29 +47,28 @@ describe("app menu commands", () => {
   it("opens Settings from the Zeros menu with Command+Comma", async () => {
     const item = (await submenu("Zeros")).find((entry) => entry.label === "Settings…");
     expect(item?.accelerator).toBe("CmdOrCtrl+,");
-    click(item, true);
-    expect(mocks.emitEvent).toHaveBeenCalledWith("menu-app-command", { command: "settings", fromKey: true });
+    click(item);
+    expect(mocks.emitEvent).toHaveBeenCalledWith("menu-app-command", { command: "settings" });
   });
 
-  it("lists both panel toggles first in the View menu", async () => {
+  it("lists the panel toggles first in the View menu", async () => {
     const items = await submenu("View");
-    expect(items.slice(0, 2).map((entry) => [entry.label, entry.accelerator])).toEqual([
+    expect(items.slice(0, 3).map((entry) => [entry.label, entry.accelerator])).toEqual([
       ["Toggle Sidebar", "CmdOrCtrl+B"],
       ["Toggle Right Panel", "Alt+CmdOrCtrl+B"],
+      ["Toggle Sidebar and Right Panel", "CmdOrCtrl+."],
     ]);
-    click(items[0], false);
-    click(items[1], true);
+    items.slice(0, 3).forEach(click);
     expect(mocks.emitEvent.mock.calls).toEqual([
-      ["menu-app-command", { command: "toggle-sidebar", fromKey: false }],
-      ["menu-app-command", { command: "toggle-right-panel", fromKey: true }],
+      ["menu-app-command", { command: "toggle-sidebar" }],
+      ["menu-app-command", { command: "toggle-right-panel" }],
+      ["menu-app-command", { command: "toggle-both-sides" }],
     ]);
   });
 
   it("leaves the panel keys to the window where Electron allows it", async () => {
     const items = await submenu("View");
-    // macOS ignores registerAccelerator; the renderer applies its own text-field rule there.
-    expect(items[0].registerAccelerator).toBe(false);
-    expect(items[1].registerAccelerator).toBe(false);
+    expect(items.slice(0, 3).map((entry) => entry.registerAccelerator)).toEqual([false, false, false]);
   });
 
   it("zooms the app window from the View menu and keeps the zoom for the next launch", async () => {
@@ -79,17 +78,17 @@ describe("app menu commands", () => {
       const item = (label: string) => items.find((entry) => entry.label === label);
       expect(["Actual Size", "Zoom In", "Zoom Out"].map((label) => item(label)?.accelerator))
         .toEqual(["CmdOrCtrl+0", "CmdOrCtrl+=", "CmdOrCtrl+-"]);
-      click(item("Zoom In"), true);
+      click(item("Zoom In"));
       expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(1.1);
       expect(readPersistedAppZoom(mocks.userData)).toBe(1.1);
       mocks.contents.zoom = 1.1;
-      click(item("Zoom Out"), true);
+      click(item("Zoom Out"));
       expect(mocks.contents.send.mock.calls).toEqual([
         ["zeros:event", { name: "app-zoom-changed", payload: 1.1 }],
         ["zeros:event", { name: "app-zoom-changed", payload: 1 }],
       ]);
       mocks.contents.zoom = 0.8;
-      click(item("Zoom Out"), false);
+      click(item("Zoom Out"));
       expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(0.8);
       expect(mocks.contents.send).toHaveBeenCalledTimes(2);
     } finally {
