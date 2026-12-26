@@ -2364,7 +2364,6 @@ describe("WorkspaceService", () => {
           ".zeros/design",
           legacyRegistry,
           directory,
-          ".gitignore",
         );
         git("commit", "-q", "-m", "Existing Design metadata");
 

@@ -7,8 +7,12 @@ import { readDesignStorageFile } from "./metadata-storage";
 const START = "# Zeros Design metadata (managed by Zeros)";
 const END = "# End Zeros Design metadata";
 
-/** Replace the previous shared-metadata exception with private local storage.
- * Design manifests now travel inside their source folders. */
+/** In a block of an older version, which kept Design metadata from `.zeros/` in Git. */
+const SHARED_METADATA_EXCEPTION = /^!\/\.zeros\/\r?$/m;
+
+/** The ignore rules with a block that keeps these Design folders in Git,
+ * whatever the other rules say. It replaces the previous shared-metadata
+ * exception: Design manifests now travel inside their source folders. */
 export function designGitignoreSource(
   source: string | null,
   directories: string[] = [],
@@ -76,7 +80,8 @@ const visibilityChecks = new Map<string, string>();
 export function assertDesignFilesNotIgnored(
   workspace: string,
   files: string[],
-  plannedRootSource?: string,
+  /** The root's `.gitignore` as it will be, or null for none. */
+  plannedRootSource?: string | null,
   /** `files` are named as after this rename, which has not happened yet. */
   renamed?: { from: string; to: string },
 ): void {
@@ -96,7 +101,7 @@ export function assertDesignFilesNotIgnored(
   if (plannedRootSource !== undefined && (renamed || plannedRootSource !== readDesignStorageFile(workspace, ".gitignore"))) {
     const temporary = createPrivateDirectory("zeros-design-ignore-");
     try {
-      writeFileSync(path.join(temporary, ".gitignore"), plannedRootSource);
+      if (plannedRootSource !== null) writeFileSync(path.join(temporary, ".gitignore"), plannedRootSource);
       for (const file of ignores) {
         if (file === ".gitignore") continue;
         const source = readDesignStorageFile(workspace,
@@ -132,6 +137,30 @@ export function assertDesignFilesNotIgnored(
   visibilityChecks.set(key, signature);
   if (visibilityChecks.size > 512)
     visibilityChecks.delete(visibilityChecks.keys().next().value!);
+}
+
+/** What the root's `.gitignore` has to say so that Git takes these Design files.
+ * It stays as it is while Git takes them already: it belongs to the repository,
+ * and what Zeros keeps in `.zeros/` has private exclusions of its own. Throws
+ * {@link DesignFilesIgnoredError} when a nested rule hides one all the same. */
+export function plannedDesignGitignore(
+  workspace: string,
+  directories: string[],
+  files: string[],
+  renamed?: { from: string; to: string },
+): { before: string | null; after: string | null } {
+  const before = readDesignStorageFile(workspace, ".gitignore");
+  const managed = designGitignoreSource(before, directories);
+  const block = before?.slice(before.indexOf(START), before.indexOf(END)) ?? "";
+  if (!SHARED_METADATA_EXCEPTION.test(block))
+    try {
+      assertDesignFilesNotIgnored(workspace, files, before, renamed);
+      return { before, after: before };
+    } catch (error) {
+      if (!(error instanceof DesignFilesIgnoredError)) throw error;
+    }
+  assertDesignFilesNotIgnored(workspace, files, managed, renamed);
+  return { before, after: managed };
 }
 
 function checkIgnored(workspace: string, files: string[], prefix: string[] = []): void {

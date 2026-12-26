@@ -182,7 +182,7 @@ describe("portable Design metadata", () => {
     },
   );
 
-  it("migrates all central documents before ignoring their former storage", () => {
+  it("migrates all central documents with the first one", () => {
     const registry = legacy();
     mkdirSync(path.join(root, "Other"));
     write(
@@ -196,7 +196,7 @@ describe("portable Design metadata", () => {
       id: "design_other",
       canvas: "canvas.json",
     });
-    expect(read(".gitignore")).toContain("/.zeros/");
+    expect(existsSync(path.join(root, ".zeros/design/design_other/metadata.json"))).toBe(false);
   });
 
   it("finds a folder after .zeros deletion, a move, or copying it to another checkout", async () => {
@@ -290,6 +290,20 @@ describe("portable Design metadata", () => {
     expect(
       execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }),
     ).toBe("");
+  });
+
+  it.each([null, "# Ours\nnode_modules/\n!/.zeros/\n"])("leaves ignore rules alone while Git takes the Design files (%j)", (rules) => {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    if (rules !== null) write(".gitignore", rules);
+    const kept = () => existsSync(path.join(root, ".gitignore")) ? read(".gitignore") : null;
+    expect(commitDesignMetadata(root, directory, json)).not.toContain(".gitignore");
+    expect(kept()).toBe(rules);
+    // A rule that hides one of them later is answered with the next save.
+    write(".gitignore", `${rules ?? ""}*.toml\n`);
+    expect(commitDesignMetadata(root, directory, "{}")).toContain(".gitignore");
+    expect(kept()).toMatch(/\*\.toml\n# Zeros Design metadata/);
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    expect(execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" })).toContain(`${directory}/design.toml`);
   });
 
   it("reports ignored manifests before modifying existing metadata", () => {
