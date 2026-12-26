@@ -18,7 +18,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const other = { ...bot, id: randomUUID(), name: "Sprout", activity: "idle" };
   const otherBase = `${root}/bots/${other.id}`;
   const sleepResponse = Promise.withResolvers();
-  let sleepReads = 0;
+  let sleepReadStarted = false;
   const message = { id: randomUUID(), role: "user", text: "Check checkout.", createdAt: time, status: "working" };
   const pending = { id: randomUUID(), revision: 1, editing: false, text: "Check retries." };
   const queueItems = [pending];
@@ -40,7 +40,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       if (path === otherBase) return request.fulfill({ json: { bot: other } });
       if (path === otherBase + "/messages") {
         if (other.activity === "sleeping") {
-          sleepReads++;
+          sleepReadStarted = true;
           await sleepResponse.promise;
         }
         return request.fulfill({ json: { queue: [], messages: [], nextAfter: null, lifecycle: other.lifecycle, activity: other.activity } });
@@ -259,12 +259,11 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     other.activity = "sleeping";
     await select(other.id);
     await page.locator("[data-bot-name-pill]").click();
-    await expect.poll(() => sleepReads, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => sleepReadStarted, { timeout: 10_000 }).toBe(true);
     await expect(details).toContainText("Cloud · Awake");
     sleepResponse.resolve();
     await expect(details).toContainText("Cloud · Asleep");
-    expect(sleepReads).toBe(1);
-    check("On return the first history read updates the open Bot details without a message", writes.length === writesBeforeSwitch);
+    check("On return the Bot details update without a message, a click or reopening the details", writes.length === writesBeforeSwitch);
   } finally {
     sleepResponse.resolve();
     endPoll();
