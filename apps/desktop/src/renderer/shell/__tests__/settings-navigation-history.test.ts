@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   connectSettingsHistory,
   recordSettingsPage,
+  replaceSettingsPage,
   showSettingsPage,
   startSettingsHistory,
   stepSettingsHistory,
@@ -58,5 +59,32 @@ describe("stepSettingsHistory", () => {
 
   it("exports a hook", () => {
     expect(typeof useSettingsHistory).toBe("function");
+  });
+});
+
+describe("replaceSettingsPage", () => {
+  const visit = (...pages: string[]) => { startSettingsHistory(pages[0]!); for (const page of pages.slice(1)) showSettingsPage(page); };
+  const back = () => { const open = vi.fn(), disconnect = connectSettingsHistory({ open, leave: () => open("left") }); stepSettingsHistory(-1); disconnect(); return open.mock.calls[0]?.[0]; };
+
+  it("takes a page that is gone out of the way back", () => {
+    visit("general", "gone", "models", "gone");
+    replaceSettingsPage("gone", "agents");
+    expect(back()).toBe("models");
+    expect(back()).toBe("general");
+  });
+
+  it("doesn't list the page shown instead twice, and leaves from it when nothing came before", () => {
+    visit("agents", "gone");
+    replaceSettingsPage("gone", "agents");
+    expect(back()).toBe("left");
+    visit("gone");
+    replaceSettingsPage("gone", "agents");
+    expect(back()).toBe("left");
+  });
+
+  it("changes nothing for a page that was not visited", () => {
+    visit("general", "models");
+    replaceSettingsPage("gone", "agents");
+    expect(back()).toBe("general");
   });
 });

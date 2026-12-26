@@ -47,6 +47,13 @@ export function showSettingsPage(page: string): void {
   publish(recordSettingsPage(history, page));
 }
 
+/** `gone` no longer exists and Settings shows `page` for it: Back must not land on it again. */
+export function replaceSettingsPage(gone: string, page: string): void {
+  if (!history.entries.includes(gone)) return;
+  const entries = history.entries.slice(0, history.index + 1).filter(entry => entry !== gone);
+  publish(recordSettingsPage({ entries, index: entries.length - 1 }, page));
+}
+
 /** The open Settings page registers how to show a page and how to leave. */
 export function connectSettingsHistory(handlers: {
   open: (page: string) => void;

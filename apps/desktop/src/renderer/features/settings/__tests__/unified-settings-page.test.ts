@@ -88,7 +88,7 @@ vi.mock("../cloud-computer-store", () => ({
   computerKey: (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]),
   prefetchCloudComputer: () => {},
   refreshCloudComputerRecipe: () => {},
-  useCloudComputerRepositories: () => state.cloudRepositories,
+  useCloudComputerRepositories: () => ({ repositories: state.cloudRepositories, list: null }),
 }));
 vi.mock("../cloud-computer-v2-create-gate", async (original) => ({
   ...(await original<typeof import("../cloud-computer-v2-create-gate")>()),
@@ -133,7 +133,8 @@ vi.mock("../../team/members-panel", () => ({
 vi.mock("../cloud-github-levels", () => ({
   evictCloudProject: () => {},
   useGithubLevels: () => ({ connections: state.githubLevels && { organization: [], personal: [], solo: state.githubLevels.solo },
-    repositories: state.githubLevels && { shared: [], private: [], personalAllowed: true }, projects: state.cloudProjects, refresh: () => {} }),
+    repositories: state.githubLevels && { shared: [], private: [], personalAllowed: true }, projects: state.cloudProjects,
+    projectList: { fresh: !!state.cloudProjects, failed: false, reading: !state.cloudProjects, idle: false, refresh: () => {} }, refresh: () => {} }),
   GithubConnectionGroups: ({ organizationName, personal, onConfigureIdentity }: { organizationName: string; personal?: boolean; onConfigureIdentity?: () => void }) =>
     `github-levels-fixture:organization:${personal ? "Projects" : organizationName} github-levels-fixture:personal:Only you identity:${typeof onConfigureIdentity}`,
   PersonalProjectsSetting: () => "personal-repositories-fixture",
@@ -813,9 +814,10 @@ describe("the scroll position of a project's page", () => {
     render();
     open("Harbor Shop");
     scroll(221);
+    state.githubLevels = { solo: false };
     state.cloudProjects = undefined;
     render();
-    expect(heading()).not.toBe("Harbor Shop");
+    expect(heading()).toBeUndefined();
     scroll(40);
     state.cloudProjects = cloudProjects();
     render();
