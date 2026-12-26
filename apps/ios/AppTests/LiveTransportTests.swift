@@ -37,9 +37,14 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             if url.path.hasPrefix("/v1/") {
                 #expect(url.host == "api-alpha.zeros.build")
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-                // Connecting to a workspace also names multi-repository support; every other request names one feature.
-                let features = url.path.hasSuffix("/connect") ? "workspace-title-code-points, workspace-repositories-v1"
-                    : "workspace-title-code-points"
+                // Connecting to a workspace also names multi-repository support, and reading the messages' states what
+                // the app knows of how one can end; every other request names one feature.
+                let extra = switch (request.httpMethod, url.lastPathComponent) {
+                case (_, "connect"): ", workspace-repositories-v1"
+                case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
+                default: ""
+                }
+                let features = "workspace-title-code-points" + extra
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
                 let authorized = request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true
                 #expect(authorized)
