@@ -290,6 +290,13 @@
             "steer"
           ]
         },
+        "send_key": {
+          "type": "string",
+          "enum": [
+            "enter",
+            "mod-enter"
+          ]
+        },
         "restart_automatically_on_update": {
           "type": "boolean"
         },
