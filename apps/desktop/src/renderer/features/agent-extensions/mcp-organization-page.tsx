@@ -81,7 +81,7 @@ function RemoveMcpServerDialog({ removal, organizationName, busy, onCancel, onRe
       <DialogHeader>
         <DialogTitle>{`Remove ${String(shown?.config.name ?? "")}?`}</DialogTitle>
         <DialogDescription>{shown && `Removes it${removedFrom(shown)} for ${shown.owner === "organization"
-          ? `everyone in ${organizationName}` : "you on every computer and in cloud chats"}, with its keys, tool choices and sign-ins.`}</DialogDescription>
+          ? `everyone in ${organizationName}` : `you in ${organizationName}, on every computer and in cloud chats`}, with its keys, tool choices and sign-ins.`}</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>

@@ -65,7 +65,7 @@ describe("removing a server on the organization page", () => {
 
   it.each([
     [{ repository: "withso/web" }, "Removes it from withso/web for everyone in Acme, with", "figma removed from withso/web for everyone in Acme"],
-    [{ owner: "user" as const }, "Removes it for you on every computer and in cloud chats, with", "figma removed"],
+    [{ owner: "user" as const }, "Removes it for you in Acme, on every computer and in cloud chats, with", "figma removed"],
   ])("says whose server it is: %j", async (over, question, done) => {
     rows = [server("2", over)];
     await render(); await askToRemove();
