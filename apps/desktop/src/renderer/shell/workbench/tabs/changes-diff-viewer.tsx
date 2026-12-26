@@ -74,6 +74,7 @@ import {
   setChangedMarkdownPreview,
 } from "./changes-markdown-preview";
 import type { ChangedFile } from "./changes-parse";
+import { FilePathLabel } from "./review-shared-components";
 import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
@@ -2075,7 +2076,7 @@ function ChangesDiffHeader({
         </IconButton>
       </Tooltip>
       <button
-        className="hover:text-fg1 min-w-0 truncate text-left"
+        className="hover:text-fg1 min-w-0 text-left"
         onClick={onToggle}
         title={
           file.oldPath && file.oldPath !== file.path
@@ -2083,7 +2084,7 @@ function ChangesDiffHeader({
             : file.path
         }
       >
-        {file.path}
+        <FilePathLabel path={file.path} />
       </button>
       {file.lineCountsKnown !== false && (
         <span className="flex shrink-0 gap-1 tabular-nums">

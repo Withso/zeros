@@ -117,6 +117,7 @@ vi.mock("@/renderer/shared/ui/primitives", async () => {
     Button: ({ children, ...props }: any) =>
       React.createElement("button", props, children),
     Checkbox: () => null,
+    TruncateStart: ({ children }: any) => React.createElement("span", null, children),
     Tooltip: ({ children }: any) =>
       React.createElement(React.Fragment, null, children),
   };
