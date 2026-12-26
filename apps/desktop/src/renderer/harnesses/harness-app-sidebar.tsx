@@ -170,6 +170,8 @@ let deferDashboardArchives = params.has("defer-dashboard-archives");
 const archiveFlow = params.has("archive-flow");
 const pendingArchives = new Map<string, (refusal?: Record<string, unknown>) => void>();
 let failDashboardArchives = false;
+let holdStatuses = false;
+const heldStatuses: ((refusal?: string) => void)[] = [];
 const pendingDashboardArchives: { resolve: () => void; reject: (error: Error) => void }[] = [];
 const resourceTotals = params.has("resource-pressure")
   ? {
@@ -440,6 +442,10 @@ const fixtureBridge = {
         ? { workspace: rows[index], restoredAt: Date.now(), path: rows[index].path, branch: rows[index].branch, conflicts: [], adaptations: [] }
         : { workspace: rows[index], archivedAt: rows[index].archivedAt, stashRef: null } };
     }
+    if (message.op === "workspace.setStatus" && holdStatuses) {
+      const refusal = await new Promise<string | undefined>((resolve) => heldStatuses.push(resolve));
+      if (refusal) return { type: "WORKSPACE_ERROR", op: message.op, code: "CLOUD_V2_UNSUPPORTED", message: refusal };
+    }
     if (params.has("dashboard") && ["workspace.archive", "workspace.restore", "workspace.setStatus"].includes(message.op)) {
       const index = rows.findIndex(row => row.id === message.params?.workspaceId);
       if (index < 0) throw new Error("Unknown fixture workspace");
@@ -521,6 +527,7 @@ if (withBridge) {
 const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
+const { useBothSidesToggle } = await import("../shell/both-sides");
 const { ShellFrame } = await import("../shell/shell-frame");
 const { sidebarPeekShown, useSidebarPeekPhase } = await import("../shell/sidebar-peek");
 const { ShellTabStrip } = await import("../shell/shell-tab-strip");
@@ -773,6 +780,8 @@ Object.assign(window, {
   },
   dashboardPendingArchiveReads: () => pendingDashboardArchives.length,
   dashboardFailArchives: (fail: boolean) => { failDashboardArchives = fail; },
+  dashboardHoldStatuses: () => { holdStatuses = true; },
+  dashboardAnswerStatus: (refusal?: string) => heldStatuses.shift()!(refusal),
   dashboardAddPending: async () => {
     const { beginPendingCreate } = await import("../state/pending-workspaces");
     return beginPendingCreate({ repoRoot: projects[0].repoRoot, repoSlug: projects[0].repoSlug, label: "Prepare integration tests" });
@@ -901,6 +910,11 @@ function Harness() {
   // Home and Customize have no sidebar, as in MainShellBody.
   const sidebarAvailable = page !== "customize" && page !== "dashboard" && !(page === "repo" && !repoProject);
   const peeking = sidebarPeekShown(useSidebarPeekPhase());
+  const revealWorkbench = useCallback(() => setWorkbenchCollapsed(false), []);
+  useBothSidesToggle({
+    available: { sidebar: sidebarAvailable, panel: page === "workspace" && !!WorkbenchPane },
+    workbenchCollapsed, toggleWorkbench, revealWorkbench,
+  });
   return (
     <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />

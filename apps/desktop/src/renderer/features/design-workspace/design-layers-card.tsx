@@ -2,19 +2,25 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { IconButton, PanelHeader, PanelHeaderActions, PanelHeaderTitle, Tooltip } from "../../shared/ui/primitives";
+import type { DesignCanvasRect } from "./design-canvas-math";
 import {
-  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, designSurfaceAround, hideDesignCard, showDesignCard,
-  type DesignCardSurface,
+  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, designSurfaceAround, hideDesignCard, markDesignCardMoved,
+  moveDesignCardAlong, observeDesignPan, passDesignCanvasWheel, showDesignCard, standDesignCard, type DesignCardSurface,
 } from "./design-card-frame";
+import { moveDesignCardByHead } from "./design-card-move";
 import { designLayersTabIds } from "./design-floating-panel";
 import { X } from "./design-icons";
-import { designRoomForCards, designRoomForLayers, placeDesignLayersCard } from "./design-selection-placement";
+import {
+  designAreaBesideCard, designRoomForCards, designRoomForLayers, placeDesignLayersCard, placeMovedDesignCard, type DesignPlacementArea,
+} from "./design-selection-placement";
 import { observeDesignSelectionRest } from "./design-selection-rest";
-import { closeDesignCard, shownDesignCard, useDesignCard, useDesignWarningsShown, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
+import { closeDesignCard, designCardSpot, shownDesignCard, useDesignCard, useDesignWarningsShown, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
 /** The head and about 14 lines. A page's list may take the whole height. */
 const FRAME_CARD_HEIGHT = 440;
+/** Near the bottom a card a person put there scrolls sooner, but never below this. */
+const MOVED_CARD_HEIGHT = 200;
 
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignCardState>();
@@ -58,21 +64,43 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
     // Of the whole page this card is the left edge itself.
     const area = () => frame === null ? { ...measure.area(), left: 8 } : measure.area();
     const panelOpen = () => designWorkspaceView(workspaceId).propertiesOpen;
-    const styleShown = () => shownDesignCard(workspaceId, "style") !== null;
+    const styleShown = () => {
+      const style = shownDesignCard(workspaceId, "style");
+      return style !== null && !designCardSpot(style);
+    };
     const crowded = () => {
       if (!panelOpen() && !styleShown()) return false;
       const { left, right } = area();
       return right - left - (styleShown() ? DESIGN_CARD_WIDTH : 0) < element.offsetWidth + DESIGN_MIN_CANVAS_WIDTH;
     };
+    /** What it was placed by, while the canvas is only moved. */
+    let stands: { frame: DesignCanvasRect; size: { width: number; height: number }; room: DesignPlacementArea } | null = null;
     const place = () => {
-      const room = area(), head = element.firstElementChild as HTMLElement;
+      const head = element.firstElementChild as HTMLElement, spot = designCardSpot(card);
+      const softly = markDesignCardMoved(element, spot !== null);
+      stands = null;
+      if (spot) {
+        const room = measure.whole();
+        const height = Math.max(0, Math.min(head.offsetHeight + list.offsetHeight, FRAME_CARD_HEIGHT, room.bottom - room.top,
+          Math.max(MOVED_CARD_HEIGHT, room.bottom - room.top - spot.y)));
+        element.style.height = `${height}px`;
+        const size = { width: element.offsetWidth, height };
+        standDesignCard(element, placeMovedDesignCard(spot, size, room), !element.hasAttribute("data-dragging"), size);
+        return;
+      }
+      const room = area();
       const height = Math.max(0, Math.min(head.offsetHeight + list.offsetHeight, room.bottom - room.top,
         frame === null ? Infinity : FRAME_CARD_HEIGHT));
       element.style.height = `${height}px`;
-      const beside = frame === null ? undefined : measure.frame(frame);
-      const { x, y } = beside ? placeDesignLayersCard(beside, { width: element.offsetWidth, height }, room) : { x: room.left, y: room.top };
-      element.style.transform = `translate(${x}px, ${y}px)`;
+      const beside = frame === null ? undefined : measure.frame(frame), size = { width: element.offsetWidth, height };
+      if (beside) stands = { frame: beside, size, room: styleShown() ? designAreaBesideCard(room, "right", DESIGN_CARD_WIDTH) : room };
+      standDesignCard(element, stands ? placeDesignLayersCard(stands.frame, size, stands.room) : { x: room.left, y: room.top }, softly, size);
     };
+    const stopPan = observeDesignPan(canvas, (by) => {
+      if (!stands || element.hasAttribute("data-aside")) return;
+      stands.frame = { ...stands.frame, x: stands.frame.x + by.x, y: stands.frame.y + by.y };
+      moveDesignCardAlong(element, placeDesignLayersCard(stands.frame, stands.size, stands.room));
+    });
     const makeRoom = () => {
       if (crowded()) {
         closeDesignCard(workspaceId, "style");
@@ -89,17 +117,19 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
     };
     /** Something took or gave back room without moving the camera. */
     const resize = () => {
-      if (crowded()) closeDesignCard(workspaceId, "layers");
+      if (!designCardSpot(card) && crowded()) closeDesignCard(workspaceId, "layers");
       else place();
     };
 
-    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => frame === null ? undefined : measure.frame(frame));
     const stopRest = observeDesignSelectionRest(surface, (state) => {
       if (state === "value") return;
-      if (frame !== null && state !== "rest" || leftWithFrame()) {
+      const moved = designCardSpot(card) !== null;
+      // Where a person put it, it is in nobody's way.
+      if (moved && state !== "rest" && !element.hasAttribute("data-aside")) return;
+      if (frame !== null && state !== "rest") {
         // What the card itself changes must not take it from under the pointer.
         if (state === "changing" && element.matches(":hover")) return;
-        if ((state === "quiet" || state === "rest") && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+        if (state === "quiet" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
         hideDesignCard(element);
         return;
       }
@@ -111,10 +141,15 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
       place();
       showDesignCard(element);
     });
+    const stopMoving = moveDesignCardByHead({ element, card, canvas, area: measure.whole, place });
+    const stopWheel = passDesignCanvasWheel(element, canvas);
     const sizes = new ResizeObserver(resize);
     for (const target of [list, canvas, panel]) if (target) sizes.observe(target);
     return () => {
       stopRest();
+      stopPan();
+      stopWheel();
+      stopMoving();
       sizes.disconnect();
     };
   }, [active, card, frame, warnings, workspaceId, zoomActionsRef]);
@@ -137,7 +172,7 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
       {...popoverBoundaryProps}
       className="zd-design-card bg-bg1 absolute flex flex-col overflow-hidden"
     >
-      <PanelHeader size="panel" divider={false}>
+      <PanelHeader size="panel" divider={false} data-design-card-head="">
         <PanelHeaderTitle>Layers</PanelHeaderTitle>
         <PanelHeaderActions>
           <span id={designLayersTabIds(workspaceId).actions} data-design-layers-actions="" className="contents" />

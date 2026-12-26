@@ -173,7 +173,7 @@ extension WorkspaceShell {
         guard scope.authorizes(.chat(chat)) else { return }
         scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.draft = sample.draft }
-        path.append(.chat(chat))
+        path = [.chat(chat)]
         if sample.reconnecting { scope.chats.connection.stream(away: true) }
         if !sample.online {
             // Once the chat was read, as when the network goes while you look at it.
@@ -230,6 +230,14 @@ extension WorkspaceShell {
                     withTransaction(swap) { path[path.count - 1] = .chat(chat) }
                     return true
                 }
+            case .workspace(let key) where SessionDesign.isOn:
+                SessionOpener(scope: scope, key: key) { chat in
+                    guard path.last == .workspace(key), scope.authorizes(.chat(chat)) else { return }
+                    // The chat takes this screen's place where it stands, as one screen.
+                    var swap = Transaction()
+                    swap.disablesAnimations = true
+                    withTransaction(swap) { path[path.count - 1] = .chat(chat) }
+                }
             case .workspace(let key):
                 WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
                                   open: { path.append($0) })
@@ -242,6 +250,7 @@ extension WorkspaceShell {
                     }
                     if SessionDesign.isOn {
                         SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select).id(key)
+                            .onAppear { scope.chats.shown(key) }
                     } else {
                         TranscriptScreen(store: store, workspaces: scope.workspaces, showStatus: showStatus, select: select)
                             .id(key)
