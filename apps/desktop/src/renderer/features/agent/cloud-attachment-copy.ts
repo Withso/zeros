@@ -10,6 +10,7 @@ import {
   readWorkspaceFile,
   type ReadFileResult,
 } from "@/renderer/platform/files";
+import { fileReadErrorText } from "@/renderer/shared/lib/file-read-error";
 import { readAgentAttachmentFile } from "./attachment-file-reader";
 import type { ComposerAttachment } from "./composer-attachments";
 
@@ -37,7 +38,7 @@ function base64Bytes(base64: string): Uint8Array<ArrayBuffer> {
 function unreadable(result: ReadFileResult | null): Error {
   if (result?.kind === "too-large") return new Error("The file is too large to copy between workspaces.");
   if (result?.kind === "binary") return new Error("This file type can't be copied between workspaces.");
-  return new Error(result?.error ?? "The file is no longer in its workspace.");
+  return new Error(fileReadErrorText(result?.error) ?? "The file is no longer in its workspace.");
 }
 
 /** Read a copied attachment's bytes from its source cloud workspace through the

@@ -993,7 +993,7 @@ export function FileViewer({
               <WorkbenchEmptyState type="files" message="Retry to load this file." />
             )}
             {missingDisposition === "show-missing" && !diffShown && (
-              <Placeholder Icon={FileX2} text="file no longer exists on disk" />
+              <Placeholder Icon={FileX2} text="This file no longer exists on disk." />
             )}
             {(result?.kind === "image" || result?.kind === "video") && !diffShown && !svgCode && (
               result.dataUrl || result.media || hasPendingPreview ? (
