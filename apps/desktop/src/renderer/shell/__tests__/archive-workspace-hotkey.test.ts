@@ -204,4 +204,23 @@ describe("⇧⌘A", () => {
     press();
     expect(archived()).toEqual([workspace.id]);
   });
+
+  it("stands down behind a picture shown over the whole window", () => {
+    open(fresh());
+    const picture = document.body.appendChild(document.createElement("div"));
+    picture.setAttribute("role", "dialog");
+    picture.setAttribute("aria-modal", "true");
+    expect(press({}, host.querySelector("textarea")!).defaultPrevented).toBe(false);
+    expect(archived()).toEqual([]);
+  });
+
+  it("works while a page out of sight keeps its drawer open", () => {
+    const workspace = fresh();
+    open(workspace);
+    const page = document.body.appendChild(document.createElement("div"));
+    page.setAttribute("inert", "");
+    page.innerHTML = '<div role="dialog" data-state="open"></div>';
+    press();
+    expect(archived()).toEqual([workspace.id]);
+  });
 });

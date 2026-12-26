@@ -7,7 +7,7 @@ import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import type { Workspace } from "../platform/git";
 import { navigationShortcutBlocked } from "../shared/lib/navigation-shortcuts";
 import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
-import { OPEN_OVERLAY_SELECTOR } from "../shared/ui/deferred-focus";
+import { isConcealed, OPEN_OVERLAY_SELECTOR } from "../shared/ui/deferred-focus";
 import { useArchiveWorkspace } from "../state/archive-actions";
 import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
@@ -24,6 +24,11 @@ function canArchive(workspace: Workspace): boolean {
     : workspaceCanManage(workspace);
 }
 
+/** A drawer left open on a page out of sight covers nothing. */
+function overlayOpen(): boolean {
+  return Array.from(document.querySelectorAll(`${OPEN_OVERLAY_SELECTOR}, [aria-modal="true"]`)).some((overlay) => !isConcealed(overlay));
+}
+
 /** Fires inside the composer, an editor and the terminal too: ⇧⌘A types and
  *  selects nothing there. Only ⌘: ⌃⇧A selects to the start of the line. */
 export function useArchiveWorkspaceHotkey(workspace: Workspace | null, enabled: boolean): void {
@@ -32,7 +37,7 @@ export function useArchiveWorkspaceHotkey(workspace: Workspace | null, enabled: 
     if (!enabled || !workspace) return;
     const handler = (event: KeyboardEvent) => {
       if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return;
-      if (navigationShortcutBlocked(event) || document.querySelector(OPEN_OVERLAY_SELECTOR) || !canArchive(workspace)) return;
+      if (navigationShortcutBlocked(event) || overlayOpen() || !canArchive(workspace)) return;
       handleShortcutLetter(event, "a", () => {
         // The next workspace is open by then: a held key takes only one.
         if (!event.repeat) void archiveWorkspace(workspace);
