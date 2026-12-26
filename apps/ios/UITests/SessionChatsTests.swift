@@ -27,6 +27,15 @@ final class SessionChatsTests: SessionCase {
         appears(app.navigationBars["Chats"].firstMatch, "The list of chats")
     }
 
+    /// Apple's contrast audit of what stands in the sheet with this bar. The chat behind it is darkened on purpose.
+    @MainActor private func auditSheet(_ app: XCUIApplication, _ bar: String) throws {
+        let top = app.navigationBars[bar].firstMatch.frame.minY
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            if let element = issue.element, element.frame.minY < top { return true }
+            return issue.readsWellOnGlass
+        }
+    }
+
     /// Pulls a row to the left just far enough to show its button.
     @MainActor private func reveal(_ row: XCUIElement) {
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
@@ -55,10 +64,11 @@ final class SessionChatsTests: SessionCase {
         XCTAssertTrue(app.staticTexts["iOS native redesign"].firstMatch.exists)
         for chat in ["Working rows", "Bottom bar", "Search field", "Release notes", "First look at the code"] { appears(item(app, chat), chat) }
         XCTAssertTrue(item(app, "Closed chats").label.contains("6"), item(app, "Closed chats").label)
-        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        try auditSheet(app, "Chats")
         let row = item(app, "Release notes")
         reveal(row)
-        let close = app.buttons["Close"].firstMatch
+        // The sheet's own X has the same name.
+        let close = app.collectionViews.buttons["Close"].firstMatch
         appears(close, "Close")
         shoot(app, "session-138-chats", settled: close)
         close.tap()
@@ -130,6 +140,8 @@ final class SessionChatsTests: SessionCase {
         XCTAssertFalse(alert.buttons["Save"].isEnabled, "An empty name could be saved")
         field.typeText("Loaders")
         alert.buttons["Save"].tap()
+        // The first touch can bring the keyboard back, and the question moves up from under it.
+        if !alert.waitForNonExistence(timeout: 2) { alert.buttons["Save"].tap() }
         expectation(for: NSPredicate(format: "value CONTAINS %@", "Loaders"), evaluatedWith: title(app))
         waitForExpectations(timeout: 5)
     }
@@ -158,13 +170,21 @@ final class SessionChatsTests: SessionCase {
         openMore(app)
         app.buttons["Workspace details"].firstMatch.tap()
         appears(app.navigationBars["Workspace"].firstMatch, "The details")
-        for words in ["zeros", "working-rows", "main", "#1598, open", "Awake", "Zeros Cloud", "You"] {
-            appears(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch, words)
+        let list = app.collectionViews.firstMatch
+        for words in ["zeros", "working-rows", "main", "#1598, open"] {
+            appears(list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch, words)
         }
-        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        try auditSheet(app, "Workspace")
         shoot(app, "session-143-workspace")
-        item(app, "Branch").tap()
-        shoot(app, "session-143-branch-copied")
+        let branch = item(app, "Branch")
+        branch.tap()
+        shoot(app, "session-143-branch-copied", settled: branch)
+        // The rest is below the edge of the half-high sheet.
+        list.swipeUp()
+        for words in ["Awake", "Zeros Cloud", "You"] {
+            appears(list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch, words)
+        }
+        shoot(app, "session-143-workspace-below")
     }
 
     @MainActor func testYourMessagesAndJumpingToOne() throws {
@@ -174,9 +194,11 @@ final class SessionChatsTests: SessionCase {
         let last = item(app, "then open a pull request"), first = item(app, "how does the run stream loader")
         appears(last, "The last message")
         XCTAssertTrue(last.isHittable, "The list didn’t open at its end")
-        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        try auditSheet(app, "Your messages")
         shoot(app, "session-144-your-messages", settled: last)
-        for _ in 0..<3 where !first.isHittable { app.collectionViews.firstMatch.swipeDown() }
+        // Out from under the bar, which would take the tap.
+        let bar = app.navigationBars["Your messages"].firstMatch
+        for _ in 0..<4 where !first.exists || first.frame.minY < bar.frame.maxY { app.collectionViews.firstMatch.swipeDown(velocity: .slow) }
         first.tap()
         XCTAssertTrue(app.navigationBars["Your messages"].firstMatch.waitForNonExistence(timeout: 5), "The list stayed open")
         appears(app.staticTexts["how does the run stream loader work on iOS?"].firstMatch, "The message in the chat")
@@ -222,7 +244,8 @@ final class SessionChatsTests: SessionCase {
         let undo = app.buttons["Undo"].firstMatch
         appears(undo, "Undo")
         XCTAssertFalse(app.alerts.firstMatch.exists, "A resting chat closes at once")
-        XCTAssertTrue(app.staticTexts["“Snapshots on both phones and in the gallery” closed"].firstMatch.exists)
+        let words = NSPredicate(format: "label == %@", "“Snapshots on both phones and in the gallery” closed")
+        XCTAssertTrue(app.descendants(matching: .any).matching(words).firstMatch.exists)
         shoot(app, "session-153-long-name", settled: undo)
         undo.tap()
         expectation(for: NSPredicate(format: "value CONTAINS %@", "Snapshots on both"), evaluatedWith: title(app))
