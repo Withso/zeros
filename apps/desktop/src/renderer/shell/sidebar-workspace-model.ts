@@ -658,7 +658,7 @@ function childrenOfPlaced(
  * sections, then (Team sharing) followed teammates' workspaces, and always My
  * workspaces last. A workspace sits in one section (`sectionOf` says which),
  * and a teammate's workspace that is in none stays on Home. Pending creates are
- * the viewer's own. Only My workspaces keeps empty repositories and plain
+ * the viewer's own, in the section Create was given or in My workspaces. Only My workspaces keeps empty repositories and plain
  * folders; Pinned and Following show only when they have rows, an own section
  * always. A place the person gave outranks a group hidden from the Group menu,
  * and a placed child keeps its own row even under a placed parent. Keys are
@@ -687,13 +687,15 @@ export function buildSidebarSections(args: Parameters<typeof buildSidebarWorkspa
     { id: "following" as const, label: SECTION_LABELS.following },
     { id: "mine" as const, label: SECTION_LABELS.mine },
   ];
+  const ownIds = new Set<string>(ownSections.map(section => section.id));
+  const pendingIn = (id: SidebarSectionId) => base.pending.filter(({ sectionId }) => (sectionId && ownIds.has(sectionId) ? sectionId : "mine") === id);
   return order.flatMap(({ id, label }): SidebarSection[] => {
     const workspaces = base.workspaces.filter(workspace => sectionById.get(workspace.id) === id);
     if (id === "mine") {
-      const entries = buildSidebarWorkspaceEntries({ ...base, workspaces });
+      const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: pendingIn(id) });
       return [sharing ? { id, label, entries: withSection(id, entries) } : { id: null, label, entries }];
     }
-    const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: [], machines: [],
+    const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: pendingIn(id), machines: [],
       ...(placedByHand(id) ? { topLevelWorkspaceIds, hiddenGroups: [] } : {}) })
       .filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0));
     return entries.length || isOwnSectionId(id) ? [{ id, label, entries: withSection(id, entries) }] : [];

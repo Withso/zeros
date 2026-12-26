@@ -456,8 +456,9 @@ const DropdownMenuShortcut = ({
   );
 DropdownMenuShortcut.displayName = "DropdownMenuShortcut";
 
+/** Choice rows (menuitemradio, menuitemcheckbox) are rows too. */
 const firstRow = (content: Element | null | undefined) =>
-  content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-rows"] [role="menuitem"]:not([data-disabled])') ?? null;
+  content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-rows"] [role^="menuitem"]:not([data-disabled])') ?? null;
 
 /** A long menu's filter, passed as DropdownMenuContent's `header`. It has
  * focus when the menu opens and keeps typed keys from the menu's typeahead.

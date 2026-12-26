@@ -1,0 +1,171 @@
+import { expect } from "@playwright/test";
+import { closeSidebarMenu, openSidebarSubmenu } from "./ui-smoke/sidebar-menu.mjs";
+
+// Filling an own sidebar section: "Add workspaces…" by keyboard and by mouse,
+// past a filter and with a pinned one, then the three ways to make a workspace
+// in a section (its +, a repository's + inside it and Create's Section) with
+// the new row in its section while it is set up, and nothing left if it fails.
+export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase }) {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const harness = `${harnessBase}/harness-app-sidebar.html?palette&create`;
+  await page.goto(harness, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    localStorage.setItem("zeros-sidebar-own-sections-v1", JSON.stringify({ local: [
+      { id: "own-week", name: "This week", workspaceIds: ["ws-seville"], collapsed: false },
+      { id: "own-wait", name: "Waiting", workspaceIds: ["ws-boston"], collapsed: false },
+    ] }));
+  });
+  await page.goto(harness, { waitUntil: "networkidle" });
+
+  const row = (id) => page.locator(`[data-workspace-id="${id}"]`);
+  const section = (name) => page.locator('[data-sidebar-section^="own-"]').filter({ hasText: name });
+  const item = (name) => page.getByRole("menuitem", { name, exact: true });
+  const under = (name) => page.locator("[data-sidebar-section], [data-workspace-tab]").evaluateAll((nodes, wanted) => {
+    let label = null;
+    const ids = [];
+    for (const node of nodes) {
+      if (node.hasAttribute("data-sidebar-section")) label = node.querySelector(".truncate")?.textContent;
+      else if (label === wanted) ids.push(node.getAttribute("data-workspace-id"));
+    }
+    return ids.sort();
+  }, name);
+  const saved = (id) => page.evaluate((wanted) =>
+    JSON.parse(localStorage.getItem("zeros-sidebar-own-sections-v1")).local.find((entry) => entry.id === wanted).workspaceIds, id);
+  const announcer = page.locator("[data-sidebar-section-announcer]");
+  const list = page.locator("[data-sidebar-add-workspaces]");
+  const search = list.getByRole("combobox");
+  const offered = () => list.getByRole("option").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+  const option = (name) => list.getByRole("option", { name: new RegExp(name) });
+  const more = async (name) => {
+    await section(name).hover();
+    await section(name).getByRole("button", { name: `More actions for ${name}` }).click();
+  };
+
+  await expect(row("ws-seville")).toBeVisible();
+  await row("ws-new-york").click({ button: "right" });
+  await item("Pin").click();
+  await expect.poll(() => under("Pinned")).toEqual(["ws-new-york"]);
+
+  // By keyboard: the list opens on its search, ↵ checks and ⌘↵ adds.
+  await more("This week");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(item("Add workspaces…")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(list).toHaveAccessibleName("Add workspaces to This week");
+  await expect(search).toBeFocused();
+  expect(await offered()).toEqual([
+    "atlanta, Zeros, in My workspaces", "paris-mumbai-city-docs, 0kit, in My workspaces", "boston, Zeros, in Waiting", "new-york, To-do app, in Pinned",
+  ]);
+  const add = list.getByRole("button", { name: /^Add / });
+  await expect(add).toBeDisabled();
+  await page.keyboard.press("Meta+Enter");
+  await expect(list).toBeVisible();
+  await page.keyboard.type("zeros bos");
+  await expect(list.getByRole("option")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(option("boston")).toHaveAttribute("aria-checked", "true");
+  // The next word replaces the last search, and what is checked stays so.
+  await page.keyboard.type("to-do");
+  await expect(option("new-york")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(add).toHaveText("Add 2 workspaces");
+  await page.keyboard.type("nothing like it");
+  await expect(list.getByText("No workspaces match")).toBeVisible();
+  await expect(add).toHaveText("Add 2 workspaces");
+  await page.keyboard.press("Meta+Enter");
+  await expect(list).toHaveCount(0);
+  await expect.poll(() => under("This week")).toEqual(["ws-boston", "ws-new-york", "ws-seville"]);
+  await expect(announcer).toHaveText("2 workspaces moved to This week");
+  expect(await under("Pinned")).toEqual([]);
+  expect(await saved("own-wait")).toEqual([]);
+  await expect(section("This week").getByRole("button", { name: "This week, 3", exact: true })).toBeFocused();
+  check("Add workspaces moves several at once by keyboard, out of another section and out of Pinned", true);
+
+  // By mouse, from the right-click menu, with a filter on.
+  await openSidebarSubmenu(page, "Filter");
+  await openSidebarSubmenu(page, "Repository");
+  await page.getByRole("menuitemcheckbox", { name: /okit|0kit/ }).click();
+  await closeSidebarMenu(page);
+  await expect(row("ws-atlanta")).toHaveCount(0);
+  await section("Waiting").click({ button: "right", position: { x: 60, y: 10 } });
+  await item("Add workspaces…").click();
+  await expect(search).toBeFocused();
+  await option("atlanta").click();
+  await option("paris-mumbai").click();
+  await option("seville").click();
+  await option("seville").click();
+  await expect(option("seville")).toHaveAttribute("aria-checked", "false");
+  await expect(search).toBeFocused();
+  await add.click();
+  await expect.poll(() => under("Waiting")).toEqual(["ws-paris-mumbai-city-docs"]);
+  expect((await saved("own-wait")).sort()).toEqual(["ws-atlanta", "ws-paris-mumbai-city-docs"]);
+  await expect(page.getByText("The sidebar's filters hide 1 of them.")).toBeVisible();
+  await more("Waiting");
+  await item("Add workspaces…").click();
+  await option("seville").click();
+  for (const close of [() => page.keyboard.press("Escape"), () => list.getByRole("button", { name: "Cancel" }).click(), () => page.mouse.click(900, 700)]) {
+    await expect(list).toBeVisible();
+    await close();
+    await expect(list).toHaveCount(0);
+    expect(await saved("own-wait")).toHaveLength(2);
+    await more("Waiting");
+    await item("Add workspaces…").click();
+    await expect(option("seville")).toHaveAttribute("aria-checked", "false");
+  }
+  // ⌘K takes over: the list goes and leaves it the focus.
+  await page.keyboard.press("Meta+k");
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole("dialog").getByRole("combobox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await openSidebarSubmenu(page, "Filter");
+  await openSidebarSubmenu(page, "Repository");
+  await page.getByRole("menuitemcheckbox", { name: /okit|0kit/ }).click();
+  await closeSidebarMenu(page);
+  await expect.poll(() => under("Waiting")).toEqual(["ws-atlanta", "ws-paris-mumbai-city-docs"]);
+  check("Add workspaces works by mouse, says when a filter hides one, and changes nothing when it is left", true);
+
+  const picker = page.locator("[data-create-section-trigger]");
+  const send = page.getByRole("button", { name: "Create", exact: true });
+  const pending = page.locator("[data-app-sidebar]").getByText("Creating…");
+  const finish = (failure) => page.evaluate((message) => window.appSidebarFinishCreate(message), failure);
+  const sectionOf = (locator) => locator.evaluate((node) => {
+    const heads = [...document.querySelectorAll("[data-sidebar-section]")];
+    return heads.filter((head) => head.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1)?.querySelector(".truncate")?.textContent;
+  });
+
+  await section("Waiting").hover();
+  await section("Waiting").getByRole("button", { name: "Create workspace in Waiting" }).click();
+  await expect(picker).toHaveAccessibleName("Section: Waiting");
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(pending).toHaveCount(1);
+  expect(await sectionOf(pending)).toBe("Waiting");
+  await finish();
+  await expect(row("ws-created-1")).toBeVisible();
+  await expect(pending).toHaveCount(0);
+  expect(await under("Waiting")).toContain("ws-created-1");
+
+  // A repository's + inside a section, and the same + outside the sections.
+  const headerPlus = (sectionId, repository) => page.locator(`[data-sidebar-section="${sectionId}"]`)
+    .locator("xpath=following::*[@data-sidebar-repository]").filter({ hasText: repository }).first();
+  await headerPlus("own-week", "To-do app").hover();
+  await headerPlus("own-week", "To-do app").getByRole("button", { name: /Create workspace/ }).click();
+  await expect(picker).toHaveAccessibleName("Section: This week");
+  await expect(page.locator("[data-dispatcher-context]")).toContainText("To-do app");
+  await picker.click();
+  await page.getByRole("menuitemradio", { name: "Waiting" }).click();
+  await expect(picker).toHaveAccessibleName("Section: Waiting");
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(pending).toHaveCount(1);
+  expect(await sectionOf(pending)).toBe("Waiting");
+  const before = await saved("own-wait");
+  await finish("Fixture refused");
+  await expect(pending).toHaveCount(0);
+  await expect.poll(() => saved("own-wait")).toEqual(before.filter((id) => id !== "ws-created-2"));
+  check("+ on a section, + on a repository in it and Create's Section make the workspace there, and a failed one leaves nothing", true);
+
+  expect(errors).toEqual([]);
+}

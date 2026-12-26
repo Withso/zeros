@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   activeFolder: vi.fn(),
   success: vi.fn(),
   subscribe: vi.fn(),
+  section: vi.fn(),
 }));
 
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: mocks.toast, success: mocks.success } }));
@@ -56,6 +57,7 @@ vi.mock("../../../state/workspace-store", () => ({
   }) },
 }));
 vi.mock("../create-placement", () => ({ rememberCreatePlacement: vi.fn() }));
+vi.mock("../create-section", () => ({ requestCreateSection: mocks.section }));
 
 const original = { text: "Original prompt", attachments: [] };
 const originalRecord = { revision: 1, draft: original };
@@ -136,6 +138,13 @@ it("restores the draft typed in a prepared default chat after a prompt-free Crea
   mocks.getDraft.mockReturnValue({ revision: 2, draft: edits });
   outcome.getCloudCreateRecovery(key)?.confirmVisible();
   expect(mocks.manage).toHaveBeenCalledWith(target, "delete");
+});
+
+it("opens Create again with the section it was given", async () => {
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload, sectionId: "own-week" });
+  await Promise.resolve();
+  expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_CREATE_PAGE" }));
+  expect(mocks.section).toHaveBeenCalledExactlyOnceWith("own-week");
 });
 
 it("saves the original project's draft and removes only its failed workspace while a different project is showing", async () => {

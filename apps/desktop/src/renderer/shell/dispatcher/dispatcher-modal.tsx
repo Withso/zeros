@@ -71,6 +71,8 @@ import type { DispatcherBase } from "./dispatcher-source";
 import { CloudComputerV2CreateNotice } from "../../features/settings/cloud-computer-v2-create-gate";
 import { createCloudWorkspaceWithPending } from "../../state/cloud-workspace-create";
 import { cloudProjectForFolder, cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
+import { placeNewWorkspace } from "../../state/sidebar-section-actions";
+import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
@@ -130,6 +132,8 @@ import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { CreatePage } from "./create-page";
+import { useCreateSection, type CreateSectionChoice } from "./create-section";
+import { CreateSectionPicker } from "./create-section-picker";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
@@ -172,6 +176,8 @@ function resolveInitialProjectId(
 export function DispatcherPage(props: DispatcherPageProps) {
   const paused = useOrganizationCloudPaused();
   const { active, initialProjectId } = props;
+  // Here, so that a look at another computer keeps the choice.
+  const section = useCreateSection(active);
   const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects();
   // The organization chosen now decides which computers show.
   useActiveOrganization();
@@ -210,7 +216,7 @@ export function DispatcherPage(props: DispatcherPageProps) {
       picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
         onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
   );
-  return <ActiveDispatcherPage {...props} onRunOnMachine={(next, written) => {
+  return <ActiveDispatcherPage {...props} section={section} onRunOnMachine={(next, written) => {
     // A copy. What was written stays where it was.
     const scope = { account: account ?? "", hostId: next.hostId, repositoryId: null };
     if (written && !createDrafts.get(scope)) createDrafts.set(scope, copyForComputer(written));
@@ -229,11 +235,12 @@ export function githubManageSection(leveled: boolean, connections: { solo: boole
 function ActiveDispatcherPage({
   active,
   initialProjectId,
+  section,
   onRunOnMachine,
   onOpenProject,
   onOpenGithubProject,
   onQuickStart,
-}: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, written: CreateComposerDraft | undefined): void }) {
+}: DispatcherPageProps & { section: CreateSectionChoice; onRunOnMachine(machine: RemoteMachine, written: CreateComposerDraft | undefined): void }) {
   const { projects: ownerProjects } = useOrganizationProjects();
   // unified-workspaces lists cloud repositories under an organization too; the
   // This Mac side shows local projects only.
@@ -504,8 +511,10 @@ function ActiveDispatcherPage({
     setComputerCreateNotice(null);
     setBusy(true);
     const submittedNavigation = useWorkspaceStore.getState().navigationVersion;
+    const place = section.place;
     try {
-      const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode);
+      const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode,
+        place ? { id: place.sectionId, place: key => placeNewWorkspace(place, key) } : undefined);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
       const target = { organizationId: document.organizationId, workspaceId: document.id };
       const folder = cloudWorkspaceKey(target);
@@ -526,7 +535,7 @@ function ActiveDispatcherPage({
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
-      const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId };
+      const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId, sectionId: place?.sectionId ?? null };
       if (payload) {
         // In this organization the prompt always moves into the workspace's
         // chat, which sends it once the workspace is ready and the chat is open.
@@ -691,7 +700,7 @@ function ActiveDispatcherPage({
     // `busy` only guards a double-submit in the same frame — it is cleared
     // synchronously after navigation, never held across the awaits.
     setBusy(true);
-    const baseBranch = base?.branch;
+    const baseBranch = base?.branch, place = section.place;
     let prepared: Awaited<ReturnType<typeof workspacePrepareCreate>>;
     try {
       if (nativeRuntime.ready || nativeRuntime.expectedElectron) {
@@ -717,6 +726,7 @@ function ActiveDispatcherPage({
       }
       return;
     }
+    if (place) placeNewWorkspace(place, prepared.workspaceId);
     const pendingToken = beginPendingCreate({
       repoRoot: project.repoRoot,
       repoSlug: project.repoSlug,
@@ -724,6 +734,7 @@ function ActiveDispatcherPage({
       path: prepared.path,
       branch: prepared.branch,
       ...pendingWorkspaceIdentity(prepared),
+      ...(place ? { sectionId: place.sectionId } : {}),
     });
     // Workbench shows its loading rows from the very first frame; the flag
     // clears once the workspace row lands AND its surface data is in.
@@ -760,6 +771,7 @@ function ActiveDispatcherPage({
         // lifecycle recovery carries the same id as a crash-safe backstop.
         void dbDeleteChat(chatId).catch(() => {});
       }
+      forgetSectionWorkspaces([prepared.workspaceId]);
       finishPendingCreate(pendingToken);
     };
     const settleArchivedOptimisticChat = () => {
@@ -1069,6 +1081,8 @@ function ActiveDispatcherPage({
                 onChange={next => setTargetChoice(next ? { owner: localTargetOwner, ...next } : null)}
               />
             )}
+
+            <CreateSectionPicker choice={section} active={active} disabled={busy} />
 
             {unified && cloudFeature && (machines.length ? (
               <RunOnMenu machines={machines} value={placement} disabled={busy || !active}

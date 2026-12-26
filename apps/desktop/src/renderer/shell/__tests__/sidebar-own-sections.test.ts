@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "../../platform/git";
+import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import { SIDEBAR_VIEW_DEFAULTS } from "../../state/sidebar-list-preferences";
 import type { Project } from "../../state/projects-store";
 import type { OwnSectionId } from "../../state/sidebar-sections";
 import { deletedRowsLine } from "../../state/sidebar-section-actions";
 import { sectionPaletteEntries } from "../command-palette-model";
+import { addWorkspaceMatches, addWorkspaceRows } from "../sidebar-add-workspaces-model";
 import { sidebarProjectionArgs } from "../sidebar-projection";
 import { buildSidebarSections, buildSidebarWorkspaceEntries, sidebarDrawnItems, sidebarNeighborAfterRemoval, sidebarWorkspaceItems, type SidebarSectionId } from "../sidebar-workspace-model";
 
@@ -19,12 +21,12 @@ const projects = [project("alpha"), project("beta"), project("empty")];
 const rows = [workspace("alpha", "a1", 40), workspace("alpha", "a2", 30), workspace("beta", "b1", 20), workspace("beta", "b2", 10)];
 const GROUPINGS = [null, "repository", "status", "placement", "owner", "recency", "pr"] as const;
 
-function build(places: Record<string, SidebarSectionId | null>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; sharing?: boolean; hiddenGroups?: string[]; expanded?: Set<string>; hideEmptyGroups?: boolean } = {}) {
+function build(places: Record<string, SidebarSectionId | null>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; sharing?: boolean; hiddenGroups?: string[]; expanded?: Set<string>; hideEmptyGroups?: boolean; pending?: PendingWorkspaceCreate[] } = {}) {
   const { grouping = "repository", workspaces = rows, sharing = false, hiddenGroups, expanded } = options;
   const view = { ...SIDEBAR_VIEW_DEFAULTS, hideEmptyGroups: !!options.hideEmptyGroups, hiddenGroups: grouping && hiddenGroups ? { [grouping]: hiddenGroups } : {} };
   return buildSidebarSections({
     filter: grouping === "repository" ? "grouped" : grouping === "status" ? "status" : "ungrouped",
-    projects, workspaces, pending: [], sharing, ownSections: own, expandedWorkspaceIds: expanded,
+    projects, workspaces, pending: options.pending ?? [], sharing, ownSections: own, expandedWorkspaceIds: expanded,
     sectionOf: row => row.id in places ? places[row.id]! : "mine",
     ...sidebarProjectionArgs({ view, sort: "created", groupingId: grouping, projects, unifiedPlacements: false,
       signalOf: () => ({}) as never, activeAt: () => undefined, ownerOf: () => "mine", islandOf: () => null, keepWorkspaceId: null }),
@@ -84,6 +86,62 @@ describe("own sections in the sidebar", () => {
     const entries = build({ b1: WEEK, b2: WAITING }).flatMap(section => section.entries);
     const next = sidebarNeighborAfterRemoval(entries, rows[3]!, {});
     expect(next?.kind === "workspace" && next.workspace.id).toBe("b1");
+  });
+});
+
+describe("a workspace that is still being made", () => {
+  const pending = (token: string, extra: Partial<PendingWorkspaceCreate> = {}): PendingWorkspaceCreate =>
+    ({ token, repoRoot: "/repos/alpha", repoSlug: "alpha", organizationId: null, placement: "local", startedAt: 1, ...extra });
+  const shown = (create: PendingWorkspaceCreate, options: Parameters<typeof build>[1] = {}) =>
+    Object.fromEntries(listed(build({ a1: "pinned" }, { workspaces: [rows[0]!], pending: [create], sharing: true, ...options })));
+
+  it.each(GROUPINGS)("shows in the section chosen in Create, and nowhere else, grouped by %s", grouping => {
+    expect(shown(pending("new", { sectionId: WAITING }), { grouping })).toEqual({ Pinned: ["a1"], "This week": [], Waiting: ["pending:new"], "My workspaces": [] });
+    expect(shown(pending("new"), { grouping })["My workspaces"]).toEqual(["pending:new"]);
+  });
+
+  it("goes to My workspaces when its section is gone, and shows past a hidden group", () => {
+    expect(shown(pending("new", { sectionId: "own-gone" }))["My workspaces"]).toEqual(["pending:new"]);
+    expect(shown(pending("new", { sectionId: WEEK }), { hiddenGroups: ["project-alpha"] })["This week"]).toEqual(["pending:new"]);
+  });
+
+  it("shows a first cloud workspace in its section, before its repository is known here", () => {
+    const cloud = pending("cloud", { repoRoot: "cloud-create:1", repoSlug: "cloud-new", placement: "cloud", organizationId: "org",
+      repository: { name: "fresh", originUrl: "https://github.com/withso/fresh.git" }, sectionId: WEEK });
+    expect(shown(cloud)["This week"]).toEqual(["pending:cloud"]);
+  });
+});
+
+describe("what Add workspaces offers", () => {
+  const family = [workspace("alpha", "parent", 40, { title: "Launch page" }), workspace("alpha", "child", 30, { parentWorkspaceId: "parent" }), ...rows.slice(2),
+    workspace("beta", "far", 5, { placement: "remote" } as Partial<Workspace>), workspace("beta", "theirs", 4)];
+  const all = new Set(family.map(row => row.id));
+  const offered = (places: Record<string, SidebarSectionId | null>, visible = family) => addWorkspaceRows({
+    target: WEEK, repositoryName: project => `${project.name} repo`,
+    sections: build(places, { workspaces: family, expanded: all, sharing: true }),
+    listed: build(places, { workspaces: visible, expanded: all, sharing: true }),
+  });
+
+  it("lists every workspace that isn't there yet, unsorted ones first and pinned ones last, with where each is now", () => {
+    expect(offered({ b1: "pinned", b2: WAITING, theirs: "following" }).map(row => [row.workspace.id, row.repository, row.place])).toEqual([
+      ["parent", "alpha repo", "My workspaces"], ["child", "alpha repo", "My workspaces"], ["theirs", "beta repo", "Following"],
+      ["b2", "beta repo", "Waiting"], ["b1", "beta repo", "Pinned"],
+    ]);
+    // A child that came along with its parent is there already.
+    expect(offered({ parent: WEEK, b1: WEEK, b2: WEEK, theirs: null })).toEqual([]);
+  });
+
+  it("offers the ones a filter hides too, and knows that they stay hidden", () => {
+    const rows = offered({ theirs: null }, family.filter(row => row.repoSlug !== "beta"));
+    expect(rows.map(row => [row.workspace.id, row.filtered])).toEqual([["parent", false], ["child", false], ["b1", true], ["b2", true]]);
+  });
+
+  it("finds one by its name and by its repository", () => {
+    const found = (query: string) => offered({ theirs: null }).filter(row => addWorkspaceMatches(row, query)).map(row => row.workspace.id);
+    expect(found("  ")).toEqual(["parent", "child", "b1", "b2"]);
+    expect(found("LAUNCH")).toEqual(["parent"]);
+    expect(found("beta 1")).toEqual(["b1"]);
+    expect(found("nothing")).toEqual([]);
   });
 });
 

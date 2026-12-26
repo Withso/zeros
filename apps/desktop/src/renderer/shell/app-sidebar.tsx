@@ -106,7 +106,7 @@ import {
   sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
 } from "../state/sidebar-list-preferences";
 import { deleteSection, endNewSection, saveNewSection, setShownSections, useNewSectionDraft, useSectionAnnouncement } from "../state/sidebar-section-actions";
-import { isOwnSectionId, useOwnSections } from "../state/sidebar-sections";
+import { isOwnSectionId, useOwnSections, type OwnSectionId } from "../state/sidebar-sections";
 import {
   notifyProjectsChanged,
   peekWorkspacesFor,
@@ -172,6 +172,7 @@ import {
 } from "./sidebar-workspace-model";
 import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
 import { SidebarGroupHeader } from "./sidebar-group-header";
+import { addWorkspaceRows } from "./sidebar-add-workspaces-model";
 import { SidebarOwnSectionHeader, SidebarSectionNameInput } from "./sidebar-own-section-header";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals, useWorkspaceStatusSignals } from "./use-sidebar-workspace-signals";
@@ -217,6 +218,7 @@ import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
 import { setRunFailureNotifier } from "./terminal/run-failure-store";
 import { toastRunFailure } from "./run-failure-toast";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
+import { requestCreateSection } from "./dispatcher/create-section";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
@@ -672,7 +674,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       .map(group => ({ key: group.key, label: group.label, pinned: true }));
     return { grouping: groupingId, items: [...orderSidebarGroups(live, item => item.key, order), ...pinned], hidden: hiddenKeys };
   }, [activeAtByWorkspaceId, groupingId, hiddenPlacements, islandOf, ownerOf, placesMachines, projects, realWorkspaces, remoteRows, repositoryIds, sharing, signalOfWorkspace, unifiedPlacements, view]);
-  const buildSections = useCallback((expanded: ReadonlySet<string>) => {
+  const buildSections = useCallback((expanded: ReadonlySet<string>, instead: Partial<Parameters<typeof buildSidebarSections>[0]> = {}) => {
     return buildSidebarSections({
       expandedWorkspaceIds: expanded,
       filter: listFilter,
@@ -688,9 +690,21 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       sectionOf,
       ownSections: personSections,
       sharing,
+      ...instead,
     });
   }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, personSections, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
   const sections = useMemo(() => buildSections(expandedWorkspaceIds), [buildSections, expandedWorkspaceIds]);
+  /** What "Add workspaces…" offers for a section: also the rows that filters, folds and hidden groups keep out of view. */
+  const workspacesToAdd = useCallback((target: OwnSectionId) => {
+    const all = new Set(realWorkspaces.map(workspace => workspace.id)), groupOf = unifiedPlacements ? projectGroupLookup(projects) : null;
+    const plain = { pending: [], machines: [], hiddenGroups: [] };
+    return addWorkspaceRows({
+      target,
+      sections: buildSections(all, { ...plain, workspaces: realWorkspaces, repositoryIds: [] }),
+      listed: buildSections(all, plain),
+      repositoryName: project => projectDisplayName(project, groupOf),
+    });
+  }, [buildSections, projects, realWorkspaces, unifiedPlacements]);
   const remoteArchived = useMemo(() => remote?.archived?.length ? machineRows({ ...remote, rows: remote.archived }, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
   const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
@@ -1215,6 +1229,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           }
           opening={openingRoot === entry.project.repoRoot}
           groupId={groupId}
+          sectionId={isOwnSectionId(section) ? section : null}
           onToggle={() => setRepositoryCollapsed(collapseKey, !collapsedRepositories.has(collapseKey))}
         />
         <div
@@ -1477,6 +1492,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                       {...headerProps}
                       owner={filterOwner}
                       section={personSection}
+                      addable={() => workspacesToAdd(personSection.id)}
+                      onCreate={() => {
+                        requestCreateSection(personSection.id);
+                        handleCreateWorkspace();
+                      }}
                       onDelete={() => {
                         // Its rows, also the ones a filter hides, and the children listed under them.
                         const listed = new Set(items.map(item => item.kind === "workspace" ? item.workspace.id : null));
@@ -1496,7 +1516,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                     />
                   )}
                   <div id={sectionId} role="group" aria-label={section.label} className="flex flex-col gap-0.5 empty:hidden">
-                    {personSection && !collapsed && !realWorkspaces.some(workspace => sectionOf(workspace) === id) && (
+                    {personSection && !collapsed && items.length === 0 && !realWorkspaces.some(workspace => sectionOf(workspace) === id) && (
                       <p className="text-fg3 truncate px-2 text-3xxs leading-7">Right-click a workspace to add</p>
                     )}
                     {collapsed

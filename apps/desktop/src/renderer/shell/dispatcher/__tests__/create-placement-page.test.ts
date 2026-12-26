@@ -173,6 +173,9 @@ import { peekCreateLinkRequest, requestCreateLink, resetCreateLinkRequestForTest
 import { useWorkspaceStore } from "../../../state/store";
 import type { DispatcherCreatePayload } from "../dispatcher-composer";
 import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
+import { requestCreateSection, resetCreateSectionForTests } from "../create-section";
+import { setShownSections } from "../../../state/sidebar-section-actions";
+import { createOwnSection, deleteOwnSection, ownSections, resetOwnSectionsForTests, type OwnSection } from "../../../state/sidebar-sections";
 
 let container: HTMLDivElement;
 let root: Root | null = null;
@@ -235,6 +238,9 @@ beforeEach(() => {
   s.cloudSource = null;
   s.cloudTarget = null;
   resetCreateFromSourceRequestForTests();
+  resetCreateSectionForTests();
+  resetOwnSectionsForTests();
+  setShownSections({ owner: "local", onPage: true, onScreen: true });
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
 afterEach(() => {
@@ -599,7 +605,7 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(s.cloudTarget?.value).toBe("release");
     s.createCloud.mockReturnValue(new Promise(() => {}));
     act(() => { void (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
-    expect(s.createCloud).toHaveBeenCalledWith(expect.objectContaining({ repository: { owner: "withso", name: "zeros" }, baseBranch: "release" }), "code");
+    expect(s.createCloud).toHaveBeenCalledWith(expect.objectContaining({ repository: { owner: "withso", name: "zeros" }, baseBranch: "release" }), "code", undefined);
   });
 
   it("opens the chat when the first workspace replaces the empty-home Create before the create confirms", async () => {
@@ -627,6 +633,20 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
   });
 
+  it("puts the workspace in the section chosen in Create, for the owner that was shown then", async () => {
+    const week = make("This week");
+    requestCreateSection(week.id);
+    const confirm = submit();
+    const section = s.createCloud.mock.calls[0]![2] as { id: string; place(key: string): void };
+    expect(section.id).toBe(week.id);
+    // Neither another choice nor another organization changes where it goes.
+    act(() => { requestCreateSection(null); setShownSections({ owner: "other", onPage: true, onScreen: true }); });
+    section.place(folder);
+    expect(ownSections("local")[0]!.workspaceIds).toEqual([folder]);
+    await confirm();
+    expect(s.watchOutcome).toHaveBeenCalledWith(expect.objectContaining({ sectionId: week.id }));
+  });
+
   it("never pulls another organization into the chat and keeps the prompt in Create", async () => {
     const confirm = submit();
     s.organization = { id: "44444444-4444-4444-8444-444444444444", name: "Other", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } };
@@ -634,5 +654,94 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(actions().some(action => ["ADD_CHAT", "MERGE_CHATS", "SET_CHAT_DRAFT", "REQUEST_AUTO_SEND"].includes(action.type))).toBe(false);
     expect(s.watchOutcome).toHaveBeenCalledWith(expect.objectContaining({ backgroundOrganization: "Withso" }));
     expect(createComposerDrafts.get(cloudDraft())?.draft.text).toBe("Reply with exactly: pong");
+  });
+});
+
+const make = (name: string, owner = "local"): OwnSection => {
+  const made = createOwnSection(owner, name);
+  if (!made.ok) throw new Error(made.reason);
+  return made.value;
+};
+
+describe("Create's Section", () => {
+  const picker = () => container.querySelector<HTMLButtonElement>("[data-create-section-trigger]");
+  const menu = () => {
+    act(() => { picker()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  };
+
+  it("is there once the person has a section, starts at None, and takes the choice", () => {
+    render();
+    expect(picker()).toBeNull();
+    act(() => { make("This week"); make("Waiting"); });
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
+    const rows = menu();
+    expect(rows.map(row => [row.textContent, row.getAttribute("aria-checked")])).toEqual([["None", "true"], ["This week", "false"], ["Waiting", "false"]]);
+    act(() => rows[2]!.click());
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: Waiting");
+    const [none] = menu();
+    act(() => none!.click());
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
+  });
+
+  it("follows the + it was opened from, also while it is open, and starts over the next time", () => {
+    const week = make("This week"), waiting = make("Waiting");
+    requestCreateSection(week.id);
+    render("local-zeros");
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: This week");
+    act(() => requestCreateSection(waiting.id));
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: Waiting");
+    // A repository's own + outside the sections.
+    act(() => requestCreateSection(null));
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
+    act(() => requestCreateSection(week.id));
+    act(() => root!.unmount());
+    root = createRoot(container);
+    render("local-zeros");
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
+  });
+
+  it("reads None for a section that is deleted, and offers only the shown owner's", () => {
+    const week = make("This week");
+    make("Launch", "other");
+    requestCreateSection(week.id);
+    render();
+    act(() => setShownSections({ owner: "other", onPage: true, onScreen: true }));
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: None");
+    expect(menu().map(row => row.textContent)).toEqual(["None", "Launch"]);
+    act(() => setShownSections({ owner: "local", onPage: true, onScreen: true }));
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: This week");
+    act(() => { deleteOwnSection("local", week.id); });
+    expect(picker()).toBeNull();
+  });
+
+  it("keeps the choice over a look at another computer, which has no sections", () => {
+    s.machines = [{ hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true }];
+    s.owners = { "host-a": ORG };
+    requestCreateSection(make("This week").id);
+    render();
+    const runOn = (name: string) => {
+      act(() => { container.querySelector('[aria-label="Run on"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      act(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent!.startsWith(name))!.click());
+    };
+    runOn("Studio");
+    expect(container.querySelector("[data-remote]")).not.toBeNull();
+    expect(picker()).toBeNull();
+    runOn("This Mac");
+    expect(picker()?.getAttribute("aria-label")).toBe("Section: This week");
+  });
+
+  it("has a search once there are many, which ↓ leaves for the first match", () => {
+    for (const name of ["One", "Two", "Three", "Four", "Fifth"]) make(name);
+    render();
+    menu();
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Search sections"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "t");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([...document.querySelectorAll('[role="menuitemradio"]')].map(row => row.textContent)).toEqual(["Two", "Three", "Fifth"]);
+    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(document.activeElement?.textContent).toBe("Two");
   });
 });

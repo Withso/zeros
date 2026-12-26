@@ -62,6 +62,25 @@ describe("own sections", () => {
     expect(placeInOwnSection("local", "ws_a", waiting.id)).toBe(false);
   });
 
+  it("moves several at once in one save, from wherever each one is", () => {
+    const week = make("This week", "ws_a");
+    make("Waiting", "ws_b");
+    const seen = vi.fn();
+    subscribeOwnSections(seen);
+    expect(placeInOwnSection("local", ["ws_b", "ws_c", "ws_a", "ws_c"], week.id)).toBe(true);
+    expect(listed()).toEqual({ "This week": ["ws_a", "ws_b", "ws_c"], Waiting: [] });
+    expect(seen).toHaveBeenCalledOnce();
+    // Nothing to change is no save, and one bad id moves nothing.
+    expect(placeInOwnSection("local", ["ws_a", "ws_c"], week.id)).toBe(true);
+    expect(placeInOwnSection("local", ["ws_d", ""], week.id)).toBe(false);
+    expect(seen).toHaveBeenCalledOnce();
+    expect(placeInOwnSection("local", ["ws_a", "ws_b", "ws_d"], null)).toBe(true);
+    expect(listed()).toEqual({ "This week": ["ws_c"], Waiting: [] });
+    full = true;
+    expect(placeInOwnSection("local", ["ws_a", "ws_b"], week.id)).toBe(false);
+    expect(listed()).toEqual({ "This week": ["ws_c"], Waiting: [] });
+  });
+
   it("refuses a name that is taken, in any capitals, and Zeros' own names", () => {
     make("This week");
     const waiting = make("Waiting");
