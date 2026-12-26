@@ -1,13 +1,14 @@
 import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
+import { TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
 import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 
 type Size = { cols: number; rows: number };
-type Change = { ok: boolean; reason?: string; result?: unknown };
+type Change = { ok: boolean; reason?: string; error?: { code: string }; result?: unknown };
 type Page = { terminalId: string; output: string; next: number; gap: boolean };
 interface Host {
+  host(hostId: string): { name: string } | undefined;
   terminal(key: string, params: TerminalQuery): Promise<Page | { terminals: { terminalId: string }[] }>;
   operate(destination: RemoteDestination, operation: string, params: Record<string, unknown>): Promise<Change>;
   connected(value: unknown): boolean;
@@ -240,8 +241,12 @@ export class RemoteTerminals implements RemoteTerminalPort {
   private async change(session: Pick<Session, "target" | "signsIn">, change: TerminalChange): Promise<unknown> {
     if (session.signsIn) return this.changeSignIn(session.target.hostId, session.signsIn, change);
     const { operation, params } = change;
-    const { ok, reason, result } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
+    const { ok, reason, result, error } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
     if (ok) return result;
+    if (operation === "PTY_CREATE" && reason === "failed" &&
+      (error?.code === "workspace-terminal-limit" || error?.code === "host-terminal-limit")) {
+      throw new TerminalLimitError(error.code, this.host.host(session.target.hostId)?.name);
+    }
     if (reason === "unsupported") throw remoteUnsupportedError(operation);
     throw new RemoteRefusedError(reason ?? "refused");
   }

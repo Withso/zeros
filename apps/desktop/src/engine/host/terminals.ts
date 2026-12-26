@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
+import { TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
 
 export interface IsolatedPty {
   ready?: Promise<void>;
@@ -21,6 +21,7 @@ export interface HostTerminalScope {
 }
 const unavailable = () => new Error("terminal-unavailable");
 const owner = (s: HostTerminalScope) => JSON.stringify([s.controllerId, s.grantEpoch, s.workspaceId, s.bindingGeneration]);
+const HOST_TERMINALS = 32;
 const LIMIT = 256 * 1024;
 
 interface Active {
@@ -37,9 +38,8 @@ interface Active {
  * bounded in memory, never broadcast or written to the operation journal. */
 export class HostTerminals {
   private readonly sessions = new Map<string, Active>();
-  private readonly draining = new Set<Promise<void>>();
   /** Each shell's folder until its process exits, closed or not. */
-  private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string }>();
+  private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string; owner: string }>();
   private stopped = false;
   constructor(private readonly spawn?: IsolatedShell) {}
 
@@ -51,14 +51,21 @@ export class HostTerminals {
 
   /**
    * `options.spawn` starts something other than this registry's shell (a
-   * provider's sign-in), `lifetimeMs` shortens its 30 minutes, and `exited`
+   * provider's sign-in), `lifetimeMs` limits that sign-in, and `exited`
    * runs once its process has.
    */
   async open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean,
     options: { spawn?: IsolatedShell; lifetimeMs?: number; exited?: () => void; readyMs?: number } = {}) {
-    if (this.stopped || this.draining.size >= 4 || !authorized()) {
+    if (this.stopped || !authorized()) {
       options.exited?.();
       throw unavailable();
+    }
+    // Count even shells still starting or exiting. Reserve the slot before awaiting readiness.
+    const key = owner(scope);
+    const here = [...this.running.values()].filter(shell => shell.owner === key).length;
+    if (here >= WORKSPACE_TERMINALS || this.running.size >= HOST_TERMINALS) {
+      options.exited?.();
+      throw new TerminalLimitError(here >= WORKSPACE_TERMINALS ? "workspace-terminal-limit" : "host-terminal-limit");
     }
     const terminalId = randomUUID();
     let pty: IsolatedPty;
@@ -72,9 +79,8 @@ export class HostTerminals {
     }
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
-    this.draining.add(ended);
-    this.running.set(ended, { directory, space: scope.space !== undefined, controllerId: scope.controllerId });
-    const deadline = performance.now() + Math.min(options.lifetimeMs ?? 30 * 60_000, 30 * 60_000);
+    this.running.set(ended, { directory, owner: key, space: scope.space !== undefined, controllerId: scope.controllerId });
+    const deadline = options.lifetimeMs === undefined ? Infinity : performance.now() + options.lifetimeMs;
     const monitor = setInterval(() => session.live(), 1000);
     monitor.unref();
     const forget = () => {
@@ -83,7 +89,7 @@ export class HostTerminals {
       return this.sessions.delete(terminalId);
     };
     const session: Active = {
-      ready: false, pty, owner: owner(scope), output: "", next: 0,
+      ready: false, pty, owner: key, output: "", next: 0,
       live: () => {
         if (!this.sessions.has(terminalId)) return false;
         try {
@@ -100,7 +106,6 @@ export class HostTerminals {
     this.sessions.set(terminalId, session);
     pty.onExit(() => {
       forget();
-      this.draining.delete(ended);
       this.running.delete(ended);
       finish();
       options.exited?.();
@@ -176,17 +181,17 @@ export class HostTerminals {
   }
 
   get activeForUpdate(): boolean {
-    return this.running.size > 0 || this.draining.size > 0 || this.sessions.size > 0;
+    return this.running.size > 0;
   }
 
   async stop() {
     this.stopped = true;
     for (const session of this.sessions.values()) session.close();
-    if (!this.draining.size) return;
+    if (!this.running.size) return;
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        Promise.all(this.draining),
+        Promise.all(this.running.keys()),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(unavailable()), 5000); }),
       ]);
     } finally { clearTimeout(timer); }

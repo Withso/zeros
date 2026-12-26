@@ -4,11 +4,62 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HostTerminals, type HostTerminalScope, type IsolatedPty } from "../terminals";
+import { HOST_SIGN_IN_LIFETIME_MS } from "../agent-sign-in";
 import { linuxWorkspaceShell } from "../linux-workspace-shell";
+import { terminalView } from "../../../../shared/remote-terminal-contract";
 
 function scope(): HostTerminalScope {
   return { controllerId: randomUUID(), grantEpoch: 1, workspaceId: randomUUID(), bindingGeneration: 1 };
 }
+
+function shells(spawned = vi.fn()) {
+  const pool = new HostTerminals(() => {
+    spawned();
+    let exit!: () => void;
+    return { write() {}, resize() {}, onData() {}, onExit(cb) { exit = cb; }, kill() { exit(); } };
+  });
+  onTestFinished(() => pool.stop());
+  return pool;
+}
+
+it("keeps a workspace shell past half an hour but observes a sign-in deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const pool = shells(), user = scope(), size = { cols: 80, rows: 24 };
+    const shell = await pool.open(user, "checkout", size, () => true);
+    const login = await pool.open(user, "login", size, () => true, { lifetimeMs: HOST_SIGN_IN_LIFETIME_MS });
+    vi.advanceTimersByTime(599_999);
+    expect(pool.has(login.terminalId)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(pool.has(login.terminalId)).toBe(false);
+    vi.advanceTimersByTime(3_600_000);
+    expect(pool.list(user, {})).toEqual({ terminals: [shell] });
+    expect(pool.activeForUpdate).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it("refuses a fifth shell before spawning and keeps the four readable by older apps", async () => {
+  const spawn = vi.fn(), pool = shells(spawn), user = scope();
+  const open = () => pool.open(user, "checkout", { cols: 80, rows: 24 }, () => true);
+  const terminals = await Promise.all(Array.from({ length: 4 }, open));
+  await expect(open()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
+  expect(spawn).toHaveBeenCalledTimes(4);
+  expect(terminalView.parse(pool.list(user, {}))).toEqual({ terminals });
+  pool.control(user, { operation: "PTY_KILL", params: terminals[0]! });
+  expect(await open()).toHaveProperty("terminalId");
+});
+
+it("allows a fifth workspace and counts all devices toward 32 until a shell exits", async () => {
+  const pool = shells(), user = scope(), other = { ...user, controllerId: randomUUID() };
+  const open = (owner: HostTerminalScope) => pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  const first = await open(user);
+  await Promise.all(Array.from({ length: 30 }, () => open({ ...user, workspaceId: randomUUID() })));
+  const last = await open(other);
+  expect(pool.list(other, {})).toEqual({ terminals: [last] });
+  await expect(open(other)).rejects.toMatchObject({ code: "host-terminal-limit" });
+  pool.control(user, { operation: "PTY_KILL", params: first });
+  expect(await open(other)).toHaveProperty("terminalId");
+});
 
 it("isolates output and control by controller, grant and binding and stops on lost authority", async () => {
   let emit!: (output: string) => void;

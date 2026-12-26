@@ -9,6 +9,7 @@ import {
   Smartphone,
   Terminal,
 } from "lucide-react";
+import { TerminalLimitError } from "../../../../shared/remote-terminal-contract";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { isRemoteUnsupported, REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
@@ -361,6 +362,8 @@ export function describeWorkbenchFailure(
   error: unknown,
   singleFile = false,
 ): WorkbenchStatus {
+  if (type === "terminal" && error instanceof TerminalLimitError)
+    return { tone: "error", message: error.message, diagnostic: workbenchFailureDiagnostic(error), action: "Retry" };
   if (error instanceof WorkbenchConditionError)
     return {
       tone: "error",
