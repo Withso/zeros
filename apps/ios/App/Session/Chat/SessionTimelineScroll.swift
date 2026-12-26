@@ -1,0 +1,328 @@
+import SwiftUI
+import ZerosCore
+
+/// The chat's messages, scrolled. It opens where you left it, else at its end, and follows its end while you are there.
+struct SessionTimelineScroll: View {
+    let model: SessionModel
+    @State private var position: ScrollPosition
+    /// What you left at the top when the chat was last open, while the chat still has it.
+    @State private var openedAt: String?
+    /// The rows of a long chat are scroll targets: from the start when it opens where you left it, else once it is
+    /// scrolled. With them from the start, one opened at its end at the largest text size showed none of its rows.
+    @State private var targetsOn: Bool
+    /// A long chat builds only the rows in sight. A lazy stack guesses the height of the others, and in a chat about one
+    /// screen high its guess and the scroll chased each other until the app froze, so a short chat builds all its rows.
+    @State private var isLazy: Bool
+    @State private var placed = false
+    @State private var track = SessionScrollTrack()
+    /// Something came while you read further up.
+    @State private var unseen = false
+    /// The chat is longer than its screen, or was. Only then its top says when it began: a chat that fits begins with
+    /// your words.
+    @State private var isLong = false
+    @State private var width: CGFloat = 0
+    @State private var extras = SessionTimelineExtras()
+    @State private var news = News.hidden
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The loader at the end of a chat whose saved copy shows while the news are read. Only the first read after opening
+    /// has one: later ones bring what the chat shows by itself.
+    private enum News { case hidden, loading, over }
+
+    init(model: SessionModel) {
+        self.model = model
+        let items = model.chat.page?.items ?? []
+        let place = model.store.place.flatMap { place in items.contains { $0.id == place } ? place : nil }
+        _position = State(initialValue: place.map { ScrollPosition(id: $0, anchor: .top) } ?? ScrollPosition(idType: String.self))
+        _openedAt = State(initialValue: place)
+        _targetsOn = State(initialValue: place != nil)
+        _isLazy = State(initialValue: items.count > 40 || model.store.transcript.value?.read.nextRangeRequest != nil)
+    }
+
+    private var store: ChatStore { model.store }
+    private var page: SessionPage { model.chat.page ?? SessionPage() }
+    private var hasEarlier: Bool { store.transcript.value?.read.nextRangeRequest != nil }
+    private var isLoadingEarlier: Bool { store.transcript.loading && store.requestedOlder }
+    private var editing: String? {
+        if case .sent(let id) = model.editing?.message { id } else { nil }
+    }
+
+    var body: some View {
+        let page = page
+        let outgoing = SessionOutgoing.messages(model)
+        let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: outgoing, files: extras.files,
+                                          stopped: extras.stopped)
+        ScrollView {
+            stack {
+                top(page)
+                ForEach(rows) { row in SessionItemView(row: row, model: model).equatable() }
+                if let live = page.live { SessionLiveLine(live: live, model: model) }
+                if news == .loading {
+                    SessionChatLoader(label: "Loading new messages").frame(height: 24).accessibilityIdentifier("news-loader")
+                }
+            }
+            .opacity(editing == nil ? 1 : 0.35)
+            .animation(.easeOut(duration: 0.2), value: editing)
+        }
+        .environment(\.sessionChatWidth, width)
+        .contentMargins(.horizontal, SessionMetrics.margin, for: .scrollContent)
+        .contentMargins(.top, SessionChatMetrics.top, for: .scrollContent)
+        .contentMargins(.bottom, SessionChatMetrics.bottom, for: .scrollContent)
+        // The end would otherwise win over the place you left, and with the chat already laid out nothing else moves it.
+        .defaultScrollAnchor(openedAt == nil ? UnitPoint.bottom : nil, for: .initialOffset)
+        .defaultScrollAnchor(.topLeading, for: .alignment)
+        .scrollPosition($position, anchor: .top)
+        .scrollDismissesKeyboard(.immediately)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
+            let shown = Set(visible)
+            // A screen that is being taken away can report nothing in sight, which is no place.
+            if let first = rows.first(where: { shown.contains($0.id) }) { track.top = first.id }
+        }
+        .onScrollGeometryChange(for: SessionTimelineEnd?.self) { SessionTimelineEnd($0) } action: { old, new in
+            if let new { moved(from: old, to: new) }
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 800 } action: { _, near in
+            track.nearTop = near
+            loadEarlier()
+        }
+        .onScrollPhaseChange { _, phase in scrolled(phase) }
+        .onAppear(perform: appear)
+        .onDisappear(perform: leave)
+        .onChange(of: store.transcript.loading) { _, loading in if !loading { read() } }
+        .onChange(of: rows.last) { old, new in changed(from: old, to: new) }
+        .onChange(of: rows.count) { _, count in grown(to: count) }
+        .onChange(of: page.live == nil) { grown(to: rows.count) }
+        .onChange(of: outgoing.map(\.id)) { old, new in
+            // Your own new message brings the chat to its end. One that leaves the list, because the chat has it, doesn't.
+            if new.contains(where: { !old.contains($0) }) { jumpToLatest() }
+        }
+        .onChange(of: typeSize) { resized() }
+        .onChange(of: editing) { _, id in if let id { go(to: id) } }
+        .onChange(of: model.jumpTarget, initial: true) { seek() }
+        .onChange(of: page.items.first?.id) { seek() }
+        .task(id: outgoing.map(\.id)) { await extras.readFiles(model, of: outgoing.map(\.id)) }
+        .task(id: SessionTimelineExtras.reason(model)) { await extras.readStops(model) }
+        .task(id: store.transcript.loading && !store.requestedOlder) { await waitForNews() }
+        .overlay(alignment: .bottom) {
+            let shown = placed && !model.atEnd
+            ZStack {
+                if shown { SessionJumpButton(isNews: unseen, jump: jumpToLatest).transition(.opacity) }
+            }
+            .animation(.easeOut(duration: 0.2), value: shown)
+        }
+        .accessibilityIdentifier("session-timeline")
+    }
+
+    @ViewBuilder private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let gap = typeSize.isAccessibilitySize ? SessionChatMetrics.gapLarge : SessionChatMetrics.gap
+        // Each stack is itself the scroll target layout, so its rows' ids are what the chat scrolls to.
+        if isLazy {
+            LazyVStack(alignment: .leading, spacing: gap, content: content).scrollTargetLayout(isEnabled: targetsOn)
+        } else {
+            VStack(alignment: .leading, spacing: gap, content: content).scrollTargetLayout()
+        }
+    }
+
+    /// When the chat began, or the place where earlier messages come in. It keeps its height, so nothing jumps under it.
+    @ViewBuilder private func top(_ page: SessionPage) -> some View {
+        if hasEarlier {
+            SessionChatLoader(label: "Loading earlier messages")
+                .opacity(isLoadingEarlier ? 1 : 0)
+                .accessibilityHidden(!isLoadingEarlier)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 6).padding(.bottom, 8)
+        } else if page.startsHere, isLong {
+            SessionChatStart(model: model, page: page)
+        }
+    }
+
+    // MARK: Where the chat opens
+
+    private func appear() {
+        model.atEnd = openedAt == nil
+        if let place = openedAt, !placed {
+            placed = true
+            settle(at: place)
+        } else if !store.transcript.loading {
+            place()
+        }
+    }
+
+    /// The end waits for the first read: a saved copy can be shorter than the screen, and opening it at its end would
+    /// leave the whole chat at its top.
+    private func place() {
+        guard !placed else { return }
+        placed = true
+        if !track.byHand { settle(at: nil) }
+    }
+
+    private func read() {
+        if !placed { place() }
+        if store.transcript.failed, store.requestedOlder {
+            sayEarlierFailed()
+        } else {
+            loadEarlier()
+        }
+        seek()
+    }
+
+    /// Goes to a row, or to the end for nil. Rows are laid out with guessed heights, so the first jump can stop short. It
+    /// is repeated while they settle, until you scroll.
+    private func settle(at place: String?) {
+        // Scrolling to a row by its id needs the rows as targets. Turned on only now, a later try finds them.
+        if place != nil, !targetsOn { targetsOn = true }
+        track.byHand = false
+        bring(to: place)
+        track.settling?.cancel()
+        track.settling = Task {
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, !track.byHand else { return }
+                bring(to: place)
+            }
+        }
+    }
+
+    private func bring(to place: String?) {
+        if let place { position.scrollTo(id: place, anchor: .top) } else { position.scrollTo(edge: .bottom) }
+    }
+
+    /// Leaving keeps the place you last stopped at for the next time. A chat you only looked at keeps the one it opened at.
+    private func leave() {
+        track.settling?.cancel()
+        if track.isScrolling { keepPlace() }
+        if track.moved { store.place = track.place }
+    }
+
+    private func keepPlace() {
+        track.place = model.atEnd || track.toLatest ? nil : track.top ?? position.viewID(type: String.self)
+        track.toLatest = false
+        track.moved = true
+    }
+
+    // MARK: Scrolling
+
+    private func scrolled(_ phase: ScrollPhase) {
+        if phase == .interacting {
+            track.byHand = true
+            track.toLatest = false
+            track.earlierFailed = false
+            model.jumpTarget = nil
+            loadEarlier()
+        }
+        track.phase = phase
+        // Your scroll, or one VoiceOver makes, reads where it takes the chat from now on.
+        if phase != .idle, !track.toLatest, !targetsOn { targetsOn = true }
+        // Read where it stops, not as the screen is taken away: by then it can report nothing in sight.
+        if phase == .idle { keepPlace() }
+    }
+
+    private func moved(from old: SessionTimelineEnd?, to new: SessionTimelineEnd) {
+        if new.needsScroll, !isLong { isLong = true }
+        guard placed || track.byHand else { return }
+        // Words that are written at the end, and a message field that grows, keep the chat at its end.
+        if let old, model.atEnd, editing == nil, !track.isLeaving, new.wasPushedAway(from: old) {
+            position.scrollTo(edge: .bottom)
+        } else if model.atEnd != new.isNear {
+            model.atEnd = new.isNear
+            if new.isNear { unseen = false }
+        }
+    }
+
+    private func changed(from old: SessionTimelineRow?, to new: SessionTimelineRow?) {
+        guard placed, old != nil, new != nil else { return }
+        if !model.atEnd {
+            unseen = true
+        } else if old?.id != new?.id, editing == nil, !track.isLeaving {
+            position.scrollTo(edge: .bottom)
+        }
+    }
+
+    /// A new text size lays the whole chat out again.
+    private func resized() {
+        if model.atEnd { settle(at: nil) }
+    }
+
+    /// A chat that grew long goes on as a lazy one, at a moment when that moves nothing under your eyes.
+    private func grown(to count: Int) {
+        guard !isLazy, count > 40, !track.isScrolling, count > 120 || (page.live == nil && model.atEnd) else { return }
+        isLazy = true
+        settle(at: model.atEnd ? nil : track.top)
+    }
+
+    private func jumpToLatest() {
+        // A jump that still brings the chat to where it opened would pull it back.
+        track.settling?.cancel()
+        track.place = nil
+        track.moved = true
+        track.toLatest = true
+        withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+        track.settling = Task {
+            // A long way down goes over rows whose heights were only guessed, and can stop short.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, !model.atEnd, !track.isByHandNow else { return }
+            position.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func go(to id: String) {
+        if !targetsOn { targetsOn = true }
+        track.settling?.cancel()
+        track.toLatest = false
+        withAnimation(.snappy) { position.scrollTo(id: id, anchor: .top) }
+        track.settling = Task {
+            for pause in [450, 200] {
+                try? await Task.sleep(for: .milliseconds(pause))
+                guard !Task.isCancelled, !track.isByHandNow else { return }
+                position.scrollTo(id: id, anchor: .top)
+            }
+        }
+    }
+
+    /// Goes to the message that was asked for. One further up is loaded first, as far back as the chat goes.
+    private func seek() {
+        guard let target = model.jumpTarget else { return }
+        if page.items.contains(where: { $0.id == target }) {
+            model.jumpTarget = nil
+            go(to: target)
+        } else if page.startsHere || track.earlierFailed || !store.sender.pathOnline {
+            model.jumpTarget = nil
+        } else {
+            loadEarlier()
+        }
+    }
+
+    // MARK: Earlier messages
+
+    private func loadEarlier() {
+        guard track.nearTop || model.jumpTarget != nil, placed, hasEarlier, !store.transcript.loading, !track.earlierFailed,
+              store.sender.pathOnline else { return }
+        let store = store
+        Task { await store.open(older: true) }
+    }
+
+    /// Scrolling up again tries once more, too.
+    private func sayEarlierFailed() {
+        track.earlierFailed = true
+        let store = store
+        model.say(SessionNotice(
+            id: "earlier-failed", words: String(localized: "Couldn’t load more"),
+            action: .init(title: String(localized: "Try again")) { [track, model] in
+                track.earlierFailed = false
+                model.dismissSaid()
+                Task { await store.open(older: true) }
+            }))
+    }
+
+    private func waitForNews() async {
+        guard news != .over else { return }
+        guard store.transcript.loading else {
+            withAnimation(.easeOut(duration: 0.2)) { news = .over }
+            return
+        }
+        // A fast read shows none.
+        try? await Task.sleep(for: .milliseconds(400))
+        if !Task.isCancelled { news = .loading }
+    }
+}

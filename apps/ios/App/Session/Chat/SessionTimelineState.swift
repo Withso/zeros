@@ -1,0 +1,68 @@
+import Foundation
+import ZerosCore
+
+/// What stands in the place of the chat: its messages, or why there are none.
+nonisolated enum SessionTimelineState: Equatable {
+    /// It is read for the first time.
+    case loading
+    case failed, offline
+    /// It was deleted.
+    case gone
+    /// A chat without a message.
+    case empty
+    case chat
+
+    struct Facts: Equatable {
+        /// The chat stands in the workspace's list.
+        var isListed = true
+        /// The list names it as deleted, or no longer has it.
+        var isDeleted = false
+        /// One of this iPhone's messages was accepted, so the server has the chat even before it is listed.
+        var isCreated = false
+        /// The page is worked out, and how many things stand on it.
+        var items: Int?
+        /// The saved copy or the server gave the chat's rows, which the page is made from.
+        var isRead = false
+        /// Your messages that are on their way.
+        var outgoing = 0
+        /// The last read brought nothing.
+        var missed = false
+        var online = true
+    }
+
+    init(_ facts: Facts) {
+        if facts.isDeleted {
+            self = .gone
+        } else if (facts.items ?? 0) > 0 || (facts.outgoing > 0 && (facts.items != nil || !facts.isListed)) {
+            self = .chat
+        } else if facts.items != nil || (!facts.isListed && !facts.isCreated) {
+            self = .empty
+        } else if facts.isRead {
+            self = .loading
+        } else if !facts.online {
+            self = .offline
+        } else {
+            self = facts.missed ? .failed : .loading
+        }
+    }
+
+    /// A line and a button in the middle, and no message field.
+    var isQuiet: Bool { self == .failed || self == .offline || self == .gone }
+}
+
+extension SessionTimelineState {
+    @MainActor static func current(_ model: SessionModel) -> SessionTimelineState {
+        let store = model.store, sessions = model.workspaces.sessions(in: model.workspace)
+        var facts = Facts()
+        facts.isListed = store.metadata != nil
+        facts.isDeleted = !facts.isListed && sessions?.value?.chatDeletions.contains(model.key.chatID) == true
+        facts.isCreated = store.created
+        facts.items = model.chat.page?.items.count
+        facts.isRead = store.transcript.value != nil
+        facts.outgoing = SessionOutgoing.messages(model).count
+        // A chat made here is read only once the workspace lists it.
+        facts.missed = facts.isListed ? store.transcript.missed : sessions?.missed == true
+        facts.online = store.sender.pathOnline
+        return SessionTimelineState(facts)
+    }
+}

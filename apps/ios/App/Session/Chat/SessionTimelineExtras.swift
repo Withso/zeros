@@ -1,0 +1,36 @@
+import Foundation
+import Observation
+import ZerosCore
+
+/// What the chat shows besides its page, read away from the screen: the lines about a Stop, and what you sent along with a
+/// message that is on its way.
+@MainActor @Observable
+final class SessionTimelineExtras {
+    /// By the message's id. Kept until the chat has its own pictures, so that they don't go and come again.
+    private(set) var files: [String: [SessionAttachment]] = [:]
+    /// By the id of the thing each line stands under.
+    private(set) var stopped: [String: String] = [:]
+
+    func readFiles(_ model: SessionModel, of ids: [String]) async {
+        for (id, body) in SessionOutgoing.bodies(model.store.sender.queue, of: ids.filter { files[$0] == nil }) {
+            let read = await SessionOutgoing.files(body)
+            guard !Task.isCancelled else { return }
+            files[id] = read
+        }
+    }
+
+    /// When the lines are to be read again. Each word an agent writes is a change of the chat, and none of them is a stop.
+    static func reason(_ model: SessionModel) -> SessionStopLines.Reason {
+        let queue = model.store.sender.queue, page = model.chat.page, isLive = page?.live != nil
+        return SessionStopLines.Reason(revision: isLive ? 0 : model.store.transcript.value?.read.snapshot?.revision ?? 0,
+                                       items: isLive ? 0 : page?.items.count ?? 0, stops: queue.stops ?? [],
+                                       elsewhere: Set(queue.stopsElsewhere ?? []))
+    }
+
+    func readStops(_ model: SessionModel) async {
+        let reason = Self.reason(model)
+        let lines = await SessionStopLines.lines(model.chat.page?.items ?? [], model.store.transcript.value?.read.snapshot,
+                                                 stops: reason.stops, elsewhere: reason.elsewhere)
+        if !Task.isCancelled, lines != stopped { stopped = lines }
+    }
+}

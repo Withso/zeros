@@ -1,18 +1,55 @@
 import SwiftUI
+import ZerosCore
 
-/// The chat of a session.
+/// The chat of a session: its messages, or why there are none.
 struct SessionTimeline: View {
     let model: SessionModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+
+    private var store: ChatStore { model.store }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                ForEach(model.page?.groups ?? []) { group in
-                    ForEach(group.entries) { entry in Text(verbatim: entry.id).font(.body) }
-                }
+        let state = SessionTimelineState.current(model)
+        Group {
+            switch state {
+            case .loading: SessionSkeleton()
+            case .failed: QuietScreen(line: "Couldn’t load this chat", button: "Try again", busy: isReading) { retry() }
+            case .offline: QuietScreen(line: "You’re offline", button: "Try again", busy: isReading) { retry() }
+            case .gone: SessionGone { dismiss() }
+            case .empty: Color.clear
+            case .chat: SessionTimelineScroll(model: model)
             }
-            .padding(.horizontal, SessionMetrics.margin)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // Both change by themselves: what didn't load is tried again when you come back, and when the network does.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, state == .failed || state == .offline { retry() }
+        }
+        .onChange(of: store.sender.pathOnline) { _, online in
+            if online, state != .gone { retry() }
+        }
+        .task(id: model.key) { await model.chat.follow(model) }
+    }
+
+    private var isReading: Bool { store.transcript.loading || model.workspaces.sessions(in: model.workspace)?.loading == true }
+
+    private func retry() {
+        let store = store, workspaces = model.workspaces, workspace = model.workspace
+        Task {
+            guard store.metadata != nil else { return await store.lookUpSummary() }
+            await store.open()
+            // A deleted chat answers like one that can't be read. The workspace's list knows which it is.
+            if store.transcript.missed, store.transcript.value == nil { await workspaces.loadSessions(in: workspace) }
+        }
+    }
+}
+
+/// In the place of a chat that was deleted, or that you may not open any more.
+struct SessionGone: View {
+    let leave: () -> Void
+
+    var body: some View {
+        QuietScreen(line: "This chat is no longer available", button: "Back to Home", action: leave)
+            .accessibilityIdentifier("session-gone")
     }
 }
