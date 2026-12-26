@@ -597,8 +597,8 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(s.cloudTarget?.value).toBeNull();
     act(() => s.cloudTarget!.onChange("release"));
     expect(s.cloudTarget?.value).toBe("release");
-    s.createCloud.mockReturnValue(new Promise(() => {}));
-    act(() => { void (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
+    s.createCloud.mockRejectedValue(new Error("Fixture ended"));
+    await act(async () => { await (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
     expect(s.createCloud).toHaveBeenCalledWith(expect.objectContaining({ repository: { owner: "withso", name: "zeros" }, baseBranch: "release" }), "code");
   });
 
@@ -625,6 +625,51 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(merged?.chats?.[0]?.folder).toBe(folder);
     expect(actions().map(action => action.type)).toEqual(expect.arrayContaining(["SET_CHAT_DRAFT", "REQUEST_AUTO_SEND"]));
     expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+  });
+
+  describe("after leaving Create and coming back to the same draft", () => {
+    const page = () => s.composerProps as unknown as { busy: boolean; onCreate: (payload?: DispatcherCreatePayload) => Promise<void> };
+    const leave = () => act(() => {
+      root?.render(null);
+      useWorkspaceStore.setState(state => ({ navigationVersion: (state.navigationVersion ?? 0) + 1 }));
+    });
+
+    it("waits for the request an earlier page sent, then opens its chat once", async () => {
+      const confirm = submit();
+      leave();
+      render();
+      expect(page().busy).toBe(true);
+      await act(async () => { await page().onCreate(); });
+      expect(s.createCloud).toHaveBeenCalledTimes(1);
+      await confirm();
+      expect(actions().filter(action => action.type === "ADD_CHAT")).toHaveLength(1);
+      expect(actions().filter(action => action.type === "REQUEST_AUTO_SEND")).toHaveLength(1);
+      expect(page().busy).toBe(false);
+      expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+    });
+
+    it("keeps words written since and does not open over them", async () => {
+      const confirm = submit();
+      leave();
+      render();
+      act(() => { createComposerDrafts.set(cloudDraft(), { text: "A newer prompt", json: null, attachments: [] }); });
+      await confirm();
+      expect(actions().some(action => action.type === "ADD_CHAT")).toBe(false);
+      expect(actions().filter(action => action.type === "MERGE_CHATS")).toHaveLength(1);
+      expect(createComposerDrafts.get(cloudDraft())?.draft.text).toBe("A newer prompt");
+      expect(page().busy).toBe(false);
+    });
+
+    it("leaves This Mac free, and does not copy a sent prompt to it", async () => {
+      const confirm = submit();
+      leave();
+      render();
+      expect(page().busy).toBe(true);
+      press(tab("This Mac")!);
+      expect(page().busy).toBe(false);
+      expect(createComposerDrafts.get(localDraft)).toBeUndefined();
+      await confirm();
+    });
   });
 
   it("never pulls another organization into the chat and keeps the prompt in Create", async () => {

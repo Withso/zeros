@@ -58,7 +58,7 @@ import type { ChatThread } from "../../state/store";
 import { cloudDispatcherPayload, createDispatcherChat } from "./dispatcher-chat";
 import { useCloudCreate } from "./cloud-create";
 import { cloudCreateRequest } from "./cloud-create-request";
-import { cloudCreateFailureToastId, getCloudCreateRecovery, registerVisibleCreateDraft, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
+import { cloudCreateFailureToastId, getCloudCreateRecovery, registerVisibleCreateDraft, visibleCreateDraftKey, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { CloudComputerRepositoryPicker } from "./cloud-computer-repository-picker";
 import { LocalProjectPicker } from "./local-project-picker";
@@ -136,6 +136,7 @@ import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
 import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts, parseCreateComposerDraftKey, type CreateComposerDraft, type CreateDraftScope } from "../../state/create-composer-drafts";
 import { useCreateAttachmentPreview } from "./use-create-attachment-preview";
+import { beginCloudCreate, cloudCreatePending, endCloudCreate, useCloudCreatePending } from "../../state/cloud-create-requests";
 import { cloudCreateConfiguration, missingCloudAgent, useCloudCreateAgents } from "./cloud-create-agents";
 
 interface DispatcherPageProps {
@@ -311,7 +312,6 @@ function ActiveDispatcherPage({
   useCreateBusy(active && busy);
   // The page mounts each time Create opens; its prompt takes focus once.
   const openFocus = useCreateOpenFocus();
-  const cloudCreateIntent = useRef<{ fingerprint: string; key: string } | null>(null);
   const createInFlight = useRef(false);
   const wasActiveRef = useRef(false);
   const lastInitialProjectIdRef = useRef<string | null | undefined>(undefined);
@@ -457,6 +457,8 @@ function ActiveDispatcherPage({
   };
   const draftOwner = draftOwnerFor(placement);
   const draftKey = draftKeyFor(placement);
+  // An earlier page can have sent this draft. Only its own submission waits: other projects and this Mac stay free.
+  const submitting = useCloudCreatePending(draftKey) || busy;
   // A text that was out of sight when its project disappeared only ever
   // fills an empty box. Clearing that box makes room for the next one.
   const occupied = useSyncExternalStore(subscribeDrafts, () => !!draftKey && !!createComposerDrafts.get(draftKey));
@@ -469,7 +471,7 @@ function ActiveDispatcherPage({
     if (placement === "local" && !selectedProject) return;
     const waiting = (key: string) => {
       const project = parseCreateComposerDraftKey(key)?.project;
-      if (key === draftKey || !project) return false;
+      if (key === draftKey || !project || cloudCreatePending(key)) return false;
       if (placement === "local") return !localProjects.some(row => row.repoRoot === project);
       return cloud.listRead && !cloudUnread && cloudDraftProject && listedCloudProjects?.has(cloudDraftProject) && !listedCloudProjects.has(project);
     };
@@ -493,7 +495,7 @@ function ActiveDispatcherPage({
   const choosePlacement = (next: CreatePlacement) => {
     if (next === placement || busy) return;
     const destination = draftKeyFor(next);
-    const carried = !!draftKey && !!destination && createComposerDrafts.carry(draftKey, destination), to = carried && next === "cloud" ? parseCreateComposerDraftKey(destination) : null;
+    const carried = !!draftKey && !!destination && !cloudCreatePending(draftKey) && createComposerDrafts.carry(draftKey, destination), to = carried && next === "cloud" ? parseCreateComposerDraftKey(destination) : null;
     if (to) removed.brought(to, createComposerDrafts.selectedProject(to.owner, "cloud"));
     onChoosePlacement();
     rememberCreatePlacement(next);
@@ -548,7 +550,7 @@ function ActiveDispatcherPage({
   };
 
   const handleCreateCloud = async (payload?: DispatcherCreatePayload) => {
-    if (!active || !cloud.computerRepository || cloud.reason || !cloud.organization || createInFlight.current) return;
+    if (!active || !draftKey || !cloud.computerRepository || cloud.reason || !cloud.organization || createInFlight.current) return;
     if (missingCloudAgent(cloudAgents, payload?.selection?.agentId)) return;
     const currentOrganization = getActiveOrganizationSnapshot();
     if (!currentOrganization || cloudOrganizationFor(currentOrganization)?.id !== cloud.organization.id || !canCreateWorkspaceIn(currentOrganization, "cloud")) return;
@@ -562,22 +564,24 @@ function ActiveDispatcherPage({
     if (!request) return;
     const createMode = "code";
     const fingerprint = JSON.stringify([request, createMode]);
-    if (cloudCreateIntent.current?.fingerprint !== fingerprint) cloudCreateIntent.current = { fingerprint, key: crypto.randomUUID() };
-    const idempotencyKey = cloudCreateIntent.current.key;
+    const idempotencyKey = beginCloudCreate(draftKey, fingerprint, surfaceMounted);
+    if (!idempotencyKey) return;
     const repository = `${request.repository.owner}/${request.repository.name}`;
     toast.dismiss(cloudCreateFailureToastId(repository));
     createInFlight.current = true;
     setComputerCreateNotice(null);
     setBusy(true);
     const submittedNavigation = useWorkspaceStore.getState().navigationVersion;
+    const submittedRevision = createComposerDrafts.get(draftKey)?.revision;
+    let settled = false;
     try {
       const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode);
+      settled = true;
       createdHere();
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
       const target = { organizationId: document.organizationId, workspaceId: document.id };
       const folder = cloudWorkspaceKey(target);
       markWorkspaceSettling(folder);
-      cloudCreateIntent.current = null;
       const createdProject = cloudProjectForFolder(folder);
       notifyWorkspacesChanged(createdProject?.repoSlug);
       // Creation remains owned by the organization captured at submission.
@@ -587,7 +591,9 @@ function ActiveDispatcherPage({
       // Create can leave the screen without the person going anywhere (the
       // first workspace ends the empty home's Create), so only their own
       // navigation since submission keeps the new chat from opening.
-      const open = stillShowingCreate() || useWorkspaceStore.getState().navigationVersion === submittedNavigation;
+      // Someone who came back to this draft waits for it too, unless they wrote on.
+      const open = stillShowingCreate() || useWorkspaceStore.getState().navigationVersion === submittedNavigation ||
+        (visibleCreateDraftKey() === draftKey && createComposerDrafts.get(draftKey)?.revision === submittedRevision);
       if (cloudOrganizationFor(destination)?.id !== document.organizationId || (!open && !payload)) {
         watchCloudCreateOutcome({ target, repository, backgroundOrganization: currentOrganization.name });
         return;
@@ -609,8 +615,8 @@ function ActiveDispatcherPage({
       if (creationGeneration !== getOrganizationStoreGeneration() || !cloud.isCurrentComputerSource(cloud.sourceOwner)) return;
       if (request.projectId) recordCloudProjectAccess(request.organizationId, request.projectId, { error });
       const changed = cloud.recoverComputerError(error, cloud.sourceOwner);
-      if (changed || rejectedCloudCreateInput(error)) cloudCreateIntent.current = null;
-      if (changed && cloud.computerOwner) {
+      settled = !!changed || rejectedCloudCreateInput(error);
+      if (changed && cloud.computerOwner && surfaceMounted.current) {
         setComputerCreateNotice({ owner: cloud.computerOwner, message: changed });
         return;
       }
@@ -618,7 +624,11 @@ function ActiveDispatcherPage({
         code: error instanceof ControlPlaneError ? error.code : undefined,
         message: changed ?? (error instanceof Error ? error.message : undefined),
       });
-    } finally { createInFlight.current = false; setBusy(false); }
+    } finally {
+      endCloudCreate(draftKey, idempotencyKey, settled);
+      createInFlight.current = false;
+      setBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -1141,7 +1151,7 @@ function ActiveDispatcherPage({
 
             {unified && cloudFeature && (machines.length ? (
               <RunOnMenu machines={machines} value={placement} disabled={busy || !active}
-                onPlacement={choosePlacement} onMachine={next => onRunOnMachine(next, draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined)} />
+                onPlacement={choosePlacement} onMachine={next => onRunOnMachine(next, draftKey && !cloudCreatePending(draftKey) ? createComposerDrafts.get(draftKey)?.draft : undefined)} />
             ) : (
               <Tabs
                 className="ml-auto"
@@ -1206,7 +1216,7 @@ function ActiveDispatcherPage({
               localModelDiscovery={placement === "local"}
               originUrl={cloud.computerRepository ? `https://github.com/${cloud.computerRepository.owner}/${cloud.computerRepository.name}.git` : selectedProject?.originUrl ?? null}
               onCreate={handleCreate}
-              busy={busy}
+              busy={submitting}
               disabled={(!selectedProject && !cloud.computerRepository) || Boolean(placementReason) || Boolean(missingAgent)}
               permissionModes={placement !== "cloud"}
               allowAdditionalDirectories={placement === "local"}

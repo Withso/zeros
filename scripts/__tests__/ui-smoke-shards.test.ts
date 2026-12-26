@@ -34,6 +34,7 @@ const originalOrder = [
   "create-composer",
   "create-source-immediate-escape",
   "cloud-create-failure",
+  "cloud-create-return",
   "cloud-create-agent",
   "create-shortcut-typing",
   "create-source-tooltip-escape",

@@ -123,6 +123,7 @@
     "overlay-positioning",
     "create-composer",
     "cloud-create-failure",
+    "cloud-create-return",
     "cloud-create-agent",
     "create-shortcut-typing",
     "design-loading-edits",
