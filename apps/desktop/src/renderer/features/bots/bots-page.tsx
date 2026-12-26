@@ -3,15 +3,17 @@
 // empty state. Bots exist only in a non-personal Cloud organization whose
 // control plane serves them; everything is keyed by owner and organization.
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EyeOff } from "lucide-react";
 
 import type { BotProfile, BotSummary } from "../../platform/cloud-bots";
 import { toast } from "../../shared/ui/primitives/elements";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
+import { restoreOrganizationDestination } from "../../state/organization-navigation";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useIsInternalUser } from "../settings/internal-features";
+import { OrganizationSwitcher } from "../team/organization-switcher";
 import { useActiveOrganizationContext } from "../team/team-store";
 import { BotCreator } from "./bot-creator";
 import { BotGeneral, lifecycleErrorText, runBotAction } from "./bot-general";
@@ -21,7 +23,7 @@ import { BotView } from "./bot-view";
 import { BotRetryLine } from "./bot-retry-line";
 import { BotsDirectory } from "./bots-directory";
 import { BotsEmpty } from "./bots-empty";
-import { botSessions, errorText, isAccessLost, sidebarBots, type BotSessionRef } from "./bots-model";
+import { botSessions, errorText, isAccessLost, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
 import {
   clearBotsScope,
   forgetBot,
@@ -120,11 +122,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
   const bots = list.data ?? undefined;
   const listed = useMemo(() => (bots ? sidebarBots(bots) : undefined), [bots]);
 
-  // A remembered or chosen Bot that is still listed; else the first active Bot.
-  const selected: BotSummary | null = useMemo(() => {
-    if (!bots) return null;
-    return bots.find((bot) => bot.id === nav.selected) ?? listed?.[0] ?? null;
-  }, [bots, listed, nav.selected]);
+  const selected = useMemo(() => selectedBot(bots, nav.selected), [bots, nav.selected]);
   const allOpen = nav.view === "all" || (!!bots && bots.length > 0 && !selected);
 
   // Prune a selection the list no longer has.
@@ -193,6 +191,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
         icon
         title={`You’re no longer in ${organizationName}`}
         detail="Its Bots and their history are hidden. Ask an admin to add you back."
+        action={<OrganizationSwitcher variant="action" onOpenSettings={onReconnect} onOrganizationChanged={restoreOrganizationDestination} />}
       />
     );
   }
@@ -271,7 +270,6 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden" data-bots-page="">
       {active && sidebarSlot && createPortal(sidebar, sidebarSlot)}
-      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       <BotCreator
         scope={scope}
@@ -293,12 +291,13 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
   );
 }
 
-function PageMessage({ title, detail, icon = false }: { title: string; detail: string; icon?: boolean }) {
+function PageMessage({ title, detail, icon = false, action }: { title: string; detail: string; icon?: boolean; action?: ReactNode }) {
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full flex-1 flex-col items-center justify-center gap-1 px-8 pb-12 text-center" data-bots-message="">
       {icon && <EyeOff className="text-fg3 mb-2 size-5" strokeWidth={1.5} aria-hidden="true" />}
       <h1 className="text-fg1 m-0 text-sm font-medium">{title}</h1>
       <p className="text-fg2 m-0 text-xs leading-4.5">{detail}</p>
+      {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }
