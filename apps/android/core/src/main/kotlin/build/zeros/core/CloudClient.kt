@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.time.Duration
 import java.util.UUID
 
 /** Why a request about workspaces didn't go through. */
@@ -49,6 +50,7 @@ public class CloudClient(
 ) {
     private val workspaces = "$api/v1/cloud-v2/workspaces"
     private val organizations = "$api/v1/cloud-v2/organizations"
+    private val chatTitles = "$api/v1/chat-titles"
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
         val parameters = query.parameters.joinToString("&") { (name, value) -> "$name=${encoded(value)}" }
@@ -119,10 +121,7 @@ public class CloudClient(
         request: HistoryRequest,
         result: KSerializer<T>,
     ): T {
-        val url = "$workspaces/${encoded(workspace.workspaceId)}/history"
-        val body = WireJson.encodeToString(request).encodeToByteArray()
-        val headers = HEADERS + ("Content-Type" to "application/json")
-        val reply = ask(HttpRequest("POST", url, headers, body), HistoryReply.serializer(result))
+        val reply = post(workspace, "history", WireJson.encodeToString(request), HistoryReply.serializer(result))
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
             !owner.id.equals(workspace.workspaceId, ignoreCase = true)
@@ -132,7 +131,32 @@ public class CloudClient(
         return reply.result
     }
 
-    private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
+    /** Sends [body] to the route [path] of a workspace. A part of the path that isn't plain has to be [encoded]. */
+    internal suspend fun <T> post(
+        workspace: WorkspaceAddress,
+        path: String,
+        body: String,
+        reply: DeserializationStrategy<T>,
+        patience: Duration? = null,
+    ): T = post("$workspaces/${encoded(workspace.workspaceId)}/$path", body, reply, patience)
+
+    /** Asks for a name for a session, from what the person wrote first. */
+    internal suspend fun <T> chatTitle(
+        body: String,
+        reply: DeserializationStrategy<T>,
+    ): T = post(chatTitles, body, reply, patience = null)
+
+    private suspend fun <T> post(
+        url: String,
+        body: String,
+        reply: DeserializationStrategy<T>,
+        patience: Duration?,
+    ): T {
+        val headers = HEADERS + ("Content-Type" to "application/json")
+        return ask(HttpRequest("POST", url, headers, body.encodeToByteArray(), patience), reply)
+    }
+
+    internal fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private suspend fun <T> get(
         url: String,

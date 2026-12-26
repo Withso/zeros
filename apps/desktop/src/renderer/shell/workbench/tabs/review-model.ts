@@ -10,6 +10,7 @@
 import type {
   PR,
   PrCheck,
+  PrChecksPartial,
   PrChecksResult,
   PrCommitSummary,
   PrDeployment,
@@ -172,6 +173,37 @@ export function checkCounts(data: {
   return counts;
 }
 
+/** A partial check list shows nothing wrong, but GitHub says a check hasn't passed. */
+export function hasUnseenCheckTrouble(
+  data: (Parameters<typeof checkCounts>[0] & { partial?: unknown }) | null,
+  mergeableState: string | null | undefined,
+): boolean {
+  if (!data?.partial || mergeableState?.toLowerCase() !== "unstable") return false;
+  const { failed, pending, waiting } = checkCounts(data);
+  return failed + pending + waiting === 0;
+}
+
+/** GitHub reports these states only when every check passed, whether or not this list shows it. */
+export function gitHubSaysChecksPassed(mergeableState: string | null | undefined): boolean {
+  return ["clean", "has_hooks"].includes(mergeableState?.toLowerCase() ?? "");
+}
+
+const PERMISSION_LABEL = { actions: "Actions", statuses: "Commit statuses" } as const;
+
+function namedList(names: readonly string[]): string {
+  return joinPhrases(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : [...names]);
+}
+
+export function partialChecksNote(partial: PrChecksPartial, unseenTrouble: boolean): string {
+  return [
+    `${unseenTrouble ? "A check hasn’t passed." : "Some checks may be missing."} This GitHub token can’t read every check.`,
+    partial.refused.length > 0
+      ? `Give it read access to ${joinPhrases(partial.refused.map((read) => PERMISSION_LABEL[read]))} to show more.`
+      : null,
+    partial.unseen.length > 0 ? `Required but not shown: ${namedList(partial.unseen)}.` : null,
+  ].filter(Boolean).join(" ");
+}
+
 export type ChecksTone = "success" | "failure" | "pending" | "waiting" | "none";
 
 export interface ChecksSummary {
@@ -182,7 +214,8 @@ export interface ChecksSummary {
   fraction: string;
 }
 
-export function summarizeChecks(data: PrChecksResult | null): ChecksSummary {
+/** `mergeableState` decides a partial list, which alone cannot say that every check passed. */
+export function summarizeChecks(data: PrChecksResult | null, mergeableState?: string): ChecksSummary {
   if (!data || data.total === 0)
     return { tone: "none", label: "No checks", fraction: "" };
   const fraction = `${data.passed}/${data.total}`;
@@ -197,6 +230,8 @@ export function summarizeChecks(data: PrChecksResult | null): ChecksSummary {
     return { tone: "pending", label: "Checks running", fraction };
   if (counts.waiting > 0)
     return { tone: "waiting", label: "Waiting for approval", fraction };
+  if (data.partial && !gitHubSaysChecksPassed(mergeableState))
+    return { tone: "none", label: "Some checks may be missing", fraction };
   return { tone: "success", label: "All checks passed", fraction };
 }
 
@@ -263,6 +298,8 @@ export function reviewActionBlockReason(
       return "Wait for the required checks to finish.";
     case "checks-waiting":
       return "Checks are waiting for approval on GitHub.";
+    case "checks-unseen":
+      return "A check hasn’t passed on GitHub.";
     case "review-required":
       return "Wait for an approving review.";
     case "merge-queue":
@@ -407,6 +444,8 @@ function isEmptyCommentReview(item: PrTimelineItem): boolean {
  *  lane. Both lanes run ONLY while the Review tab is active and the document
  *  is visible — a hidden/pinned-away tab costs zero API calls. */
 export const CHECKS_POLL_ACTIVE_MS = 12_000;
+/** A partial list costs one more request for each running workflow, so it refreshes less often. */
+export const PARTIAL_CHECKS_POLL_MS = 30_000;
 export const FULL_POLL_MS = 60_000;
 
 /** True while any check is still running — the fast checks lane's gate. A run
@@ -544,9 +583,15 @@ export function derivePrStatusView(args: {
     });
   } else if (mergeable === "blocked" && blockers.length === 0 && buckets.waiting.length === 0) {
     // A run waiting for approval is what blocks it; the verdict below says so.
-    blockers.push({ id: "requirements", kind: "requirements", title: "Repository merge requirements aren’t met" });
+    const unseen = checks?.partial?.unseen ?? [];
+    blockers.push({
+      id: "requirements",
+      kind: "requirements",
+      title: `Repository merge requirements aren’t met${unseen.length > 0 ? ` (not shown: ${namedList(unseen)})` : ""}`,
+    });
   }
 
+  const unseenTrouble = hasUnseenCheckTrouble(checks, mergeable);
   const passed = buckets.passed.length;
   const pending = buckets.pending.length;
   const waiting = buckets.waiting.length;
@@ -556,6 +601,7 @@ export function derivePrStatusView(args: {
     pending > 0 && blockers.length > 0 ? `${pending} running` : null,
     waiting > 0 && blockers.length > 0 ? `${waiting} waiting for approval` : null,
     approvedBy.length > 0 ? `Approved by ${joinPhrases(approvedBy)}` : null,
+    checks?.partial && !unseenTrouble && !gitHubSaysChecksPassed(mergeable) ? "Some checks may be missing" : null,
   ].filter((part): part is string => part !== null);
   const done = doneParts.length > 0 ? doneParts.join(" · ") : null;
 
@@ -593,9 +639,12 @@ export function derivePrStatusView(args: {
   const gitHubAllowsMerge = mergeable === "unstable" && pr.isMergeable === true ||
     (mergeable === "clean" || mergeable === "has_hooks") && pr.isMergeable !== false &&
     (pending + waiting === 0 || buckets.failed.length > 0 && allowsOptionalFailures);
+  if (unseenTrouble && args.waitForAllChecks) {
+    return { title: "A check hasn’t passed", detail: "This GitHub token can’t show which", tone: "neutral", action: "merge", blockers, done };
+  }
   const optionalRunning = args.waitForAllChecks === true && pending + waiting > 0;
   if (gitHubAllowsMerge && !requiredPending && !requiredWaiting && !optionalRunning) {
-    return { title: "Ready to merge", detail: null, tone: "success", action: "merge", blockers, done };
+    return { title: "Ready to merge", detail: unseenTrouble ? "A check hasn’t passed" : null, tone: "success", action: "merge", blockers, done };
   }
   if (waiting > 0) {
     const total = checks?.checks.length ?? waiting;

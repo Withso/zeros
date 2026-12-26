@@ -678,6 +678,14 @@ export function commitWorkspaceTitle(workspaceId: string, repoSlug: string, titl
   notifyWorkspacesChanged(repoSlug, [workspaceId]);
 }
 
+/** Patch the live row with the status the engine took and supersede older reads. */
+export function commitWorkspaceStatus(workspaceId: string, repoSlug: string, status: Workspace["status"]): void {
+  const prior = workspaceCache.peekSnapshot(repoSlug).data;
+  if (prior?.some(row => row.id === workspaceId && row.status !== status))
+    ingestWorkspaceRows(repoSlug, prior.map(row => row.id === workspaceId ? { ...row, status } : row));
+  notifyWorkspacesChanged(repoSlug);
+}
+
 /** Confirmed permanent deletion from either live or archived state. */
 export function commitWorkspaceDeleted(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
