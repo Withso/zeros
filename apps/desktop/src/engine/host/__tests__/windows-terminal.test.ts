@@ -183,19 +183,6 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     write("cd ..");
     write('echo kept>"%TEMP%\\note" & type "%TEMP%\\note"');
     await expect.poll(seen, { timeout: 5000 }).toMatch(/\nkept *\n/);
-    // Somewhere else these commands mean that other folder, never the workspace.
-    writeFileSync(join(root, "kept.txt"), "kept");
-    for (const folder of ["%SystemRoot%", "%TEMP%"]) {
-      write(`cd /d "${folder}"`);
-      write("del kept.txt");
-      write(`cd /d "${root}"`);
-      write(`echo after ${folder}>after.txt`);
-      await expect.poll(() => existsSync(join(root, "after.txt")), { timeout: 5000 }).toBe(true);
-      expect(existsSync(join(root, "kept.txt")), folder).toBe(true);
-      rmSync(join(root, "after.txt"));
-    }
-    write("del kept.txt");
-    await expect.poll(() => existsSync(join(root, "kept.txt")), { timeout: 5000 }).toBe(false);
     write("del .git");
     write("dir ..\\..");
     write("erase list.txt");
@@ -206,6 +193,30 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     write("echo resized");
     await expect.poll(() => seen(150, 30), { timeout: 5000 }).toMatch(/\nresized\n/);
     expect(await seen(150, 30)).not.toContain("ZEROS");
+  }, 60_000);
+
+  it("goes over to the drive only inside the checkout, so that a command never means another folder", () => {
+    const root = join(ordinaryFolder(), "a $b & c", "work"), src = join(root, "src"), elsewhere = ordinaryFolder(), system = join(process.env.SystemRoot!, "System32");
+    mkdirSync(src, { recursive: true });
+    const text = execFileSync(join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
+      "$i = [Console]::In.ReadToEnd() | ConvertFrom-Json; [Console]::Write([Reflection.Assembly]::LoadFrom($i.helper).GetType('WorkspaceTerminal', $true).GetMethod('Line', [Reflection.BindingFlags]'NonPublic, Static').Invoke($null, @([char]'Q', $i.root, 'del')))"],
+    { input: JSON.stringify({ helper, root }), encoding: "utf8", windowsHide: true });
+    // An ordinary shell, which may go anywhere, with the line as the editor hands it on.
+    execFileSync(join(system, "subst.exe"), ["Q:", root]);
+    onTestFinished(() => { execFileSync(join(system, "subst.exe"), ["Q:", "/D"]); });
+    const del = text.replaceAll("$*", "kept.txt").replaceAll("$$", "$");
+    const left = (...lines: string[]) => {
+      for (const folder of [root, src, elsewhere]) writeFileSync(join(folder, "kept.txt"), "");
+      const said = execFileSync(join(system, "cmd.exe"), ["/D", "/Q"], { input: [...lines, del, "echo at [%CD%]", ""].join("\r\n"), encoding: "utf8", windowsHide: true });
+      return [...[root, src, elsewhere].filter(folder => existsSync(join(folder, "kept.txt"))), /at \[(.*)\]/.exec(said)?.[1]];
+    };
+    expect(left(`cd /d "${root}"`)).toEqual([src, elsewhere, root]);
+    expect(left(`cd /d "${src}"`)).toEqual([root, elsewhere, src]);
+    expect(left("cd /d Q:\\src")).toEqual([root, elsewhere, "Q:\\src"]);
+    expect(left(`cd /d "${elsewhere}"`)).toEqual([root, src, elsewhere]);
+    expect(left(`cd /d "${process.env.SystemRoot}"`)).toEqual([root, src, elsewhere, process.env.SystemRoot]);
+    // A folder that the person put aside is still there for them.
+    expect(left(`pushd "${root}"`, `pushd "${elsewhere}"`)).toEqual([root, src, elsewhere]);
   }, 60_000);
 
   it("shows a full terminal nothing of how it started either", async () => {

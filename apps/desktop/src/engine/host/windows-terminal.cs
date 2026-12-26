@@ -281,16 +281,18 @@ internal static class WorkspaceTerminal {
             memory.Clear();
         }
     }
-    // Names in the shell's line editor: each command goes to the same folder on that drive for as long as it runs. The second number cuts
-    // the checkout's own path off the current folder. Only inside the checkout: in C:\Windows or %TEMP% the cut names another folder, and
-    // `del` would empty that one. A shell in an AppContainer may not name anything itself, so this program goes to its console for a moment.
+    // The command goes to the same folder on that drive for as long as it runs. The second number cuts the checkout's own path off the
+    // current folder. Only inside the checkout: anywhere else the cut names another folder, and `del` would empty that one. `$` is a sign
+    // of its own in the line editor. `pushd .` is for the `popd`, which would take a folder of the person's own otherwise.
+    static string Line(char letter, string root, string name) {
+        return "(if /i \"%CD:~0," + root.Length + "%\"==\"" + root.Replace("$", "$$") + "\" (pushd \"" + letter + ":\\%CD:~" + (root.Length + 1) + "%\")" +
+            " else if /i not \"%CD:~0,2%\"==\"" + letter + ":\" pushd .) & " + name + " $* & popd";
+    }
+    // Names in the shell's line editor. A shell in an AppContainer may not name anything itself, so this program goes to its console for a moment.
     static void Commands(uint shell, char letter, string root) {
         FreeConsole();
         if (!AttachConsole(shell)) return;
-        // `$` is a sign of its own in such a name. `pushd .` is for the `popd`, which would take a folder of the person's own otherwise.
-        string there = "if /i \"%CD:~0," + root.Length + "%\"==\"" + root.Replace("$", "$$") + "\" (pushd \"" + letter + ":\\%CD:~" + (root.Length + 1) + "%\")" +
-            " else if /i not \"%CD:~0,2%\"==\"" + letter + ":\" pushd .";
-        foreach (var name in new[] { "dir", "del", "erase" }) AddConsoleAliasW(name, "(" + there + ") & " + name + " $* & popd", "cmd.exe");
+        foreach (var name in new[] { "dir", "del", "erase" }) AddConsoleAliasW(name, Line(letter, root, name), "cmd.exe");
         FreeConsole();
     }
     const string Ready = "ZEROS_READY";
