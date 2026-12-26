@@ -351,6 +351,11 @@ async function drawnInFlow({ page, check, origin }) {
   await history("ControlOrMeta+z", ["home-heading", "home-copy", "home-action"]);
   await history("ControlOrMeta+Shift+z", between);
   await history("ControlOrMeta+z", ["home-heading", "home-copy", "home-action"]);
+  // Until an Undo has landed, a drawing shows as an outline and joins on release.
+  await expect.poll(() => page.evaluate(async () => {
+    const { designHistoryRunning } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return Boolean(designHistoryRunning("ws_design_harness"));
+  })).toBe(false);
   check("Undo takes a drawn rectangle away and Redo puts it back in its place", true);
   // The edge of what is selected is no handle for a drawing tool.
   await layer("home-action").click();
