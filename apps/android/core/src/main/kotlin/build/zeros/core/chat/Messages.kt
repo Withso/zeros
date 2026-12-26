@@ -18,6 +18,14 @@ public data class ChatSummary(
     val title: String?,
     @SerialName("historyCache")
     val size: ChatSize?,
+    /** Closed. It can be opened again. */
+    val archived: Boolean? = null,
+    /** What it is, where that isn't an ordinary session. */
+    val kind: String? = null,
+    val agentId: String? = null,
+    /** In milliseconds. */
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null,
 )
 
 /** How far a session was when its list was read. */

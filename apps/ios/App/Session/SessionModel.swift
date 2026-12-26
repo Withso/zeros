@@ -1,0 +1,148 @@
+import Observation
+import SwiftUI
+import ZerosCore
+
+/// Something a session opens over itself or pushes: a group of steps, a helper, a list of chats. The part that opens it
+/// brings its own view, so parts don't share one list of screens.
+struct SessionDestination: Identifiable, Hashable {
+    let id: String
+    let content: @MainActor () -> AnyView
+
+    static func == (left: Self, right: Self) -> Bool { left.id == right.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// A message whose words are back in the field.
+struct SessionEditing: Equatable {
+    enum Message: Equatable {
+        /// The agent has it: sending again starts from there.
+        case sent(id: String)
+        /// It still waits, and keeps its place.
+        case queued(id: String)
+    }
+
+    let message: Message
+    /// What stood in the field before. It comes back when you stop editing.
+    let before: String
+}
+
+/// What the parts of one open session share. Each part reads the store by itself; only what two parts need stands here.
+@MainActor @Observable
+final class SessionModel {
+    let store: ChatStore
+    let scope: OrganizationStores
+    @ObservationIgnored private let select: (ChatCacheKey) -> Void
+    @ObservationIgnored let showStatus: () -> Void
+
+    /// The message field has the keyboard.
+    var fieldFocused = false
+    var dictating = false
+    private(set) var editing: SessionEditing?
+    /// A picture or file is being dragged over the chat.
+    var dropping = false
+    /// The chat shows its newest message.
+    var atEnd = true
+    /// The id of a message the chat should go to. The timeline clears it once it is there.
+    var jumpTarget: String?
+
+    var sheet: SessionDestination?
+    var pushed: SessionDestination?
+
+    private(set) var said: SessionNotice?
+    @ObservationIgnored private var saying: Task<Void, Never>?
+
+    init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void = {},
+         select: @escaping (ChatCacheKey) -> Void = { _ in }) {
+        self.store = store
+        self.scope = scope
+        self.showStatus = showStatus
+        self.select = select
+    }
+
+    var key: ChatCacheKey { store.key }
+    var workspaces: WorkspaceStore { scope.workspaces }
+    var workspace: ChatCacheKey.Workspace { store.key.workspace }
+    var row: CloudWorkspaceDocument? { workspaces.document(workspace) }
+    var page: TranscriptPage? { store.transcript.value }
+
+    var isArchived: Bool { row?.archivedAt != nil }
+    var isAsleep: Bool { row?.state == .known(.stopped) }
+    /// You may read here and not write.
+    var isViewOnly: Bool {
+        guard let row else { return false }
+        return !row.access(for: workspace.account.accountID).allowsExecution
+    }
+    /// Whether there is a message field. An archived workspace and one you may only read have none, and questions there
+    /// show without buttons.
+    var canWrite: Bool { row != nil && !isArchived && !isViewOnly }
+
+    /// The agent works on this chat, or your message is on its way to it.
+    var isWorking: Bool { store.sender.atWork }
+
+    /// The cards above the field fold while this is true.
+    var isWriting: Bool { fieldFocused || !store.draft.isEmpty || !store.attachments.isEmpty }
+
+    /// The agent to listen to for live questions, while a turn runs or the chat ends in one.
+    var listensTo: String? {
+        guard canWrite, let agent = store.savedAgent else { return nil }
+        let running = store.sender.shownLive == .working || store.sender.shownLive == .waiting
+        return running || page?.asksQuestion == true ? agent : nil
+    }
+
+    // MARK: The message field
+
+    /// Puts words and files back into the field, before what is written there.
+    func restore(_ text: String, _ attachments: [PromptAttachment] = []) {
+        if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
+        if !attachments.isEmpty { store.restore(attachments) }
+    }
+
+    func edit(_ message: SessionEditing.Message, text: String) {
+        editing = SessionEditing(message: message, before: editing?.before ?? store.draft)
+        store.draft = text
+        fieldFocused = true
+    }
+
+    /// `sent`: the changed words went out, so they leave the field too.
+    func endEditing() {
+        guard let editing else { return }
+        self.editing = nil
+        store.draft = editing.before
+    }
+
+    // MARK: Moving
+
+    func open(chat: ChatCacheKey) { select(chat) }
+
+    func jump(to message: String) { jumpTarget = message }
+
+    // MARK: Over the chat
+
+    func present<Content: View>(_ id: String, @ViewBuilder _ content: @escaping @MainActor () -> Content) {
+        sheet = SessionDestination(id: id) { AnyView(content()) }
+    }
+
+    func push<Content: View>(_ id: String, @ViewBuilder _ content: @escaping @MainActor () -> Content) {
+        pushed = SessionDestination(id: id) { AnyView(content()) }
+    }
+
+    /// Shows a short notice under the title, long enough to read it and to reach its button. A newer one takes its place.
+    func say(_ notice: SessionNotice, for time: Duration? = nil) {
+        saying?.cancel()
+        said = notice
+        AccessibilityNotification.Announcement(notice.spoken).post()
+        saying = Task { [weak self] in
+            do { try await Task.sleep(for: time ?? .seconds(notice.action == nil ? 3 : 6)) } catch { return }
+            guard let self, self.said?.id == notice.id else { return }
+            self.said = nil
+        }
+    }
+
+    func dismissSaid() {
+        saying?.cancel()
+        said = nil
+    }
+
+    /// The one notice under the title: what just happened, else how the chat stands.
+    var notice: SessionNotice? { said ?? SessionNotices.current(self) }
+}

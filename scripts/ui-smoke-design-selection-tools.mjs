@@ -129,6 +129,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await expect(tools).toHaveAttribute("data-aside", "");
     return tools.evaluate((element) => getComputedStyle(element).opacity === "0" && getComputedStyle(element).pointerEvents === "none");
   };
+  const there = async () => await tools.getAttribute("data-aside") === null && await tools.isVisible();
   const back = async () => {
     await expect(tools).toBeVisible();
     await expect(tools).not.toHaveAttribute("data-aside", "");
@@ -177,8 +178,8 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
 
     await page.mouse.move(center.x, center.y);
     await page.mouse.wheel(0, 40);
-    check("moving the canvas puts them away", await away());
-    await back();
+    check("moving the canvas takes them along", await there());
+    await page.waitForTimeout(400);
 
     const held = await tools.boundingBox();
     await page.keyboard.down("ArrowRight");
@@ -194,7 +195,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await page.mouse.wheel(0, 5);
     await page.mouse.down();
     await page.waitForTimeout(500);
-    check("a press that holds still keeps them away", await away());
+    check("a press that holds still leaves them there", await there());
     await page.mouse.up();
     await back();
 

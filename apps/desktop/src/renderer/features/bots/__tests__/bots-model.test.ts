@@ -202,11 +202,13 @@ describe("recovery and retry", () => {
     expect(recoveryOf(undefined)).toBeNull();
   });
 
-  it("shows one surface: Restore, then a blocked send, then Recover, then the queue, then Paused", () => {
+  it("shows one surface: Restore, then Recover, then a blocked send, then the queue, then Paused", () => {
     const base = { lifecycle: "active" as const, blocked: false, recovery: null, queueLength: 0 };
     expect(dockKind(base)).toBeNull();
     expect(dockKind({ ...base, lifecycle: "archived", blocked: true, recovery: "replace", queueLength: 2 })).toBe("restore");
-    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("blocker");
+    expect(dockKind({ ...base, blocked: true })).toBe("blocker");
+    // A lost machine refuses every send: nothing replaces Recover, and a held send joins its card.
+    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("recovery");
     // Recover shows with a queue, and the card keeps the queued messages.
     expect(dockKind({ ...base, recovery: "restart", queueLength: 2 })).toBe("recovery");
     expect(dockKind({ ...base, queueLength: 2, lifecycle: "paused" })).toBe("queue");
