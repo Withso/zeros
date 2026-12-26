@@ -11,6 +11,7 @@ import build.zeros.core.send.PermissionMode
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptState
 import build.zeros.core.send.SendOptions
+import build.zeros.core.trouble.LostWork
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.trouble.TroubledChat
@@ -155,6 +156,53 @@ class HelpTest {
         }
 
     @Test
+    fun `signing in to a tool opens the page that the server names, with the settings as they are`() =
+        desk { phone ->
+            val screen = phone.shown { prompt("u1").signIn("mcp-tool-call").answer() }
+            val trouble = assertIs<Trouble.ToolSignIn>(screen.trouble)
+            val config = """{"url":"https://mcp.example.com","headers":{}}"""
+            phone.tools +=
+                """{"extensions":[{"id":"${trouble.serverId}","revision":4,"config":$config,"name":"Linear"}]}"""
+            phone.tools +=
+                """{"attemptId":"a","authorizationUrl":"https://example.com/sign-in?state=1","expiresAt":1}"""
+            phone.taps(screen, Action.SignIn)
+            assertEquals(listOf<DeskEvent>(DeskEvent.OpenPage("https://example.com/sign-in?state=1")), screen.events)
+            assertEquals(
+                """{"config":$config,"extensionId":"${trouble.serverId}","expectedRevision":4}""",
+                phone.asked
+                    .last()
+                    .body
+                    ?.decodeToString(),
+            )
+            assertEquals(trouble, screen.trouble)
+        }
+
+    @Test
+    fun `a tool that is gone, or a page that isn't safe, opens nothing`() =
+        desk { phone ->
+            val screen = phone.shown { prompt("u1").signIn("mcp-tool-call").answer() }
+            val trouble = assertIs<Trouble.ToolSignIn>(screen.trouble)
+            phone.tools += """{"extensions":[]}"""
+            phone.taps(screen, Action.SignIn)
+            phone.tools += """{"extensions":[{"id":"${trouble.serverId}","revision":4,"config":{}}]}"""
+            phone.tools += """{"authorizationUrl":"http://example.com/sign-in"}"""
+            phone.taps(screen, Action.SignIn)
+            assertEquals(List<DeskEvent>(2) { DeskEvent.NotDone(trouble, Action.SignIn) }, screen.events)
+        }
+
+    @Test
+    fun `lost work that the person has seen is forgotten on the server as well`() =
+        desk { phone ->
+            val lost = LostWork(ServerValue.Known(LostWork.Restored.Nothing), "2026-12-24T18:20:00.000Z")
+            phone.workspace = phone.workspace?.copy(lostWork = lost)
+            val screen = phone.shown { prompt("u1").answer() }
+            assertIs<Trouble.WorkLost>(screen.trouble)
+            phone.taps(screen, Action.Dismiss)
+            assertNull(screen.trouble)
+            assertEquals(listOf("lost-work"), phone.starts)
+        }
+
+    @Test
     fun `an action that the card doesn't have, or of a card that is gone, does nothing`() =
         desk { phone ->
             val screen = phone.shown(build = FAILED)
@@ -251,6 +299,21 @@ class HelpTest {
             phone.taps(screen, Action.Start)
             assertNull(screen.trouble)
             assertEquals(listOf("start", "start"), phone.starts)
+        }
+
+    @Test
+    fun `a workspace that is just being stopped is started after that`() =
+        desk { phone ->
+            phone.isStopping = true
+            phone.workspace =
+                phone.workspace?.copy(
+                    state = ServerValue.Known(WorkspaceState.Failed),
+                    errorCode = "checkpoint_restore_failed",
+                )
+            val screen = phone.shown { prompt("u1") }
+            phone.taps(screen, Action.Start)
+            assertNull(screen.trouble)
+            assertEquals(listOf("start", "restart"), phone.starts)
         }
 
     @Test

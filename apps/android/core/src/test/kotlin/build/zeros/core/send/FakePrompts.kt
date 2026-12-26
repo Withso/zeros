@@ -1,6 +1,7 @@
 package build.zeros.core.send
 
 import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.ServerValue
@@ -35,6 +36,9 @@ internal class FakePrompts(
         var startFailed = false
         var cause: CancelCause? = null
         var begun = false
+
+        /** The session doesn't have it any more. */
+        var isTakenOut = false
 
         /** Someone's Stop reached the message while an agent worked on it, which the workspace still has to end. */
         var isCancelRequested = false
@@ -119,7 +123,7 @@ internal class FakePrompts(
     }
 
     /** Someone stops the session. What an agent works on ends only when the workspace says so. */
-    fun stop(cause: CancelCause = CancelCause.Person) {
+    fun stop(cause: CancelCause? = CancelCause.Person) {
         epoch++
         for (item in items.filterNot { it.state.isOver }) {
             if (!item.isCancelRequested) item.cause = cause
@@ -130,6 +134,24 @@ internal class FakePrompts(
                 item.state = PromptState.Cancelled
             }
         }
+    }
+
+    /**
+     * Takes a message and all after it out of the session, and ends everything in it. The workspace does it, over its
+     * live connection.
+     */
+    fun takeOut(id: String): Set<String> {
+        asked += "take out ${items.find { it.id == id }?.text}"
+        if (!isOnline) throw CloudFailure(CloudFailure.Reason.Unreachable)
+        if (workspaceState != WorkspaceState.Running) {
+            throw CloudFailure(CloudFailure.Reason.Refused, code = "cloud_workspace_not_running")
+        }
+        stop(cause = null)
+        for (item in items.filterNot { it.state.isOver }) item.state = PromptState.Cancelled
+        val from = items.indexOfFirst { it.id == id && !it.isTakenOut }.takeIf { it >= 0 } ?: return emptySet()
+        val gone = items.drop(from)
+        gone.forEach { it.isTakenOut = true }
+        return gone.filter { it.begun }.mapTo(mutableSetOf()) { it.id }
     }
 
     fun failStart() {

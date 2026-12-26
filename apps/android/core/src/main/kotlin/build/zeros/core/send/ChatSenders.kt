@@ -1,6 +1,7 @@
 package build.zeros.core.send
 
 import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.Placement
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
@@ -11,9 +12,14 @@ import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +35,8 @@ public class ChatSenders internal constructor(
     private val client: CloudClient,
     private val saved: SavedSends,
     private val files: MessageFiles,
+    /** Takes a message of a session and all after it out of it, and ends what runs there. Throws [CloudFailure]. */
+    private val takeOut: suspend (ChatAddress, messageId: String) -> Unit,
     private val sends: Boolean,
     private val chats: Chats,
     private val isOnline: StateFlow<Boolean>,
@@ -36,9 +44,15 @@ public class ChatSenders internal constructor(
     private val workspace: (workspaceId: String) -> Flow<Workspace?>,
     private val scope: CoroutineScope,
     private val clock: Clock,
+    /** The server has a message now. */
+    private val onArrived: (ChatAddress, QueuedMessage) -> Unit = { _, _ -> },
 ) {
     private val opened = HashMap<ChatAddress, ChatSender>()
     private val lane = Mutex()
+    private val mutableUnsent = MutableStateFlow(emptySet<ChatAddress>())
+
+    /** The sessions with something that only this phone has. */
+    public val unsent: StateFlow<Set<ChatAddress>> = mutableUnsent.asStateFlow()
 
     /** Reads nothing of a workspace that is being erased. */
     private val lasting =
@@ -87,7 +101,27 @@ public class ChatSenders internal constructor(
                 isOnline = isOnline,
                 isInChat = { message -> isInChat(address, message) },
             )
-        return ChatSender(address, account, client, lasting, signs, files, sends, scope, clock)
+        val arrived = { message: QueuedMessage -> onArrived(address, message) }
+        val sender =
+            ChatSender(
+                chat = address,
+                account = account,
+                client = client,
+                saved = lasting,
+                signs = signs,
+                files = files,
+                takeOut = { takeOut(address, it) },
+                sends = sends,
+                scope = scope,
+                clock = clock,
+                onArrived = arrived,
+            )
+        scope.launch {
+            sender.state.map { it.isUnsent }.distinctUntilChanged().collect { isUnsent ->
+                mutableUnsent.update { if (isUnsent) it + address else it - address }
+            }
+        }
+        return sender
     }
 
     private suspend fun isInChat(
