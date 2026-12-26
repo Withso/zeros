@@ -20,7 +20,7 @@ export function designContainerUpdates(
   return action.type === "auto-layout"
     ? designAutoLayoutUpdates(parents, children,
         action.infer ? designInferredAutoLayoutFlow(children) : action.flow,
-        { drawnSpacing: action.infer === true })
+        { drawnSpacing: action.infer || action.drawn })
     : designLayoutChildUpdates(parents, children, action);
 }
 

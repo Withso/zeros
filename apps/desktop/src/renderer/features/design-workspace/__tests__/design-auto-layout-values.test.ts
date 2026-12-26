@@ -132,6 +132,42 @@ describe("auto layout intent", () => {
     expect(zeroKept).toMatchObject({ "padding-top": "120px" });
   });
 
+  it("keeps a text on its line when Column goes back to Free", () => {
+    const parent = { ...node({ display: "flex", flexDirection: "column" }, "block"), oid: "parent" };
+    const text = (oid: string, widthValue: string, layout = {}) => {
+      const child = { ...node({ position: "relative", width: "105.7px", height: "19px" }, "flex"), oid, rect: { x: 10, y: 20, width: 105.7, height: 19 } };
+      child.layout = { ...child.layout!, parentFlexDirection: "column", parentAlignItems: "flex-start", widthValue, heightValue: "auto", ...layout };
+      return child;
+    };
+    const updates = designAutoLayoutUpdates([parent], [
+      { ...text("hugs", "max-content"), textSizing: { width: "max-content", height: "auto", availableWidth: 300 } },
+      { ...text("words", "auto"), textSizing: { width: "fixed", height: "auto", availableWidth: 300 } },
+      { ...text("full", "auto"), textSizing: { width: "fixed", height: "auto", availableWidth: 106 } },
+      { ...text("pixels", "105.7px"), textSizing: { width: "fixed", height: "fixed", availableWidth: 300 } },
+      { ...text("stretched", "auto", { parentAlignItems: "stretch" }), textSizing: { width: "fixed", height: "auto", availableWidth: 300 } },
+    ], "none");
+    expect(updates.get("hugs")).toMatchObject({ position: "absolute", width: "max-content", height: "auto" });
+    expect(updates.get("words")).toMatchObject({ width: "max-content", height: "auto" });
+    expect(updates.get("full")).toMatchObject({ width: "106px", height: "auto" });
+    expect(updates.get("pixels")).toMatchObject({ width: "106px" });
+    // It filled its column, so the column's width stays with it.
+    expect(updates.get("stretched")).toMatchObject({ width: "106px", height: "auto" });
+  });
+
+  it("takes the gap from how the layers were drawn when the card picks the other direction", () => {
+    const parent = { ...node({ display: "block" }, "block"), oid: "parent", rect: { x: 0, y: 0, width: 400, height: 400 } };
+    const box = (oid: string, y: number) => {
+      const child = { ...node({ position: "absolute", width: "100px", height: "40px" }, "block"), oid, rect: { x: 16, y, width: 100, height: 40 } };
+      child.layout = { ...child.layout!, x: 16, y };
+      return child;
+    };
+    const row = designAutoLayoutUpdates([parent], [box("a", 16), box("b", 76)], "row", { drawnSpacing: true }).get("parent")!;
+    expect(row).toMatchObject({ "flex-direction": "row", gap: "20px", "padding-left": "16px", "padding-top": "16px" });
+    // Beside each other they need the room that was free at their right.
+    expect(row).not.toHaveProperty("padding-right");
+    expect(row).not.toHaveProperty("padding-bottom");
+  });
+
   it("measures each side's drawn inset, so Shift+A never outgrows a fixed frame", () => {
     // A 400 × 200 frame with 2px borders; one layer sits near its right edge.
     const parent = { ...node({ display: "block", width: "400px", height: "200px", borderLeftWidth: "2px", borderRightWidth: "2px",

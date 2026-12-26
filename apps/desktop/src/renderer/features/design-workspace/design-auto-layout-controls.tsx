@@ -743,7 +743,7 @@ export function DesignAutoLayoutControls({
               placeholder="Mixed"
               disabled={disabled}
               options={DESIGN_CARD_FLOWS}
-              onChange={(next) => onAction({ type: "auto-layout", flow: next })}
+              onChange={(next) => onAction({ type: "auto-layout", flow: next, drawn: true })}
             />
           </DesignCardRow>
         ) : null}

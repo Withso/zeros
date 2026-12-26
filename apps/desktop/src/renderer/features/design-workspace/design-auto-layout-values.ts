@@ -402,11 +402,24 @@ function designDrawnFlowSpacing(
   return result;
 }
 
+/** The sizes a layer takes from its content where it stands. One the flow
+ * stretches is as large as its container, not as its content. */
+function huggedSizing(child: DesignRuntimeNodeDetails): ReturnType<typeof designIntrinsicSizing> {
+  const { width, height } = designIntrinsicSizing(child);
+  // A text that is as wide as its words has "auto" in a flow. As wide as its
+  // room, it may stand on several lines and keeps that width.
+  const words = child.textSizing && child.layout?.widthValue === "auto" && borderSize(child, "x") < child.textSizing.availableWidth - 1;
+  return {
+    width: designSizingMode(child, "x") !== "hug" ? undefined : words ? "max-content" : width,
+    height: designSizingMode(child, "y") === "hug" ? height : undefined,
+  };
+}
+
 export function designAutoLayoutUpdates(
   parents: readonly DesignRuntimeNodeDetails[],
   children: readonly DesignRuntimeNodeDetails[],
   flow: DesignAutoLayoutFlow,
-  /** Shift+A: drawn offsets become the new layout's gap and padding. */
+  /** Drawn offsets become the new layout's gap and padding. */
   options: { drawnSpacing?: boolean } = {},
 ): Map<string, Styles> {
   const result = new Map<string, Styles>();
@@ -482,8 +495,9 @@ export function designAutoLayoutUpdates(
           bottom: "auto",
           width: cssSize(child, "x", borderSize(child, "x")),
           height: cssSize(child, "y", borderSize(child, "y")),
-          // Hug text and content keep hugging in the new flow.
-          ...(flow === "none" ? {} : designIntrinsicPlacementStyles(designIntrinsicSizing(child))),
+          // Hug text and content keep hugging in the new flow, and without
+          // one: a text in pixels would break its line.
+          ...designIntrinsicPlacementStyles(flow === "none" ? huggedSizing(child) : designIntrinsicSizing(child)),
           "flex-grow": "0",
           "flex-shrink": "0",
           "flex-basis": "auto",
@@ -519,8 +533,13 @@ export function designAutoLayoutUpdates(
         childUpdates.set(child.oid, { ...childUpdates.get(child.oid), ...sizing });
       }
     }
-    if (options.drawnSpacing && (flow === "row" || flow === "column"))
-      result.set(parent.oid, { ...result.get(parent.oid), ...designDrawnFlowSpacing(parent, joined, flow) });
+    if (options.drawnSpacing && (flow === "row" || flow === "column")) {
+      const drawn = joined.length > 1 ? designInferredAutoLayoutFlow(joined) : flow;
+      const spacing = designDrawnFlowSpacing(parent, joined, drawn);
+      // What was drawn below each other needs other room beside each other.
+      if (drawn !== flow) for (const side of ["right", "bottom"]) delete spacing[`padding-${side}`];
+      result.set(parent.oid, { ...result.get(parent.oid), ...spacing });
+    }
   }
   // A nested selection is both a container and a child. Parent preparation
   // must not overwrite its placement as a child when selection order changes.
