@@ -120,7 +120,8 @@ final class SessionDesk {
         var shown: Set<SessionDockPlan.Slot> = []
         if front != nil { shown.insert(.ask) }
         if asksAboutStop || trouble != nil { shown.insert(.error) }
-        if queue != nil { shown.insert(.queue) }
+        // Nothing goes while you change a waiting message; the field is all there is of the queue then.
+        if queue != nil, sender.editing == nil { shown.insert(.queue) }
         return shown
     }
 
