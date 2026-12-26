@@ -2,10 +2,10 @@
 // brief that lands in the composer (ENQUEUE_COMPOSER_APPEND); the person
 // reviews, edits and sends it. Nothing is sent automatically.
 //
-// Setup commands resolve from the repository's settings on the main checkout,
-// which an agent in a workspace does not edit. The brief asks for a committed
-// script file instead, the same on this Mac and in the cloud, and for the one
-// command the person then saves in the repository's Setup settings.
+// Setup commands, run actions and files to copy resolve from the repository's
+// settings on the main checkout, which an agent in a workspace does not edit.
+// The brief asks for a committed script file, the same on this Mac and in the
+// cloud, and for the values the person then saves on the project's page.
 
 /** Enough of a failed log to show the error without flooding the composer. */
 export const SETUP_LOG_TAIL_LINES = 200;
@@ -27,16 +27,28 @@ function fence(text: string): string {
   return `${ticks}\n${text}\n${ticks}`;
 }
 
-const SAVE_STEP =
-  "Then tell me the one command to save as the repository's setup command in Zeros (Settings, the project's Scripts section), for example `bash scripts/setup.sh`. Don't edit Zeros settings files yourself.";
-
-export function buildWriteSetupPrompt(): string {
+/** `cloud`: a cloud machine clones the repository, so Settings has no files to copy for it. */
+export function buildWriteSetupPrompt({ cloud }: { cloud: boolean }): string {
   return [
-    "This repository has no setup script. A setup script runs in every new workspace to get it ready: install dependencies, prepare env files, fetch submodules.",
-    "Inspect the repository (lockfiles and package managers, `.env` examples, submodules, the README and contributing docs) and write an idempotent setup script, for example `scripts/setup.sh`. It must be safe to run more than once, need no prompts, and fail with a clear message.",
-    "Run it in this workspace to check it works.",
-    SAVE_STEP,
-  ].join("\n\n");
+    "This repository isn't set up in Zeros yet. Work out what every new workspace needs to run, try it here, then tell me what to save.",
+    "1. A setup script. It runs in every new workspace to get it ready: install dependencies, prepare env files, fetch submodules. Inspect the repository (lockfiles and package managers, `.env` examples, submodules, the README and contributing docs) and write an idempotent script, for example `scripts/setup.sh`. It must be safe to run more than once, need no prompts, and fail with a clear message. Run it in this workspace to check it works.",
+    "2. Run actions. Find the commands that start the app, such as its dev server. Start each one, check that it comes up, then stop it.",
+    cloud
+      ? null
+      : "3. Files to copy. Zeros copies the ignored `.env*` files from the main checkout into each new workspace by itself. Check whether the app needs other ignored files too. This workspace may lack them, so look in the main checkout (the first entry of `git worktree list`), without changing anything there. Pick only files the app can't run without and the setup script doesn't create. Give their names, never what is in them.",
+    "If something needs a password, an account or a service you don't have, say what is missing. Don't guess.",
+    [
+      "End with one list to save in Zeros, on the project's page in Settings, under these names:",
+      "- Scripts, Setup: one command, for example `bash scripts/setup.sh`",
+      "- Run actions: a name and a command for each",
+      cloud
+        ? null
+        : "- Files to copy: one path per line, from the top of the repository, or \"nothing to add\" if the `.env*` files are enough. A list replaces that default, so name the `.env` files in it too. If the repository has a `.worktreeinclude`, that file decides instead: give me the lines to add to it",
+    ].filter(Boolean).join("\n"),
+    "Don't edit Zeros settings files yourself.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function buildFixSetupPrompt(args: {

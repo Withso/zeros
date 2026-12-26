@@ -72,7 +72,7 @@ import { useProjects } from "../../../state/use-projects";
 import { useBridge } from "../../../platform/bridge/use-bridge";
 import { repoPageViewForSection } from "../../../features/repositories/repo-page";
 import { requestCloudEnvironmentSettings } from "../../../features/settings/environment-selection";
-import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument } from "../../../state/cloud-workspace-catalog";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { LogTerminal, type LogTerminalHandle } from "../../terminal/log-terminal";
@@ -460,7 +460,7 @@ function WorkspaceSetup({
           ) : !info.hasCommand ? (
             <SetupAddEmpty
               onAdd={onAddSetupScript}
-              onWrite={() => onAskAgent(buildWriteSetupPrompt())}
+              onWrite={() => onAskAgent(buildWriteSetupPrompt({ cloud: isCloudWorkspace(workspaceId) }))}
             />
           ) : state === "running" || busy ? (
             // Run accepted but no output yet (auto-run on a fresh worktree, or
