@@ -144,13 +144,16 @@ database("private Cloud Bot identity", () => {
     expect((await bots.get(org, member, first.id)).repositories).toEqual(first.repositories);
   });
 
-  it("does not treat a Personal organization as a collaborative one even with Personal Cloud enabled", async () => {
+  it("requires the Personal Cloud switch even for a Pro owner", async () => {
     const personal = randomUUID();
     await pool.query(`INSERT INTO organizations (id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
       VALUES ($1,$2,'Personal',$3,true,false)`, [personal, "personal-" + personal, member]);
     await pool.query("INSERT INTO organization_members (org_id,user_id,role) VALUES ($1,$2,'owner')", [personal, member]);
     configureCloudPersonal(pool, true);
     try {
+      expect(await bots.list(personal, member)).toEqual([]);
+      await expect(bots.list(personal, admin)).rejects.toMatchObject(hidden);
+      configureCloudPersonal(pool, false);
       await expect(bots.list(personal, member)).rejects.toMatchObject(hidden);
     } finally {
       configureCloudPersonal(pool, false);
