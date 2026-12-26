@@ -215,6 +215,31 @@ export function changeModel(options: BotOptions, choice: ModelChoice, model: str
 
 export const AGENT_LABEL: Record<ModelChoice["agent"], string> = { claude: "Claude", cursor: "Cursor" };
 
+const BOT_AGENTS = Object.keys(AGENT_LABEL) as ModelChoice["agent"][];
+type AgentConnection = { provider: string; connected: boolean };
+const isConnected = (connections: readonly AgentConnection[], provider: string) =>
+  connections.some((entry) => entry.provider === provider && entry.connected);
+
+/** The models were read before a connection a Bot runs on came or went. */
+export function modelsDiffer(options: BotOptions, connections: readonly AgentConnection[]): boolean {
+  return BOT_AGENTS.some((id) => isConnected(connections, id) !== options.agents.some((entry) => entry.id === id));
+}
+
+/** Why New Bot has no model, from the owner's own connections: none that a Bot
+ * runs on. Null when one is connected, so the cause is something else. */
+export function missingBotAgent(connections: readonly AgentConnection[]): "codex-only" | "none" | null {
+  if (BOT_AGENTS.some((id) => isConnected(connections, id))) return null;
+  return isConnected(connections, "codex") ? "codex-only" : "none";
+}
+
+/** `organization` is null in Personal, which isn't named. */
+export function missingBotAgentText(missing: "codex-only" | "none", organization: string | null): string {
+  const where = organization ? ` in ${organization}` : "";
+  return missing === "codex-only"
+    ? `You have only Codex connected${where}, and Bots don’t run on it.`
+    : `You have no agent connected${where} yet.`;
+}
+
 export function modelLabel(options: BotOptions | undefined, agent: string, model: string): string {
   return modelOf(options, agent, model)?.label ?? model;
 }
