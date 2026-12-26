@@ -466,7 +466,8 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
         restore(stopped, !uncertain);
         if (uncertain)
           throw new UpdateRefused(`The stop of the ${target.name} is unconfirmed. Check its service status before restarting.`, 8);
-        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`, 1, true);
+        report(target, "did not stop", stop.output);
+        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Try again once no chat, terminal or sign-in runs there.`, 1, true);
       }
       stopped.push(target);
       log(`Stopped the ${target.name}.`);

@@ -4,6 +4,7 @@ import type { Workspace } from "../../platform/git";
 import { REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { useActiveChatId, useWorkspaceStore } from "../../state/store";
+import { chatFolderFor, repositoryFolderOf } from "../../state/workspace-repositories";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { Button } from "../../shared/ui";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
@@ -32,7 +33,7 @@ export function useRequestReview(workspace: Workspace | null, enabled = true): {
   const chatId = useActiveChatId();
   const chat = useWorkspaceStore((state) => state.chats.find((candidate) => candidate.id === chatId));
   const ready = !!workspace && !!chat && !chat.archived && chat.kind !== "terminal" && !!chat.agentId &&
-    folderIsWithinRoot(chat.folder, workspace.path);
+    folderIsWithinRoot(chat.folder, chatFolderFor(workspace.path));
   const elsewhere = isRemoteDestinationValue(workspace?.path);
   const disabledReason = elsewhere ? REMOTE_UNSUPPORTED_MESSAGE : working ? AGENT_WORKING_REASON : !ready ? NO_CHAT_REASON : claimed ? "Another action is running" : null;
 
@@ -49,7 +50,8 @@ export function useRequestReview(workspace: Workspace | null, enabled = true): {
     const owner = claimWorkspaceGitAction(workspace.id, { kind: "review", behavior: "prompt" });
     if (!owner) return false;
     const sent = send({
-      ...buildReviewRequest({ agentId: chat.agentId, baseBranch: workspace.baseBranch, instructions }),
+      // An agent's own review command looks at the folder it runs in, which is no checkout where there are several.
+      ...buildReviewRequest({ agentId: repositoryFolderOf(workspace.path) ? null : chat.agentId, baseBranch: workspace.baseBranch, instructions }),
       onSettled: () => releaseWorkspaceGitAction(owner),
     });
     if (!sent) releaseWorkspaceGitAction(owner);

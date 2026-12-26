@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { matchesCommandPaletteHotkey } from "../use-command-palette-hotkey";
 
 const key = {
@@ -12,17 +12,27 @@ const key = {
   isComposing: false,
 };
 
+const onPlatform = (platform: string) => vi.stubGlobal("navigator", { platform });
+
 describe("command palette shortcut", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("uses the layout letter for Command+K, including from a non-QWERTY position", () => {
     expect(matchesCommandPaletteHotkey({ ...key, code: "KeyV" })).toBe(true);
     expect(matchesCommandPaletteHotkey({ ...key, key: "t" })).toBe(false);
   });
 
-  it("accepts Command+K and Control+K", () => {
+  it("opens with Command+K only on a Mac, where Control+K deletes to the end of the line", () => {
+    onPlatform("MacIntel");
     expect(matchesCommandPaletteHotkey(key)).toBe(true);
-    expect(
-      matchesCommandPaletteHotkey({ ...key, metaKey: false, ctrlKey: true }),
-    ).toBe(true);
+    expect(matchesCommandPaletteHotkey({ ...key, metaKey: false, ctrlKey: true })).toBe(false);
+    expect(matchesCommandPaletteHotkey({ ...key, key: "л", metaKey: false, ctrlKey: true })).toBe(false);
+  });
+
+  it.each(["Win32", "Linux x86_64"])("opens with Control+K on %s", (platform) => {
+    onPlatform(platform);
+    expect(matchesCommandPaletteHotkey({ ...key, metaKey: false, ctrlKey: true })).toBe(true);
+    expect(matchesCommandPaletteHotkey(key)).toBe(true);
   });
 
   it.each([["Russian", "л"], ["Hebrew", "ל"]])(

@@ -91,7 +91,7 @@ export function verify(key: string, signature: string, message: Uint8Array) {
 export function authenticate(
   headers: Headers,
   environment: Environment,
-  issuerKey: string,
+  issuerKeys: readonly string[],
   now: number,
 ): Reservation | null {
   const authorization = headers.get("Authorization");
@@ -117,7 +117,7 @@ export function authenticate(
       !validId(owner, 32) ||
       !validId(roomId, 16) ||
       !validId(slot, 16) ||
-      roomKey === issuerKey ||
+      issuerKeys.includes(roomKey) ||
       !validId(roomKey, 32)
     )
       return null;
@@ -125,7 +125,7 @@ export function authenticate(
     const body = ticketBody(environment, r);
     if (
       ticket !== body + "." + signature ||
-      !verify(issuerKey, signature, ticketMessage(body)) ||
+      !issuerKeys.some((key) => verify(key, signature, ticketMessage(body))) ||
       !verify(roomKey, proof, registrationMessage(ticket))
     )
       return null;

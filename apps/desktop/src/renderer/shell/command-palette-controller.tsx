@@ -148,7 +148,7 @@ import { openNextChatNeedingYou } from "./next-chat-needs-you";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
-import { toggleSidebarCollapsed } from "./sidebar-collapsed";
+import { toggleSidebar, useSidebarOnPage } from "./sidebar-peek";
 import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
 import { addWorkbenchTerminal } from "./workbench/open-terminal";
@@ -268,6 +268,7 @@ function CommandPaletteSession({
   const activeChat = useWorkspaceStore((state) => chatToCopy(state) !== null);
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
   const chatSteps = useHasActiveChatSteps();
+  const sidebar = useSidebarOnPage();
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -389,6 +390,7 @@ function CommandPaletteSession({
     activeChat,
     feedback: isFeedbackConfigured(),
     chatSteps,
+    sidebar,
     gitShortcuts: gitShortcutsFor(gitTarget),
     canManage: !ownedActive || workspaceCanManage(ownedActive),
     archiveThere,
@@ -401,7 +403,8 @@ function CommandPaletteSession({
       !localOwner && isSettingsSectionAvailable("cloud-computer", settingsAvailability),
   };
   const capabilities = paletteCapabilities(capabilityInput);
-  const review = useRequestReview(ownedActive, capabilities.requestReview);
+  // The repository the side area shows, as its own Review button asks.
+  const review = useRequestReview(ownedActive && (active.repositoryWorkspace ?? ownedActive), capabilities.requestReview);
   const category =
     chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const filesEnabled =
@@ -415,8 +418,10 @@ function CommandPaletteSession({
     () => sidebarWorkspaceActivity(visible, chats, activityByFolder),
     [visible, chats, activityByFolder],
   );
-  const machines = useMachineWorkspaceList(undefined, openElsewhere)?.rows;
+  const { rows: machines, archived } = useMachineWorkspaceList(undefined, openElsewhere) ?? {};
   const unopened = useMemo(() => unopenedMachineWorkspaces(machines ?? [], allWorkspaces), [machines, allWorkspaces]);
+  // Also one this window had open: its computer says that it is archived.
+  const archivedElsewhere = useMemo(() => unopenedMachineWorkspaces(archived ?? [], []), [archived]);
   const computers = useRemoteMachines();
   const answering = useMemo(() => {
     const connected = new Set(computers.filter((computer) => computer.connected).map((computer) => computer.hostId));
@@ -429,9 +434,9 @@ function CommandPaletteSession({
   }, [unopened]);
   const workspaceEntries = useMemo(() => {
     void prIslandVersion;
-    const repositories = new Map(unopened.map(({ workspace, repository }) => [workspace.id, repository]));
+    const there = [...unopened, ...archivedElsewhere], repositories = new Map(there.map(({ workspace, repository }) => [workspace.id, repository]));
     return workspacePaletteEntries(
-      [...visible, ...unopened.map(({ workspace }) => workspace)],
+      [...visible, ...there.map(({ workspace }) => workspace)],
       projects,
       category === "workspaces" ? workspaceFilter : "active",
       localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
@@ -447,7 +452,7 @@ function CommandPaletteSession({
         canRestore: workspaceCanManage,
       },
     );
-  }, [visible, unopened, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
+  }, [visible, unopened, archivedElsewhere, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
   const openInApps = useMemo(() => {
     const apps = [
       // "Reveal workspace in Finder" already covers Finder for a Local folder.
@@ -526,7 +531,7 @@ function CommandPaletteSession({
   const unarchive = (workspace: Workspace) =>
     restoreWorkspaceWithFeedback(workspace, {
       label: workspaceLabel(workspace),
-      onRestored: (result) => openWorkspace(result.workspace),
+      onRestored: (result) => isRemoteDestinationValue(workspace.path) ? openElsewhere(workspace.path) : openWorkspace(result.workspace),
     });
 
   const runAction = (action: PaletteAction): unknown => {
@@ -645,7 +650,7 @@ function CommandPaletteSession({
         requestUserSettingsSection("cloud-computer");
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
       case "toggle-sidebar":
-        return toggleSidebarCollapsed();
+        return toggleSidebar();
       case "toggle-workbench":
         return toggleWorkbench();
       case "toggle-all-steps":
@@ -717,9 +722,11 @@ function CommandPaletteSession({
     const run = (): unknown => {
       switch (target.type) {
         case "workspace":
+          if (!isRemoteDestinationValue(target.workspace.path)) return openWorkspace(target.workspace);
+          // Nothing of an archived one can be read there.
+          if (target.workspace.archivedAt != null) return unarchive(target.workspace);
           // The window learns a workspace on another computer by opening it.
-          return isRemoteDestinationValue(target.workspace.path) && !remoteProjectForFolder(target.workspace.path)
-            ? openElsewhere(target.workspace.id) : openWorkspace(target.workspace);
+          return remoteProjectForFolder(target.workspace.path) ? openWorkspace(target.workspace) : openElsewhere(target.workspace.id);
         case "chat": {
           const chat = useWorkspaceStore
             .getState()

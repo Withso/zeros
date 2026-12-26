@@ -1,4 +1,5 @@
 import type { ChatThread } from "../../state/store";
+import { isRemoteChatRow } from "../../state/remote-destination";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { toast } from "../../shared/ui/primitives/elements";
 import { chatAgentActivity } from "./agent-activity";
@@ -54,9 +55,10 @@ function turnInFlight(chatId: string): boolean {
 
 /** Whether the chat tab can fork without a read. A resident transcript names
  * its latest finished turn; a released or unopened one is forkable once its
- * agent is idle, and the click reads the turn from saved history. */
+ * agent is idle, and the click reads the turn from saved history. A chat on
+ * another computer can't be forked yet: the new one would be this Mac's. */
 export function canForkChat(chat: ChatThread): boolean {
-  if (chat.kind === "terminal") return false;
+  if (chat.kind === "terminal" || isRemoteChatRow(chat)) return false;
   const slot = useSessionsStore.getState().sessions[chat.id];
   const inFlight = turnInFlight(chat.id);
   if (slot && slot.messages.length > 0) return latestForkableTurn(slot.messages, inFlight) !== null;

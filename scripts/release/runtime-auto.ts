@@ -1,4 +1,4 @@
-import { requireCheck, SHA, type Channel } from "./contracts";
+import { PromotionError, requireCheck, SHA, type Channel } from "./contracts";
 import { REQUIRED_CI, requiredCIEvidence, waitForRequiredCI } from "./ci";
 import { RuntimeLiveIdentity, type RuntimeReleaseConfig } from "./runtime-contracts";
 import { identityPin } from "./runtime-identity";
@@ -18,14 +18,22 @@ export type RuntimeAutoDependencies = {
   /** Whether the worker contract at this source is one the release tree keeps, so CI replays it against this control plane. */
   keptContract(sourceSha: string): Promise<boolean>;
 };
+/** This release would not take Alpha's runtime along. Known, unlike a service that can't answer now. */
+export class RuntimeLeftBehindError extends PromotionError {}
+function requireAlong(value: unknown, message: string): asserts value {
+  if (!value) throw new RuntimeLeftBehindError(message);
+}
 const qualificationChanged = (files: string[]) => files.some(file => file.startsWith("apps/control-plane/") || file.startsWith("packages/protocol/"));
 
-export async function resolveRuntimeRelease(input: { channel: Channel; sourceSha: string; cloudEnabled: boolean }, deps: RuntimeAutoDependencies): Promise<RuntimeAutoPlan> {
+/** `ahead`: before the hosted promotion, so the destination still serves its previous release. `keepFor`: the one release
+ * whose destination may keep its current runtime. */
+export async function resolveRuntimeRelease(input: { channel: Channel; sourceSha: string; cloudEnabled: boolean; ahead?: boolean; keepFor?: string | undefined },
+  deps: RuntimeAutoDependencies): Promise<RuntimeAutoPlan> {
   requireCheck(SHA.test(input.sourceSha), "Automatic runtime source must be immutable");
   if (!input.cloudEnabled) return { action: "skip", reason: "cloud_disabled" };
   const { runtimeSourcePaths } = await import("../../apps/cloud-worker/scripts/package-runtime.mjs");
   const raw = await deps.identity(input.channel), identity = RuntimeLiveIdentity.parse(raw), current = identityPin(raw);
-  requireCheck(identity.channel === input.channel && identity.sourceSha === input.sourceSha,
+  requireCheck(identity.channel === input.channel && (input.ahead || identity.sourceSha === input.sourceSha),
     "Hosted destination differs from this release; runtime resolution refused");
   const expected = { expected_cp_sha: input.sourceSha, expected_runtime_sha256: current.sha256 };
   if (input.channel === "alpha") {
@@ -49,20 +57,23 @@ export async function resolveRuntimeRelease(input: { channel: Channel; sourceSha
       return { action: "skip", reason: "current" };
   }
   const alphaRaw = await deps.identity("alpha"), alphaIdentity = RuntimeLiveIdentity.parse(alphaRaw), alpha = identityPin(alphaRaw);
-  requireCheck(alphaIdentity.channel === "alpha" && alpha.release, "Alpha has no qualified runtime; publish and qualify Alpha before releasing");
+  requireAlong(alphaIdentity.channel === "alpha" && alpha.release, "Alpha has no qualified runtime; publish and qualify Alpha before releasing");
   const related = await deps.ancestor(alpha.release.sourceSha, input.sourceSha);
   const files = related ? await deps.changes(alpha.release.sourceSha, input.sourceSha) : [];
   if (!related || runtimeSourcePaths(files).length || qualificationChanged(files)) {
-    // Alpha has moved past this release's code, so nothing current qualifies it. Keep the
-    // destination's own published pin when CI replays its worker contract against this
-    // control plane (released-clients.integration.test.ts); the new backend gates any
-    // newer configuration on that runtime's advertised features.
-    if (current.release && await deps.published(current.release.qualification) && await deps.keptContract(current.release.sourceSha))
-      return { action: "skip", reason: "kept" };
-    requireCheck(related, "Alpha runtime is newer than or unrelated to this release");
-    requireCheck(false, "Alpha runtime inputs or qualifying code differ from this release; publish and qualify the matching Alpha source");
+    // Alpha has moved past this release's code, so nothing current qualifies it. The destination
+    // may keep its own published pin when CI replays its worker contract against this control
+    // plane (released-clients.integration.test.ts); the new backend gates any newer configuration
+    // on that runtime's advertised features. Those features then stay off, so it is never the default.
+    if (current.release && await deps.published(current.release.qualification) && await deps.keptContract(current.release.sourceSha)) {
+      if (input.keepFor === input.sourceSha) return { action: "skip", reason: "kept" };
+      throw new RuntimeLeftBehindError(`${input.channel} would keep its current cloud runtime, because Alpha's was not qualified from this release's code. ` +
+        "Release the commit that Alpha serves, or set ZEROS_RUNTIME_KEEP_FOR to this release's commit to keep it");
+    }
+    throw new RuntimeLeftBehindError(related ? "Alpha runtime inputs or qualifying code differ from this release; publish and qualify the matching Alpha source"
+      : "Alpha runtime is newer than or unrelated to this release");
   }
-  requireCheck(await deps.published(alpha.release.qualification), "Alpha publication has not succeeded; qualify Alpha before releasing");
+  requireAlong(await deps.published(alpha.release.qualification), "Alpha publication has not succeeded; qualify Alpha before releasing");
   if (current.release && runtimeJson(current.release) === runtimeJson(alpha.release)) return { action: "skip", reason: "current" };
   const proof = alpha.release.qualification;
   return { action: "promote", reason: "promotion", ...expected, runtime_sha256: alpha.sha256,

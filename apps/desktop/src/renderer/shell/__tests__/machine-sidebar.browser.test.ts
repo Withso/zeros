@@ -35,9 +35,9 @@ afterAll(async () => {
   if (cache) await rm(cache, { recursive: true, force: true });
 });
 
-type Options = { paired?: boolean; feature?: boolean; project?: boolean };
+type Options = { paired?: boolean; allowed?: boolean; project?: boolean };
 /** The whole app over a synthetic main process and control plane: one Local and one Cloud workspace, and one paired computer. */
-async function app({ paired = true, feature = true, project = true }: Options = {}): Promise<Page> {
+async function app({ paired = true, allowed = true, project = true }: Options = {}): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultNavigationTimeout(120_000);
   const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
@@ -45,11 +45,11 @@ async function app({ paired = true, feature = true, project = true }: Options = 
   await page.route("https://api.example.test/**", route => {
     const { pathname } = new URL(route.request().url());
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
-    if (pathname === "/v1/me") return json({ user: { id: ME, email: "me@example.test", displayName: "Me", staffRole: "developer" }, organizations: [], teams: [] });
+    if (pathname === "/v1/me") return json({ user: { id: ME, email: "me@example.test", displayName: "Me", staffRole: null }, organizations: [], teams: [],
+      capabilities: { createOrganization: false, ...(allowed && { remoteMachines: true }) } });
     return json({ error: { code: "not_found", message: "Not found" } }, 404);
   });
-  await page.addInitScript(({ HOST, ME, ids, paired, feature }) => {
-    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: feature }));
+  await page.addInitScript(({ HOST, ME, ids, paired }) => {
     const calls: { op: string; params?: Record<string, unknown> }[] = [];
     const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId },
       access: { accessRevision: "r1", owner: { accountId: ME, name: "Me" }, visibility: null } });
@@ -108,21 +108,27 @@ async function app({ paired = true, feature = true, project = true }: Options = 
     let sequence = 0;
     const order = () => ({ bootId: ids[5], sequence });
     const send = (body: object) => { for (const listener of listeners) listener({ hostId: HOST, stream: ids[4], seq: sequence++, ...body }); };
-    /** What an agent does in the first workspace there. */
     const works = (event: object) => {
       if (!sequence) send({ kind: "sync", mode: "resynced", requests: [],
         snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
       send({ kind: "event", order: order(), event: { workspaceId: ids[1], chatId: ids[9], turnId: ids[3], ...event } });
     };
+    const startWorkspace = () => {
+      const row = workspace(0, "web", "oslo");
+      rows.push(row);
+      const sender = { accountId: ME, controllerId: ids[6], operationId: ids[7], name: "Me" };
+      works({ kind: "message", workspaceId: row.workspaceId, sender, operationId: sender.operationId, text: "List files", state: "running" });
+      works({ kind: "permission", workspaceId: row.workspaceId, requestId: ids[2], resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Bash: ls" });
+    };
     const falls = (silent: boolean, paused?: boolean) => {
       Object.assign(hosts[0]!, { connected: !silent, reconnects: true, paused });
       for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
     };
-    Object.assign(window, { calls, expire, works, falls, __ZEROS_NATIVE__: {
+    Object.assign(window, { calls, expire, works, startWorkspace, falls, __ZEROS_NATIVE__: {
       on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
       invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return structuredClone(answers[op](params)); throw new Error(`${op} is unavailable`); },
     } });
-  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired, feature });
+  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired });
   await page.goto(`${origin}/app.html`);
   await page.getByText("My workspaces").first().waitFor({ timeout: 60_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
   if (project) await page.evaluate(`(async () => {
@@ -151,12 +157,24 @@ it("lists a paired computer's workspaces under their repositories, and leaves ev
     const before = await lines(without), after = await lines(page);
     expect(before.slice(0, 2)).toEqual(["My workspaces", "2"]);
     expect(before.join(" ")).toMatch(/atlanta.*denver/);
-    // Its project's own rows come first; one no project here stands for has the computer's name for its repository.
+    // Its last use isn't known yet, so it ends its project's rows; one no project here stands for has the computer's name for its repository.
     const added = ["boston", "studio-linux", "tools", "1", "lisbon", "studio-linux"];
     expect(after.slice(-added.length)).toEqual(added);
     const counts = (rows: string[]) => rows.map(row => /^\d+$/.test(row) ? "n" : row);
     expect(counts(after.slice(0, -added.length))).toEqual(counts(before));
   } finally { await Promise.all([page.close(), without.close()]); }
+}, 60_000);
+
+it("places a new workspace on another computer first while its first message awaits approval", async () => {
+  const page = await app();
+  try {
+    await list(page).getByText("boston", { exact: true }).waitFor();
+    await page.evaluate(() => (window as unknown as { startWorkspace(): void }).startWorkspace());
+    const row = list(page).locator("[data-active]").filter({ hasText: "oslo" });
+    await row.getByText("Needs approval").waitFor({ timeout: 10_000 });
+    if (process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, "new-workspace.png") });
+    expect((await lines(page)).filter(line => ["atlanta", "denver", "boston", "oslo"].includes(line))).toEqual(["oslo", "atlanta", "denver", "boston"]);
+  } finally { await page.close(); }
 }, 60_000);
 
 it("opens one in the ordinary panels", async () => {
@@ -395,8 +413,8 @@ it("shows an agent at work there in the row and the tab, and that its computer w
   } finally { await page.close(); }
 }, 60_000);
 
-it("asks no computer anything while the feature is off", async () => {
-  const page = await app({ feature: false });
+it("asks no computer anything for an account that may not use other computers", async () => {
+  const page = await app({ allowed: false });
   try {
     expect((await lines(page)).join(" ")).not.toContain("studio-linux");
     expect((await remoteCalls(page)).filter(call => call !== "remote_hosts_feature")).toEqual([]);

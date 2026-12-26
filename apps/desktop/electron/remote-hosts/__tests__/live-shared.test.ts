@@ -15,7 +15,7 @@ import { githubQuestionText } from "../../../shared/remote-github-confirmation";
 import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import { ownerJourney, type OwnerResult, type Questions } from "./live-shared-desktop";
-import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
+import { handsAt, picturesOf } from "./live-shared-window";
 import { peer } from "./live-shared-peer";
 import { localRelay } from "./recovery-fixture";
 import { handover } from "./relay-journey-handover";
@@ -49,7 +49,6 @@ async function rehearse({ window: seconds, delay = DELAY, withhold = false, clic
   onTestFinished(() => owner.close());
 
   const { page } = clicks ? await appWindow({ main: owner, preview, lease: LEASE }) : { page: undefined };
-  if (page) await turnOnRemote(page);
 
   const child = spawn(process.execPath, ["--import", "tsx", resolve(__dirname, "live-shared-host.ts"), "--relay", relay.origin, "--preview", LEASE,
     "--organization", preview.organization, "--handover", computer, "--wait-minutes", "10", ...(seconds ? ["--window-seconds", String(seconds)] : [])], {

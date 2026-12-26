@@ -1253,6 +1253,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           error: null,
           failure: null,
           lastStopReason: null,
+          turnFailed: false,
           foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
           ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
           actingUserId: typeof upd.actingUserId === "string" ? upd.actingUserId : null,
@@ -1278,6 +1279,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
               status: settledTurnStatus(slot),
               lastStopReason:
                 upd.state === "cancelled" ? "cancelled" : (upd.stopReason ?? null),
+              turnFailed: upd.state === "failed",
               foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
               ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
               activeTurnStartedAt: slot.cloudStop ? slot.activeTurnStartedAt : null,

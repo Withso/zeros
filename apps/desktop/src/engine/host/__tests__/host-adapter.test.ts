@@ -41,6 +41,7 @@ import { WorkspaceLimitReached } from "../host-directory";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
 import { hostTurnLimits } from "../turn-limits";
+import { HostPromptQueue } from "../prompt-queue";
 
 vi.mock("../turn-limits", async load => {
   const real = await load<typeof import("../turn-limits")>();
@@ -295,7 +296,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename", "chats.rewind",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.attach", "chats.attachment", "chats.attachments", "chats.createChild", "chats.detach", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename", "chats.rewind",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.undoRewind", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -1405,6 +1406,112 @@ describe("host adapter status", () => {
     expect(await throwing.adapter.operate(me, again.input, again.params)).toMatchObject({ ok: false, reason: "failed" });
   });
 
+  describe("a disk that is full", () => {
+    const FULL_DISK = { ok: false, reason: "failed", error: { code: "no-space", message: expect.any(String) } };
+    /** A real SQLITE_FULL for what `on` names. The returned function makes room again. */
+    const fill = ({ db }: ReturnType<typeof setup>, on: string) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS ballast (bytes BLOB); CREATE TRIGGER need_space ${on} BEGIN INSERT INTO ballast VALUES(zeroblob(100000)); END;`);
+      db.pragma("max_page_count = " + db.pragma("page_count", { simple: true }));
+      return () => { db.pragma("max_page_count = 100000"); db.exec("DROP TRIGGER need_space"); };
+    };
+
+    it("is named to whoever asks for something, and nothing of it begins", async () => {
+      const host = setup({ [ME]: grantFor(ME, { web: COMMAND }) }, undefined, undefined, undefined, undefined, true);
+      const workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      const change = vi.fn(async () => ({ path: "file", digest: sha256("after") })), rename = vi.fn(async () => true);
+      Object.assign(host.port, { changeCheckout: change, renameChat: rename });
+      host.port.calls = [];
+      const makeRoom = fill(host, "AFTER INSERT ON remote_receipts");
+      const asked = [
+        request("workspace.create", repo(), { baseBranch: "main" }), request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" }),
+        request("checkout.write", ws(workspaceId), { path: "file", expectedDigest: sha256("before"), text: "after" }), request("chats.rename", ws(workspaceId), { chatId, title: "Other" }),
+      ];
+      for (const { input, params } of asked) {
+        expect(await host.adapter.operate(me, input, params)).toEqual(FULL_DISK);
+        expect(await host.adapter.status(me, input, params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+      }
+      expect([host.port.calls.filter(call => ["createWorkspace", "startTurn"].includes(call)), change.mock.calls, rename.mock.calls]).toEqual([[], [], []]);
+      makeRoom();
+      const [create, message] = asked;
+      expect([await host.adapter.operate(me, create!.input, create!.params), await host.adapter.operate(me, message!.input, message!.params)]).toMatchObject([{ ok: true }, { ok: true }]);
+    });
+
+    it("doesn't hide what happened when only the end can't be written down, and the same id never runs twice", async () => {
+      const host = setup();
+      fill(host, "AFTER UPDATE ON remote_receipts");
+      const made = request("workspace.create", repo(), { baseBranch: "main" });
+      expect(await host.adapter.operate(me, made.input, made.params)).toMatchObject({ ok: true, result: { workspaceId: expect.any(String) } });
+      host.port.explode.add("createWorkspace");
+      const refused = request("workspace.create", repo(), { baseBranch: "main" });
+      expect(await host.adapter.operate(me, refused.input, refused.params)).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+      const asked = host.port.calls.filter(call => call === "createWorkspace").length;
+      expect(await host.adapter.operate(me, made.input, made.params)).toMatchObject({ ok: false });
+      expect(host.port.calls.filter(call => call === "createWorkspace")).toHaveLength(asked);
+    });
+
+    it("gives a message back whole when it can't be saved", async () => {
+      const host = setup(undefined, undefined, undefined, undefined, undefined, true);
+      const workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      host.port.calls = [];
+      fill(host, "AFTER INSERT ON host_prompt_states");
+      const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+      expect(await host.adapter.operate(me, input, params)).toEqual(FULL_DISK);
+      expect(host.port.calls).not.toContain("startTurn");
+      expect(await host.adapter.read(me, { principal: me, operation: "chats.queue", destination: ws(workspaceId), params: { chatId } })).toMatchObject({ ok: true, result: { waiting: [] } });
+    });
+
+    it("is named when a turn can't be written down, and for a change to its agents", async () => {
+      const host = setup(), full = Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      const workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      host.port.calls = [];
+      host.transcript.openTurn = () => { throw full; };
+      const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+      expect(await host.adapter.operate(me, prompt.input, prompt.params)).toEqual(FULL_DISK);
+      expect(host.port.calls).not.toContain("startTurn");
+      host.grants[ME] = grantFor(ME, { web: COMMAND });
+      Object.assign(host.port, { hostAgents: { change: async () => { throw full; } } });
+      for (const [operation, params] of [["hostAgents.allow", { provider: "codex", allowed: false }], ["hostAgents.signInLink", { provider: "codex" }]] as const) {
+        const { input } = request(operation, { kind: "host", hostId: HOST }, params);
+        expect(await host.adapter.operate(me, input, params), operation).toEqual(FULL_DISK);
+      }
+    });
+
+    it("is told from Git's own words and through what wraps it", async () => {
+      const full = (over: object) => Object.assign(new Error("git worktree failed"), over);
+      for (const error of [
+        full({ code: "ENOSPC" }), full({ code: "EDQUOT" }), full({ code: "HOST_ENGINE_PORT", cause: full({ code: "ENOSPC" }) }),
+        full({ code: "GIT_COMMAND_FAILED", context: { stderr: "error: unable to write file README.md: No space left on device\nfatal: could not reset" } }),
+        full({ code: "GIT_COMMAND_FAILED", context: { stderr: "fatal: cannot create directory at 'src': Disk quota exceeded" } }),
+      ]) {
+        const host = setup();
+        host.port.createWorkspace = async () => { throw error; };
+        const { input, params } = request("workspace.create", repo(), { baseBranch: "main" });
+        expect(await host.adapter.operate(me, input, params)).toEqual(FULL_DISK);
+        expect(host.ledger.get(input.operationId)).toMatchObject({ state: "failed", outcome: { error: { code: "no-space" } } });
+      }
+    });
+
+    it("is why an agent couldn't be checked, for whoever asks for a new look", async () => {
+      const host = setup(), looked = vi.fn(() => true);
+      const row = (unavailable: string[], allowed = true) => ({ provider: "claude", installed: null, runtime: null, signIn: "unverified", allowed, unavailable });
+      const rows = [row(["unverified"])];
+      Object.assign(host.port, { listAgents: async () => ({ checkedAt: NOW, agents: rows }) });
+      (host.adapter as unknown as { deps: { diskFull: () => boolean } }).deps.diskFull = looked;
+      const read = (params: object) => host.adapter.read(me, { principal: me, operation: "agents.list", params });
+      expect(await read({ refresh: true })).toEqual(FULL_DISK);
+      // The list itself stays readable: it says which agents there are.
+      expect(await read({})).toMatchObject({ ok: true });
+      looked.mockReturnValue(false);
+      expect(await read({ refresh: true })).toMatchObject({ ok: true });
+      looked.mockClear();
+      rows[0] = row(["signed-out"]);
+      await read({ refresh: true });
+      rows[0] = row(["unverified", "not-allowed"], false);
+      await read({ refresh: true });
+      expect(looked).not.toHaveBeenCalled();
+    });
+  });
+
   it("logs a create that fails before the engine is asked, at reserving its ids, once and without the error's text", async () => {
     const failed = { ok: false, reason: "failed", error: { code: "host-operation-failed", message: expect.any(String) } };
     const host = setup();
@@ -1413,7 +1520,7 @@ describe("host adapter status", () => {
     };
     const allocating = randomUUID();
     let create = request("workspace.create", repo(), {}, me, allocating);
-    expect(await host.adapter.operate(me, create.input, create.params)).toEqual(failed);
+    expect(await host.adapter.operate(me, create.input, create.params)).toEqual({ ...failed, error: { ...failed.error, code: "no-space" } });
 
     const reserving = randomUUID();
     host.port.allocateNativeWorkspaceId = FakePort.prototype.allocateNativeWorkspaceId.bind(host.port);
@@ -2877,8 +2984,8 @@ describe("shared host turns", () => {
         expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at connect: github-unreachable (timeout) after 0 s"]);
       });
 
-      it("is fetched with a person's own computer's sign-in where Zeros has no access, and never with the one of an organization's administrator", async () => {
-        const f = await own();
+      it.each(["linux", "win32"] as const)("is fetched with a person's own computer's sign-in where Zeros has no access, and never with the one of an organization's administrator, on %s", async platform => {
+        const f = await own(platform);
         for (const project of ["test/web", null]) {
           f.state.works = []; f.state.project = project;
           const created = f.create();
@@ -2895,8 +3002,8 @@ describe("shared host turns", () => {
         expect(f.lines).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
       });
 
-      it.each(["darwin", "win32"] as const)("is never fetched with the computer's own sign-in on %s", async platform => {
-        const f = await own(platform), created = f.create();
+      it("is never fetched with the computer's own sign-in on a Mac", async () => {
+        const f = await own("darwin"), created = f.create();
         await f.go();
         expect(await created).toMatchObject({ ok: true });
         f.state.works = [];
@@ -3335,6 +3442,37 @@ describe("shared host turns", () => {
     await flush();
     expect(host.port.provider.running(host.chatId)).toBe(true);
     expect(host.port.provider.invocations).toBe(2);
+  });
+
+  it("tells whoever shows the chat what its agent makes of Compact now, and begins what waits once it is over", async () => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    const params = { chatId: host.chatId, turnId: host.turnId }, moved = vi.spyOn(HostPromptQueue.prototype, "announce");
+    onTestFinished(() => moved.mockRestore());
+    let compaction: "running" | "done" = "running";
+    Object.assign(host.port, { sessionCommand: async () => ({ ...params, started: true }),
+      chatAgent: () => ({ commands: null, context: null, compact: null, compacting: compaction === "running", compaction }) });
+    const says = () => host.adapter.onAgentEvent({ kind: "compaction", ...params });
+    // Nobody asked for one here.
+    says();
+    expect(moved).not.toHaveBeenCalled();
+    expect(await host.run(request("AGENT_COMPACT", host.destination, params))).toMatchObject({ ok: true });
+    says();
+    expect(moved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: host.workspaceId, chatId: host.chatId }));
+    const read = (more: object) => host.adapter.read(me, { principal: me, operation: "chats.agent", destination: host.destination, params: { chatId: host.chatId, ...more } });
+    expect([await read({ includeCompaction: true }), await read({})]).toEqual([
+      { ok: true, result: { commands: null, context: null, compact: null, compacting: true, compaction: "running" } },
+      // An app from before knows no such word.
+      { ok: true, result: { commands: null, context: null, compact: null, compacting: true } }]);
+    host.start.mockResolvedValueOnce(false);
+    await host.run(host.send(me, "after"));
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    compaction = "done";
+    says();
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
   });
 
   it.each([true, false])("holds a message sent before Stop that the host was still checking, enrolled=%s", async enrolled => {
@@ -4180,7 +4318,7 @@ describe("shared host turns", () => {
     host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
     host.grants[ME] = grantFor(ME, { web: capabilities });
     for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",
-      "AGENT_SET_MODE", "workspace.create", "repository.prepare"]) {
+      "AGENT_SET_MODE", "workspace.create", "repository.prepare", "chats.attach"]) {
       const change = request(operation, host.destination, {});
       expect(await host.run(change), operation).toMatchObject({ ok: false, reason: "not-available" });
       expect(host.ledger.get(change.input.operationId)).toBeUndefined();
@@ -4191,6 +4329,9 @@ describe("shared host turns", () => {
       .toMatchObject({ ok: false, reason: "not-available" });
     host.grants[ME] = grantFor(ME, { web: ["read", "run-agent"] });
     expect((await host.run(host.send(other, "other"))).ok).toBe(false);
+    // It takes no files yet, so it never drops one without a word.
+    expect(await host.run(request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", attachments: [randomUUID()] })))
+      .toMatchObject({ ok: false, reason: "not-available" });
     const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", modeId: "default" });
     expect((await host.run(prompt)).ok).toBe(true);
     await flush();
@@ -4466,6 +4607,56 @@ describe("shared host turns", () => {
     expect(await change(me, next, "Too late").done).toMatchObject({ ok: true, result: { state: "gone" } });
   });
 
+  describe("a message that its sender changes", () => {
+    async function changing() {
+      const host = await sharedChat(), mine = host.send(me, "Delete the old tests"), theirs = host.send(other, "Later");
+      await host.run(mine); await host.run(theirs);
+      const hold = (session: RemotePrincipal, keep: boolean, sent = mine) => host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: sent.input.operationId, hold: keep }, session));
+      const over = async () => { host.finish(); await flush(); };
+      return { ...host, mine, theirs, hold, over };
+    }
+
+    it("doesn't start, nor what comes after it, until the other words are there", async () => {
+      const w = await changing();
+      // Nobody else may keep it back, not even whoever owns the workspace.
+      for (const session of [other, teammate]) expect(await w.hold(session, true)).toMatchObject({ ok: false });
+      expect(await w.hold(second, true)).toMatchObject({ ok: true, result: { removed: false, held: true } });
+      await w.over();
+      expect([w.prompts(), (await queueOf(w)).waiting.map(row => row.text)]).toEqual([["first"], ["Delete the old tests", "Later"]]);
+      expect(await w.run(request("AGENT_PROMPT", w.destination, { chatId: w.chatId, prompt: "Only rename them", replaces: w.mine.input.operationId }, second))).toMatchObject({ ok: true });
+      await flush();
+      expect(w.prompts()).toEqual(["first", "Only rename them"]);
+      expect(await w.hold(me, true)).toMatchObject({ ok: true, result: { removed: false, held: false } });
+    });
+
+    it("starts as it was once its sender leaves it so, or takes ten minutes", async () => {
+      const left = await changing();
+      await left.hold(me, true); await left.over();
+      expect(await left.hold(me, false)).toMatchObject({ ok: true, result: { removed: false, held: false } });
+      await flush();
+      expect(left.prompts()).toEqual(["first", "Delete the old tests"]);
+      const gone = await changing();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      await gone.hold(me, true); await gone.over();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(gone.prompts()).toEqual(["first"]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(gone.prompts()).toEqual(["first", "Delete the old tests"]);
+    });
+
+    it("lets go of the ones after it when it is taken out, and holds nobody up behind an earlier one", async () => {
+      const w = await changing();
+      await w.hold(me, true); await w.over();
+      expect(await w.run(request("AGENT_UNQUEUE", w.destination, { chatId: w.chatId, operationId: w.mine.input.operationId }, me))).toMatchObject({ ok: true, result: { removed: true } });
+      await flush();
+      expect(w.prompts()).toEqual(["first", "Later"]);
+      const last = await changing();
+      await last.hold(other, true, last.theirs); await last.over();
+      expect(last.prompts()).toEqual(["first", "Delete the old tests"]);
+    });
+  });
+
   it("keeps the mode and the model with its effort of the message that it replaces, and a chat that was stopped stays so", async () => {
     const host = await sharedChat(), mine = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "old", modeId: "plan", modelId: "opus", effort: "high", speed: "fast" }, me);
     await host.run(mine); await host.stop(me, host.turnId); await flush();
@@ -4484,6 +4675,7 @@ describe("shared host turns", () => {
     handovers.arrive(work, 1); handovers.begin(work, host.chatId, handed.input.operationId, false);
     for (const [operation, more] of [["AGENT_PROMPT", {}], ["AGENT_STEER", { turnId: host.turnId }]] as const)
       expect(await host.run(request(operation, host.destination, { chatId: host.chatId, prompt: "Mine", replaces: handed.input.operationId, ...more }, me))).toMatchObject({ ok: false });
+    expect(await host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: handed.input.operationId, hold: true }, me))).toMatchObject({ ok: false, error: { code: "turn-not-owned" } });
     expect((await queueOf(host)).waiting.map(row => row.text)).toEqual(["From an agent"]);
   });
 
@@ -4630,6 +4822,30 @@ describe("shared host turns", () => {
     expect(await left()).toEqual([ids[2]]);
     host.finish(); await flush();
     expect(host.prompts()).toEqual(["first", "three"]);
+  });
+
+  it.each(["steered", "interrupted"] as const)("announces and records a waiting message that a turn takes once, under its own number (%s)", async outcome => {
+    const host = await sharedChat(), mine = host.send(me, "mine"), id = mine.input.operationId;
+    await host.run(mine);
+    Object.assign(host.port, { steerTurn: async () => outcome });
+    expect(await host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "What is shown", replaces: id, turnId: host.turnId }, second))).toMatchObject({ ok: true, result: { state: outcome } });
+    expect(host.events.flatMap(({ event }) => event.kind === "message" && event.text === "mine" ? [[event.state, event.turnId, event.operationId]] : []))
+      .toEqual([["queued", null, id], ["running", host.turnId, id]]);
+    expect(host.db.prepare("SELECT s.operation_id FROM host_transcript t JOIN host_transcript_senders s USING (turn_id, seq) WHERE t.kind = 'user' ORDER BY t.seq DESC LIMIT 1").pluck().get()).toBe(id);
+  });
+
+  it("leaves a waiting message in its place, and out of the record, when this computer stops before the turn took it", async () => {
+    const host = await sharedChat(), mine = host.send(me, "mine"), id = mine.input.operationId;
+    await host.run(mine);
+    let answer!: (outcome: "steered") => void;
+    Object.assign(host.port, { steerTurn: () => new Promise(resolve => { answer = resolve; }) });
+    const asked = host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "mine", replaces: id, turnId: host.turnId }, me));
+    await flush();
+    host.adapter.stopQueuedTurns();
+    answer("steered");
+    expect(await asked).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect(new SqlitePromptStore(host.db).load()[0]?.waiting.map(message => message.prompt)).toEqual(["mine"]);
+    expect(host.db.prepare("SELECT count(*) FROM host_transcript_senders WHERE operation_id = ?").pluck().get(id)).toBe(0);
   });
 
   it.each(["steered", "queued"] as const)("removes no message that a turn is just being asked to take, which answers %s", async outcome => {

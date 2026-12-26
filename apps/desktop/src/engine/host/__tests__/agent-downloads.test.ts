@@ -1,10 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { hostAgentInventory } from "../agent-inventory";
-import { agentReleases, INSTALLABLE_AGENTS } from "../agent-releases";
+import { agentReleases, githubCliReleases, INSTALLABLE_AGENTS } from "../agent-releases";
+import { HostGithubCli } from "../github-cli";
+import { HostGithubCommands } from "../github-commands";
 import { HostInstalls } from "../host-installs";
 
 // ZEROS_TEST_AGENT_DOWNLOADS=1 fetches about 600 MB from the makers into a home made for this. It needs no account.
@@ -48,3 +51,23 @@ it.runIf(process.env.ZEROS_TEST_AGENT_DOWNLOADS === "1")("installs every agent f
   // Claude Code's own installer and updates would put a program there.
   expect([join(".local", "bin"), join(".local", "share", "claude")].filter(name => existsSync(join(home, name)))).toEqual([]);
 }, 30 * 60_000);
+
+// The same for GitHub's `gh`, about 15 MB, on a Mac and Linux: `-t "GitHub's gh"`.
+it.runIf(process.env.ZEROS_TEST_AGENT_DOWNLOADS === "1" && process.platform !== "win32")("gets GitHub's gh for the first command that needs it, and signs nobody in", async () => {
+  // A socket's path must be short on macOS.
+  const home = realpathSync.native(mkdtempSync("/tmp/zgh-"));
+  onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); rmSync(home, { recursive: true, force: true }); });
+  vi.stubEnv("HOME", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const commands = await HostGithubCommands.start({ projects: () => [], checkouts: () => [], away: () => [], access: async () => ({ state: "none" }), onChange: () => undefined },
+    undefined, folder => new HostGithubCli(folder, () => false, { home }));
+  onTestFinished(() => commands.stop());
+  const env = { ...commands.environment({ HOME: home }), PATH: `${commands.bin}:/usr/bin:/bin` };
+  const gh = async (...args: string[]) => (await promisify(execFile)("gh", args, { env, cwd: home, timeout: 90_000 })).stdout;
+  const began = Date.now(), said = await gh("--version");
+  process.stderr.write(`[agent-downloads] ${process.platform}-${process.arch} gh in ${Math.round((Date.now() - began) / 1_000)} s: ${said.split("\n")[0]}\n`);
+  expect(said).toContain(`gh version ${githubCliReleases()[0]!.version} `);
+  await gh("auth", "setup-git", "--hostname", "github.com", "--force");
+  expect(readFileSync(join(home, ".gitconfig"), "utf8")).toContain("helper = !gh auth git-credential\n");
+  await expect(gh("auth", "token")).rejects.toMatchObject({ code: 1 });
+}, 3 * 60_000);

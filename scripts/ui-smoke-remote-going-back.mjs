@@ -30,6 +30,41 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("The first two tries fail in the test, and the third one passes.")).toBeVisible();
   check("Another text takes the place of a sent message, and what came after it is gone", (await calls()).join() === `AGENT_PROMPT ${JSON.stringify({ prompt: `${SECOND} Use fake timers`, rewinds: { from: 4, lastPrompt: 7 } })}`, (await calls()).join());
 
+  // One that came with a picture, on a computer that takes files.
+  const pills = page.locator(".is-editing [data-attachment-pill]"), picture = page.getByRole("button", { name: "Preview upload.png", exact: true });
+  const begin = async () => {
+    await open("?files");
+    await expect(picture).toBeVisible();
+    await page.getByText(SECOND).hover();
+    await button("Edit message").nth(1).click();
+    await expect(pills).toHaveText(["upload.png"]);
+  };
+  const again = async () => {
+    await editor.press("Enter");
+    await expect(said(THIRD)).toHaveCount(0);
+    await expect(page.getByText("The first two tries fail in the test, and the third one passes.")).toBeVisible();
+    return (await calls()).map(call => call.startsWith("AGENT_PROMPT") ? JSON.parse(call.slice(13)) : call);
+  };
+  await begin();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.locator(".is-editing").getByRole("button", { name: "Attach file" }).click()]);
+  await chooser.setFiles([{ name: "log.txt", mimeType: "text/plain", buffer: Buffer.from("try 1 failed") }]);
+  await expect(pills).toHaveCount(2);
+  await expect(pills.last()).not.toHaveAttribute("aria-busy", "true");
+  await shot("files");
+  const [arrived, both] = await again();
+  await expect(picture).toBeVisible();
+  await expect(page.getByText("log.txt")).toBeVisible();
+  await shot("files-sent");
+  check("A changed message keeps its picture and takes one more file, which goes first",
+    arrived === "attached log.txt" && both.attachments.length === 2 && both.attachments[0].endsWith("0800") && both.prompt === SECOND, JSON.stringify([arrived, both]));
+
+  await begin();
+  await pills.getByRole("button", { name: "Remove upload.png" }).click();
+  await expect(pills).toHaveCount(0);
+  const [none, ...rest] = await again();
+  await expect(picture).toHaveCount(0);
+  check("A picture that was taken out stays behind", JSON.stringify(none.attachments) === "[]" && !rest.length, JSON.stringify([none, rest]));
+
   // In a computer's chat "Reset chat" stands alone in the menu: a fork needs files, and it has no side chats.
   const item = page.getByRole("menuitem"), actions = async () => {
     // An earlier turn shows its actions once it is pointed at.
@@ -80,6 +115,33 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await shot("owner-light");
   check("The workspace's owner may take back everybody's", true);
 
+  // What the agent there can do, in the same places as in a chat here.
+  await open("");
+  const box = page.getByRole("textbox", { name: "Message" }), names = page.getByRole("option");
+  await box.click();
+  await page.keyboard.type("/");
+  await expect(names.filter({ hasText: "/deploy" })).toBeVisible();
+  await expect(names.filter({ hasText: "/house-style" })).toHaveCount(1);
+  await expect(names.filter({ hasText: "/mcp" })).toHaveCount(0);
+  await shot("commands");
+  await page.keyboard.type("dep");
+  await page.keyboard.press("Enter");
+  await expect(box).toHaveText("/deploy ");
+  await box.fill("");
+  await button("Context · 66% used").click();
+  await expect(page.getByText("131.0k / 200.0k").or(page.getByText("131k / 200k"))).toBeVisible();
+  await shot("context");
+  check("The box offers the commands of the agent there, and says how full its context is", true);
+  await button("Compact now").click();
+  await expect(page.getByText(/^Compacting/).first()).toBeVisible();
+  await expect(button("Compact now")).toBeDisabled();
+  await shot("compacting");
+  await page.evaluate(() => globalThis.goingBack.compacted());
+  await expect(page.getByText("Context compacted").first()).toBeVisible();
+  await expect(page.getByText(/^Compacting/)).toHaveCount(0);
+  await expect(button("Context · 11% used")).toBeVisible();
+  check("Compact now shows that it goes on until the agent there is done", true);
+
   // The plan that waits stands above its bar, though the steps before it are folded.
   await open("?plan");
   await expect(page.getByText(/^Working for/)).toBeVisible();
@@ -91,4 +153,21 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   check("A plan can be read while it waits for the person", read.y + read.height <= bar.y, JSON.stringify({ read, bar }));
   await shot("plan");
 
+  // The turn waits for the person: there is a message to send, and nothing to stop.
+  await expect(button("Stop agent")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Message" }).fill("Stop after two minutes, please.");
+  await expect(button("Approve with note")).toBeVisible();
+  await shot("plan-note");
+  await button("Send message").click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
+  const refused = await page.evaluate(() => globalThis.goingBack.calls);
+  check("A message refuses the waiting plan and is sent to be planned again", refused.join() === 'answer {"decision":"deny"},save {"text":"Stop after two minutes, please.","modeId":"plan"}', refused.join());
+  await expect(button("Approve with note")).toHaveCount(0);
+
+  await open("?plan");
+  await page.getByRole("textbox", { name: "Message" }).fill("Then run the tests.");
+  await button("Approve with note").click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
+  const approved = await page.evaluate(() => globalThis.goingBack.calls);
+  check("Approve takes what is written along, and not to be planned", approved.join() === 'answer {"decision":"allow"},save {"text":"Then run the tests."}', approved.join());
 }

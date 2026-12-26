@@ -8,15 +8,15 @@ import { requestMachineSettings } from "../settings/settings-navigation";
 import { useRemoteAgents } from "./offered-agents";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 
-/** Opens a computer's page in Settings. Undefined for anyone it isn't for: it belongs to its owner, or to an organization's administrators. */
-export function useMachinePage(hostId: string | null, active: boolean): (() => void) | undefined {
+/** Opens a computer's page in Settings, at the row of an agent where one is named. Undefined for anyone it isn't for: it belongs to its owner, or to an organization's administrators. */
+export function useMachinePage(hostId: string | null, active: boolean, provider?: string): (() => void) | undefined {
   const machine = useRemoteMachines().find(row => row.hostId === hostId), dispatch = useWorkspaceDispatch();
   const administered = useAdministeredMachines(active && !!machine?.organizationId);
   const allowed = !!hostId && !!machine && (machine.organizationId === null || administered.has(hostId));
   return useMemo(() => allowed ? () => {
-    requestMachineSettings(hostId);
+    requestMachineSettings(hostId, provider);
     dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
-  } : undefined, [allowed, dispatch, hostId]);
+  } : undefined, [allowed, dispatch, hostId, provider]);
 }
 
 /** On an organization's computer only its administrators install agents and sign them in. */
@@ -40,7 +40,7 @@ function lastTurnFailed(chatId: string): boolean {
 export function useRemoteAgentSignIn(chatId: string | undefined, agentId: string | null, active: boolean): (() => void) | undefined {
   const target = useMemo(() => { try { return parseRemoteScopedId(chatId); } catch { return null; } }, [chatId]);
   const failed = useSyncExternalStore(onRemoteRouterChange, useCallback(() => !!target && !!chatId && lastTurnFailed(chatId), [chatId, target]), () => false);
-  const hostId = active && failed ? target!.hostId : null, open = useMachinePage(hostId, active);
+  const hostId = active && failed ? target!.hostId : null, open = useMachinePage(hostId, active, agentId ?? undefined);
   const row = useRemoteAgents(open ? hostId : null)?.agents.find(({ provider }) => provider === agentId);
   useEffect(() => {
     const bridge = open && hostId ? activeRemoteHostBridge() : null;

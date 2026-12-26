@@ -51,7 +51,7 @@ import { CodexAppServerAdapter, modePolicyFor } from "../app-server-adapter";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { codexHostSandboxArgs } from "../host-sandbox";
+import { codexHostHidden, codexHostSandboxArgs } from "../host-sandbox";
 import { hostProjectRoots } from "../../shared/host-project-roots";
 
 const adapters: CodexAppServerAdapter[] = [];
@@ -350,6 +350,21 @@ describe("codexHostSandboxArgs", () => {
     const given = [".aws", "elsewhere/.aws", ".config/gh", "elsewhere/.config/gh", ".gnupg", ".netrc", ".azure/cli"];
     expect(hides("linux", ...given.map(name => at(name)))).toEqual(all("elsewhere/.aws", "elsewhere/.config/gh"));
     expect(hides("darwin", ...given.map(name => at(name)))).toEqual(all(...given));
+  });
+
+  // On Linux its sandbox starts Codex once more inside: with all of the folder hidden no command ran.
+  it("on Linux leaves the folder with this session's own Codex in sight, and names what lies beside it, but not what comes and goes in there", () => {
+    const own = at(".zeros-host"), codex = path.join(own, "agent-runtimes", "codex", "1", "bin", "codex"), named = (platform: NodeJS.Platform, program?: string) =>
+      codexHostHidden([own, at(".zeros-cli-dev")], checkout, platform, program).map(entry => path.relative(home, entry));
+    for (const dir of [path.dirname(codex), path.join(own, "antigravity")]) mkdirSync(dir, { recursive: true });
+    for (const file of [codex, path.join(own, "agents.json"), path.join(own, "agent-runtimes", "claude.lock")]) writeFileSync(file, "");
+    symlinkSync(codex, at("codex"));
+    const beside = [".zeros-host/agents.json", ".zeros-host/antigravity", ".zeros-cli-dev"];
+    expect(named("linux", codex)).toEqual(beside);
+    expect(named("linux", at("codex"))).toEqual(beside);
+    expect(named("linux", "/usr/bin/codex")).toEqual([".zeros-host", ".zeros-cli-dev"]);
+    expect(named("linux")).toEqual([".zeros-host", ".zeros-cli-dev"]);
+    expect(named("darwin", codex)).toEqual([".zeros-host", ".zeros-cli-dev"]);
   });
 
   it("still names what is hidden in the checkout", () => {

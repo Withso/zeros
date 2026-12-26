@@ -51,11 +51,14 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   if (kept && db.prepare("SELECT 1 FROM host_kept_approvals").get()) throw new Error("A schema 7 host cannot preserve what people allowed for longer.");
   const told = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 37").get();
   if (told && db.prepare("SELECT 1 FROM host_results_told").get()) throw new Error("A schema 7 host cannot preserve what a chat was told of its work elsewhere.");
+  const brought = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 39").get();
+  if (brought && db.prepare("SELECT 1 FROM host_attachments").get()) throw new Error("A schema 7 host cannot preserve the files that came with a message.");
   const people = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 21").get();
   if (people && db.prepare("SELECT 1 FROM host_directory UNION ALL SELECT 1 FROM host_prompt_states UNION ALL SELECT 1 FROM host_device_consents").get())
     throw new Error("A schema 7 host cannot preserve an enrollment, a waiting message or a device's consents.");
   db.exec(`
     BEGIN IMMEDIATE;
+    ${brought ? "DROP TABLE host_prompt_attachments; DROP TABLE host_attachments;" : ""}
     ${standing ? "DROP TABLE host_github_standing;" : ""}
     ${told ? "DROP TABLE host_results_told;" : ""}
     ${rewound ? "DROP TABLE host_chat_rewinds;" : ""}

@@ -95,6 +95,7 @@ import { buildTerminalMentions } from "../terminal-mentions";
 import { terminalAttachmentName, terminalTitle } from "../../../shell/terminal/terminal-chat-attach";
 import { TERMINAL_OUTPUT_SOURCE, terminalOutputText } from "../../../shell/terminal/terminal-chat-output";
 import { workspacePathScore } from "@zeros/protocol/workspace-paths";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import { slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
@@ -146,6 +147,9 @@ export interface UseComposerEditorOpts {
   /** False while a retained chat is hidden, so reconstructed image pills do
    *  not acquire and pin full-resolution disk blobs. Defaults true. */
   attachmentImagesActive?: boolean;
+  /** Whether a picture opens large. As `attachmentImagesActive` when left out:
+   *  a chat whose own editor is off can still show its transcript's pictures. */
+  previewsActive?: boolean;
   /** Stage attachments into <cwd>/.context/ as they are added (default). Set
    *  false where cwd is not the attachments' workspace, such as the dispatcher
    *  composing on the trunk before the worktree exists; the send path stages
@@ -153,11 +157,17 @@ export interface UseComposerEditorOpts {
   stageIntoContextGraph?: boolean;
   /** Create drafts must recover independently of a native source or workspace. */
   portableAttachmentSources?: boolean;
+  /** The files go to another computer whose workspace isn't there yet. */
+  forComputer?: boolean;
   /** No workspace exists yet in cloud Create; never discover Local skills there. */
   discoverSkills?: boolean;
-  /** Set where the chat's place takes letters only so far: "/", "@" and "#" stay letters, a long paste stays text, and
-   *  a pasted or dropped file goes here instead of into the message. */
-  lettersOnly?: { onFiles: () => void };
+  /** What the chat's place doesn't take so far. "/", or "@" and "#", then stay letters. Without files a long paste stays text,
+   *  and a pasted or dropped file goes to `files` instead of into the message. */
+  without?: { commands?: true; mentions?: true; files?: () => void };
+  /** Which of the "/" list the chat's place can do. */
+  offersCommand?: (command: AvailableCommand) => boolean;
+  /** The person took these out of the box, and it holds them nowhere else. */
+  onAttachmentsRemoved?: (attachments: ComposerAttachment[]) => void;
   /** A pre-workspace surface can preview sources without opening a file tab. */
   onOpenAttachment?: (attachment: ComposerAttachment) => void;
   /** False before a workspace exists; source references remain removable. */
@@ -351,6 +361,9 @@ export function insertAttachmentsAfter(
   return true;
 }
 
+const attachmentOptions = ({ agentName, agentSupportsImage, modelId, portableAttachmentSources, cwd, forComputer }: UseComposerEditorOpts) =>
+  ({ agentName, agentSupportsImage, modelId, portableSources: portableAttachmentSources, computer: forComputer || !!cwd && !!parseRemoteWorkspaceKey(cwd) });
+
 function looksLikeFileDrag(e: DragEvent | React.DragEvent): boolean {
   const dt =
     (e as DragEvent).dataTransfer ?? (e as React.DragEvent).dataTransfer;
@@ -374,6 +387,7 @@ export function useComposerEditor(
   // the current agent and model.
   const { agentId, cwd, originUrl, availableCommands, placeholder } = opts;
   const attachmentImagesActive = opts.attachmentImagesActive !== false;
+  const previewsActive = opts.previewsActive ?? attachmentImagesActive;
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -435,6 +449,12 @@ export function useComposerEditor(
   }, []);
   const syncContextGraph = useCallback((ed: Editor) => {
     const present = collectAttachmentIds(ed.state.doc);
+    if (!graphSyncSuppressedRef.current && optsRef.current.onAttachmentsRemoved) {
+      const fileOf = (id: string) => attachmentMapRef.current.get(id), recordOf = (a?: ComposerAttachment) => a?.contextAttachmentId ?? a?.id;
+      const left = new Set(present.map(id => recordOf(fileOf(id))));
+      const removed = [...graphIdsRef.current].map(fileOf).filter(a => a !== undefined && !left.has(recordOf(a)));
+      if (removed.length) optsRef.current.onAttachmentsRemoved(removed as ComposerAttachment[]);
+    }
     if (
       graphSyncSuppressedRef.current ||
       optsRef.current.stageIntoContextGraph === false
@@ -478,7 +498,7 @@ export function useComposerEditor(
   browserSelectionRef.current = browserSelection;
 
   const { slashCommands, skillSources } = useSlashCommands({
-    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false, offers: opts.offersCommand,
   });
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
@@ -503,7 +523,7 @@ export function useComposerEditor(
   // filters known paths immediately and asks the warm engine index for the
   // full rank.
   const loadWorkspaceFiles = useCallback(() => {
-    if (optsRef.current.attachmentImagesActive === false) return;
+    if (optsRef.current.attachmentImagesActive === false || optsRef.current.without?.mentions) return;
     const state = store.getSnapshot();
     if (state.open && state.trigger === "@")
       filesSearch.refresh(optsRef.current.cwd, state.query);
@@ -776,7 +796,7 @@ export function useComposerEditor(
       AttachmentNode,
       SkillNode,
       LocalLinkNode,
-      SlashCommandDecoration.configure({ commands: () => optsRef.current.lettersOnly ? [] : slashCommandsRef.current }),
+      SlashCommandDecoration.configure({ commands: () => optsRef.current.without?.commands ? [] : slashCommandsRef.current }),
       ComposerKeymap.configure({
         onSubmit: handleSubmit,
         onEscape: handleEscape,
@@ -796,7 +816,8 @@ export function useComposerEditor(
         getSlashItems,
         getPrItems,
         getStatus,
-        enabled: () => !optsRef.current.lettersOnly,
+        mentionsEnabled: () => !optsRef.current.without?.mentions,
+        commandsEnabled: () => !optsRef.current.without?.commands,
         onMentionOpen: () => {
           if (optsRef.current.attachmentImagesActive !== false)
             filesSearch.refresh(optsRef.current.cwd, filesQueryRef.current);
@@ -854,13 +875,13 @@ export function useComposerEditor(
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
       handlePaste: (view, event) => {
-        const { lettersOnly } = optsRef.current;
-        if (lettersOnly && event.clipboardData?.types.includes("Files")) {
+        const { files: refuseFiles, mentions: lettersOnly } = optsRef.current.without ?? {};
+        if (refuseFiles && event.clipboardData?.types.includes("Files")) {
           event.preventDefault();
-          lettersOnly.onFiles();
+          refuseFiles();
           return true;
         }
-        if (!lettersOnly && pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
+        if (!refuseFiles && pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
           placed => copyCloudAttachmentsRef.current(placed))) return true;
         const pasted = droppedItems(event.clipboardData);
         if (hasDroppedFolder(pasted)) {
@@ -868,7 +889,7 @@ export function useComposerEditor(
           void insertDroppedItemsRef.current(pasted);
           return true;
         }
-        const payload = lettersOnly ? null : classifyComposerPaste(event.clipboardData);
+        const payload = refuseFiles ? null : classifyComposerPaste(event.clipboardData);
         if (!payload) {
           // A paste is its own undo step: never merged with the typing just
           // before it, nor with the typing that follows.
@@ -957,7 +978,7 @@ export function useComposerEditor(
     const ed = editorRef.current;
     if (!ed || ed.isDestroyed) return;
     stageDocIntoGraph(ed);
-  }, [provisioning, cwd, stageDocIntoGraph]);
+  }, [provisioning, cwd, opts.stageIntoContextGraph, stageDocIntoGraph]);
 
   // Attach as frames reads key frames and timeline text on this device and
   // groups them beside the video. A programmatic swap or unmount abandons them.
@@ -989,12 +1010,7 @@ export function useComposerEditor(
           if (!videoStaged()) return;
           if (files.length === 0) { toast.error("No frames could be extracted from this video."); return; }
           const v = optsRef.current;
-          const atts = await filesToAttachments(files, {
-            agentName: v.agentName,
-            agentSupportsImage: v.agentSupportsImage,
-            modelId: v.modelId,
-            portableSources: v.portableAttachmentSources,
-          });
+          const atts = await filesToAttachments(files, attachmentOptions(v));
           const ed = editorRef.current;
           if (!ed || !videoStaged()) return;
           for (const a of atts) attachmentMapRef.current.set(a.id, a);
@@ -1076,12 +1092,7 @@ export function useComposerEditor(
         for (const item of read.filter(Boolean).sort((a, b) => b!.range.from - a!.range.from)) {
           const { range, files } = item!;
           if (!untouched(range)) continue;
-          const atts = await filesToAttachments(files, {
-            agentName: v.agentName,
-            agentSupportsImage: v.agentSupportsImage,
-            modelId: v.modelId,
-            portableSources: v.portableAttachmentSources,
-          });
+          const atts = await filesToAttachments(files, attachmentOptions(v));
           if (!current() || !untouched(range)) continue;
           // The side store must hold the bytes before onUpdate stages the nodes.
           for (const a of atts) attachmentMapRef.current.set(a.id, a);
@@ -1107,13 +1118,7 @@ export function useComposerEditor(
       const mayFocus = options?.focus === false ? () => false : captureDeferredFocus(ed.view.dom);
       const v = optsRef.current;
       const picked = Array.from(files ?? []);
-      const atts = await filesToAttachments(picked, {
-        agentName: v.agentName,
-        agentSupportsImage: v.agentSupportsImage,
-        modelId: v.modelId,
-        portableSources: v.portableAttachmentSources,
-        pasted: options?.pasted,
-      });
+      const atts = await filesToAttachments(picked, { ...attachmentOptions(v), pasted: options?.pasted });
       if (atts.length === 0) return;
       if (editorRef.current !== ed || ed.isDestroyed || optsRef.current.cwd !== v.cwd) return;
       for (const a of atts) {
@@ -1187,11 +1192,7 @@ export function useComposerEditor(
       const ed = editorRef.current;
       if (!ed || ed.isDestroyed) return;
       const v = optsRef.current;
-      const attachment = longPasteToAttachment(text, {
-        agentName: v.agentName,
-        agentSupportsImage: v.agentSupportsImage,
-        modelId: v.modelId,
-      });
+      const attachment = longPasteToAttachment(text, attachmentOptions(v));
       // The side-store write MUST precede the editor transaction: onUpdate
       // synchronously diffs this new node into the context graph and needs its
       // bytes to be available during that same call stack.
@@ -1238,7 +1239,7 @@ export function useComposerEditor(
       // Replace-in-place: attaching the full transcript of a chat whose
       // concise one is already staged must swap the chip, not add a rival.
       removeBySourceKey(ed, input.sourceKey);
-      const attachment = textFileAttachment(input.name, input.text);
+      const attachment = textFileAttachment(input.name, input.text, undefined, attachmentOptions(optsRef.current).computer);
       const { id, mimeType } = attachment;
       attachmentMapRef.current.set(id, {
         ...attachment,
@@ -1325,7 +1326,7 @@ export function useComposerEditor(
       onDragEnter: (e: React.DragEvent) => {
         if (!looksLikeFileDrag(e)) return;
         e.preventDefault();
-        if (optsRef.current.lettersOnly) return;
+        if (optsRef.current.without?.files) return;
         dragDepth.current += 1;
         setDragActive(true);
       },
@@ -1345,7 +1346,7 @@ export function useComposerEditor(
         e.preventDefault();
         dragDepth.current = 0;
         setDragActive(false);
-        if (optsRef.current.lettersOnly) { optsRef.current.lettersOnly.onFiles(); return; }
+        if (optsRef.current.without?.files) { optsRef.current.without.files(); return; }
         const tree = readWorkspacePathDrag(e.dataTransfer);
         if (tree) {
           if (tree.owner !== optsRef.current.cwd) return;
@@ -1374,7 +1375,7 @@ export function useComposerEditor(
   const previewOpen = preview !== null;
   const previewGallery = (preview?.items.length ?? 0) > 1;
   useEffect(() => {
-    if (!attachmentImagesActive) { closePreview(); return; }
+    if (!previewsActive) { closePreview(); return; }
     if (!previewOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") closePreview();
@@ -1393,7 +1394,7 @@ export function useComposerEditor(
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("keydown", onArrow, true);
     };
-  }, [previewOpen, previewGallery, closePreview, stepPreview, attachmentImagesActive]);
+  }, [previewOpen, previewGallery, closePreview, stepPreview, previewsActive]);
 
   const serialize = useCallback((): ComposerSerialized | null => {
     const ed = editorRef.current;
@@ -1560,7 +1561,7 @@ export function useComposerEditor(
   );
 
   const imagePreviewOverlay =
-    attachmentImagesActive && preview && typeof document !== "undefined"
+    previewsActive && preview && typeof document !== "undefined"
       ? createPortal(
           <div data-zeros-root="">
             <div

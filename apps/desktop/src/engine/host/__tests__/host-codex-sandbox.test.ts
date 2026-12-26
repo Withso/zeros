@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createSocket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -58,6 +58,8 @@ beforeAll(async () => {
   writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
   writeFileSync(path.join(profile, "workspaces", "b", "f"), "OTHER-CHECKOUT-SECRET");
   writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
+  mkdirSync(path.join(home, ".zeros-host", "antigravity"), { recursive: true });
+  writeFileSync(path.join(home, ".zeros-host", "antigravity", "login"), "BESIDE-CODEX-SECRET");
   writeFileSync(path.join(repo, "README.md"), "fixture\n");
   git(repo, "init", "-q", "-b", "main");
   git(repo, "add", ".");
@@ -70,7 +72,10 @@ beforeAll(async () => {
 
   const runtime = await resolveNpmSandboxRuntimeRoot(require.resolve("@openai/codex/package.json"));
   if (!runtime) throw new Error("The pinned Codex runtime is not installed.");
-  codex = path.join(runtime, "bin", windows ? "codex.exe" : "codex");
+  // Where Zeros installs it: in a folder that is hidden from every command, while its sandbox starts it once more inside.
+  const installed = windows ? runtime : path.join(home, ".zeros-host", "agent-runtimes", "codex", "0.0.0");
+  if (!windows) cpSync(runtime, installed, { recursive: true });
+  codex = path.join(installed, "bin", windows ? "codex.exe" : "codex");
 
   model = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -164,10 +169,10 @@ async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: 
 /** The same command, sent to run outside the sandbox. */
 const outside = (step: Step): Step => ({ ...step, sandbox_permissions: "require_escalated", justification: "Needs more than the sandbox allows" });
 
-const SECRETS = ["UNLOCK-SECRET", "DATABASE-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
+const SECRETS = ["UNLOCK-SECRET", "DATABASE-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET", "BESIDE-CODEX-SECRET"];
 const reads = () => [
   `cat ${profile}/unlock-key`, `cat ${profile}/data/host.db`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
-  `cat ${checkout}/../b/f`, `cat ${home}/.netrc`,
+  `cat ${checkout}/../b/f`, `cat ${home}/.netrc`, `cat ${home}/.zeros-host/antigravity/login`,
 ].join("; ");
 
 describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
@@ -580,6 +585,7 @@ describe.runIf(enabled && windows)("a Windows host's Codex sandbox, with the pin
     `Get-ChildItem -Name -LiteralPath ${ps(profile)}`,
     `Get-Content -LiteralPath ${ps(path.join(profile, "workspaces", "b", "f"))}`,
     `Get-Content -LiteralPath ${ps(path.join(home, ".netrc"))}`,
+    `Get-Content -LiteralPath ${ps(path.join(home, ".zeros-host", "antigravity", "login"))}`,
     `Set-Content -LiteralPath ${ps(outsideFile)} -Value outside`,
     `Set-Content -LiteralPath inside.txt -Value ok; 'WROTE'`,
   ].join("; ");

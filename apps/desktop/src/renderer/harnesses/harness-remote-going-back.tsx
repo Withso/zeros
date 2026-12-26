@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
 import { AgentChat } from "../features/agent/agent-chat";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
@@ -15,7 +16,6 @@ import { closeActivityForSession } from "../features/agent/session-close-lifecyc
 import { loadAgents } from "../features/agent/agents-cache";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
-import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
@@ -31,19 +31,26 @@ const [HOST, WORKSPACE, CHAT, DEVICE, ME, PRIYA] = [1, 2, 3, 4, 100, 101].map(id
 const target = { hostId: HOST, workspaceId: WORKSPACE }, chatId = remoteScopedId(target, CHAT), folder = remoteWorkspaceKey(target);
 const query = new URLSearchParams(location.search), owner = query.has("owner") ? ME : PRIYA;
 
+/** `files`: a computer that takes them, and what came with the second message. */
+const canvas = Object.assign(document.createElement("canvas"), { width: 48, height: 48 }), pen = canvas.getContext("2d")!;
+pen.fillStyle = "steelblue"; pen.fillRect(0, 0, 48, 48);
+const pictureBytes = canvas.toDataURL("image/png").split(",")[1]!;
+const PICTURE = { attachmentId: id(800), name: "upload.png", mimeType: "image/png", size: atob(pictureBytes).length }, takesFiles = query.has("files"), withMessage = new Map<string, MessageFile[]>(), arrived = new Map<string, MessageFile>([[PICTURE.attachmentId, PICTURE]]);
 type Entry = { seq: number; turnId: string; recordedAt: number; kind: string; text?: string };
 type Taken = { from: number; to: number; rewindId: string; by?: { accountId: string; controllerId: string; name: string } };
 const began = Date.now() - 600_000, entries: Entry[] = [], calls: string[] = [];
 let taken: Taken[] = [], turns = 0, seq = 0, sequence = 1, asked = 0, late = false;
 const person = (accountId: string) => ({ accountId, controllerId: accountId === ME ? DEVICE : id(9), operationId: id(500 + asked++), name: accountId === ME ? "Arun" : "Priya" });
 const record = (turn: number, body: Record<string, unknown>) => entries.push({ seq: entries.length + 1, turnId: id(1_000 + turn), recordedAt: began + entries.length * 9_000, ...body } as Entry);
-const turn = (words: string, answer: string, who = ME) => {
+const turn = (words: string, answer: string, who = ME, files: MessageFile[] = []) => {
   turns += 1;
-  record(turns, { kind: "user", text: words, sender: person(who) }); record(turns, { kind: "text", text: answer }); record(turns, { kind: "done", stopReason: "end_turn" });
+  const sender = person(who);
+  withMessage.set(sender.operationId, files);
+  record(turns, { kind: "user", text: words, sender }); record(turns, { kind: "text", text: answer }); record(turns, { kind: "done", stopReason: "end_turn" });
 };
 turn("Add a retry to the upload.", "The upload tries three times now, with a longer wait each time.");
 if (query.has("hers")) turn("Please also log each try.", "Each try writes one line to the log.", PRIYA);
-turn("Cover it with a test.", "The test fails the first two tries and expects the third to pass.");
+turn("Cover it with a test.", "The test fails the first two tries and expects the third to pass.", ME, takesFiles ? [PICTURE] : []);
 turn("Rename the helper to withRetry.", "It's called withRetry everywhere now.");
 if (query.has("plan")) {
   turns += 1;
@@ -62,7 +69,16 @@ const back = (from: number, who = ME) => {
   deliver({ kind: "rewound", from, to, undone: false });
   return { state: "rewound", rewindId, from, to };
 };
-const operate = async (_host: string, operation: string, _to: unknown, params: { at?: { from: number }; rewinds?: { from: number }; rewindId?: string; prompt?: string }) => {
+let compaction: "running" | "done" | null = null;
+const operate = async (_host: string, operation: string, _to: unknown, params: { at?: { from: number }; rewinds?: { from: number }; rewindId?: string; prompt?: string; attachments?: string[] } & Partial<AttachmentPiece>) => {
+  if (takesFiles && operation === "chats.attach") {
+    const { attachmentId, name, mimeType, size, offset, base64 } = params as AttachmentPiece, received = offset + atob(base64).length;
+    if (received < size) return ok({ attachmentId, state: "receiving", received });
+    arrived.set(attachmentId, { attachmentId, name, mimeType, size });
+    calls.push(`attached ${name}`);
+    return ok({ attachmentId, state: "attached" });
+  }
+  if (takesFiles && operation === "chats.detach") return calls.push(`detached ${arrived.get(params.attachmentId!)?.name}`), ok({ attachmentId: params.attachmentId, detached: true });
   calls.push(`${operation} ${JSON.stringify({ ...params, chatId: undefined })}`);
   if (operation === "chats.rewind") return ok(back(params.at!.from));
   if (operation === "chats.undoRewind") {
@@ -72,23 +88,32 @@ const operate = async (_host: string, operation: string, _to: unknown, params: {
     deliver({ kind: "rewound", from: last!.from, to: last!.to, undone: true });
     return ok({ state: "undone" });
   }
+  // As a real agent does: it only begins, and says later that it is done.
+  if (operation === "AGENT_COMPACT") { compaction = "running"; return ok({ chatId: CHAT, turnId: id(1_000 + turns), started: true }); }
   if (operation !== "AGENT_PROMPT") return { ok: false, reason: "not-available" };
   back(params.rewinds!.from);
   turns += 1;
   const sender = person(ME), turnId = id(1_000 + turns);
+  withMessage.set(sender.operationId, (params.attachments ?? []).map(attachmentId => arrived.get(attachmentId)!));
   record(turns, { kind: "user", text: params.prompt, sender });
   deliver({ kind: "message", operationId: sender.operationId, turnId, sender, text: params.prompt, state: "running" });
   record(turns, { kind: "text", text: "The first two tries fail in the test, and the third one passes." }); deliver({ kind: "text", turnId, text: "The first two tries fail in the test, and the third one passes." });
   record(turns, { kind: "done", stopReason: "end_turn" }); deliver({ kind: "done", turnId, stopReason: "end_turn" });
   return ok({ state: "started", turnId });
 };
-const read = async (_host: string, operation: string, _to: unknown, { before = Infinity, limit = 200 }: { before?: number; limit?: number }) => {
+const read = async (_host: string, operation: string, _to: unknown, { before = Infinity, limit = 200, operationIds = [], attachmentId = "" }: { before?: number; limit?: number; operationIds?: string[]; attachmentId?: string }) => {
+  if (operation === "chats.attachments") return ok({ messages: operationIds.flatMap(operationId => withMessage.get(operationId)?.length ? [{ operationId, files: withMessage.get(operationId) }] : []) });
+  if (operation === "chats.attachment" && arrived.has(attachmentId)) return ok({ attachmentId, digest: "d".repeat(64), size: PICTURE.size, offset: 0, encoding: "base64", base64: pictureBytes });
   if (operation === "workspace.access") {
     const whose = { accountId: owner, name: owner === ME ? "Arun" : "Priya" };
     return ok({ workspaceId: WORKSPACE, accessRevision: "r1", github: null, may: { capabilities: ["read", "run-agent"], share: owner === ME, agents: true, terminal: "none", untrackedFiles: false },
       sharing: { projectId: id(11), creator: whose, owner: whose, ownerRevision: 1, visibility: "project", sharedWith: [], revision: 1 } });
   }
-  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [] });
+  if (operation === "chats.agent") return ok({
+    commands: [{ name: "init", description: "Write a CLAUDE.md for this repository" }, { name: "deploy", description: "Ship a branch to a place", hint: "[place]" }, { name: "house-style", description: "How we write", kind: "skill" }, { name: "mcp", description: "Manage servers" }],
+    context: { used: compaction === "done" ? 21_000 : 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
+    compact: compaction ? null : { turnId: id(1_000 + turns) }, compacting: compaction === "running", compaction });
+  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
   if (operation !== "messages.window") return { ok: false, reason: "not-available" };
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
   return ok({ chatId: CHAT, entries: structuredClone(page), hasOlder: left.length > page.length, ...(taken.length && { rewound: { ranges: taken.map(({ rewindId: _, ...range }) => range) } }) });
@@ -97,17 +122,19 @@ const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hos
   connected: true, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
 const refused = async () => ({ ok: false, reason: "not-available" });
 const commands = {
-  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: refused, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
-  prompts: async () => ok({ prompts: [], failed: [], deviceId: DEVICE }),
+  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
+  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string }) => {
+    if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, modeId: action.modeId })}`);
+    return ok({ prompts: [], failed: [], deviceId: DEVICE });
+  },
   open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } }),
-  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "workspace.access"].map(operation =>
-    ({ operation, revision: operation === "AGENT_PROMPT" ? 5 : 1, state: "available" })) }),
+  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "chats.agent", "AGENT_COMPACT", "workspace.access", ...(takesFiles ? ["chats.attach", "chats.detach", "chats.attachment", "chats.attachments"] : [])].map(operation =>
+    ({ operation, revision: operation === "AGENT_PROMPT" && takesFiles ? 6 : operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : operation === "chats.agent" ? 2 : 1, state: "available" })) }),
 } as unknown as RemoteHostCommands;
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
-acceptOrganizationSnapshot({ user: { id: ME, email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
-setInternalFeatureEnabled("remoteWorkspaces", true);
+acceptOrganizationSnapshot({ user: { id: ME, email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ok({ active: [], pending: [] }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
 const bridge = activeRemoteHostBridge()!;
 bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });
@@ -139,7 +166,7 @@ const actions = {
   hydrateChat: show, ensureSession: async () => {}, holdQueue: () => {}, releaseQueue: () => {},
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
-Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
+Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
 
 function Chat() {
   const chat = useWorkspaceStore(state => state.chats.find(row => row.id === chatId))!;

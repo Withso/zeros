@@ -6,7 +6,7 @@ import { IconButton } from "../../shared/ui/primitives/icon-button";
 export function CopyableCode({ value, label }: { value: string; label?: string }) {
   return (
     <div className="border-border1 flex min-h-8 items-center justify-between gap-2 rounded-md border px-3 py-0.5">
-      <code className="text-fg1 min-w-0 truncate font-mono text-xs">{value}</code>
+      <code className="text-fg1 min-w-0 break-words font-mono text-xs">{value}</code>
       {label && (
         <IconButton
           size="compact"

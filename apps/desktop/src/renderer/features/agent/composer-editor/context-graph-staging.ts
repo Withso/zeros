@@ -66,6 +66,7 @@ import { isNativeRuntime } from "../../../platform/runtime";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { RECONSTRUCTED_ATTACHMENT_ID_PREFIX } from "./reconstruct";
 import type { ComposerAttachment } from "../composer-attachments";
+import { RemoteFileError, RemoteFileTakenOut } from "../../../platform/bridge/remote-attachments";
 
 /** What one doc change means for the graph. `nextIds` is the state to carry
  *  into the next diff whether or not any IO happens. Stage-only by design —
@@ -206,7 +207,8 @@ function reportStagingFailure(
   console.warn(
     `[Zeros] context-graph staging failed in ${cwd} for "${filename}": ${message}`,
   );
-  if (!isNativeRuntime()) return;
+  if (!isNativeRuntime() || err instanceof RemoteFileTakenOut) return;
+  if (err instanceof RemoteFileError) return void toast.error(`“${filename}” isn’t attached`, { id: `context-graph-staging:${cwd}`, description: message });
   if (notifiedFailureCwds.has(cwd)) return;
   notifiedFailureCwds.add(cwd);
   toast.error(`"${filename}" couldn't be added to the context graph`, {

@@ -1230,7 +1230,7 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const instructions = parent ? undefined : await this.instructions?.().catch(() => undefined);
+        const instructions = parent ? undefined : [await this.instructions?.().catch(() => undefined), route.workspaceTools?.brief].filter(Boolean).join("\n\n");
         this.assertCurrent(route);
         const native = await driver.open({ ...(parent ? {
           botParent: parent.projectless ? "projectless" : true, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,

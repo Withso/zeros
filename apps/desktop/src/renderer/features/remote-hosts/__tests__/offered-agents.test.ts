@@ -4,7 +4,7 @@ import { HOST_SESSION_PROVIDERS } from "../../../../engine/host/operation-params
 import { hostModes } from "../../../../engine/host/session-modes";
 import { coerceModeIdForModel, modelsForAgent, permissionMenuItems, resolveModelOption } from "../../agent/model-catalog";
 import { getModelPreference, setModelPreference } from "../../agent/model-preferences";
-import { agentReason, configuredModel, currentRemoteMode, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, shownModes, waitsForAgent } from "../offered-agents";
+import { agentNeedsHelp, agentReason, configuredModel, currentRemoteMode, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, shownModes, uncheckedAgents, waitsForAgent } from "../offered-agents";
 
 const OPUS = { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh"], speeds: ["fast"] } satisfies RemoteAgentModel;
 const agent = (provider: RemoteAgentRow["provider"], ...models: RemoteAgentModel[]): RemoteAgentRow =>
@@ -108,6 +108,8 @@ it("shows a chat on Auto with Haiku in Accept Edits, as Local does, and keeps it
 it("offers an agent whose program comes with the first message, and says what a message waits for", () => {
   const absent = (coming?: RemoteAgentRow["coming"]): RemoteAgentRow => ({ provider: "claude", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"], ...(coming && { coming }) });
   const says = (row: RemoteAgentRow) => [agentReason(row), waitsForAgent(row, "studio-linux")];
+  // Settings is offered only where somebody has to do something.
+  expect([absent({}), absent({ failed: "no-space" }), absent({ failed: "cancelled" }), absent({ failed: "not-started" })].map(agentNeedsHelp)).toEqual([false, true, true, true]);
   expect(says(absent({}))).toEqual([undefined, "Starts when Claude is ready on studio-linux."]);
   expect(says(absent({ failed: "no-space" }))).toEqual([undefined, "Starts when Claude is ready on studio-linux. There isn’t enough space there now."]);
   expect(says(absent({ failed: "download-failed" }))).toEqual([undefined, "Starts when Claude is ready on studio-linux. The download failed and is tried again."]);
@@ -123,4 +125,17 @@ it("offers an agent whose program comes with the first message, and says what a 
   // It came, and nobody is signed in to it.
   expect(says({ ...claude, signIn: "signed-out", unavailable: ["signed-out"] })).toEqual(["Not signed in there", "Starts when Claude is signed in on studio-linux."]);
   expect(says(claude)).toEqual([undefined, undefined]);
+});
+
+it("says that an agent couldn't be checked, never that somebody has to sign in again or install it", () => {
+  const unchecked = { ...claude, signIn: "unverified", unavailable: ["unverified"] } satisfies RemoteAgentRow, codex = { ...agent("codex"), signIn: "unverified", unavailable: ["unverified"] } satisfies RemoteAgentRow;
+  const missing = { ...agent("cursor"), runtime: null, signIn: "unavailable", unavailable: ["not-installed"] } satisfies RemoteAgentRow, out = { ...agent("opencode"), signIn: "signed-out", unavailable: ["signed-out"] } satisfies RemoteAgentRow;
+  expect([agentReason(unchecked), waitsForAgent(unchecked, "studio-linux"), agentNeedsHelp(unchecked)]).toEqual(["Couldn’t be checked there", "Couldn’t check Claude on studio-linux.", true]);
+  // Its version was read and its settings weren't: that is no missing sign-in either.
+  expect(agentReason({ ...claude, unavailable: ["unverified"] })).toBe("Couldn’t be checked there");
+  // Nobody may use it there, or it doesn't run there: looking again changes nothing.
+  expect([agentReason({ ...unchecked, allowed: false }), agentReason({ ...unchecked, unavailable: ["unsupported-platform", "unverified"] })]).toEqual(["Not allowed there", "Not available there"]);
+  for (const manages of [true, false]) expect([[missing, out, unchecked], [unchecked, codex]].map(rows => noAgentReady(rows, "studio-linux", manages))).toEqual(["Couldn’t check Claude on studio-linux.", "Couldn’t check the agents on studio-linux."]);
+  expect([uncheckedAgents([missing, out, unchecked]), uncheckedAgents([missing, out])]).toEqual([[unchecked], []]);
+  expect(noAgentReady([missing, out], "studio-linux", true)).toBe("Sign in an agent on studio-linux first.");
 });

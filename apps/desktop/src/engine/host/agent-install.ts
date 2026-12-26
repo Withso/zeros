@@ -1,15 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, statfs, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, statfs, unlink } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
-import { agentReleases, claudeLibraries, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
+import { agentReleases, claudeLibraries, githubCliReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
+import { renameReadOnlyFolder } from "../agents/rename-folder";
+import { renamePatiently } from "./move-folder";
 import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
@@ -27,6 +29,8 @@ const SILENT_MS = 60_000;
 const SPARE_BYTES = 64 * 1024 * 1024;
 const SCRATCH = ".install-";
 const run = promisify(execFile);
+/** The disk is full, or what this account may use of it. */
+const noRoom = (error: unknown) => ["ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 export interface InstallOptions {
   home: string;
@@ -44,7 +48,7 @@ export interface InstallOptions {
   freeBytes?(folder: string): Promise<number>;
 }
 
-const releasesOf = (part: InstalledPart) => part === "claude-library" ? claudeLibraries : agentReleases(part);
+const releasesOf = (part: InstalledPart) => part === "claude-library" ? claudeLibraries : part === "gh" ? githubCliReleases() : agentReleases(part);
 const runtimes = (home: string) => join(dirname(hostAgentSettingsFile(home)), "agent-runtimes");
 /** One folder per version, as earlier versions of Zeros made them: one that went back finds its own again. */
 export const agentFolder = (home: string, provider: InstalledPart, release: AgentRelease) => join(runtimes(home), provider, release.version, release.system);
@@ -66,7 +70,7 @@ export async function managedAgent(home: string, provider: InstallableAgent): Pr
   return undefined;
 }
 
-async function digestOf(file: string, algorithm = "sha256"): Promise<string | null> {
+export async function digestOf(file: string, algorithm = "sha256"): Promise<string | null> {
   const hash = createHash(algorithm);
   try { await pipeline(createReadStream(file), hash); } catch { return null; }
   return hash.digest("hex");
@@ -102,7 +106,7 @@ export async function installAgent(provider: InstalledPart, options: InstallOpti
   } catch (error) {
     if (signal?.aborted) throw new AgentInstallError("cancelled");
     if (error instanceof AgentInstallError) throw error;
-    throw new AgentInstallError((error as NodeJS.ErrnoException).code === "ENOSPC" ? "no-space" : "failed");
+    throw new AgentInstallError(noRoom(error) ? "no-space" : "failed");
   } finally {
     options.progress?.(null);
     unlock?.();
@@ -138,9 +142,9 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
   const parent = dirname(root);
   // Only the holder of the lock works here, so any other scratch folder was left by a run that was killed.
   for (const name of await readdir(parent)) if (name.startsWith(SCRATCH)) await discard(join(parent, name));
-  const { bavail, bsize } = options.freeBytes ? { bavail: await options.freeBytes(parent), bsize: 1 } : await statfs(parent);
+  const free = async () => options.freeBytes ? options.freeBytes(parent) : statfs(parent).then(({ bavail, bsize }) => bavail * bsize);
   const downloads = [release, ...release.also ?? []], bytes = downloads.reduce((sum, one) => sum + one.bytes, 0);
-  if (bavail * bsize < bytes + release.unpackedBytes + SPARE_BYTES) throw new AgentInstallError("no-space");
+  if (await free() < bytes + release.unpackedBytes + SPARE_BYTES) throw new AgentInstallError("no-space");
   // Renamed as a whole at the end. A folder made read-only can still be renamed inside the same parent.
   const stage = await mkdtemp(join(parent, SCRATCH)), executable = join(stage, ...release.executable.split("/"));
   try {
@@ -162,9 +166,14 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
     await options.settled?.();
     options.signal?.throwIfAborted();
     const damaged = await lstat(root).then(() => join(parent, SCRATCH + randomUUID()), () => null);
-    if (damaged) await rename(root, damaged);
-    await rename(stage, root);
+    const move = async (from: string, to: string) => windows ? renamePatiently(from, to) : renameReadOnlyFolder(from, to);
+    if (damaged) await move(root, damaged);
+    await move(stage, root);
     if (damaged) await discard(damaged);
+  } catch (error) {
+    // Neither `tar` nor a program that can't write says that somebody else filled the disk meanwhile.
+    if ((!(error instanceof AgentInstallError) || error.failure === "not-started") && await free() < SPARE_BYTES) throw new AgentInstallError("no-space");
+    throw error;
   } finally { await discard(stage); }
 }
 
@@ -190,7 +199,7 @@ async function fetchTo(file: string, release: AgentDownload, hosts: readonly str
     }, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal: either });
     if (bytes !== release.bytes || hash.digest("hex") !== digest) throw new AgentInstallError("download-failed");
   } catch (error) {
-    if (signal?.aborted || error instanceof AgentInstallError || (error as NodeJS.ErrnoException).code === "ENOSPC") throw error;
+    if (signal?.aborted || error instanceof AgentInstallError || noRoom(error)) throw error;
     throw new AgentInstallError("download-failed");
   } finally { clearTimeout(timer); }
 }
@@ -260,7 +269,7 @@ async function starts(provider: InstalledPart, executable: string, { version }: 
   const own = await mkdtemp(join(parent, SCRATCH));
   // Codex and Claude Code ask Windows for the real profile unless their own folder is named.
   const folders = Object.fromEntries(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR"].map(name => [name, own]));
-  const env = { ...folders, ...(windows ? { SystemRoot: process.env.SystemRoot ?? "" } : { PATH: "/usr/bin:/bin" }), DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
+  const env = { ...folders, ...(windows ? { SystemRoot: process.env.SystemRoot ?? "" } : { PATH: "/usr/bin:/bin" }), DISABLE_UPDATES: "1", GH_TELEMETRY: "false", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
   const [program, ...args] = provider === "claude-library" ? [process.execPath, "--no-global-search-paths", "--input-type=module", "-e", LIBRARY_VERSION, executable] : provider === "cursor" ? [process.execPath, "--no-global-search-paths", "-e", CURSOR_VERSION, executable] : [executable, "--version"];
   const said = await run(program!, args, { cwd: dirname(executable), env, signal, timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32_768, windowsHide: true })
     .then(({ stdout }) => stdout, () => "");

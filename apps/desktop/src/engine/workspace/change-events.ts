@@ -184,6 +184,7 @@ export function dbChangedIncludesOriginator(op: string, result?: unknown): boole
     op === "workspace.rename" ||
     // Design initialization can add files not present in the caller's retained Files and Changes caches.
     op === "design.initialize" ||
+    op === "design.directory.change" ||
     // Design does not update the retained Code view's Git-status cache.
     op === "design.stage" ||
     // Ownership reassignment has no optimistic renderer update.
@@ -212,8 +213,10 @@ export function dbChangedKinds(op: string, result?: unknown): string[] | null {
   if (SETTINGS_MUTATIONS.has(op)) return ["settings"];
   // Recovery can rebind exact and descendant chat folders to a sibling path; peers must refresh both collections.
   if (op === "workspace.restore" || op === "workspace.recover" || op === "workspace.locate") return ["workspaces", "chats"];
-  // Design registration changes affect both main-checkout Git state and private selection.
+  if (op === "design.directory.change" && result && typeof result === "object" && (result as { refused?: unknown }).refused) return null;
+  // Design registration changes affect both the checkout's Git state and private selection.
   if (
+    op === "design.directory.change" ||
     op === "design.renameDirectory" ||
     op === "design.adoptDirectory" ||
     op === "design.removeDirectory"

@@ -1,12 +1,11 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, expect, vi } from "vitest";
+import { join, normalize } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
 import { getWorkspaceById } from "../../git/state";
 import { HostWorkspaceBindings } from "../bindings";
 import { HostCredentialTripwire } from "../credential-sources";
 import { HostWorkspaceAdmin } from "../workspace-removal";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -27,7 +26,7 @@ async function world() {
   return { ...host, locked, cleansUp, remove };
 }
 
-itDirectHost("keeps a workspace that an agent in another one can't see when Git cleans up there", async () => {
+it("keeps a workspace that an agent in another one can't see when Git cleans up there", async () => {
   const w = await world(), one = await w.workspace("arun"), two = await w.workspace("arun"), there = w.checkout(two);
   writeFileSync(join(there, "new.txt"), "staged\n");
   git(there, "add", "new.txt");
@@ -38,10 +37,10 @@ itDirectHost("keeps a workspace that an agent in another one can't see when Git 
   expect(w.cleansUp(one, two, "worktree", "list", "--porcelain")).not.toContain("prunable");
   // Zeros itself still removes one, and only its own.
   expect(await w.remove(two)).toMatchObject({ state: "removed" });
-  expect([existsSync(there), git(w.repo, "worktree", "list").includes(there), existsSync(w.locked(one))]).toEqual([false, false, true]);
+  expect([existsSync(there), normalize(git(w.repo, "worktree", "list")).includes(there), existsSync(w.locked(one))]).toEqual([false, false, true]);
 }, 60_000);
 
-itDirectHost("locks those made before at its next start, and leaves a lock that somebody else made", async () => {
+it("locks those made before at its next start, and leaves a lock that somebody else made", async () => {
   const w = await world(), one = await w.workspace("arun"), two = await w.workspace("arun"), there = w.checkout(two);
   rmSync(w.locked(one)); writeFileSync(w.locked(two), "on a USB disk\n");
   const files = [w.locked(one), w.locked(two)];
@@ -53,5 +52,5 @@ itDirectHost("locks those made before at its next start, and leaves a lock that 
   const admin = new HostWorkspaceAdmin({ bindings: new HostWorkspaceBindings(next.profile.hostDb), identity: next.profile.identity, port: next.services.port as never });
   expect(admin.retire(two, 1)).toBe(true);
   expect(await admin.remove(two, 1, { deleteBranch: false, discardChanges: true })).toEqual({ state: "incomplete" });
-  expect([readFileSync(files[1]!, "utf8"), git(w.repo, "worktree", "list").includes(there), getWorkspaceById(native) !== null]).toEqual(["on a USB disk\n", true, true]);
+  expect([readFileSync(files[1]!, "utf8"), normalize(git(w.repo, "worktree", "list")).includes(there), getWorkspaceById(native) !== null]).toEqual(["on a USB disk\n", true, true]);
 }, 60_000);

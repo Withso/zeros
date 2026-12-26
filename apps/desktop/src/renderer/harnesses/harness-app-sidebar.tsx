@@ -277,7 +277,7 @@ Object.assign(window, {
     for (const fixture of fixtures) acceptCloudWorkspaceDocument({
       ...fixture, teamId: fixture.organizationId, createdBy: membership.user.id, placement: "cloud", status: "stopped", version: 1,
       error: null, createdAt: "2026-09-26T00:00:00Z", updatedAt: "2026-09-26T00:00:00Z", deletedAt: null,
-      capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null },
+      capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null, ...(shortcutHarness ? { designPreview: 1 as const } : {}) },
       repository: { forge: "github.com", owner: "example", name: fixture.name, revision: "refs/heads/main" },
       generation: { number: 1, architecture: "x86_64", resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 }, observedState: "stopped", lastObservedAt: null },
     });

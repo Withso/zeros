@@ -6,6 +6,7 @@ import { HostRewinds } from "../../host/rewinds";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
+import "./pipe-on-windows";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Duplex } from "node:stream";
@@ -28,6 +29,7 @@ import { HostSentWork } from "../../host/sent-work";
 import { HostHandovers } from "../../host/handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
+import { HostAttachments } from "../../host/attachments";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
 import { openHostStateDb } from "../../host/host-db";
@@ -263,7 +265,7 @@ export class Client {
     return this.frames.filter(frame => frame.type === "event") as unknown as EventFrame[];
   }
 
-  async waitFor<T extends Frame>(match: (frame: Frame) => boolean, timeoutMs = 2_000): Promise<T> {
+  async waitFor<T extends Frame>(match: (frame: Frame) => boolean, timeoutMs = process.platform === "win32" ? 20_000 : 2_000): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const found = this.frames.find(match);
@@ -281,7 +283,7 @@ export class Client {
   }
 
   /** Sends one request frame and waits for its result. */
-  async call(type: string, body: Record<string, unknown>, timeoutMs = 2_000): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
+  async call(type: string, body: Record<string, unknown>, timeoutMs?: number): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
     const id = `r${++this.ids}`;
     this.send({ type, id, ...body });
     const frame = await this.waitFor(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
@@ -318,6 +320,8 @@ export async function startHarness(
     directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
     sharedTurns?: boolean;
+    /** Where the files that come with a message lie. */
+    files?: Pick<import("../../host/checkout-attachments").HostCheckoutAttachments, "receive" | "full" | "discard" | "read" | "remove">;
     /** GitHub for programs on a person's own computer. */
     github?: (deps: { db: Database.Database; signer: RemoteDeviceSigner; hostId: string; profileId: string; controllers: HostControllers }, directory: import("../../host/host-directory").HostDirectory) => Pick<ConstructorParameters<typeof HostAdapter>[0], "github" | "standing">;
     accessFrames?: ConstructorParameters<typeof RemoteHostTransport>[0]["directory"];
@@ -360,6 +364,7 @@ export async function startHarness(
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined), rewinds: options.sharedTurns ? new HostRewinds(db, new SqliteTranscriptSenders(db), now) : undefined,
     promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts, sentWork,
     access: directory ?? options.access,
+    attachments: options.files && new HostAttachments(db, options.files as import("../../host/checkout-attachments").HostCheckoutAttachments, bindings, now),
     ...(directory && options.github?.({ db, signer: hostSigner!, hostId, profileId: PROFILE, controllers }, directory)),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });

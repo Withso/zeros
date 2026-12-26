@@ -45,10 +45,10 @@ it.each<[string, object[], string[], boolean]>([
   ["one this Mac doesn't have", [], [HOST], false],
 ])("opens the page of %s: %#", (_, machines, administered, opens) => {
   Object.assign(there, { machines, administered: new Map(administered.map(id => [id, {}])) });
-  const open = hook(() => useMachinePage(HOST, true)).now();
+  const open = hook(() => useMachinePage(HOST, true, "codex")).now();
   expect(!!open).toBe(opens);
   open?.();
-  expect(there.ask.mock.calls).toEqual(opens ? [[HOST]] : []);
+  expect(there.ask.mock.calls).toEqual(opens ? [[HOST, "codex"]] : []);
   expect(there.dispatch.mock.calls).toEqual(opens ? [[{ type: "SET_ACTIVE_PAGE", page: "settings" }]] : []);
 });
 
@@ -71,7 +71,7 @@ it("offers to sign in once a turn failed and the computer says that agent isn't 
   act(() => notifyRemoteRouter({ type: "DB_CHANGED" }));
   expect(there.check).toHaveBeenCalledExactlyOnceWith(HOST, { refresh: true });
   now()!();
-  expect(there.ask).toHaveBeenCalledExactlyOnceWith(HOST);
+  expect(there.ask).toHaveBeenCalledExactlyOnceWith(HOST, "claude");
 });
 
 it.each<[string, object, string | undefined, string]>([

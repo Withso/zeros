@@ -18,6 +18,7 @@ import {
 } from "../lib/hosts";
 import type { Env } from "../lib/session";
 import { DEPLOYMENT_MANIFEST_PATH } from "../lib/deployment-manifest.mjs";
+import { INSTALLERS, packageLocation } from "../lib/packages";
 import { previewHealthResponse } from "../lib/preview-environment.mjs";
 
 /** Marketing client routes that must fall back to the SPA entrypoint.
@@ -71,6 +72,18 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (kind === "marketing") {
+    const location = packageLocation(url.pathname);
+    if (location) {
+      return withHeaders(
+        // Never kept, so that it can lead elsewhere from one moment to the next.
+        new Response(null, {
+          status: 302,
+          headers: { location, "cache-control": "no-store" },
+        }),
+        kind,
+        url.pathname,
+      );
+    }
     // App surfaces must not be reachable on the marketing host (would mint
     // host-only cookies on the wrong origin / confuse users).
     if (isAppOnlyPath(url.pathname)) {
@@ -84,6 +97,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     // Serve the assembled marketing SPA (and SPA-fallback known client routes).
     // Do NOT call next() — that would run functions/index.ts on `/`.
     const res = await fetchMarketingAsset(env, request, url);
+    // The two install lines. PowerShell takes them for a text only if they say so.
+    if (res.ok && INSTALLERS.has(url.pathname)) {
+      const text = new Response(res.body, res);
+      text.headers.set("content-type", "text/plain; charset=utf-8");
+      text.headers.set("cache-control", "no-cache");
+      return withHeaders(text, kind, url.pathname);
+    }
     return withHeaders(res, kind, url.pathname);
   }
 

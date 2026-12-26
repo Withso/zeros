@@ -55,7 +55,7 @@ vi.mock("../../features/team/active-team", () => ({
 vi.mock("../../features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://control.test" }));
 vi.mock("../../platform/runtime", () => ({ isLocalDevelopment: () => false }));
 vi.mock("../../features/remote-hosts/open-remote-workspace", () => ({ openRemoteWorkspace: fixture.openRemote, openRemoteLink: fixture.openLink }));
-vi.mock("../../features/settings/internal-features", () => ({ useInternalFeatureActive: () => fixture.computers }));
+vi.mock("../../features/remote-hosts/computers-gate", () => ({ useComputersActive: () => fixture.computers }));
 vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => fixture.open }));
 vi.mock("../../state/use-projects", () => ({
   peekProjects: () => [],

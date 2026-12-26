@@ -1690,6 +1690,17 @@
   cursor: var(--design-tool-cursor, crosshair) !important;
 }
 
+/* A drawing tool draws there too: a press never takes the selection's handles. */
+[data-design-canvas-viewport]:where([data-design-active-tool="frame"], [data-design-active-tool="rectangle"], [data-design-active-tool="text"])
+  :where(
+    [data-design-resize-edge],
+    [data-design-resize-handle],
+    [data-design-radius-handle],
+    [data-design-inline-spacing]
+  ) {
+  pointer-events: none !important;
+}
+
 /* While the canvas pans (Hand tool or a held Space), handles show the hand
  * and a selected live page lets the drag through to the canvas. */
 [data-design-canvas-viewport].cursor-grab
@@ -2174,7 +2185,8 @@
    deadlock hidden documents. Warm outgoing documents stay painted during
    replacement, and an actual load failure remains actionable. A surface
    fill needs no camera-scaled stroke, so a 1,000-frame page adds no
-   per-frame work while panning or zooming. */
+   per-frame work while panning or zooming. A frame can load anew while
+   somebody types in it: that field stays, a hidden one loses the focus. */
 .zd-design-frame:not(:has(
   [data-design-source-buffer="displayed"][data-design-source-ready],
   iframe[data-design-document-buffer="displayed"][data-design-document-ready],
@@ -2189,7 +2201,7 @@
   iframe[data-design-document-buffer="displayed"][data-design-document-ready],
   [data-design-frame-pixels-ready],
   [data-design-frame-load-error]
-)) > * {
+)) > :not([data-design-inline-text-editor]) {
   visibility: hidden;
 }
 /* A frame that could not be shown. Its problem surface is sized in screen

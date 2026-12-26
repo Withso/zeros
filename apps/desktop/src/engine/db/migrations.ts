@@ -14,13 +14,22 @@
 // ──────────────────────────────────────────────────────────
 
 import type Database from "better-sqlite3";
+import { neededStep } from "./migration-backup";
 
-export interface Migration {
-  version: number;
+interface Step {
   name: string;
   /** Idempotency is NOT required — the runner guarantees each runs at most once. */
   up: string;
 }
+type UpTo<Last extends number, Seen extends 0[] = [0], All = never> = Seen["length"] extends Last ? All | Last : UpTo<Last, [...Seen, 0], All | Seen["length"]>;
+/** The steps from before the rule. An app that lacks one of them never opens a database that has it, once it reads the rule at all. */
+type BeforeTheRule = UpTo<57>;
+/**
+ * Every step since says whether the app that lacks it can go on with a database that has it, so that an older version can take
+ * the place of a newer one again. `works` allows a new table, an index on it, and a new column that is empty or has a default:
+ * the steps' own test reads `up` for that. Everything else is `refuses`, and the older app then says why it doesn't open.
+ */
+export type Migration = Step & ({ version: BeforeTheRule; older?: undefined } | { version: number; older: "works" | "refuses" });
 
 /** v1 — the initial unified schema. Folds in what today lives across
  *  state.db (workspaces), zeros-agent-history.db (chats/messages/policies),
@@ -2237,6 +2246,9 @@ function hasDraftWorkspaceViewModeV28(db: Database.Database): boolean {
   return row?.name === "workspace view mode compatibility projection";
 }
 
+/** The last step that an app has to know to work with a database that has all up to `version`. */
+const neededFor = (version: number) => Math.max(...MIGRATIONS.filter(m => m.version <= version && m.older !== "works").map(m => m.version));
+
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -2301,6 +2313,9 @@ export function runMigrations(db: Database.Database): void {
       }
       insert.run(m.version, m.name);
     }
+    // What an app that lacks some of them reads. It runs no step itself and writes nothing here.
+    const last = pending.at(-1)?.version;
+    if (last) db.pragma(`user_version = ${neededStep.write(last, neededFor(last))}`);
   })();
 }
 

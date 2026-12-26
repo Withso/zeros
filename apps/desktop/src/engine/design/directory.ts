@@ -48,13 +48,15 @@ import { projectNameForRoot } from "./host/db-projects";
 import { runGit } from "./host/git-exec";
 import { opSettingsResolve } from "./host/settings-ops";
 import { GitError } from "../git/errors";
-import { designRegistryAtGitRef } from "./metadata-git";
+import { designRegistrationsAtGitRef } from "./metadata-git";
 import { hasInvalidDesignSettings } from "./directory-path";
 import {
   DESIGN_DIRECTORY_REGISTRY_FILES,
+  copiedDesignDirectories,
   designDirectoryFromSettings,
   legacyDesignDirectoryId,
   readDesignDirectoryRegistry,
+  readDesignRegistrations,
   recoverWorkspaceDesignMetadata,
   refreshDesignManifestDiscovery,
   validateDesignSettings,
@@ -550,12 +552,8 @@ export async function discoverDesignDirectories(
         )
       ) {
         readingRegistry = true;
-        const registry = await designRegistryAtGitRef(cwd, ":");
-        directories.push(
-          ...Object.values(registry?.directories ?? {}).map(
-            (entry) => entry.path,
-          ),
-        );
+        const registered = await designRegistrationsAtGitRef(cwd, ":");
+        directories.push(...registered.map((entry) => entry.path));
       }
       for (const dir of directories) found.add(dir);
       // Stat-read-stat: cache this listing only if the index is byte-for-byte
@@ -616,12 +614,8 @@ export async function discoverDesignDirectories(
           stdout.split("\0").includes(file),
         )
       ) {
-        const registry = await designRegistryAtGitRef(cwd, headOid ?? "HEAD");
-        directories.push(
-          ...Object.values(registry?.directories ?? {}).map(
-            (entry) => entry.path,
-          ),
-        );
+        const registered = await designRegistrationsAtGitRef(cwd, headOid ?? "HEAD");
+        directories.push(...registered.map((entry) => entry.path));
       }
       for (const dir of directories) found.add(dir);
       if (headOid) {
@@ -630,13 +624,20 @@ export async function discoverDesignDirectories(
       }
     }
   }
-  for (const entry of Object.values(
-    readDesignDirectoryRegistry(cwd)?.directories ?? {},
-  )) {
+  const { registry, copies } = readDesignRegistrations(cwd);
+  for (const entry of Object.values(registry?.directories ?? {})) {
     validateDesignSettings(cwd, { design: { directory: entry.path } });
     found.add(entry.path);
   }
+  for (const directory of copies.keys()) found.add(directory);
   return [...found].sort((a, b) => a.localeCompare(b));
+}
+
+/** The Design folders one can be chosen from: a copy has no ID of its own yet. */
+export async function openableDesignDirectories(cwd: string): Promise<string[]> {
+  const discovered = await discoverDesignDirectories(cwd);
+  const copies = copiedDesignDirectories(cwd);
+  return discovered.filter((directory) => !copies.has(directory));
 }
 
 /** Decide which folder design mode should target for this workspace, per the
@@ -694,10 +695,12 @@ export async function previewDesignDirectoryForEnter(
   const pointerCoveredByAbsentAuthority = intentionallyAbsent.some(
     (candidate) => pointer === candidate || pointer.startsWith(`${candidate}/`),
   );
+  const openable = await openableDesignDirectories(workspace.path);
+  const copies = copiedDesignDirectories(workspace.path);
   const discovered = [
     ...new Set([
-      ...(await discoverDesignDirectories(workspace.path)),
-      ...additionalRecognized,
+      ...openable,
+      ...additionalRecognized.filter((directory) => !copies.has(directory)),
     ]),
   ].sort((left, right) => left.localeCompare(right));
   if (pointerExists) {

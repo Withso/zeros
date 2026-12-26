@@ -385,6 +385,7 @@ export class CloudWorker {
     const host: DesignHostConfig = {
       dataDir: join(options.directory, "design"),
       checkouts: () => this.scope ? designCheckoutsFor(this.scope) : [],
+      agentsAtWork: () => this.agents?.busy ?? false,
       commit: (workspaceId, message) => {
         const { scope, service } = designService(workspaceId);
         return service.git.handle("git.commit", { workspaceId: scope.workspace.id, message });
@@ -396,7 +397,9 @@ export class CloudWorker {
     };
     // Evaluated on the first Design request, so a VM whose Design tab never opens never loads it.
     const designEngine = () => this.designEngine ??= Promise.all([import("./design-server/engine"), import("./design-server/host-state")])
-      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine({ pictures: this.designBrowser }); })
+      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine({ pictures: this.designBrowser, fontsReady: () => {
+        if (this.scope) void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["designStyles"], workspaceIds: [this.scope.workspace.id] }));
+      } }); })
       .catch(error => { this.designEngine = undefined; throw error; });
     transport.setDesignEngine?.({
       organizationId: () => this.scope?.workspace.organizationId.toLowerCase(),
@@ -1229,7 +1232,7 @@ export class CloudWorker {
       // bridge rows must round-trip through the renderer's existing mapper.
       // Agents, terminals and chats start at the workspace root: the project folder for several repositories.
       const rootScope = scope.atRoot();
-      for (const chat of store.list().chats) if (chat.folder !== rootScope.folder(chat.folder)) await store.upsert({ ...chat, folder: rootScope.root });
+      for (const chat of store.list().chats) if (chat.folder !== rootScope.root) await store.upsert({ ...chat, folder: rootScope.root });
       if (this.disposed || this.stopping) return false;
       const run: ReturnType<typeof commandRunner> = this.options.workspaceServices?.run ?? ((program, args, options) =>
         commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));

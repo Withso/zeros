@@ -39,6 +39,8 @@ export class MigrationBackupRequiredError extends Error {
 
 export class UnsupportedDatabaseSchemaError extends Error {
   readonly code = "DATABASE_SCHEMA_UNSUPPORTED";
+  /** A later version opened it, so an update opens it again. */
+  constructor(message: string, readonly newer = false) { super(message); }
 }
 
 /** Opening failed and the handle then failed to close: the writer may still
@@ -59,6 +61,7 @@ function unsupportedSchema(schema: Extract<DatabaseSchema, { kind: "unrecognized
       : schema.reason === "invalid-version"
         ? "The database's migration record holds a version this engine cannot read, so it cannot be migrated safely."
         : "The database has tables but no migration record, so it cannot be migrated safely.",
+    schema.reason === "newer",
   );
 }
 
@@ -87,13 +90,14 @@ export function openZerosDb(options: { requireMigrationBackup?: boolean; copiesB
   }
   const handle = openSqlite(file);
   try {
+    // First of all, and nothing of it stays in the file: whatever holds the database for a moment is waited for.
+    handle.pragma("busy_timeout = 5000");
     // Admission reads the schema before any persistent change such as WAL.
     admitSchema(handle);
     // WAL lets readers coexist with the writer; NORMAL can lose recent commits on a power loss.
     handle.pragma("journal_mode = WAL");
     handle.pragma("synchronous = NORMAL");
     handle.pragma("foreign_keys = ON");
-    handle.pragma("busy_timeout = 5000");
     if (options.requireMigrationBackup) {
       const backup = prepareMigrationBackup(handle, file, latestSchemaVersion(), undefined, options.copiesBeforeUpdate);
       if (backup.outcome === "failed")

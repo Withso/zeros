@@ -3,7 +3,7 @@ import { createPrivateDirectory } from "../env/private-directory";
 import { execFileSync, spawn as spawnCommand } from "node:child_process";
 import { existsSync, lstatSync, rmSync, writeFileSync } from "node:fs";
 import type { WorkspaceCommand } from "./text-turns";
-import { boundedCommand, checkout, readyShell } from "./workspace-shell";
+import { boundedCommand, checkout, LIMITED_TERMINAL, readyShell } from "./workspace-shell";
 import { isAbsolute, join } from "node:path";
 import { spawnPty } from "./host-pty";
 import type { IsolatedShell } from "./terminals";
@@ -32,7 +32,7 @@ if helper == 0:
             os.kill(parent, signal.SIGWINCH)
             size = changed
 os.waitpid(helper, 0)
-os.execl("/usr/bin/script", "script", "-qefc", "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i", "/dev/null")
+os.execl("/usr/bin/script", "script", "-qefc", "printf 'ZEROS_READY%s\\\\n' '${LIMITED_TERMINAL}'; exec /bin/bash --noprofile --norc -i", "/dev/null")
 `;
 
 function isolation(filtered = false, sized = true) {

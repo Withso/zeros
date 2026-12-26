@@ -2,7 +2,7 @@
 // use boot argv and second-instance. Web-triggered opens register a project
 // without creating its first worktree.
 
-import { app, powerMonitor, shell } from "electron";
+import { app, dialog, powerMonitor, shell } from "electron";
 import {
   CREATE_LINK_ACTION,
   formatCreateLink,
@@ -19,7 +19,7 @@ import {
 import { COMPUTER_LINK_ACTION, formatComputerLink, parseComputerLink } from "@zeros/protocol/computer-link";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
-import { holdSingleInstanceLock } from "./single-instance-lock";
+import { holdSingleInstanceLock, lockNeedsSpace } from "./single-instance-lock";
 import {
   assertIsDirectory,
   isPlausibleProject,
@@ -317,6 +317,12 @@ export function setupDeepLink(): void {
   // the existing app and enables second-instance handling on macOS too.
   const gotLock = holdSingleInstanceLock();
   if (!gotLock) {
+    if (lockNeedsSpace()) {
+      // The words of the page for a full disk (`data-unavailable.tsx`), which can't open without the lock.
+      dialog.showErrorBox("Free up some space to open Zeros", "This Mac's disk is full. Your chats and workspaces are still here.");
+      app.exit(1);
+      return;
+    }
     app.quit();
     return;
   }

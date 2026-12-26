@@ -53,7 +53,7 @@ async function setup() {
     const identity = { account, session: randomUUID() };
     const authorizer = new RemoteHostsEntitlements({
       api: () => "https://example.invalid",
-      lookup: async () => { if (options.offline) throw new Error("offline"); return { accountId: account, staffRole: "developer" }; },
+      lookup: async () => { if (options.offline) throw new Error("offline"); return { accountId: account, remoteMachines: true }; },
     });
     const service = new RemoteHostsService({ consent: options.consent, controller: () => controller, authorizer, identity: () => identity, emit: () => {}, scanSshHost: scan as never,
       setupName: () => "studio" });

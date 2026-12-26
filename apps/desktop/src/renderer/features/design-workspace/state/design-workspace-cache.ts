@@ -1,4 +1,6 @@
 import { useDesignWorkspaceUiStore } from "./design-workspace-ui";
+import type { DesignSelectionTarget } from "../design-selected-targets";
+import { DESIGN_DRAWN_NAMES, designDrawnMarkup } from "../design-frame-insertion";
 import type { DesignMovementGuard } from "@zeros/protocol/design-relocation";
 import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import { isDesignComponentVariantName } from "@zeros/protocol/design-path";
@@ -71,7 +73,7 @@ import { stableDesignCanvasItems } from "./design-canvas-items";
 import type { DesignPageSummary } from "@zeros/protocol/design-pages";
 import type { DesignFramesChange } from "@zeros/protocol/messages";
 import { classifyRpcError } from "../../../platform/bridge/failure";
-import { designFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
+import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../../platform/bridge/design-frame-runtime";
 import { designStylePropertyAffectsLayout, designStylePropertyInherits } from "../design-style-values";
 import { DesignHistoryPreview, type DesignHistoryPrediction } from "./design-history-preview";
 import {
@@ -116,6 +118,7 @@ const pendingLocalMutationByWorkspace = new Map<
 const localMutationTailByWorkspace = new Map<string, Promise<void>>();
 const changesGettingReady = new Map<string, Promise<void>>();
 const historyRunning = new Map<string, Promise<void>>();
+const historyPresses = new Map<string, number>();
 const editLifetimeListeners = new Map<string, Set<() => void>>();
 export function hasPendingDesignEdits(workspaceId: string): boolean {
   return pendingLocalMutationByWorkspace.has(workspaceId) || localMutationTailByWorkspace.has(workspaceId);
@@ -302,11 +305,17 @@ export async function waitForPendingDesignEdits(workspaceId: string): Promise<vo
   }
 }
 
-export async function prepareDesignMovementFrame(
+/** The frame once it is drawn with every change in line. An undo that waits
+ * for something being read has no place in line yet: `undoing` is what ran
+ * when the person began, since a later one may wait for this. Null when the
+ * frame is gone or can't be drawn. */
+export async function settledDesignFrame(
   workspaceId: string,
-  frame: DesignCanvasFrameWire,
-): Promise<DesignCanvasFrameWire> {
+  frame: Pick<DesignCanvasFrameWire, "file">,
+  undoing?: Promise<void>,
+): Promise<DesignCanvasFrameWire | null> {
   const owner = designMutationOwner(workspaceId);
+  await undoing;
   await waitForPendingDesignEdits(workspaceId);
   assertDesignMutationOwner(workspaceId, owner);
   const read = (): DesignCanvasFrameWire | null | undefined => {
@@ -334,6 +343,22 @@ export async function prepareDesignMovementFrame(
   const drawn = designFrameRuntime(workspaceId, frame.file);
   if (current && drawn && drawn.sourceVersion !== current.sourceVersion)
     await waitForDesignRuntimeFrame(workspaceId, frame.file, current.sourceVersion, 2_000);
+  return current;
+}
+
+/** The runtime that shows a settled frame. A new document has none for a moment. */
+export async function settledDesignRuntime(workspaceId: string, { file, sourceVersion }: DesignCanvasFrameWire): Promise<DesignFrameRuntimeConnection | null> {
+  const runtime = await waitForDesignFrameRuntime(workspaceId, file, 2_000, { sourceVersion });
+  if (runtime) await waitForDesignRuntimeFrame(workspaceId, file, sourceVersion, 2_000);
+  return runtime;
+}
+
+export async function prepareDesignMovementFrame(
+  workspaceId: string,
+  frame: DesignCanvasFrameWire,
+  undoing?: Promise<void>,
+): Promise<DesignCanvasFrameWire> {
+  const current = await settledDesignFrame(workspaceId, frame, undoing);
   if (
     !current ||
     current.sourceVersion !==
@@ -358,8 +383,10 @@ class RetiredDesignMeasurement extends Error {
 
 /** A local inspector edit may confirm while a grouping command is reading its
  * children. Only a renderer preflight refusal permits another measurement:
- * a submitted transaction or an unknown engine outcome cannot be replayed. */
-export async function runDesignMeasuredCommand(
+ * a submitted transaction or an unknown engine outcome cannot be replayed.
+ * An undo pressed while it still measures takes this command back, not the
+ * change before it. */
+export function runDesignMeasuredCommand(
   workspaceId: string,
   frame: DesignCanvasFrameWire,
   isCurrent: () => boolean,
@@ -371,12 +398,12 @@ export async function runDesignMeasuredCommand(
     const current = await prepareDesignMovementFrame(workspaceId, frame);
     if (isCurrent()) await measureAndApply(current);
   };
-  try {
-    await run();
-  } catch (error) {
+  const done = run().catch((error: unknown) => {
     if (!(error instanceof RetiredDesignMeasurement)) throw error;
-    if (isCurrent()) await run();
-  }
+    if (isCurrent()) return run();
+  });
+  holdDesignHistory(workspaceId, done);
+  return done;
 }
 
 /** Edits (not history steps) queued or running in each workspace's lane. An
@@ -902,7 +929,11 @@ export function invalidateDesignWorkspacesForStyleBuild(
     invalidateSettledDesignCache(designWorkspaceSnapshotCache);
     return;
   }
-  for (const workspaceId of workspaceIds) {
+  // A cloud machine names its workspace; with several repositories in it, each
+  // canvas is keyed by its own repository below that name.
+  const canvases = workspaceIds.flatMap((id) => isCloudWorkspace(id)
+    ? [id, ...designWorkspaceSnapshotCache.keys().filter((key) => key.startsWith(`${id}/`))] : [id]);
+  for (const workspaceId of canvases) {
     const localMutation = pendingLocalMutationByWorkspace.get(workspaceId);
     if (localMutation) localMutation.deferredRefresh = true;
     else designWorkspaceSnapshotCache.invalidate(workspaceId);
@@ -2534,7 +2565,9 @@ export function applyDesignEditCached(
   }: Pick<DesignFrameDocumentWire, "file" | "sourceVersion">,
   intent: DesignEditIntent | DesignEditIntentFactory,
   measured?: DesignMeasuredMovement,
-  options?: { structurePreviewId?: string; recover?: DesignEditRecovery },
+  options?: { structurePreviewId?: string; recover?: DesignEditRecovery;
+    /** What the edit is about, when that isn't selected anymore. */
+    selected?: readonly DesignSelectionTarget[] },
 ): Promise<DesignApiMutationReplyWire> {
   const intentFactory: DesignEditIntentFactory | null =
     typeof intent === "function" ? intent : null;
@@ -2564,7 +2597,7 @@ export function applyDesignEditCached(
     const editSourceVersion = measured
       ? measured.placeOnly ? movementSourceVersion(workspaceId, file, measured) : sourceVersion
       : preparedSourceVersion ?? resolveLocalFrameSourceVersion(workspaceId, file, sourceVersion);
-    rememberDesignEditSelection(workspaceId, file, editSourceVersion);
+    rememberDesignEditSelection(workspaceId, file, editSourceVersion, options?.selected);
     const key = designFoundationKey(workspaceId, file, editSourceVersion);
     const foundation = await designFoundationCache.load(
       key,
@@ -2778,17 +2811,24 @@ async function applyPreparedDesignTransactionCached(
 }
 
 /** An append is adoptable only through the structured insert its author
- * supplied: the same parent, the end position the engine writes, and the
- * exact `data-oid` it carries. Markup is never re-parsed here. */
+ * supplied: the same parent, the place it ends at, and the exact `data-oid`
+ * it carries. Markup is never re-parsed here. */
 function adoptableInsert(
   operation: DesignTransaction["operations"][number],
   runtimeInserts: readonly DesignRuntimeNodeInsert[] | undefined,
+  operations: DesignTransaction["operations"],
 ): DesignRuntimeNodeInsert | null {
   if (operation.type !== "node.set-html" || operation.mode !== "append") return null;
   const insert = runtimeInserts?.find((candidate) => candidate.parentId === operation.nodeId &&
-    candidate.beforeId === null &&
-    operation.html === `<div data-oid="${candidate.nodeId}" style="${candidate.style}"></div>`);
+    (candidate.beforeId === null || operations.some((move) => placesInsert(move, candidate))) &&
+    [undefined, ...DESIGN_DRAWN_NAMES].some((name) => operation.html === designDrawnMarkup(candidate.nodeId, candidate.style, name)));
   return insert ?? null;
+}
+
+/** The move that takes a new layer from the end to its place. */
+function placesInsert(operation: DesignTransaction["operations"][number], insert: DesignRuntimeNodeInsert): boolean {
+  return operation.type === "node.move" && operation.nodeId === insert.nodeId &&
+    operation.parentId === insert.parentId && operation.beforeId === insert.beforeId;
 }
 
 function transactionRuntimeAdoption(
@@ -2813,7 +2853,7 @@ function transactionRuntimeAdoption(
         operation.type !== "node.delete" &&
         operation.type !== "frame.set-geometry" &&
         operation.type !== "keyframes.set" &&
-        !adoptableInsert(operation, runtimeInserts),
+        !adoptableInsert(operation, runtimeInserts, transaction.operations),
     )
   ) {
     return null;
@@ -2835,12 +2875,13 @@ function transactionRuntimeAdoption(
         : { type: "delete", nodeId: operation.nodeId });
       continue;
     }
-    const insert = adoptableInsert(operation, runtimeInserts);
+    const insert = adoptableInsert(operation, runtimeInserts, transaction.operations);
     if (insert) {
       inserts.push(insert);
       continue;
     }
     if (operation.type === "node.move") {
+      if (inserts.some((candidate) => placesInsert(operation, candidate))) continue;
       moves.push({
         nodeId: operation.nodeId,
         parentId: operation.parentId,
@@ -3044,6 +3085,33 @@ export function holdDesignHistory(workspaceId: string, ready: Promise<unknown>):
 /** Each undo and redo pressed until now, with every step it takes. */
 export const designHistoryRunning = (workspaceId: string): Promise<void> | undefined => historyRunning.get(workspaceId);
 
+/** Grows with each press of undo and redo. */
+export const designHistoryPresses = (workspaceId: string): number => historyPresses.get(workspaceId) ?? 0;
+
+/** Whether the frame already shows what the undo or redo that still runs brings. */
+export const designHistoryPainted = (workspaceId: string, file: string): boolean => {
+  const target = historyVisualIntentByWorkspace.get(workspaceId)?.target;
+  return target?.kind === "generation" && target.frame === file;
+};
+
+const commandsWaiting = new Map<string, number>();
+/** A command that comes after what `earlier` stands for. */
+export async function waitAsDesignCommand(workspaceId: string, earlier: Promise<void>): Promise<void> {
+  commandsWaiting.set(workspaceId, (commandsWaiting.get(workspaceId) ?? 0) + 1);
+  try {
+    await earlier;
+  } finally {
+    const left = commandsWaiting.get(workspaceId)! - 1;
+    if (left) commandsWaiting.set(workspaceId, left);
+    else commandsWaiting.delete(workspaceId);
+  }
+}
+
+/** How an edit selects what it made, once that is saved. For an undo or a
+ * command pressed during the save this is no newer choice. */
+export const designSelectsWhatItMade = (workspaceId: string): { explicit?: false } =>
+  designHistoryRunning(workspaceId) || commandsWaiting.has(workspaceId) ? { explicit: false } : {};
+
 export function applyDesignHistoryCached(
   workspaceId: string,
   frame: string | null,
@@ -3056,6 +3124,7 @@ export function applyDesignHistoryCached(
     if (historyRunning.get(workspaceId) === running) historyRunning.delete(workspaceId);
   });
   historyRunning.set(workspaceId, running);
+  historyPresses.set(workspaceId, designHistoryPresses(workspaceId) + 1);
   return taking;
 }
 

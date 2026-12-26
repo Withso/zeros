@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { remoteScopedId } from "../remote-host";
-import { ELSEWHERE_BEGUN, ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, WorkspaceToolError, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
+import { cloudBrief, cloudToolDefinitions, ELSEWHERE_BEGUN, ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, WorkspaceToolError, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
 
 const COMPUTER = "44444444-4444-4444-8444-444444444444";
 const backend = (extra: Partial<WorkspaceBackend> = {}): WorkspaceBackend => ({ placement: "local", writable: true, sessionId: "me", workspaceId: "ws", run: vi.fn(async () => ({ sessionId: "s", workspaceId: "ws", name: "n", agent: "claude", link: "l" })), ...extra });
@@ -43,6 +43,20 @@ describe("tools for another computer", () => {
     const waits = (rows: typeof plain) => rows.find(row => row.name === "session.wait")!.description, here = waits(plain), there = "Waits until that work is over, at most ten minutes.";
     expect(here).not.toMatch(/over|ten minutes/);
     expect([waits(more), waits(await catalog(backend({ elsewhere, only: HANDED_OVER_OPERATIONS })))]).toEqual([`${here} In another place: ${there}`, there]);
+  });
+
+  it("name another Cloud workspace first to an agent in Cloud, and computers only where the person has one", async () => {
+    const says = async (extra: Partial<WorkspaceBackend>) => JSON.stringify(await executeWorkspaceTool(backend({ placement: "cloud", ...extra }), { operation: "catalog" }));
+    const way = /when the person asks for it.* repository\.list, workspace\.create.* session\.create/;
+    for (const computers of [false, true]) {
+      const told = [...cloudToolDefinitions(computers).map(tool => tool.description), cloudBrief("zeros_workspace", computers)];
+      for (const words of told) { expect(words).toMatch(way); expect(words.includes("computer.list")).toBe(computers); }
+      expect(cloudToolDefinitions(computers)[1]!.inputSchema.properties.operation).toEqual({ type: "string", enum: expect.arrayContaining(["workspace.create", ...(computers ? ["computer.list"] : [])]) });
+    }
+    expect(JSON.stringify([cloudToolDefinitions(false), cloudBrief("zeros_workspace", false), await says({})])).not.toMatch(/computer/i);
+    // Cloud isn't in that list there, so it doesn't say that it might be.
+    expect(await says({ elsewhere: vi.fn() })).toMatch(/For another Cloud workspace use repository\.list and workspace\.create instead/);
+    expect(await says({ elsewhere: vi.fn() })).not.toMatch(/and Cloud where|or in Cloud/);
   });
 
   it("wait for a session there until its work is over, whatever number the agent names", async () => {

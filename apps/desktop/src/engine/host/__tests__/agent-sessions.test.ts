@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
@@ -16,6 +17,7 @@ import {
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { AgentFailureError, type AgentFailure } from "../../agents/types";
+import { CLAUDE_HOST_ENV } from "../../agents/adapters/claude-sdk/host-sandbox";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/shared/jsonrpc";
 import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
@@ -367,7 +369,7 @@ describe("host agent sessions", () => {
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {
       OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1", ZEROS_PERMISSION_MODE: "build",
-    }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: "/home/ada/.zeros-host/antigravity" } });
+    }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: path.join("/home/ada", ".zeros-host", "antigravity") } });
   });
 
   it("says why Antigravity ended a turn, and leaves other providers' notices out", async () => {
@@ -571,6 +573,72 @@ describe("host agent sessions", () => {
       await h.session(1);
       expect(h.gateway.sessions[1]!.loaded).toMatchObject({ resumeId: "native-1" });
       expect((await failed(failure("disconnected", { exit: { code: null, signal: "SIGKILL", stderrTail: "" } }))).said).toEqual(["Claude stopped before it answered."]);
+    });
+
+    describe("a session that is gone when the message comes", () => {
+      const gone = () => failure("unknown session: 21827c98", { kind: "session-expired" });
+      const known = () => { const bindings = bindingStore(); bindings.set("chat-1", "claude", binding("native-1")); return bindings; };
+
+      it("is opened again, and gets the same message once more", async () => {
+        const h = harness({ bindings: known() }), { turnId } = h.start({ prompt: "go on" }), lost = await h.session();
+        h.gateway.fail(lost, gone());
+        const again = await h.session(1);
+        expect(h.gateway.sessions[1]!.loaded).toMatchObject({ resumeId: "native-1" });
+        expect([h.gateway.calls.filter(call => call.startsWith("prompt:")), h.gateway.given.get(turnId)]).toEqual([[`prompt:${lost}:${turnId}`, `prompt:${again}:${turnId}`], ["go on"]]);
+        expect(h.gateway.calls).toContain(`end:${lost}`);
+        // What the lost one still says belongs to nobody.
+        h.gateway.text(lost, "late");
+        h.gateway.text(again, "Done.");
+        h.gateway.finish(again);
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+        expect(h.texts(turnId)).toEqual(["Done."]);
+      });
+
+      it("is a new one that says so, once the agent has the old one no longer", async () => {
+        const bindings = known(), h = harness({ bindings }), { turnId } = h.start();
+        h.gateway.newBinding = () => binding("native-2");
+        for (const index of [0, 1]) h.gateway.fail(await h.session(index), gone());
+        const fresh = await h.session(2);
+        expect([h.gateway.sessions[2]!.loaded, bindings.rows.get("chat-1")?.binding.resumeId]).toEqual([undefined, "native-2"]);
+        h.gateway.fail(fresh, gone());
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+        expect(h.texts(turnId)).toEqual([HOST_RESUME_FAILED_TEXT, "unknown session: 21827c98"]);
+        expect(h.gateway.sessions).toHaveLength(3);
+      });
+
+      it("keeps what is sent into the turn meanwhile waiting, and gives the one that is gone nothing", async () => {
+        const h = harness({ bindings: known() }), { turnId } = h.start(), lost = await h.session();
+        const load = h.gateway.loadSession.bind(h.gateway), steer = vi.fn(async () => { throw gone(); });
+        let open: (() => void) | undefined;
+        h.gateway.loadSession = async (...given) => { await new Promise<void>(resolve => { open = resolve; }); return load(...given); };
+        Object.assign(h.gateway, { steer });
+        h.gateway.fail(lost, gone());
+        await vi.waitFor(() => expect(open).toBeDefined());
+        expect(await h.sessions.steer("chat-1", turnId, "and this", () => true)).toBe("queued");
+        expect(steer).not.toHaveBeenCalled();
+        open!();
+        h.gateway.finish(await h.session(1));
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+      });
+
+      it("ends only the one that runs at a Stop", async () => {
+        const h = harness({ bindings: known() }), { turnId } = h.start(), lost = await h.session();
+        h.gateway.fail(lost, gone());
+        const again = await h.session(1);
+        h.sessions.cancel("chat-1", turnId);
+        expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+        expect(h.gateway.calls.filter(call => call.startsWith("cancel:"))).toEqual([`cancel:${again}`]);
+      });
+
+      it.each(["answered", "ran a tool", "was stopped"])("isn't opened again once the agent %s", async how => {
+        const h = harness({ bindings: known() }), { turnId } = h.start(), sessionId = await h.session();
+        if (how === "answered") h.gateway.text(sessionId, "Half");
+        if (how === "ran a tool") h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "t", title: "Bash", kind: "execute", status: "completed" } as SessionUpdate);
+        if (how === "was stopped") { h.gateway.stopsOnCancel = false; h.sessions.cancel("chat-1", turnId); }
+        h.gateway.fail(sessionId, gone());
+        await h.done(turnId);
+        expect(h.gateway.sessions).toHaveLength(1);
+      });
     });
 
     it("waits for the exit of a process whose stream closed first", async () => {
@@ -1390,6 +1458,36 @@ describe("host session activity and the credential tripwire", () => {
     }
   });
 
+  it("lets no chat wait while others write, also where their words come one by one", async () => {
+    const h = harness(), turns: Array<{ turnId: string; sessionId: string }> = [];
+    for (let index = 0; index < 4; index++) {
+      const { turnId } = h.start(index ? { chatId: `chat-${index + 1}` } : undefined);
+      turns.push({ turnId, sessionId: await h.session(index) });
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Four agents that write a few words every 40 ms, as real ones do. That's more updates than the host may send, and each
+    // chat has nothing waiting for a moment after it was served.
+    const written = turns.map(() => 0), longest = turns.map(() => 0), last = turns.map(() => ({ at: Date.now(), updates: 0 }));
+    for (let tick = 0; tick < 500; tick++) {
+      for (const [index, { sessionId }] of turns.entries()) h.gateway.text(sessionId, `line-${written[index]!++}\n`, { messageId: `m-${index}` });
+      vi.advanceTimersByTime(40);
+      for (const [at, { turnId }] of turns.entries()) {
+        const updates = h.updates(turnId).length;
+        if (updates !== last[at]!.updates) last[at] = { at: Date.now(), updates };
+        longest[at] = Math.max(longest[at]!, Date.now() - last[at]!.at);
+      }
+    }
+    vi.advanceTimersByTime(2_000);
+    vi.useRealTimers();
+    for (const waited of longest) expect(waited, longest.join(" ")).toBeLessThan(500);
+    for (const [index, { turnId, sessionId }] of turns.entries()) {
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const text = h.updates(turnId).map(update => "text" in update ? update.text : "").join("");
+      expect(text).toBe(Array.from({ length: written[index]! }, (_, line) => `line-${line}\n`).join(""));
+    }
+  });
+
   it("keeps a turn's waiting totals equal to what waits, through appends, merges and partial sends", async () => {
     const h = harness();
     const { turnId } = h.start();
@@ -1574,6 +1672,11 @@ describe("host session activity and the credential tripwire", () => {
   });
 });
 
+/** Windows has no such numbers, and the program doesn't ask for one there. */
+function asAccount(id: number) {
+  if (process.getuid) vi.spyOn(process as Required<Pick<typeof process, "getuid">>, "getuid").mockReturnValue(id);
+}
+
 describe("host session modes and models", () => {
   const CLAUDE_MODES = { currentModeId: "default", availableModes: ["default", "plan", "accept-edits", "auto", "bypass"].map(id => ({ id, name: id })) };
   const opened = (opts: HostSessionOpen) => ({ ...CLAUDE_MODES, currentModeId: opts.env.ZEROS_PERMISSION_MODE ?? "default" });
@@ -1629,7 +1732,7 @@ describe("host session modes and models", () => {
     const [organization, unlinked, own] = h.gateway.sessions.map(({ opts }) => opts.env);
     expect(organization).toMatchObject(withoutOwnGitLogin());
     expect(unlinked).toMatchObject(withoutOwnGitLogin());
-    expect(Object.keys(own!)).toEqual(["ZEROS_PERMISSION_MODE"]);
+    expect(Object.keys(own!)).toEqual([...Object.keys(CLAUDE_HOST_ENV), "ZEROS_PERMISSION_MODE"]);
     await h.sessions.stop();
   });
 
@@ -1784,7 +1887,7 @@ describe("host session modes and models", () => {
     const sessionId = await h.session();
     gateway.finish(sessionId);
     await h.done(turnId);
-    expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "earlier" });
+    expect(gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "earlier" });
     expect(choices.get("chat-1")).toEqual({ modeId: null, modelId: "later" });
   });
 
@@ -1818,7 +1921,7 @@ describe("host session modes and models", () => {
     gateway.newBinding = () => binding("native-1");
     const h = harness({ choices, bindings, gateway });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
     // Opened as chosen: nothing is changed again before the prompt, and nothing is said.
     expect(h.gateway.calls.filter(call => call.startsWith("mode:") || call.startsWith("model:"))).toEqual([]);
     expect(h.texts(one.turnId)).toEqual([]);
@@ -1827,7 +1930,7 @@ describe("host session modes and models", () => {
     const again = harness({ choices, bindings, gateway: Object.assign(new FakeGateway(), { modes: opened, advertised: gateway.advertised }) });
     await turn(again);
     expect(again.gateway.calls).toContain("load:native-1");
-    expect(again.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
+    expect(again.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
   });
 
   it("replaces it also where each message brings the chat's own choice, and leaves the chat's alone where a message brought another", async () => {
@@ -1851,7 +1954,7 @@ describe("host session modes and models", () => {
     gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
     const h = harness({ choices, gateway });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" });
     expect(h.texts(one.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
     expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: null });
     expect(h.events.filter(event => event.kind === "choice")).toEqual([{ kind: "choice", turnId: one.turnId }, { kind: "choice", turnId: one.turnId }]);
@@ -1874,7 +1977,7 @@ describe("host session modes and models", () => {
     const choices = choiceStore({ "chat-1": { modelId: "claude-haiku" } });
     const h = harness({ choices });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku" });
     h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }, { value: "claude-haiku", label: "Haiku" }];
     const two = await turn(h);
     expect([one, two].flatMap(({ turnId }) => h.texts(turnId))).toEqual([]);
@@ -1957,7 +2060,7 @@ describe("host session modes and models", () => {
     expect(h.gateway.calls).toContain(`end:${sessionId}`);
     expect(back.sessionId).not.toBe(sessionId);
     expect(h.gateway.calls).toContain(`load:native-${sessionId}`);
-    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
 
     // Refused: a mode that acts without asking to somebody who may not, one the host never offers, a model the provider doesn't list or hides.
     expect(await h.sessions.chooseMode("chat-1", "claude", "bypass")).toBe("full-terminal");
@@ -2061,7 +2164,7 @@ describe("host session modes and models", () => {
       const choices = choiceStore({ "chat-1": { modelId: "claude-opus", effort: "max" } }), gateway = new FakeGateway();
       gateway.advertised = [{ value: "claude-opus", label: "Opus", effortLevels: ["low", "medium", "high"] }, { value: "claude-sonnet", label: "Sonnet", effortLevels: ["high"] }];
       const h = harness({ choices, gateway }), capped = await turn(h);
-      expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-opus", ZEROS_THINKING_EFFORT: "high" });
+      expect(gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-opus", ZEROS_THINKING_EFFORT: "high" });
       expect([h.texts(capped.turnId), choices.rows.get("chat-1")?.effort]).toEqual([[], "max"]);
       expect(await h.sessions.chooseModel("chat-1", "claude", "claude-sonnet")).toBe("saved");
       expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: "claude-sonnet", effort: "high" });
@@ -2153,7 +2256,7 @@ describe("host session modes and models", () => {
     const h = harness({ choices });
     const { turnId } = h.start();
     const sessionId = await h.session();
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
     const planExit = h.gateway.permission(sessionId, {
       toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: { plan: "1. Edit README" } },
       options: [
@@ -2207,7 +2310,7 @@ describe("host session modes and models", () => {
         opencode: { bypass: ["build", undefined] }, antigravity: { bypass: ["default", undefined] },
         cursor: { auto: ["auto", true], agent: ["agent", true] },
       } as const;
-      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      asAccount(1000);
       onTestFinished(() => { vi.restoreAllMocks(); });
       for (const [provider, modes] of Object.entries(expected) as [HostSessionProvider, Record<string, readonly [string, true | undefined]>][])
         for (const [modeId, [runs, open]] of Object.entries(modes)) {
@@ -2241,7 +2344,7 @@ describe("host session modes and models", () => {
     });
 
     it("go on in the same agent session, opened again where it has to be", async () => {
-      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      asAccount(1000);
       onTestFinished(() => { vi.restoreAllMocks(); });
       const gateway = new FakeGateway();
       gateway.newBinding = sessionId => binding(`native-${sessionId}`);
@@ -2322,8 +2425,8 @@ describe("host session modes and models", () => {
       expect(h.updates(turnId).flatMap(update => update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : [])).not.toContain("bypass");
     });
 
-    it("keep Claude closed off for a root account, whose program refuses to run otherwise", async () => {
-      vi.spyOn(process, "getuid").mockReturnValue(0);
+    it.skipIf(!process.getuid)("keep Claude closed off for a root account, whose program refuses to run otherwise", async () => {
+      asAccount(0);
       onTestFinished(() => { vi.restoreAllMocks(); });
       const h = harness({ choices: choiceStore({ "chat-1": { modeId: "bypass" } }) }), { turnId } = h.start(free), sessionId = await h.session();
       expect([h.gateway.sessions[0]!.opts.open, h.gateway.sessions[0]!.opts.env.ZEROS_PERMISSION_MODE]).toEqual([undefined, "default"]);
@@ -2394,22 +2497,22 @@ describe("host session modes and models", () => {
   it("says what the chat's agent can do and how full its context is, also once its session is over, and who may compact now", async () => {
     const h = harness({ tripwire: { refresh() {}, stream: () => ({ push: (text: string) => ({ text, match: null }), release: () => "" }) as never, scan: text => text.includes("hidden-key") ? "a key" : null, matched() {}, zero() {} } });
     Object.assign(h.gateway, { compactContext: async () => {} });
-    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false, compaction: null });
     const { turnId } = h.start({ controllerId: "a" }), sessionId = await h.session();
     h.gateway.update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }, { name: "leak", description: "hidden-key" }] });
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
     const said = { commands: [{ name: "review", description: "Review" }], context: { used: 50, size: 200, autoCompactAt: null } };
     // Not while a turn runs.
-    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false, compaction: null });
     h.gateway.finish(sessionId);
     await h.done(turnId);
-    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false }));
+    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false, compaction: null }));
     expect(h.sessions.agentState("chat-1", "claude", "b", "ws-1").compact).toBeNull();
     // A usage report can come after the turn.
     h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 60 });
     expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1").context).toMatchObject({ used: 60, size: 200 });
     // Another chat knows the agent's commands before its first turn, and nothing of this one's context.
-    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false }, null]);
+    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false, compaction: null }, null]);
     await h.sessions.stop();
     expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toMatchObject({ context: { used: 60 }, compact: null });
   });
@@ -2499,7 +2602,7 @@ describe("host session modes and models", () => {
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-fable-5-2[1m]")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("saved");
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku-5-5" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku-5-5" });
     expect(h.texts(one.turnId)).toEqual([]);
 
     // Claude's own list adds what the catalog doesn't know, and takes away nothing: an older model runs on, also after it is there.
@@ -2509,10 +2612,10 @@ describe("host session modes and models", () => {
     expect(after.map(model => model.id)).toEqual([...ids, "claude-next"]);
     expect(after).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5", efforts: ["low"] });
     const two = await turn(h, { chatId: "chat-2" });
-    expect([h.texts(two.turnId), h.gateway.sessions.at(-1)!.opts.env]).toEqual([[], { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-fable-5-2" }]);
+    expect([h.texts(two.turnId), h.gateway.sessions.at(-1)!.opts.env]).toEqual([[], { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-fable-5-2" }]);
     expect(await h.sessions.chooseModel("chat-3", "claude", "claude-next")).toBe("saved");
     await turn(h, { chatId: "chat-3" });
-    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-next" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-next" });
 
     // Codex's list says what the account may use, so it replaces the catalog's, and what it doesn't have is dropped at the next turn.
     h.gateway.advertised = null;
@@ -2663,10 +2766,80 @@ describe("commands on an observed provider session", () => {
     expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
     release();
     await expect(first).resolves.toEqual({ ...params, started: true });
+    // The agent has only taken it. It is over once the agent says so.
+    expect(h.sessions.opens("claude")).toBe(true);
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "c1", kind: "compaction", title: "Context compacted", status: "completed" } as never);
     expect(h.sessions.opens("claude")).toBe(false);
     await expect(compact()).resolves.toBeNull();
     expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);
     await h.sessions.stop();
+  });
+
+  describe("a compaction, which its agent takes at once and ends later", () => {
+    const row = (toolCallId: string, status: string, title = "Compacting context") => ({ sessionUpdate: "tool_call", toolCallId, kind: "compaction", title, status, rawInput: { trigger: "manual" } }) as never;
+    async function compacting() {
+      const h = harness();
+      Object.assign(h.gateway, { compactContext: async () => {} });
+      const { turnId } = h.start({ controllerId: "mine" }), sessionId = await h.session();
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const press = () => h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true);
+      await expect(press()).resolves.toEqual({ chatId: "chat-1", turnId, started: true });
+      return { ...h, sessionId, turnId, press, state: () => h.sessions.agentState("chat-1", "claude", "mine", "ws-1"), told: () => h.events.filter(event => event.kind === "compaction").length };
+    }
+
+    it("goes on until the agent says that it is over, and nothing begins or updates before", async () => {
+      const h = await compacting();
+      const running = { compact: null, compacting: true, compaction: "running" };
+      expect([h.state(), h.sessions.activeForUpdate, h.start().started, h.told()]).toEqual([expect.objectContaining(running), true, false, 1]);
+      // Another step without a turn, before and after the agent began.
+      const other = () => { h.gateway.update(h.sessionId, { sessionUpdate: "tool_call", toolCallId: "other", kind: "execute", title: "npm test", status: "completed" } as never); };
+      other();
+      h.gateway.update(h.sessionId, row("c1", "in_progress"));
+      other();
+      expect([h.state(), h.told()]).toEqual([expect.objectContaining(running), 1]);
+      h.gateway.update(h.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", title: "Context compacted" } as never);
+      expect([h.state(), h.sessions.activeForUpdate, h.told()]).toEqual([expect.objectContaining({ compact: null, compacting: false, compaction: "done" }), false, 2]);
+      // How full it is now comes after that.
+      h.gateway.update(h.sessionId, { sessionUpdate: "usage_update", used: 5, size: 200 });
+      expect([h.state().context, h.told()]).toEqual([expect.objectContaining({ used: 5 }), 3]);
+      await expect(h.press()).resolves.toBeNull();
+      const next = h.start({ controllerId: "mine" });
+      expect([next.started, h.state().compaction]).toEqual([true, null]);
+      await h.sessions.stop();
+    });
+
+    it("counts a report that has both ends in one, and one that came before the agent answered", async () => {
+      const h = await compacting();
+      h.gateway.update(h.sessionId, row("c1", "completed", "Context compacted"));
+      expect([h.state().compaction, h.told()]).toEqual(["done", 2]);
+      await h.sessions.stop();
+      const early = harness(), { turnId } = early.start({ controllerId: "mine" }), sessionId = await early.session();
+      Object.assign(early.gateway, { compactContext: async () => { early.gateway.update(sessionId, row("c1", "in_progress")); early.gateway.update(sessionId, row("c1", "completed")); } });
+      early.gateway.finish(sessionId); await early.done(turnId);
+      await early.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true);
+      expect(early.sessions.agentState("chat-1", "claude", "mine", "ws-1").compaction).toBe("done");
+      await early.sessions.stop();
+    });
+
+    it("ends as failed when the agent says so, when it never says anything, and when its process ends", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      const said = await compacting();
+      said.gateway.update(said.sessionId, row("c1", "in_progress"));
+      said.gateway.update(said.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", title: "Compaction failed" } as never);
+      expect([said.state().compaction, said.told()]).toEqual(["failed", 2]);
+      const silent = await compacting();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(silent.state().compaction).toBe("running");
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect([silent.state().compaction, silent.told(), silent.sessions.activeForUpdate]).toEqual(["failed", 2, false]);
+      const gone = await compacting();
+      gone.gateway.events.onAgentExit("claude", 1, null, gone.sessionId);
+      expect([gone.told(), gone.sessions.activeForUpdate]).toEqual([2, false]);
+      vi.useRealTimers();
+      for (const h of [said, silent, gone]) await h.sessions.stop();
+    });
   });
 
   it("keeps tasks with their turn through reuse, drops late output and never adopts a replacement", async () => {

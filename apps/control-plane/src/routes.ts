@@ -40,6 +40,7 @@ import {
 import type { EmailConfig } from "./email.js";
 import { deliverInvitationEmail } from "./invitation-delivery.js";
 import { rateLimit } from "./ratelimit.js";
+import { mayConnect } from "./remote-hosts/staff.js";
 import {createCloudAgentCredentialRoutes} from "./agent-credentials/agent-credential-routes.js";
 import {DatabaseCloudAgentCredentialService} from "./agent-credentials/agent-credentials.js";
 import type { CloudAgentCredentialKeys } from "./agent-credentials/agent-credential-envelope.js";
@@ -479,6 +480,8 @@ export function createRoutes(
     workosEnabled?: boolean;
     workosProvider?: WorkOSInvitationResolver;
     inviteLinkBase?: string;
+    /** This server lets people connect computers. */
+    remoteMachines?: boolean;
   } = {},
 ): Hono {
   const app = new Hono();
@@ -526,6 +529,8 @@ export function createRoutes(
       capabilities: {
         createOrganization: canCreateOrganization(pro),
         pro,
+        // The one word for both halves of the app on whether this person may use other computers. Absent is no.
+        ...(options.remoteMachines && mayConnect(pool, user.staffRole) && { remoteMachines: true }),
       },
       organizations,
       teams: organizations,

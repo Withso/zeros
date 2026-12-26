@@ -1,5 +1,6 @@
 // `zeros setup`: everything one's own computer needs to work with the Zeros app, one question at a time. It only runs
 // what the other commands do, and finds out each time what is there, so running it again goes on where it stopped.
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, userInfo } from "node:os";
@@ -10,12 +11,13 @@ import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { nameForSetup } from "./computer-name";
 import { runCliAccount } from "../../cli-account";
 import { addStartFile, commandHere, installedLauncher } from "../../cli-name";
-import { builtPlace, isPlace, wordsHere, type BuiltPlace } from "../../cli-place";
+import { appChannel, builtPlace, INSTALL_FOLDER, isPlace, wordsHere, type BuiltPlace } from "../../cli-place";
 import { accountVault, openAccountVault, storedVaultKey } from "../../cli-vault";
 import { appDataDir } from "../db/paths";
 import { inspectProfileOwner } from "../profile-owner";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { agentsFound } from "./agent-cli";
+import { agentSignedIn } from "./agent-inventory";
 import { linuxBubblewrap } from "./bubblewrap-setting";
 import { ClaudeLibraryError, claudeFromNpm, fetchClaudeLibrary } from "./claude-library";
 import { runHostCli } from "./cli";
@@ -46,10 +48,15 @@ const LOST = "The key of this computer's connection is gone, so nothing can open
 /** The service has just started: its host answers a few seconds later. */
 const SERVING_MS = 60_000;
 /** macOS names whoever signed the program that it starts, and shows that right when the service is registered. */
-const BACKGROUND = 'macOS may say that software from "Node.js Foundation" can run in the background. That is Zeros. Leave it on, or this Mac can\'t be reached after a restart.';
+const background = (name: string | null) => `macOS may say that ${name ? `software from "${name}"` : "a program"} can run in the background. That is Zeros. Leave it on, or this Mac can't be reached after a restart.`;
+/** An installation keeps the program that it began with, so an earlier one has another name in it. */
+export const signerIn = (said: string): string | null => /^Authority=(?:Developer ID Application: )?(.+?)(?: \([A-Z0-9]{10}\))?$/m.exec(said)?.[1] ?? null;
+const signer = (): string | null => signerIn(spawnSync("/usr/bin/codesign", ["-dv", "--verbose=2", process.execPath], { encoding: "utf8", timeout: 10_000 }).stderr ?? "");
+const SIGNED_IN = "This computer is connected while you are signed in to Windows. Locking the screen is fine.";
 const ALONE = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
 /** The same line brings a newer version, through the update that knows about running services. */
-const INSTALL = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh";
+const INSTALL = `curl -fsSL ${builtPlace?.place === "production" ? "https://zeros.build" : "https://raw.githubusercontent.com/Withso/zeros/main"}/install.sh | sh`;
+const GET_GIT: Partial<Record<NodeJS.Platform, string>> = { darwin: "Run xcode-select --install", win32: "Run winget install --id Git.Git --exact" };
 const GIT_NAME = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
 const ONCE = "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.";
 /** The app looks for a computer beside it every half minute. */
@@ -60,11 +67,11 @@ const CONNECTING_MS = 60_000;
 
 /** Whether the Zeros app of this channel runs here now. */
 export function appRuns(place: BuiltPlace["place"]): boolean {
-  try { return inspectProfileOwner(appDataDir(place)) !== null; } catch { return false; }
+  try { return inspectProfileOwner(appDataDir(appChannel(place))) !== null; } catch { return false; }
 }
 
-const steps = { app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
-  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
+const steps = { signer, app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
+  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, signedIn: agentSignedIn, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
   terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
 export type SetupDeps = Partial<SetupSteps> & {
@@ -97,7 +104,7 @@ function parse(args: readonly string[], home: string) {
     if (!["--relay", "--preview", "--profile"].includes(flag) || !value || given.has(flag)) return null;
     given.set(flag, value);
   }
-  const relay = given.get("--relay"), lease = given.get("--preview"), root = given.get("--profile") ?? (builtPlace && join(home, `.local-zeros-${builtPlace.place}`, "profile"));
+  const relay = given.get("--relay"), lease = given.get("--preview"), root = given.get("--profile") ?? (builtPlace && join(home, INSTALL_FOLDER, "profile"));
   return relay && lease && isPlace(lease) && root && isAbsolute(root) ? { relay, lease, root } : null;
 }
 
@@ -156,7 +163,7 @@ class Setup {
     }
     await this.claude();
     const notes = await this.notes(git, stays, alone);
-    say(git ? "Done." : `Not finished: Git is missing. ${this.at.platform === "darwin" ? "Run xcode-select --install" : "Install it from your system's packages"}, then run zeros setup again.`);
+    say(git ? "Done." : `Not finished: Git is missing. ${GET_GIT[this.at.platform] ?? "Install it from your system's packages"}, then run zeros setup again.`);
     this.name();
     if (notes.length) say(["Worth knowing:", ...notes.map(note => `  ${note}`)].join("\n"));
     return git;
@@ -220,7 +227,7 @@ class Setup {
   }
   private async create() {
     const { say, store, home, platform } = this.at;
-    if (platform === "darwin" && builtPlace && there(join(home, `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac goes on as before. This computer then also stands there, under Settings › Machines.");
+    if (platform === "darwin" && builtPlace && there(join(home, builtPlace.place === "production" ? ".zeros" : `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac goes on as before. This computer then also stands there, under Settings › Machines.");
     if (!there(dirname(this.root))) mkdirSync(dirname(this.root), { recursive: true, mode: 0o700 });
     this.root = canonicalHostPath(this.root);
     await this.must(io => this.does.init(["init", ...this.profile()], { io, secret: async () => this.phrase, prompt: async () => "y", unlockStore: store }));
@@ -360,7 +367,7 @@ class Setup {
     if (there(join(this.root, SERVICE_CONFIG_FILE))) await this.must(io => this.does.service(["start", ...this.profile()], { io, store }));
     else {
       await this.must(io => this.does.service(["enable", ...this.profile(), "--relay", relay, "--terminal"], { io, store }));
-      if (platform === "darwin") say(BACKGROUND);
+      if (platform === "darwin") say(background(this.does.signer()));
     }
     for (const from = performance.now(); performance.now() - from < SERVING_MS; await sleep(500)) if (await this.hosts()) return true;
     await this.does.service(["status", ...this.profile()], { io: { out: say, err: say }, store });
@@ -407,6 +414,12 @@ class Setup {
   private async notes(git: boolean, stays: boolean, alone: boolean): Promise<string[]> {
     const { platform } = this.at, lines: string[] = [];
     if (git && !(await this.does.author(this.at.home))) lines.push(GIT_NAME);
+    if (platform === "win32") {
+      lines.push(SIGNED_IN);
+      // The app can't open a sign-in there yet, and whoever sets it up sits before it now.
+      if (!await this.does.signedIn(this.at.home).catch(() => true))
+        lines.push(`No agent is signed in here yet. For Claude: ${(await this.does.agents(this.at.home)).includes("claude") ? "" : "zeros agents install claude, then "}zeros agents login claude`);
+    }
     if (platform === "linux") {
       const terminals = await this.does.terminals(this.root);
       if (terminals) lines.push(terminals);

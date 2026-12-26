@@ -18,7 +18,8 @@ export type HostPrompt = PromptChat & {
   replaces?: string;
 };
 export type RunningPrompt = HostPrompt & { turnId: string };
-export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null };
+/** `joined`: it began no turn of its own, one that ran already took it. */
+export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null; joined?: boolean };
 export type QueueState = PromptChat & { active?: RunningPrompt; waiting: HostPrompt[]; pause?: { reason: "stopped"; by: HostSender } | { reason: "away" } };
 
 /** One host owns the profile. Save the ordered backlog, pause and receipt states
@@ -38,7 +39,7 @@ export function sameSender(a: Actor, b: Actor): boolean {
 
 export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
   JSON.stringify([workspaceId, target.bindingGeneration, target.repositoryId, target.nativeWorkspaceId, chatId]);
-type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
+type Change = { message: HostPrompt } & Omit<PromptStatus, "sender">;
 type QueueHooks = {
   allowed(message: HostPrompt): boolean | "waiting";
   /** Saved together with its drop: it may not start any more, and nobody took it out. */
@@ -55,6 +56,8 @@ type QueueHooks = {
 
 /** Messages that never come leave nothing behind for long. */
 const MAX_OVERTAKEN = 256;
+/** How long a message is kept back for a change that never comes. */
+const KEPT_BACK_MS = 10 * 60_000;
 
 export class HostPromptQueue {
   private readonly chats = new Map<string, QueueState>();
@@ -68,6 +71,8 @@ export class HostPromptQueue {
   private readonly behind = new Set<string>();
   /** Offered to a turn that runs, which may take them any moment. They start nothing meanwhile. */
   private readonly offered = new Set<string>();
+  /** Being changed by their senders, each until its limit. */
+  private readonly kept = new Map<string, ReturnType<typeof setTimeout>>();
   /** Messages the host is still checking, in no queue yet. `stopped`: who pressed Stop since they arrived. */
   private readonly arriving = new Map<string, { chatId: string; stopped?: HostSender }>();
   /** Sent before a Stop that overtook them, and in no queue yet. */
@@ -100,7 +105,7 @@ export class HostPromptQueue {
   waitsForOthers(input: PromptChat): boolean {
     const key = promptQueueKey(input), chat = this.chats.get(key), first = chat?.waiting[0];
     return !!first && !this.closed && !chat.active && !chat.pause && !this.preparing.has(key) &&
-      !this.revoked.has(first.sender.operationId) && this.hooks.allowed(first) === true && this.hooks.available?.(first) === "others";
+      !this.revoked.has(first.sender.operationId) && !this.kept.has(first.sender.operationId) && this.hooks.allowed(first) === true && this.hooks.available?.(first) === "others";
   }
 
   /** Has everyone who shows this chat read its queue again. */
@@ -253,14 +258,18 @@ export class HostPromptQueue {
     return true;
   }
 
-  remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean | "denied" {
+  /** `joined`: the running turn that took it. */
+  remove(input: PromptChat, id: string, actor: Actor, owner: boolean, joined?: string): boolean | "denied" {
     const chat = this.chats.get(promptQueueKey(input));
     const message = chat?.waiting.find(item => item.sender.operationId === id);
     // On its way to an agent, nobody can hold it any more.
     if (!chat || !message || this.offered.has(id) || this.preparing.get(promptQueueKey(chat))?.sender.operationId === id) return false;
     if (!owner && !sameSender(message.sender, actor)) return "denied";
+    const keptBack = this.kept.has(id);
     this.save({ ...chat, waiting: chat.waiting.filter(item => item !== message) },
-      [{ message, state: "dropped", turnId: null }]);
+      [joined ? { message, state: "running", turnId: joined, joined: true } : { message, state: "dropped", turnId: null }]);
+    const rest = this.chats.get(promptQueueKey(chat));
+    if (keptBack && rest) this.launch(rest);
     return true;
   }
 
@@ -269,6 +278,25 @@ export class HostPromptQueue {
     const key = promptQueueKey(input), message = this.chats.get(key)?.waiting.find(item => item.sender.operationId === id);
     if (!message || this.offered.has(id) || this.preparing.get(key)?.sender.operationId === id) return "gone";
     return sameSender(message.sender, actor) ? message : "denied";
+  }
+
+  /** While its sender changes a message, neither it nor what comes after it starts. Says whether it is kept back now. */
+  keepBack(input: PromptChat, id: string, actor: Actor, keep: boolean): boolean | "denied" {
+    const own = this.own(input, id, actor);
+    if (typeof own === "string") return own === "denied" && own;
+    this.letGo(id);
+    if (keep) {
+      // A device can vanish in the middle of it.
+      const limit = setTimeout(() => { this.letGo(id); this.recheck(); }, KEPT_BACK_MS);
+      limit.unref?.();
+      this.kept.set(id, limit);
+    } else this.launch(this.chats.get(promptQueueKey(input))!);
+    return keep;
+  }
+
+  private letGo(id: string): void {
+    clearTimeout(this.kept.get(id));
+    this.kept.delete(id);
   }
 
   waiting(input: PromptChat, id: string, actor: Actor): HostPrompt | null {
@@ -290,14 +318,17 @@ export class HostPromptQueue {
     return { state: "queued", ahead: at };
   }
 
-  /** While a turn is asked to take one's own waiting message, it doesn't start by itself. The answer says whether it leaves the queue. */
-  async offer<T>(input: PromptChat, id: string, actor: Actor, ask: () => Promise<{ leaves: boolean; result: T }>): Promise<T | "gone" | "denied"> {
+  /**
+   * While turn `turnId` is asked to take one's own waiting message, it doesn't start by itself. The answer says whether it leaves the
+   * queue: then that turn has it. An agent may take it only once its command ends, long after an app stopped waiting for the answer.
+   */
+  async offer<T>(input: PromptChat, id: string, actor: Actor, turnId: string, ask: () => Promise<{ leaves: boolean; result: T }>): Promise<T | "gone" | "denied"> {
     const own = this.own(input, id, actor);
     if (typeof own === "string") return own;
     this.offered.add(id);
     try {
       const { leaves, result } = await ask();
-      if (leaves && !this.closed) { this.offered.delete(id); this.remove(input, id, actor, false); }
+      if (leaves && !this.closed) { this.offered.delete(id); this.remove(input, id, actor, false, turnId); }
       return result;
     } finally {
       this.offered.delete(id);
@@ -370,7 +401,7 @@ export class HostPromptQueue {
     const key = promptQueueKey(chat);
     const message = chat.waiting[0];
     if (!message || this.closed || chat.active || chat.pause || this.preparing.has(key) ||
-        this.revoked.has(message.sender.operationId) || this.offered.has(message.sender.operationId) || this.hooks.allowed(message) !== true || !this.ready(message)) return;
+        this.revoked.has(message.sender.operationId) || this.offered.has(message.sender.operationId) || this.kept.has(message.sender.operationId) || this.hooks.allowed(message) !== true || !this.ready(message)) return;
     const turn = { ...message, turnId: this.hooks.newId() };
     this.preparing.set(key, turn);
     const dispatch = (record?: () => void) => {
@@ -406,12 +437,13 @@ export class HostPromptQueue {
     const keep = chat.active || chat.waiting.length;
     if (!keep) chat.pause = undefined;
     const changed = this.chats.get(key)?.pause !== chat.pause;
-    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })), record);
+    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId, joined }) => ({ sender: message.sender, state, turnId, ...(joined && { joined }) })), record);
     if (keep) this.chats.set(key, chat);
     else { this.chats.delete(key); this.behind.delete(key); }
     if (changed) this.announcePause(chat);
     for (const change of changes) {
       this.revoked.delete(change.message.sender.operationId);
+      if (change.state !== "queued") this.letGo(change.message.sender.operationId);
       if (change.message !== incoming) this.publish(change);
     }
   }

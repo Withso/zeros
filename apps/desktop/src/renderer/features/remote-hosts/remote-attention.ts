@@ -4,7 +4,7 @@ import { activeRemoteHostBridge, watchRemoteActivity } from "../../platform/brid
 import { isElectron, nativeInvoke } from "../../platform/runtime";
 import { useShellTabs } from "../../shell/shell-tabs-store";
 import { remoteProjectForFolder } from "../../state/remote-workspace-catalog";
-import { useInternalFeatureActive } from "../settings/internal-features";
+import { useComputersActive } from "./computers-gate";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 
 const subscribeVisibility = (changed: () => void) => {
@@ -16,7 +16,7 @@ const watchHosts = async (hostIds: string[]) => { if (isElectron()) await native
 
 /** Tells main which computers matter now, connected or not: a visible window's, with a workspace open there or an agent at work. */
 export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: string[]) => Promise<unknown> }) {
-  const active = useInternalFeatureActive("remoteWorkspaces"), machines = useRemoteMachines(), { tabs } = useShellTabs();
+  const active = useComputersActive(), machines = useRemoteMachines(), { tabs } = useShellTabs();
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
   const busy = useSyncExternalStore(watchRemoteActivity, () => activeRemoteHostBridge()?.busyHosts().join(" ") ?? "");
   const open = new Set(busy.split(" "));

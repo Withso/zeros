@@ -1,4 +1,5 @@
 import { CLOUD_WORKSPACES_DESKTOP_CAPABILITY_ENV } from "../apps/desktop/src/engine/cloud-workspace-capability";
+import { SIGN_IN } from "./internal-release/place.mjs";
 
 const EXPECTED = {
   alpha: {
@@ -83,11 +84,13 @@ export function releaseEnvironmentErrors(
   } else if (!desktopClientId.startsWith("client_")) {
     errors.push("AUTH_DESKTOP_CLIENT_ID must be a WorkOS client ID");
   }
-  if (!exactHttpsUrl(env.AUTH_ISSUER)) {
-    errors.push("AUTH_ISSUER must be an exact HTTPS URL");
+  // The app has these built in as the place it signs in at (internal-release/place.mjs), and won't build with another's.
+  const signIn = SIGN_IN[environment];
+  if (!exactHttpsUrl(env.AUTH_ISSUER)?.startsWith(`${signIn}/user_management/client_`)) {
+    errors.push(`AUTH_ISSUER must be ${signIn}/user_management/<client ID>`);
   }
-  if (!exactHttpsUrl(env.AUTH_JWKS_URL)) {
-    errors.push("AUTH_JWKS_URL must be an exact HTTPS URL");
+  if (!exactHttpsUrl(env.AUTH_JWKS_URL)?.startsWith(`${signIn}/sso/jwks/client_`)) {
+    errors.push(`AUTH_JWKS_URL must be ${signIn}/sso/jwks/<client ID>`);
   }
   if (env.AUTH_AUDIENCE?.trim() !== expected.api) {
     errors.push(`AUTH_AUDIENCE must be ${expected.api}`);

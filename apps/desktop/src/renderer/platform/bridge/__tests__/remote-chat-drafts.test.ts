@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { RemoteChatDrafts, type RemoteDraftAction } from "../remote-chat-drafts";
+import { RemoteChatDrafts, type RemoteDraft, type RemoteDraftAction } from "../remote-chat-drafts";
 import { RemoteRefusedError } from "../remote-unavailable";
 
 const CHAT = "remote:host:workspace:chat";
@@ -7,13 +7,13 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 /** Main, with what an earlier start left. */
-function main(left: string | null = null) {
-  const kept = { text: left }, asked: string[] = [], refuse = { with: "" };
+function main(left: string | null = null, files?: RemoteDraft["files"]) {
+  const kept: { text: string | null; files?: RemoteDraft["files"] } = { text: left, files }, asked: string[] = [], refuse = { with: "" };
   const answer = async (_chat: string, action: RemoteDraftAction) => {
     asked.push(action.do === "draft" ? "read" : `keep ${action.text}`);
     if (refuse.with) throw new RemoteRefusedError(refuse.with);
-    if (action.do === "keep-draft") kept.text = action.text || null;
-    return { text: kept.text };
+    if (action.do === "keep-draft") Object.assign(kept, { text: action.text || null, files: action.files });
+    return kept;
   };
   return { kept, asked, refuse, drafts: new RemoteChatDrafts(answer) };
 }
@@ -21,12 +21,12 @@ function main(left: string | null = null) {
 it("keeps what is written a moment later, once for many letters, and reads it after a restart", async () => {
   const { kept, asked, drafts } = main();
   for (const text of ["h", "ha", "half"]) drafts.set(CHAT, text);
-  expect([drafts.get(CHAT), kept.text]).toEqual(["half", null]);
+  expect([drafts.get(CHAT)?.text, kept.text]).toEqual(["half", null]);
   await vi.advanceTimersByTimeAsync(500);
   expect([kept.text, asked]).toEqual(["half", ["read", "keep half"]]);
   const again = main("half");
   await again.drafts.load(CHAT);
-  expect(again.drafts.get(CHAT)).toBe("half");
+  expect(again.drafts.get(CHAT)).toEqual({ text: "half" });
   again.drafts.set(CHAT, "");
   await vi.advanceTimersByTimeAsync(500);
   expect(again.kept.text).toBeNull();
@@ -52,7 +52,7 @@ it("never writes over what an earlier start left, also where main answers late",
   refuse.with = "";
   await vi.advanceTimersByTimeAsync(3_000);
   await loaded;
-  expect([drafts.get(CHAT), kept.text]).toEqual(["from yesterday\n\ntyped at once", "from yesterday\n\ntyped at once"]);
+  expect([drafts.get(CHAT)?.text, kept.text]).toEqual(["from yesterday\n\ntyped at once", "from yesterday\n\ntyped at once"]);
 });
 
 it("saves with the next letter what couldn't be saved, and asks a locked keychain once", async () => {
@@ -77,4 +77,28 @@ it("forgets what an earlier start left of a chat that is gone, without reading i
   drafts.forget(CHAT);
   await vi.advanceTimersByTimeAsync(0);
   expect([kept.text, asked, drafts.get(CHAT)]).toEqual([null, ["keep "], undefined]);
+});
+
+it("keeps the files beside the text, also without a word, and drops both together", async () => {
+  const file = (n: number) => ({ attachmentId: `00000000-0000-4000-8000-00000000000${n}`, name: `${n}.png`, mimeType: "image/png", size: n });
+  const { kept, asked, drafts } = main("from yesterday", [file(1)]);
+  drafts.set(CHAT, "", [file(2)]);
+  await vi.advanceTimersByTimeAsync(500);
+  // What an earlier start left stands in front here too.
+  expect(drafts.get(CHAT)).toEqual({ text: "from yesterday", files: [file(1), file(2)] });
+  expect(kept).toEqual(drafts.get(CHAT));
+  asked.length = 0;
+  drafts.set(CHAT, "from yesterday", [file(1), file(2)]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(asked).toEqual([]);
+  // One was taken away, then the words.
+  drafts.set(CHAT, "from yesterday", [file(2)]);
+  drafts.set(CHAT, "", [file(2)]);
+  await vi.advanceTimersByTimeAsync(500);
+  const again = main(kept.text, kept.files);
+  await again.drafts.load(CHAT);
+  expect(again.drafts.get(CHAT)).toEqual({ text: "", files: [file(2)] });
+  again.drafts.set(CHAT, "", []);
+  await vi.advanceTimersByTimeAsync(500);
+  expect([again.drafts.get(CHAT), again.kept]).toEqual([undefined, { text: null, files: undefined }]);
 });

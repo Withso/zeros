@@ -243,6 +243,62 @@ export async function runDesignAbandonedReplacementSmoke({ page, check }) {
     })).toBe("a".repeat(24));
     check(`an undo that overtakes a ${replacement} replacement also takes back an edit that was ${edit}`, reached);
   }
+  // A document that has to load again: the undo went back to one that doesn't
+  // answer, or the next generation couldn't be read the first time.
+  for (const [name, unanswered] of [["one that doesn't answer", true], ["one whose replacement failed once", false]]) {
+    const result = await page.evaluate(async (unanswered) => {
+      const id = "ws_design_harness", file = "home.html", base = "/apps/desktop/src/renderer/";
+      const { designFrameDocumentCache, designWorkspaceSnapshotCache } = await import(`${base}features/design-workspace/state/design-workspace-cache.ts`);
+      const { designFrameRuntime } = await import(`${base}platform/bridge/design-frame-runtime.ts`);
+      const { getActiveBridge } = await import(`${base}platform/bridge/active-bridge.ts`);
+      const documents = `[data-design-frame="${file}"] iframe`;
+      const shown = () => document.querySelector(`${documents}[data-design-document-ready]`);
+      const before = designWorkspaceSnapshotCache.peekSnapshot(id).data;
+      const { sourceVersion } = before.frames.find((frame) => frame.file === file);
+      const next = (unanswered ? "d" : "e").repeat(24);
+      const key = [...designFrameDocumentCache.keys()].find((entry) => entry.includes(file) && entry.includes(sourceVersion));
+      const authored = designFrameDocumentCache.peekSnapshot(key).data;
+      const changed = { ...authored, sourceVersion: next, srcDoc: authored.srcDoc.replaceAll(sourceVersion, next) };
+      const generation = (value) => designWorkspaceSnapshotCache.setData(id, { ...before, frames: before.frames.map((frame) => frame.file === file ? { ...frame, sourceVersion: value } : frame) });
+      const runtime = designFrameRuntime(id, file), first = shown();
+      const bridge = getActiveBridge(), request = bridge.request;
+      const until = performance.now() + 15_000;
+      let failed = 0;
+      try {
+        if (unanswered) {
+          designFrameDocumentCache.setData(key.replace(sourceVersion, next), changed);
+          runtime.restoreGeneration = runtime.getSnapshot = () => Promise.reject(new Error("The document does not answer."));
+        } else bridge.request = async (message, ...args) => {
+          if (message.op === "design.snapshot") return { type: "WORKSPACE_RESPONSE", result: { snapshot: designWorkspaceSnapshotCache.peekSnapshot(id).data } };
+          if (message.op !== "design.frame" || message.params.frame !== file) return request.call(bridge, message, ...args);
+          if (failed) return { type: "WORKSPACE_RESPONSE", result: { frame: changed } };
+          failed += 1;
+          throw new Error("Frame is temporarily unavailable.");
+        };
+        generation(next);
+        if (unanswered) {
+          while (!document.querySelector(`${documents}[data-design-document-buffer="incoming"]`) && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 0));
+          generation(sourceVersion);
+        }
+        let blank = 0;
+        while ((shown() === first || !shown()) && performance.now() < until) {
+          if (!shown()) blank += 1;
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+        return { blank, failed, replaced: first !== null && shown() !== null && shown() !== first && designFrameRuntime(id, file) !== runtime,
+          sourceVersion: designFrameRuntime(id, file)?.sourceVersion === (unanswered ? sourceVersion : next), documents: document.querySelectorAll(documents).length };
+      } finally {
+        bridge.request = request;
+        generation(sourceVersion);
+      }
+    }, unanswered);
+    check(`a frame stays on the canvas while its document loads again: ${name}`,
+      result.blank === 0 && result.replaced && result.sourceVersion && result.documents === 1 && (unanswered || result.failed > 0), JSON.stringify(result));
+    await expect.poll(() => page.evaluate(async () => {
+      const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
+      return designFrameRuntime("ws_design_harness", "home.html")?.sourceVersion;
+    })).toBe("a".repeat(24));
+  }
 }
 
 /** A field paints its frame before the save; the undo arrives with the save. */
@@ -360,6 +416,34 @@ export async function runDesignDragAfterTypingSmoke({ page, check }) {
   check("so does its frame", true);
 }
 
+/** With slow saves, as in the cloud, an undo is on its way for a while. */
+export async function runDesignDragAfterUndoSmoke({ page, check }) {
+  const ID = "ws_design_harness";
+  const layer = (name) => page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').contentFrame().locator(`[data-oid="home-${name}"]`);
+  const left = () => page.evaluate(() => new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html").querySelector('[data-oid="home-action"]').style.left);
+  // The undo before the change is saved, and while it lands.
+  for (const [key, delay, ...gaps] of [["ArrowDown", 300, 0, 60], ["ControlOrMeta+d", 80, 200, 215]]) for (const gap of gaps) {
+    await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&layoutGestures&measureManipulation&newDesignTab&panelClosed&engineDelayMs=${delay}`, { waitUntil: "networkidle" });
+    const box = await layer("action").boundingBox();
+    const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 }, before = await left();
+    await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setSelection(id, "home.html", "home-heading"), ID);
+    await page.locator('[data-design-element-overlay="home-heading"]').waitFor();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press(key);
+    await page.waitForTimeout(60);
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.waitForTimeout(gap);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 16, from.y + 20, { steps: 3 });
+    await page.mouse.up();
+    await expect.poll(left).not.toBe(before);
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+    await expect.poll(() => page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeId, ID)).toBe("home-action");
+  }
+  check("a layer dragged right after an undo goes along, however slow the saves are", true);
+}
+
 /** A second text is typed in, or the same one again, while the words of the
  * first are being saved and the frame loads anew. */
 export async function runDesignTypingOnSmoke({ page, check }) {
@@ -417,6 +501,38 @@ export async function runDesignTypingOnSmoke({ page, check }) {
     await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   }
   check("an undo right after typing takes the words off the canvas too", true);
+  // Not one key waits for the canvas here, on a computer and in the cloud.
+  const saved = () => page.evaluate(async () => {
+    const cache = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return !cache.hasPendingDesignEdits("ws_design_harness") && !cache.designHistoryRunning("ws_design_harness");
+  });
+  const quick = async (words) => {
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(words);
+    await page.keyboard.press("Escape");
+  };
+  for (const query of ["&engineDelayMs=80", "&newDesignTab&panelClosed&engineDelayMs=300"]) {
+    await open(query);
+    await select("action");
+    await type(" one");
+    await page.keyboard.press("Escape");
+    await expect.poll(saved).toBe(true);
+    await page.keyboard.press("ControlOrMeta+z");
+    await quick(" two");
+    await expect.poll(saved).toBe(true);
+    await expect(layer("action")).toHaveText("Action two");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(saved).toBe(true);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await quick(" three");
+    await quick(" 4");
+    await quick(" 5");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(saved).toBe(true);
+    await expect(layer("action")).toHaveText("Action two three 4");
+    await expect(editor).toHaveCount(0);
+  }
+  check("no word is lost or comes back when typing follows undo, redo or Escape at once", true);
   await open("&newDesignTab&panelClosed&engineDelayMs=300");
   await select("action");
   await type(" new");
@@ -426,19 +542,42 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await page.keyboard.press("Escape");
   await expect(editor).toHaveCount(0);
   await expect(layer("action")).toHaveText("Action two");
-  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("new"))).toBe(false);
   check("words taken back stay away when typing goes on during the undo", true);
   await select("action");
   await type(" five");
+  // The pretend agent can only write a file that no save is about to replace.
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource())).toMatch(/>Action two</);
   await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source.replace(">Heading<", ">Agent<")));
   await expect(layer("heading")).toHaveText("Agent");
   await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   await page.keyboard.type(" six");
   await page.keyboard.press("Escape");
   await expect(editor).toHaveCount(0);
-  await expect(layer("action")).toHaveText("Action five six");
+  await expect(layer("action")).toHaveText("Action two five six");
   await expect(layer("heading")).toHaveText("Agent");
   check("words typed while an agent writes the same frame are saved beside its change", true);
+  // A frame that loads anew has no document to show and no layers read.
+  await page.evaluate(async () => {
+    const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+    useDesignRuntimeStore.getState().dropFrameDetails("ws_design_harness", "home.html");
+  });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(" and");
+  await expect(editor).toHaveText("Action two five six and");
+  check("Enter and the first letters open a text whose layer is still being read", true);
+  await page.locator('[data-design-frame="home.html"]').evaluate(async (frame) => {
+    for (const ready of ["data-design-document-ready", "data-design-frame-pixels-ready"]) for (const shown of frame.querySelectorAll(`[${ready}]`)) {
+      shown.removeAttribute(ready);
+      setTimeout(() => shown.setAttribute(ready, ""), 150);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
+  await page.keyboard.type(" on");
+  await expect(editor).toHaveText("Action two five six and on");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action two five six and on");
+  check("a text field stays while its frame loads anew", true);
   // Hiding is on the canvas only, so no document the frame loads knows of it.
   for (const shown of [false, true]) {
     await select("copy");
@@ -465,6 +604,62 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   await expect(page.getByText("This text is no longer in the frame")).toBeVisible();
   await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
   check("a text an agent took away meanwhile ends its field", await page.getByRole("button", { name: "Copy your words" }).isVisible());
+  // Today's Design tab and the new one edit a text in two ways.
+  for (const tab of ["", "&newDesignTab&panelClosed"]) {
+    await open(`${tab}&engineDelayMs=80`);
+    await select("action");
+    await page.evaluate(() => { window.__zerosHarnessRefuseTextEdits = true; });
+    await type(" refused");
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("The save was refused.")).toBeVisible();
+    await expect(editor).toHaveText(/ refused$/);
+    // The field paints the words, so the frame's own may not show under them.
+    await page.waitForTimeout(300);
+    await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+    await page.evaluate(() => { window.__zerosHarnessRefuseTextEdits = false; });
+    await editor.focus();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await expect(layer("action")).toHaveText(/ refused$/);
+    await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  }
+  check("words of a refused save are shown once, and can be saved again", true);
+}
+
+// A click that misses the text leaves it. The words typed then are meant for it.
+export async function runDesignWordsWithoutTextSmoke({ page, check }) {
+  for (const tab of ["", "&newDesignTab&panelClosed"]) {
+    await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&layoutGestures&measureManipulation${tab}`, { waitUntil: "networkidle" });
+    const canvas = page.locator("[data-design-canvas-viewport]");
+    const shown = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]').contentFrame();
+    const text = await shown.locator('[data-oid="home-action"]').boundingBox();
+    await expect(async () => {
+      await page.mouse.dblclick(text.x + text.width / 2, text.y + text.height / 2);
+      await expect(page.locator("[data-design-inline-text-editor]")).toBeFocused({ timeout: 700 });
+    }).toPass();
+    await page.mouse.click(text.x + text.width / 2, text.y + text.height + 14);
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await page.waitForTimeout(400);
+    const before = await shown.locator("body").innerHTML();
+    await page.keyboard.type("After this, start.", { delay: 60 });
+    await page.keyboard.press("Backspace");
+    await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
+    await expect(page.locator("[data-design-card]")).toHaveCount(0);
+    await page.waitForTimeout(500);
+    expect(await shown.locator("body").innerHTML()).toBe(before);
+    await page.waitForTimeout(600);
+    await page.keyboard.press("r");
+    await expect(canvas).toHaveAttribute("data-design-active-tool", "rectangle");
+    const frame = page.locator('[data-design-frame="home.html"]'), width = (await frame.boundingBox()).width;
+    for (const [zoom, larger] of [["Shift+Digit0", true], ["Shift+Digit1", false]]) {
+      await page.keyboard.press("v");
+      await page.keyboard.press(zoom);
+      await expect.poll(async () => (await frame.boundingBox()).width > width * 2).toBe(larger);
+      await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
+      await page.waitForTimeout(400);
+    }
+  }
+  check("words typed beside a text neither change the design nor take a tool, and a single letter still does", true);
 }
 
 export async function runDesignInteractionIntegritySmoke(context) {
@@ -475,5 +670,7 @@ export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignFrameFieldUndoSmoke(context);
   await runDesignFieldEscapeSmoke(context);
   await runDesignDragAfterTypingSmoke(context);
+  await runDesignDragAfterUndoSmoke(context);
   await runDesignTypingOnSmoke(context);
+  await runDesignWordsWithoutTextSmoke(context);
 }

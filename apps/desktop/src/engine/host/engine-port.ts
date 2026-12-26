@@ -9,6 +9,7 @@ import { accountShell } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostCheckoutArchive } from "./checkout-archive";
+import { HostCheckoutAttachments } from "./checkout-attachments";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { firstMode, hostModes } from "./session-modes";
@@ -28,7 +29,7 @@ import { branchChange, observeBranches, rememberBranches } from "./observed-bran
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
-import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, takeRoom, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { ContinuedHere, SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
 import type { PublishOffer, PublishOutcome } from "./publish-tool";
@@ -226,6 +227,7 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly signIns: HostSignIns | null;
   private readonly installs: HostInstalls | null;
   readonly checkouts: HostCheckoutArchive;
+  readonly attachments: HostCheckoutAttachments;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -299,6 +301,13 @@ export class RealHostEnginePort implements HostEnginePort {
       ]),
     });
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
+    this.attachments = new HostCheckoutAttachments({
+      uploads: this.uploads,
+      proven: async ({ nativeWorkspaceId, repositoryId: repository }) => {
+        const proof = await this.ownedCheckout(nativeWorkspaceId, repository, true);
+        return proof && { root: proof.path, owned: () => this.stillOwned(proof), current: () => this.stillInPlace(proof) };
+      },
+    });
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") emit({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
@@ -878,6 +887,9 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
     if (this.agents.runtime(provider)) return true;
+    // A look that failed counts for minutes. What was in its way, as a full disk, may be over.
+    await this.agents.list({ refresh: true });
+    if (this.agents.runtime(provider)) return true;
     if (now || !await this.comes(provider)) return false;
     this.installs?.wanted(provider);
     return true;
@@ -1164,6 +1176,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
   get terminalsEnabled() { return this.terminals.hasIsolatedShell; }
+  terminalConnection(id: string, connected: boolean) { this.terminals.connectionChanged(id, connected); }
   recheckTerminals() { this.terminals.recheck(); }
   readonly fullTerminalsEnabled = true;
   /** Zeros' own copies of the agents follow the versions it comes with. */
@@ -1497,8 +1510,8 @@ export class RealHostEnginePort implements HostEnginePort {
    * is tracked) unchanged since before the tracked-file check, the path and
    * the descriptor's identity and link count, and last the caller's
    * `authorize`, which reads the grant and the clock. Anything unproven
-   * writes nothing (`refused`); a failure once the file was truncated may
-   * have changed it (`uncertain`).
+   * writes nothing (`refused`). A full disk throws and leaves the file as it
+   * was; any other failure once writing began may have changed it (`uncertain`).
    */
   private async containedWrite(
     nativeWorkspaceId: string, repositoryId: string, relative: string, content: string | Buffer | CheckoutContent,
@@ -1536,10 +1549,11 @@ export class RealHostEnginePort implements HostEnginePort {
       if (!authorize()) return "refused";
       const source = typeof content === "string" ? bufferContent(Buffer.from(content, "utf8"))
         : Buffer.isBuffer(content) ? bufferContent(content) : content;
+      takeRoom(fd, source.size);
       try {
         this.beforeWrite?.(fd);
-        ftruncateSync(fd, 0);
         source.writeTo(fd);
+        ftruncateSync(fd, source.size);
         fsyncSync(fd);
       } catch {
         return "uncertain";

@@ -9,7 +9,7 @@ import {
 } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Switch } from "../../shared/ui/primitives/switch";
-import { useInternalFeatureActive } from "./internal-features";
+import { useComputersActive } from "../remote-hosts/computers-gate";
 import { SettingsRow } from "./settings-ui";
 
 const access = (action: MacAccessAction) => nativeInvoke<MacAccessView | null>("remote_hosts_mac_access", action);
@@ -22,7 +22,7 @@ async function sayWhyNotReachable() {
 
 /** `view` is null where no Mac host can run, and undefined until main has said. */
 export function useMacAccess(active: boolean) {
-  const enabled = useInternalFeatureActive("remoteWorkspaces") && active;
+  const enabled = useComputersActive() && active;
   const [view, setView] = useState<MacAccessView | null | undefined>();
   const [busy, setBusy] = useState(false);
   const latest = useRef(0);

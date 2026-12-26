@@ -42,7 +42,11 @@ export class RemoteRefusedError extends Error {
 /** The person answered the system's own GitHub question with Cancel. */
 export class GithubDeclined extends Error {}
 
-export function panelFailure(reason: string) {
+/** The one thing somebody can do something about there, in the same words everywhere. */
+export const noSpaceOn = (computer = "that computer") => `There is no space left on ${computer}. Make some room there, then try again.`;
+
+export function panelFailure(reason: string, computer?: string) {
+  if (reason === "no-space") return new Error(noSpaceOn(computer));
   if (reason === githubDeclined.code) return new GithubDeclined(githubDeclined.message);
   if (Object.hasOwn(REMOTE_SCRIPT_FAILURES, reason)) return new Error(REMOTE_SCRIPT_FAILURES[reason as keyof typeof REMOTE_SCRIPT_FAILURES]);
   if (Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason))

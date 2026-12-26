@@ -66,14 +66,23 @@ export function configureRemoteAccessPaused(pool: object, enabled: boolean) {
   if (enabled) paused.add(pool); else paused.delete(pool);
 }
 const pausedDatabaseContext = (context: string) => `${context}, set_config('app.remote_access_paused', '1', true)`;
+
+const open = new WeakSet<object>();
+/** REMOTE_MACHINES_FOR=everyone: read by MAY_CONNECT (remote-hosts/staff.ts). */
+export function configureRemoteAccessOpen(pool: object, enabled: boolean) {
+  if (enabled) open.add(pool); else open.delete(pool);
+}
+export function remoteAccessOpen(pool: object): boolean { return open.has(pool); }
+const openDatabaseContext = (context: string) => `${context}, set_config('app.remote_access_open', '1', true)`;
 export const DATABASE_CONTEXT_STATEMENTS: ReadonlySet<string> = new Set(
   [SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, PROTOCOL_DATABASE_CONTEXT].flatMap(context =>
     [context, ownershipDatabaseContext(context, false), ownershipDatabaseContext(context, true),
       ...[false, true].flatMap(owned => [false, true].flatMap(enabled => {
         const configured = personalDatabaseContext(ownershipDatabaseContext(context, owned), enabled);
-        return [configured, pausedDatabaseContext(configured)];
+        return [configured, openDatabaseContext(configured)].flatMap(text => [text, pausedDatabaseContext(text)]);
       }))]));
 export function configuredDatabaseContext(pool: object, context: string): string {
-  const configured = personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
+  const owned = personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
+  const configured = open.has(pool) ? openDatabaseContext(owned) : owned;
   return paused.has(pool) ? pausedDatabaseContext(configured) : configured;
 }

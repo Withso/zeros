@@ -10,12 +10,12 @@ import type { TestRelayTarget } from "./relay-target";
 const STAGING_ORIGIN = /^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/;
 
 /**
- * Never let a runtime environment variable enable network admission in a shipped build. `place`: Alpha's own, from files in
- * the repository (scripts/internal-release/place.mjs), never from the build's environment.
+ * Never let a runtime environment variable enable network admission in a shipped build. `place`: that of Alpha or of
+ * Production, from files in the repository (scripts/internal-release/place.mjs), never from the build's environment.
  */
 export function controllerBuild(channel?: string, port?: string, origin?: string, direct?: string, place: BuiltPlace | null = null): Pick<BuildOptions, "plugins" | "define"> {
   if (place) {
-    if (channel !== place.place || port !== undefined || origin !== undefined || direct !== undefined) throw new Error("A released app reaches its own Relay only.");
+    if ((channel || "stable") !== (place.place === "production" ? "stable" : place.place) || port !== undefined || origin !== undefined || direct !== undefined) throw new Error("A released app reaches its own Relay only.");
     return build({ account: { origin: place.relay } }, { __ZEROS_CLI_PLACE__: JSON.stringify(place) });
   }
   if (port === undefined && origin === undefined && direct === undefined) return {};

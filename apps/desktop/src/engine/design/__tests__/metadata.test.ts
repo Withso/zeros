@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   resolveDesignDirectoryForEnter,
   discoverDesignDirectories,
+  previewDesignDirectoryForEnter,
 } from "../directory";
 import {
   commitDesignMetadata,
@@ -181,7 +182,7 @@ describe("portable Design metadata", () => {
     },
   );
 
-  it("migrates all central documents before ignoring their former storage", () => {
+  it("migrates all central documents with the first one", () => {
     const registry = legacy();
     mkdirSync(path.join(root, "Other"));
     write(
@@ -195,7 +196,7 @@ describe("portable Design metadata", () => {
       id: "design_other",
       canvas: "canvas.json",
     });
-    expect(read(".gitignore")).toContain("/.zeros/");
+    expect(existsSync(path.join(root, ".zeros/design/design_other/metadata.json"))).toBe(false);
   });
 
   it("finds a folder after .zeros deletion, a move, or copying it to another checkout", async () => {
@@ -248,8 +249,13 @@ describe("portable Design metadata", () => {
     expect(() => ensureDesignMetadataLayout(root, directory)).toThrow(/Both/);
     rmSync(path.join(root, ".zeros/design/design_existing/metadata.json"));
     ensureDesignMetadataLayout(root, directory);
-    write("Other/design.toml", read(`${directory}/design.toml`));
-    await expect(discoverDesignDirectories(root)).rejects.toThrow(/same ID/);
+    write(`${directory} copy/design.toml`, read(`${directory}/design.toml`));
+    expect(await discoverDesignDirectories(root)).toEqual([directory, `${directory} copy`]);
+    readDesignDirectoryRegistry(root);
+    write(`${directory} copy 2/design.toml`, read(`${directory}/design.toml`));
+    // The listing from before the second copy is still remembered here.
+    await expect(previewDesignDirectoryForEnter({ path: root, repoRoot: root })).resolves.toBe(directory);
+    expect(readDesignDirectoryRegistry(root)!.directories).toEqual({ design_existing: { path: directory } });
   });
 
   it("ignores private .zeros without hiding designs or staging anything", () => {
@@ -284,6 +290,35 @@ describe("portable Design metadata", () => {
     expect(
       execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }),
     ).toBe("");
+  });
+
+  it.each([null, "# Ours\nnode_modules/\n!/.zeros/\n"])("leaves ignore rules alone while Git takes the Design files (%j)", (rules) => {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    if (rules !== null) write(".gitignore", rules);
+    const kept = () => existsSync(path.join(root, ".gitignore")) ? read(".gitignore") : null;
+    expect(commitDesignMetadata(root, directory, json)).not.toContain(".gitignore");
+    expect(kept()).toBe(rules);
+    // A rule that hides one of them later is answered with the next save.
+    write(".gitignore", `${rules ?? ""}*.toml\n`);
+    expect(commitDesignMetadata(root, directory, "{}")).toContain(".gitignore");
+    expect(kept()).toMatch(/\*\.toml\n# Zeros Design metadata/);
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    expect(execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" })).toContain(`${directory}/design.toml`);
+  });
+
+  it.each(["the repository's own", "the account's"])("notices when %s rules begin to hide a Design file", (owner) => {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const account = mkdtempSync(path.join(tmpdir(), "zeros-design-account-"));
+    try {
+      const linked = path.join(account, "linked");
+      writeFileSync(path.join(account, "rules"), "");
+      symlinkSync(path.join(account, "rules"), linked);
+      execFileSync("git", ["config", "core.excludesFile", linked], { cwd: root });
+      expect(commitDesignMetadata(root, directory, json)).not.toContain(".gitignore");
+      writeFileSync(owner === "the account's" ? path.join(account, "rules") : path.join(root, ".git/info/exclude"), "*.toml\n");
+      expect(commitDesignMetadata(root, directory, "{}")).toContain(".gitignore");
+      expect(read(".gitignore")).toMatch(/^# Zeros Design metadata/);
+    } finally { rmSync(account, { recursive: true, force: true }); }
   });
 
   it("reports ignored manifests before modifying existing metadata", () => {

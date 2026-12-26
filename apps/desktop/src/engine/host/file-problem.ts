@@ -1,5 +1,32 @@
-import { lstatSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstatSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const FULL = new Set(["ENOSPC", "EDQUOT", "SQLITE_FULL"]);
+/** Lines in which Git passes on what the other side said: a server without room says nothing about this computer. */
+const FROM_THERE = /^\s*(?:remote:|(?:error|fatal): remote |! \[remote )/;
+const saysFull = (stderr: string) => stderr.split(/[\r\n]+/).some(line => !FROM_THERE.test(line) && /No space left on device|Disk quota exceeded/i.test(line));
+
+/** Whether something failed because this computer's disk is full, or its account's share of it. */
+export function noSpaceLeft(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const { code, context, cause } = error as { code?: unknown; context?: { stderr?: unknown }; cause?: unknown };
+  // Git says it only in words.
+  return (typeof code === "string" && FULL.has(code)) || saysFull(String(context?.stderr ?? "")) || noSpaceLeft(cause);
+}
+
+/** Whether `folder` can't take even a little more. Asked only once something failed there without a reason. */
+export function diskFull(folder: string): boolean {
+  const file = join(folder, `.room-${randomUUID()}`);
+  try {
+    writeFileSync(file, Buffer.alloc(64 * 1024), { flag: "wx", mode: 0o600 });
+    return false;
+  } catch (error) {
+    return noSpaceLeft(error);
+  } finally {
+    try { rmSync(file, { force: true }); } catch { /* It takes no room once there is none. */ }
+  }
+}
 
 /** What the file system refused, in words for the owner at this computer. Null for any other failure. */
 export function fileProblem(error: unknown): string | null {
@@ -8,6 +35,7 @@ export function fileProblem(error: unknown): string | null {
   if (code === "ENOSPC" || code === "EDQUOT") return `There is no space left for ${path}.`;
   if (code === "EROFS") return `${path} is on a read-only disk.`;
   if (code === "ENOTDIR" || code === "EEXIST") return `${fileAbove(path)} is a file, and Zeros needs a folder there. Move it away, then try again.`;
+  if (code === "EBUSY") return `Another program, such as a virus scanner, is using ${path}. Wait a moment, then try again.`;
   if (code === "EACCES" || code === "EPERM") return `Zeros may not use ${path}. Check its owner and permissions, then try again.`;
   return null;
 }

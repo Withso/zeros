@@ -1,4 +1,5 @@
 import { relative, resolve } from "node:path";
+import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
 import { DESIGN_FRAMES_CONFIRM_CAPABILITY } from "@zeros/design-runtime/frame-confirm";
 import { DESIGN_CANVAS_ITEMS_CAPABILITY } from "@zeros/protocol/design-canvas-items";
 import { DESIGN_CATALOG_READ_CAPABILITY, DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY, DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY,
@@ -18,12 +19,12 @@ export const DESIGN_ENGINE_CAPABILITIES: readonly string[] = [DESIGN_CATALOG_REA
   DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_COMPONENT_BINDINGS_CAPABILITY,
   DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY,
   DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, DESIGN_THUMBNAILS_STORE_CAPABILITY, DESIGN_CANVAS_ITEMS_CAPABILITY,
-  DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY, DESIGN_FRAMES_CONFIRM_CAPABILITY];
+  DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY, DESIGN_FRAMES_CONFIRM_CAPABILITY, DESIGN_DIRECTORIES_CAPABILITY];
 /** Served as well where this VM has a browser to draw frames with. */
 export const DESIGN_PICTURE_CAPABILITIES: readonly string[] = [DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_THUMBNAILS_CAPABILITY, DESIGN_THUMBNAILS_PREPARE_CAPABILITY];
 
 /** The desktop engine's Git-index and ref transitions among Design operations (WorkspaceService's SERIALIZED_GIT_MUTATION_OPS). */
-export const GIT_MUTATIONS = new Set(["design.initialize", "design.stage", "design.unstage", "design.commit"]);
+export const GIT_MUTATIONS = new Set(["design.initialize", "design.directory.change", "design.stage", "design.unstage", "design.commit"]);
 /** Operations that write the active document or its canvas context (WorkspaceService's DESIGN_DOCUMENT_MUTATIONS). */
 export const DESIGN_DOCUMENT_MUTATIONS = new Set([
   "design.page.create", "design.page.rename", "design.page.delete", "design.canvas.item.put", "design.canvas.item.delete",

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zerosDataDir } from "../../../db/paths";
+import { renameReadOnlyFolder } from "../../rename-folder";
 import { insideCheckout } from "../shared/inside-checkout";
 
 /** Set in a host session's environment: a person answers there, whatever the account's own rules allow. */
@@ -85,7 +86,12 @@ const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).di
 const integrityError = "OpenCode permission defaults are missing or damaged. Restore the Zeros-managed plugin before starting OpenCode.";
 
 async function verify(directory: string, files: PluginFiles): Promise<void> {
-  const info = await lstat(directory);
+  let info = await lstat(directory);
+  // Its owner may write in it while another engine puts it there on an older macOS, and still if that one was stopped then.
+  if (process.platform === "darwin" && info.isDirectory() && (info.mode & 0o222) === 0o200) {
+    await chmod(directory, 0o555);
+    info = await lstat(directory);
+  }
   if (!info.isDirectory() || (info.mode & 0o222)) throw new Error(integrityError);
   for (const [name, source] of Object.entries(files)) {
     const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -121,7 +127,7 @@ async function install(name: string, files: PluginFiles, dataDir: string): Promi
       for (const [file, source] of Object.entries(files))
         await writeFile(join(stage, file), source, { mode: 0o444, flag: "wx" });
       await chmod(stage, 0o555);
-      await rename(stage, directory).catch(async (error: NodeJS.ErrnoException) => {
+      await renameReadOnlyFolder(stage, directory).catch(async (error: NodeJS.ErrnoException) => {
         // macOS may report EACCES when the concurrent winner is read-only.
         // Accept it only if the destination exists; verify its bytes below.
         if (!["EEXIST", "ENOTEMPTY", "EACCES"].includes(error.code ?? "") ||

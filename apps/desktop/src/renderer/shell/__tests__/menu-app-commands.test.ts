@@ -22,11 +22,17 @@ describe("runMenuAppCommand", () => {
     expect(run.toggleRightPanel).toHaveBeenCalledOnce();
   });
 
-  it("leaves a panel key pressed in a text field to the field", () => {
+  // The key comes this way from a Browser tab, whose page is a view of its own. This window's focus is then
+  // wherever it was before, often in the message box.
+  it("toggles the sidebar with its key while a text field keeps this window's focus", () => {
     const run = handlers();
     runMenuAppCommand({ command: "toggle-sidebar", fromKey: true }, run, document.createElement("textarea"));
+    expect(run.toggleSidebar).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the right panel's key pressed in a text field to the field", () => {
+    const run = handlers();
     runMenuAppCommand({ command: "toggle-right-panel", fromKey: true }, run, document.createElement("input"));
-    expect(run.toggleSidebar).not.toHaveBeenCalled();
     expect(run.toggleRightPanel).not.toHaveBeenCalled();
   });
 

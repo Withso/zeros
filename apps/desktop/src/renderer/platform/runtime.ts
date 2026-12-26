@@ -8,6 +8,7 @@ import {
 interface ZerosNativeBridge {
   readonly localDevelopment?: boolean;
   readonly asyncCanvasWheel?: boolean;
+  getZoomFactor?(): number;
   maintainAttachmentSources?(retainedIds: string[]): Promise<string[]>;
   beforeQuit?(prepare: () => Promise<void>): () => void;
   prepareAttachmentFile?(file: File, id: string): Promise<string | null>;
@@ -18,6 +19,13 @@ interface ZerosNativeBridge {
   processMemory?(): Promise<unknown>;
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   on<T = unknown>(eventName: string, handler: (payload: T) => void): () => void;
+}
+
+/** Publish the current factor before the first render, then only on zoom changes. */
+export function observeAppZoom(update: (factor: number) => void, win: Window = window): () => void {
+  const native = win.__ZEROS_NATIVE__;
+  update(native?.getZoomFactor?.() ?? 1);
+  return native?.on?.<number>("app-zoom-changed", update) ?? (() => {});
 }
 
 export async function maintainNativeAttachmentSources(retainedIds: string[]): Promise<string[] | null> {

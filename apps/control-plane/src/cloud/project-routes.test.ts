@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
@@ -13,9 +13,12 @@ import type { CloudV2BaseState } from "./computer.js";
 const org = "11111111-1111-4111-8111-111111111111";
 const alice = "22222222-2222-4222-8222-222222222222", bob = "33333333-3333-4333-8333-333333333333";
 const here = path.dirname(fileURLToPath(import.meta.url));
-const released = JSON.parse(readFileSync(path.join(here, "../client-contracts/released/desktop-0.1.30.json"), "utf8")) as
-  { entries: { id: string; response: Record<string, unknown> }[] };
-const releasedRepositories = z.fromJSONSchema(released.entries.find(entry => entry.id === "cloud-v2.computer.repositories")!.response as never);
+const kept = path.join(here, "../client-contracts/released");
+/** What each kept desktop release takes for this answer. */
+const releasedRepositories = readdirSync(kept).filter(name => /^desktop-\d+\.\d+\.\d+\.json$/.test(name)).map(name => {
+  const { entries } = JSON.parse(readFileSync(path.join(kept, name), "utf8")) as { entries: { id: string; response: Record<string, unknown> }[] };
+  return z.fromJSONSchema(entries.find(entry => entry.id === "cloud-v2.computer.repositories")!.response as never);
+});
 const C1 = "66666666-6666-4666-8666-666666666666", C2 = "77777777-7777-4777-8777-777777777777";
 const P1 = "88888888-8888-4888-8888-888888888881", P2 = "88888888-8888-4888-8888-888888888882", P3 = "88888888-8888-4888-8888-888888888883";
 const project = (id: string, name: string, level: "organization" | "personal", owner: string | null, repositories: [string, string][],
@@ -66,7 +69,11 @@ describe("released desktops' Create and Cloud Computer, answered from one-reposi
     ] });
     expect(await (await app(bob).send("/computer/repositories")).json()).toEqual({ repositories: [
       { repository: "withso/zeros", defaultBranch: "main", level: "shared", projectId: P1, readyCopy: "ready" }] });
-    for (const user of [alice, bob]) expect(releasedRepositories.safeParse(await (await app(user).send("/computer/repositories")).json()).success).toBe(true);
+    expect(releasedRepositories.length).toBeGreaterThan(0);
+    for (const user of [alice, bob]) {
+      const answer = await (await app(user).send("/computer/repositories")).json();
+      expect(releasedRepositories.map(schema => schema.safeParse(answer).success)).toEqual(releasedRepositories.map(() => true));
+    }
   });
 
   it("leaves out a project whose repository the caller can't read", async () => {

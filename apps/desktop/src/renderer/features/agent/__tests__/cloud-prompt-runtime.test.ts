@@ -718,3 +718,19 @@ it("keeps Stop unconfirmed if storage fails after its request could have succeed
   expect(agentActivity(state.sessions[chatId], state.pendingLocalTurns[chatId])).toBeNull();
   expect(state.sessions[chatId]?.cloudTurnPresentations?.one?.status).toBe("cancelled");
 });
+
+it("shows a message kept for a workspace that is still being created in the chat's first slot", async () => {
+  f.doc = { ...f.doc, status: "provisioning" };
+  useSessionsStore.setState({ sessions: { [chatId]: { ...BLANK, cwd, transcriptState: "resident" } } });
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start(); const committed = vi.fn();
+  await runtime.send(chatId, { text: "first" }, { id: "first", committed });
+  const slot = () => useSessionsStore.getState().sessions[chatId]!;
+  expect(committed).toHaveBeenCalledOnce();
+  expect(projectCloudPromptSession(slot()).messages).toEqual([expect.objectContaining({ id: "first", text: "first", queued: true })]);
+  expect(slot().cloudSendWait).toMatchObject({ state: "waiting", phase: "starting-workspace", turnId: "first" });
+  f.doc = { ...f.doc, status: "ready" };
+  for (const listener of f.listeners) listener();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(projectCloudPromptSession(slot()).messages).toEqual([expect.not.objectContaining({ queued: true })]);
+  expect(slot()).toMatchObject({ foregroundTurnId: "first", cloudSendWait: undefined });
+});

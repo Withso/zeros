@@ -1,6 +1,7 @@
 import { REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import { noSpaceOn } from "../../platform/bridge/remote-unavailable";
 
 /** Every word a chat on another computer adds to the composer's own. */
 
@@ -14,6 +15,7 @@ export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => 
 
 /** Why what waits has not gone on: this device's own messages, or else what waits on that computer. */
 export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem" | "waitsForOthers">, host: string, connected: boolean, machine?: { reconnects?: true; paused?: true; local?: true; takenOff?: true }): string | undefined {
+  if (connected && view.messages.some(message => message.joins)) return "The agent reads it after this step.";
   if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return view.waitsForOthers && `Starts when other agents on ${host} are done.`;
   // There is nothing to press, and somebody who waits looks for a button.
   if (!connected && machine?.takenOff) return `${host} isn’t added on this Mac any more.`;
@@ -21,17 +23,18 @@ export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | 
   const held = view.messages.find(message => message.held)?.held;
   if (held) return held === "pairing-changed" ? `${host} was paired again. Remove this message and send it again.` : "This workspace changed. Remove this message and send it again.";
   // Said once, beside the one that came back.
-  return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem);
+  return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem, host);
 }
 
 /** Why the first message of a new chat can't go yet: its computer has to make the chat. */
 export const firstWaits = (host: string, machine?: { reconnects?: true; paused?: true; local?: true }) =>
   machine?.paused ? PAUSED_BY_ZEROS : machine?.reconnects || machine?.local ? `You can send when ${host} is back` : `Connect ${host} first`;
 
+export const AGENT_WROTE = "An agent wrote this, so it can only be removed.";
 export const NOT_CONNECTED = "Connect to that computer first.";
 
-export const refusalText = (reason: string | undefined) =>
-  reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
+export const refusalText = (reason: string | undefined, computer?: string) =>
+  reason === "no-space" ? noSpaceOn(computer) : reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
     ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]
     : REFUSALS[reason ?? ""] ?? "That didn’t work. Try again.";
 
@@ -41,6 +44,8 @@ const REFUSALS: Record<string, string> = {
   full: "Too many messages are saved on this device. Remove one, then try again.",
   "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",
+  "turn-ended": "The agent can’t take it now. It stays in line.",
+  "attachment-missing": "A file isn’t on that computer any more. Attach it again.",
   "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",

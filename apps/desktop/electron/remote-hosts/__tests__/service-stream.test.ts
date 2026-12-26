@@ -166,7 +166,7 @@ describe("alerts for work on another computer", () => {
     h.port.permission(turnId);
     await until(() => alerts.length === 1, "the alert");
     const asked = delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[0]!;
-    expect(alerts).toEqual([{ chatId: `remote:${HOST}:${workspaceId}:${chatId}`, workspaceName: "Untitled", kind: "approval", about: asked.requestId }]);
+    expect(alerts).toEqual([{ chatId: `remote:${HOST}:${workspaceId}:${chatId}`, workspaceName: "studio.local", kind: "approval", about: asked.requestId }]);
     const { requestId, resolverEpoch } = asked;
     expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" })).toMatchObject({ ok: true });
     expect(open.size).toBe(0);
@@ -239,7 +239,7 @@ describe("work that an agent there wants to hand to another computer", () => {
     await until(() => w.cards().length === 1, "the card");
     const { askId } = w.cards()[0]!;
     expect(w.cards()).toMatchObject([{ hostId: HOST, computer: "tower", repository: "website", draft: { from: work.from, to: work.to, text: work.text } }]);
-    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "Untitled", kind: "approval", about: askId }]);
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "studio.local", kind: "approval", about: askId }]);
     expect(await w.service.pressHandout(SECOND, askId, true)).toEqual({ ok: false, reason: "not-authorized" });
     expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false]);
     // A page that asks for more than its card offers gets this one yes, and nothing is kept.
@@ -256,7 +256,7 @@ describe("work that an agent there wants to hand to another computer", () => {
     const { askId } = asked()[0]!;
     expect(asked()).toEqual([{ askId, hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId, times: 50 }]);
     sessionOf(w.service).close(); await until(() => asked().length === 0, "the end of the line"); await until(() => asked().length === 1, "the new line");
-    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "Untitled", kind: "approval", about: askId }]);
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "studio.local", kind: "approval", about: askId }]);
     expect(await w.service.pressHandout(OWNER, askId, true)).toEqual({ ok: true, result: "taken" });
     expect([said.mock.calls, w.deliver.mock.calls, asked(), w.open.size]).toEqual([[[chat, true]], [], [], 0]);
     w.out.goOn([], said); w.out.goOn([chat], said); await until(() => asked().length === 1, "the next question");

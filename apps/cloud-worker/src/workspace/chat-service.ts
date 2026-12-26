@@ -90,7 +90,7 @@ export class ChatService {
         return this.store.chatChangesSince(epoch, after);
       }
       case "chats.titleSeeds": return { seeds: this.store.titleSeeds(Array.isArray(params.chatIds) ? params.chatIds.filter((id): id is string => typeof id === "string") : []) };
-      case "chats.summariesForFolder": return { summaries: this.store.summariesForFolder(this.scope.folder(reqString(params, "folder")), typeof params.excludeChatId === "string" ? params.excludeChatId : undefined) };
+      case "chats.summariesForFolder": this.scope.folder(reqString(params, "folder")); return { summaries: this.store.summariesForFolder(this.scope.root, typeof params.excludeChatId === "string" ? params.excludeChatId : undefined) };
       case "chats.upsert": {
         const chat = this.chat(params.chat);
         if (chat) await this.store.upsert(chat);
@@ -162,7 +162,8 @@ export class ChatService {
           if (initial?.id === id && !initial.archived && initial.kind !== "terminal" && (expected === undefined || expected === 0)) await this.store.upsert(initial);
         }
         const chat = this.store.metadata(id)?.chat;
-        if (!chat || chat.archived || chat.kind === "terminal" || this.scope.folder(params.folder) !== chat.folder)
+        this.scope.folder(params.folder);
+        if (!chat || chat.archived || chat.kind === "terminal")
           throw new WorkspaceError("WORKSPACE_NOT_FOUND", "The conversation workspace changed.");
         if (expected !== undefined && expected !== chat.composerModeRevision) throw new WorkspaceError("VALIDATION_FAILED", "Composer mode changed. Reload the conversation.");
         return { mode: "code", revision: chat.composerModeRevision };
@@ -211,8 +212,12 @@ export class ChatService {
     return { start: start as number, end: end as number, after: after as number, epoch: reqString(params, "epoch") };
   }
 
+  /** A chat belongs to the whole workspace. An app that doesn't know its several repositories yet names the first one's
+   * folder: kept as the chat's own, that would take the chat out of the workspace once the app knows them. */
   private chat(raw: unknown) {
     const chat = coerceChat(raw);
-    return chat ? { ...chat, folder: this.scope.folder(chat.folder), additionalDirectories: chat.additionalDirectories.map((dir) => this.scope.folder(dir)) } : null;
+    if (!chat) return null;
+    this.scope.folder(chat.folder);
+    return { ...chat, folder: this.scope.root, additionalDirectories: chat.additionalDirectories.map((dir) => this.scope.folder(dir)) };
   }
 }

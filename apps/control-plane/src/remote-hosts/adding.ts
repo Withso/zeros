@@ -16,8 +16,8 @@ const named = (name: string) => `adding:${name}`;
 const refusal = (code: string, message: string) => new HttpError(409, code, message);
 const notFound = () => new HttpError(404, "not_found", "Computer not found");
 const gone = () => new HttpError(404, "not_found", "There is no such request any more");
-/** Also whoever just asks for a wish cleans up: this server keeps none longer than it counts. */
-const FORGET = "DELETE FROM remote_machine_wishes WHERE created_at < clock_timestamp() - make_interval(secs => $1)";
+/** Whoever just asks for a wish cleans up as well, and once an hour removed.ts does. */
+export const WISHES_FORGOTTEN = `DELETE FROM remote_machine_wishes WHERE created_at < clock_timestamp() - make_interval(secs => ${L.lifeMs / 1000})`;
 const notListening = () => refusal("machine_not_listening", "This computer isn't waiting for a new device");
 /** One's own computer. An organization's administrators add devices to theirs. */
 const own = async (tx: Tx, userId: string, machineId: string): Promise<MachineRow> => {
@@ -44,7 +44,7 @@ export class RemoteMachineAdding {
       const heard = await tx.query(`INSERT INTO remote_machine_listening (machine_id, listening) SELECT id, $2 FROM remote_machines WHERE id = $1 AND released_at IS NULL
         ON CONFLICT (machine_id) DO UPDATE SET listening = excluded.listening, heard_at = clock_timestamp()`, [machine.id, listening]);
       if (!heard.rowCount) throw released();
-      await tx.query(FORGET, [L.lifeMs / 1000]);
+      await tx.query(WISHES_FORGOTTEN);
       const wish = (await tx.query<{ wish: SignedText }>("SELECT wish FROM remote_machine_wishes WHERE machine_id = $1 AND wish IS NOT NULL AND answer IS NULL", [machine.id])).rows[0]?.wish;
       return wish && { wish };
     });
@@ -86,7 +86,7 @@ export class RemoteMachineAdding {
       const machine = await own(tx, userId, machineId);
       if (wish.machineId !== machineId || wish.accountId !== userId || wish.hostId !== machine.host_id || wish.profileId !== machine.profile_id)
         throw new HttpError(400, "invalid_request", "That request names another computer or account");
-      await tx.query(FORGET, [L.lifeMs / 1000]);
+      await tx.query(WISHES_FORGOTTEN);
       if (await this.now(tx, machineId) !== wish.listening) throw notListening();
       const { rows: [at] } = await tx.query<{ wishes: string; other: boolean }>(`SELECT count(*) AS wishes, coalesce(bool_or(wish IS NOT NULL AND device_key <> $2), false) AS other
         FROM remote_machine_wishes WHERE machine_id = $1`, [machineId, wish.deviceKey]);

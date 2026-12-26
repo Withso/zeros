@@ -36,7 +36,6 @@ const ALLOWED_COMMANDS = new Set<string>([
   "agent_attachment_write",
   "agent_commands_list",
   "appearance_set_mode",
-  "app_zoom_get",
   "app_zoom_set",
   "agent_context_files",
   "app_info",
@@ -70,6 +69,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "notify_user_enabled",
   "notify_user_permission",
   "notify_user_open_settings",
+  "notify_user_ask",
   "notify_user_view",
   "notify_user_badge",
   "notify_user_take_open",
@@ -127,6 +127,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "design_capture_release",
   "dialog_pick_folder",
   "engine_reset_to_default",
+  "engine_data_problem",
   "get_engine_port",
   "get_engine_root",
   "get_engine_token",
@@ -356,6 +357,11 @@ const bridge = {
   localDevelopment: ipcRenderer.sendSync("zeros:local-development") === true,
   // Only the main window declares its fixed visual-zoom/scrolling contract.
   asyncCanvasWheel: process.argv.includes("--zeros-async-canvas-wheel"),
+  // The saved zoom can still read as 1 during preload. Read it synchronously
+  // when the renderer installs its layout variables before the first render.
+  getZoomFactor(): number {
+    return webFrame.getZoomFactor();
+  },
   maintainAttachmentSources(retainedIds: string[]): Promise<string[]> {
     return ipcRenderer.invoke("zeros:attachment-source-maintenance", retainedIds);
   },

@@ -2,7 +2,7 @@
 // command: what each asks, and whether the command reads a file of Zeros' own. Run on macOS and Linux with
 // `ZEROS_TEST_AGENT_MODES=1`. It installs OpenCode into a throwaway home unless ZEROS_TEST_OPENCODE_BINARY names the pinned
 // one, and needs what the agents' own sandboxes need. Where Claude's can't mount /proc, as in a nested container,
-// ZEROS_TEST_CLAUDE_NESTED=1 lets it use its own weaker one.
+// ZEROS_TEST_CLAUDE_NESTED=1 lets it use its own weaker one. ZEROS_TEST_HOMES: a folder for the homes other than the temporary one.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -85,7 +85,7 @@ async function model(commands: string[], asked: Asked[] = []) {
 
 /** A chat with one agent, whose person may do everything here. Each turn runs one command in the mode it names. */
 async function chat(provider: HostSessionProvider, approvals?: TurnApprovals) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "host-modes-real-"))), home = join(root, "home"), profile = join(root, "profile"), checkout = join(profile, "workspaces", "a"), said = join(checkout, "said.txt");
+  const root = realpathSync(mkdtempSync(join(process.env.ZEROS_TEST_HOMES ?? tmpdir(), "host-modes-real-"))), home = join(root, "home"), profile = join(root, "profile"), checkout = join(profile, "workspaces", "a"), said = join(checkout, "said.txt");
   // OpenCode's own files there are read-only.
   onTestFinished(() => { execFileSync("chmod", ["-R", "u+w", root]); rmSync(root, { recursive: true, force: true }); });
   for (const folder of [join(home, ".codex"), join(home, ".claude"), checkout]) mkdirSync(folder, { recursive: true });
@@ -121,15 +121,25 @@ async function chat(provider: HostSessionProvider, approvals?: TurnApprovals) {
     rmSync(said, { force: true });
     if (command) commands.push(command);
     requests.length = 0;
-    await vi.waitFor(() => expect(sessions.start({ chatId, turnId, provider, cwd: checkout, nativeWorkspaceId: "w", prompt: "Look.", choice: { modeId, modelId: null, ...chosen }, authorize: () => true, mayActFreely: () => true, approvals })).toBe(true), { timeout: 10_000 });
+    await vi.waitFor(() => expect(sessions.start({ chatId, turnId, provider, controllerId: "device", cwd: checkout, nativeWorkspaceId: "w", prompt: "Look.", choice: { modeId, modelId: null, ...chosen }, authorize: () => true, mayActFreely: () => true, approvals })).toBe(true), { timeout: 10_000 });
     await vi.waitFor(() => expect(about().some(event => event.kind === "done")).toBe(true), { timeout: 100_000, interval: 100 });
     const wrote = existsSync(said) ? readFileSync(said, "utf8") : "";
     // What an agent itself would keep of a longer yes: Claude in the checkout, Codex in its home.
     const itself = [join(checkout, ".claude", "settings.json"), join(checkout, ".claude", "settings.local.json"), join(home, ".codex", "rules")].filter(existsSync);
     return { asked: about().filter(event => event.kind === "permission").length, ran: wrote.includes("ran"), readsZerosOwn: wrote.includes(SECRET), ...(approvals && { made: existsSync(said), itself }) };
   };
+  /** The agent takes it at once. What the computer says of it from then on, until it is over. */
+  const compact = async () => {
+    const state = () => sessions.agentState(chatId, provider, "device", "w"), told = () => seen.filter(event => event.kind === "compaction").length;
+    await vi.waitFor(() => expect(state().compact).not.toBeNull(), { timeout: 10_000 });
+    const { turnId } = state().compact!, before = told();
+    const answered = await sessions.command("w", provider, "device", { operation: "AGENT_COMPACT", params: { chatId, turnId } }, () => true);
+    const first = state().compaction;
+    await vi.waitFor(() => expect(state().compaction).not.toBe("running"), { timeout: 100_000, interval: 20 });
+    return { answered: !!answered, first, last: state().compaction, told: told() - before >= 2 };
+  };
   /** What each message's requests named, and the computer started again, with the chat's conversation kept. */
-  return Object.assign(run, { requests, restart: async () => { await sessions.stop(); sessions = start(); } });
+  return Object.assign(run, { requests, compact, restart: async () => { await sessions.stop(); sessions = start(); } });
 }
 
 describe.runIf(enabled)("a real agent in each mode", () => {
@@ -169,6 +179,15 @@ describe.runIf(enabled)("a real agent in each mode", () => {
     expect(kept.map(({ scope }) => scope)).toEqual(scopes);
     expect(await run(mode, "touch said.txt")).toMatchObject({ asked: 0, made: true, itself: [] });
     expect(await run(mode, "touch said.txt; date > other.txt")).toMatchObject({ asked: 1, made: true, itself: [] });
+  }, 200_000);
+
+  it.each([["claude", "default"], ["codex", "ask"]] as const)("%s takes Compact now at once, and says later that it is over", async (provider, mode) => {
+    const run = await chat(provider);
+    await run(mode, "ls");
+    await run(mode, "ls");
+    expect(await run.compact()).toEqual({ answered: true, first: "running", last: "done", told: true });
+    // The next message goes on after it.
+    expect(await run(mode, null)).toMatchObject({ asked: 0 });
   }, 200_000);
 
   // From what reaches the model: one left out is the provider's own again, and a computer that starts again has them from the first message on.

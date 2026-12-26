@@ -10,7 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import type { AppDevice, DeviceChange, DeviceRemoval, HostDevice, LocalDevice } from "../../../../shared/local-devices";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
-import { useInternalFeatureActive } from "./internal-features";
+import { useComputersActive } from "../remote-hosts/computers-gate";
 import { AddMachine, ForgetMachine, RemoveDevice, RemoveMachine } from "./machine-pairing";
 import { lastSeen, machineName } from "./machine-text";
 import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
@@ -24,7 +24,7 @@ import { useAdministeredMachines, useOwnMachines } from "./machine-people-store"
 import { PAUSED_BY_ZEROS } from "../remote-hosts/remote-chat-words";
 import { OfflineChats } from "./offline-chats";
 import { PairedMachines } from "./paired-machines";
-import { askedForMachine, askForMachine, subscribeAskedMachine } from "./settings-navigation";
+import { askedForMachine, askForMachine, askForMachineAgent, subscribeAskedMachine } from "./settings-navigation";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 type ListedMachine = ComponentProps<typeof MachinePeoplePage>["machine"];
@@ -247,7 +247,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   const close = () => setDialog(null);
   const administered = useAdministeredMachines(surfaceActive);
   const { own, failed, refresh } = useOwnMachines(surfaceActive);
-  const enabled = useInternalFeatureActive("remoteWorkspaces");
+  const enabled = useComputersActive();
   const mac = useMacAccess(surfaceActive && !openMachine);
   const { devices, busy, change } = useLocalDevices(enabled && surfaceActive && !openMachine);
   const known = new Set(machines.map(row => row.hostId));
@@ -266,7 +266,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
     onOpenMachine?.({ machine: askedFor ?? null, hostId: askedRow.hostId, name: machineName(askedRow.name) });
     askForMachine(null);
   }, [askedRow, askedFor, mayOpenAsked, onOpenMachine]);
-  useEffect(() => surfaceActive ? () => askForMachine(null) : undefined, [surfaceActive]);
+  useEffect(() => surfaceActive ? () => { askForMachineAgent(null); askForMachine(null); } : undefined, [surfaceActive]);
   const addition = (row: RemoteMachine) => { const mine = row.takenOff && own.find(({ hostId }) => hostId === row.hostId); return mine ? () => setAdding(mine) : undefined; };
   const removal = (row: RemoteMachine) => { const mine = own.find(({ hostId }) => hostId === row.hostId); return mine && (() => setRemoving({ machine: mine, paired: row })); };
   const endings = <>

@@ -223,13 +223,13 @@ it("follows nobody's app where it isn't a person's own, installs nothing itself 
   expect(await c.pass(5)).toBe(0);
 });
 
-it("leaves only what the program of the first version installed here knows, since that one stays the updater", () => {
+it("leaves only what Alpha's first programs know, which stay the updater there, and reads past what a later version adds", () => {
   expect([...UPDATE_FILES].sort()).toEqual(["update-ended", "update-feed", "update-request", "update-result"]);
   const c = computer(), written = { [UPDATE_REQUEST]: { at: 1 }, [UPDATE_ENDED]: { at: 1 }, [UPDATE_FEED]: { version: 42, at: 1, name: "0.4.2" }, [UPDATE_RESULT]: { outcome: "updated", at: 1, version: 42, name: "0.4.2" } } as const;
   for (const [name, value] of Object.entries(written) as [keyof typeof written, never][]) {
     writeUpdateFile(c.root, name, value);
     expect(readUpdateFile(c.root, name)).toEqual(value);
     writeFileSync(join(c.root, name), JSON.stringify({ ...(value as object), more: true }), { mode: 0o600 });
-    expect(readUpdateFile(c.root, name), name).toBeNull();
+    expect(readUpdateFile(c.root, name), name).toEqual(value);
   }
 });

@@ -16,7 +16,7 @@ vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange:
 vi.mock("../../../platform/git", async original => ({ ...await original<object>(), gitPush: h.push, gitPull: h.pull, gitChangeTargetBranch: h.target, gitListRemoteBranches: async () => [{ name: "main" }, { name: "release" }],
   // As the shared panels get them: from what the computer answers.
   gitStatus: () => h.ask("git.status"), gitChangeCounts: () => h.ask("git.changeCounts"), gitHasChanges: async () => (await h.ask("git.hasChanges") as { hasChanges: boolean }).hasChanges }));
-vi.mock("../../../features/settings/internal-features", async original => ({ ...await original<object>(), useInternalFeatureActive: () => true }));
+vi.mock("../../../features/remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => h.archive }));
 vi.mock("../../use-git-refresh-key", async original => ({ ...await original<object>(), useGitRefreshKey: () => h.refresh, triggerGitRefresh: () => {} }));
 vi.mock("../../../state/workspace-store", async original => ({ ...await original<object>(), useActiveChatId: () => h.chat }));

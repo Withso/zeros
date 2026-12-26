@@ -3,11 +3,12 @@ import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, unlinkSyn
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
+import { RemoteAgentSpeedSchema, RemoteTranscriptTextSchema } from "@zeros/protocol/remote-agents";
 import {
   WorkspaceReplySchema, WorkspaceRequestSchema, WorkspaceScopeSchema, workspaceScopeKey,
   type DeviceHistoryCache, type DevicePrompt, type DevicePromptQueue, type HistoryOwner, type PromptHold, type WorkspaceScope,
 } from "@zeros/protocol/workspace-client";
+import { MessageFilesSchema, saysSomething, type MessageFile } from "../../shared/remote-attachment-contract";
 import { acquireExclusiveLock, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import {
   changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, readPrivateFile,
@@ -48,8 +49,14 @@ function promptFields() {
   }
   throw unavailable();
 }
-const draft = z.strictObject(promptFields());
+const { operationId: operation, text: words } = promptFields();
+const written = { operationId: operation, text: RemoteTranscriptTextSchema, files: MessageFilesSchema.optional() };
+const saysEnough = ({ text, files }: { text: string; files?: readonly unknown[] }) => words.safeParse(text).success || saysSomething("", files);
+const draft = z.strictObject(written).refine(saysEnough);
 type Draft = z.infer<typeof draft>;
+/** What is written and not sent. A text alone is kept as such, as versions before the files did. */
+const halfWritten = z.union([z.string().transform(text => ({ text })), z.strictObject({ text: z.string(), files: MessageFilesSchema })]);
+export type HalfWritten = { text: string; files?: readonly MessageFile[] };
 type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 const target = z.strictObject({
   pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int(), workspaceId: z.string(), chatId: z.string(),
@@ -58,13 +65,16 @@ const targetOf = ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId 
   ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
 const choice = z.string().min(1).max(128).nullable().optional();
-const prompt = draft.extend({ modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional() });
+const sentFields = z.strictObject({ ...written, modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
+  /** The waiting one whose place it took on its computer, which asks for it whenever it is asked about this one. */
+  replaces: operation.optional() });
+const prompt = sentFields.refine(saysEnough);
 type Prompt = z.infer<typeof prompt>;
 /** Taken back here, and their computer doesn't know yet. */
-const removed = z.array(z.strictObject({ operationId: prompt.shape.operationId, target }));
+const removed = z.array(z.strictObject({ operationId: operation, target }));
 const ORDER = ["waiting", "uncertain", "unsent"] as const;
-const row = prompt.extend({ state: z.enum(ORDER), receiptHeld: z.literal(true).optional(), target })
-  .refine(item => item.state === "unsent" ? !item.receiptHeld : item.state === "uncertain" || !!item.receiptHeld);
+const row = sentFields.extend({ state: z.enum(ORDER), receiptHeld: z.literal(true).optional(), target })
+  .refine(item => saysEnough(item) && (item.state === "unsent" ? !item.receiptHeld : item.state === "uncertain" || !!item.receiptHeld));
 type Row = z.infer<typeof row>;
 const rows = z.array(row).refine(items =>
   new Set(items.map(item => item.operationId)).size === items.length &&
@@ -254,15 +264,17 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   /** The chats an account has prompts for on one computer. One that can't be read is left out. */
   chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">): Promise<readonly { workspaceId: string; chatId: string }[]>;
   /** What is written in a chat's message box and not sent. One that can't be read counts as none. */
-  draft(chat: ChatOwner): Promise<string | null>;
+  draft(chat: ChatOwner): Promise<HalfWritten | null>;
   /** Null removes it. */
-  keepDraft(chat: ChatOwner, text: string | null, writable?: () => boolean): Promise<void>;
+  keepDraft(chat: ChatOwner, draft: HalfWritten | null, writable?: () => boolean): Promise<void>;
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
   putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Prompt | null>;
   restoreUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
+  /** Its computer took other words for one that waits there. They stand in its place, or behind the others where it isn't kept here. */
+  changeWaiting(scope: RemoteScope, next: Prompt & { replaces: string }): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   /** Takes back a message that may be on its computer, which is to hear of it. */
@@ -407,15 +419,15 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     draft: chat => protect(async () => {
       verifyRoot();
       const { file, decode } = draftFile(chat), value = readPrivateFile(file);
-      return value === null ? null : await readable(decode(value).then(({ data }) => z.string().parse(data)));
+      return value === null ? null : await readable(decode(value).then(({ data }): HalfWritten => halfWritten.parse(data)));
     }),
-    keepDraft: (chat, text, writable) => protect(() => {
+    keepDraft: (chat, draft, writable) => protect(() => {
       const { file, encode } = draftFile(chat);
       return serialize(file, async () => {
         verifyRoot();
         const isNew = readPrivateFile(file) === null;
-        if (isNew && !text) return;
-        const value = text ? await encode(text) : null;
+        if (isNew && !draft) return;
+        const value = draft ? await encode(draft.files?.length ? halfWritten.parse(draft) : draft.text) : null;
         verifyRoot();
         changeDirectory(root, () => {
           if (writable && !writable()) throw unavailable();
@@ -460,7 +472,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       return update(scope, items => {
         const existing = items.find(row => row.operationId === item.operationId);
         if (existing && existing.state !== "unsent") throw unavailable();
-        if (existing) Object.assign(existing, { ...item, target: targetOf(scope) });
+        // Its files go with its text: what an edit took out is gone. What it runs with stays.
+        if (existing) Object.assign(existing, { ...item, files: item.files, target: targetOf(scope) });
         else items.push({ ...item, state: "unsent", target: targetOf(scope) });
       }, writable, STATE_ROOM);
     }),
@@ -490,6 +503,14 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       const sent = uncertain(items, id);
       if (sent) Object.assign(sent, { state: "waiting", receiptHeld: true });
     })),
+    changeWaiting: (scope, input) => protect(async () => {
+      const item: Row = { ...prompt.parse(input), state: "waiting", receiptHeld: true, target: targetOf(scope) };
+      return update(scope, items => {
+        const at = items.findIndex(row => row.operationId === item.replaces && row.state === "waiting");
+        if (at < 0) items.splice(items.filter(row => row.state === "waiting").length, 0, item);
+        else items[at] = item;
+      }, undefined, STATE_ROOM);
+    }),
     canRetry: (scope, id) => protect(() => update(scope, items => {
       const sent = uncertain(items, id);
       return !!sent && !sent.receiptHeld && !heldFor(sent, scope);
@@ -520,7 +541,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       await editList(scope, "failed", failed, drafts => {
         const existing = drafts.find(item => item.operationId === id);
         if (existing && existing.text !== sent.text) throw unavailable();
-        if (!existing) drafts.push({ operationId: id, text: sent.text });
+        if (!existing) drafts.push({ operationId: id, text: sent.text, ...(sent.files && { files: sent.files }) });
       });
       items.splice(items.indexOf(sent), 1);
     })),

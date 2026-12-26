@@ -55,6 +55,7 @@ import {
 
 import type { AgentControlPresenter } from "../agent-control/overlay";
 import { rendererProcessOwners } from "../renderer-process-owners";
+import { sidebarKey } from "../sidebar-key";
 import {
   LocalCertificateAllowance,
   NoticeThrottle,
@@ -102,6 +103,7 @@ import {
   browserActionLabel,
   browserControlBarDisposition,
   browserInputStopsAgent,
+  browserSidebarKeyDisposition,
   browserSurfaceIsPictureInPicture,
   browserAgentGlowPhase,
   commitBrowserTitleCandidate,
@@ -337,6 +339,8 @@ export interface ZerosBrowserServiceOptions {
     browserSessionId: string;
     conversationId: string;
   }) => void;
+  /** ⌘B pressed on a page that an agent works on, whose keys are locked. */
+  onSidebarKey?: () => void;
   maxSessions?: number;
   idleSessionMs?: number;
 }
@@ -2795,6 +2799,14 @@ function createLease(
     }
   };
   const guardDirectPageKeys = (event: Electron.Event, input: Electron.Input) => {
+    const forSidebar = record.lease === lease && lease.attachedTo !== lease.parkingWindow
+      ? browserSidebarKeyDisposition({ actor: lease.actor, agentDispatched: lease.agentInputDepth > 0, sidebarKey: sidebarKey(input) })
+      : "pass";
+    if (forSidebar !== "pass") {
+      event.preventDefault();
+      if (forSidebar === "toggle") context.options.onSidebarKey?.();
+      return;
+    }
     if (
       record.lease === lease &&
       lease.attachedTo !== lease.parkingWindow &&

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
-import { DEFAULT_BINARY_READ_BYTES, MAX_RESUMABLE_BYTES, MAX_TRANSFER_BYTES } from "../../shared/remote-checkout-contract";
+import { base64Bytes, DEFAULT_BINARY_READ_BYTES, MAX_RESUMABLE_BYTES, MAX_TRANSFER_BYTES } from "../../shared/remote-checkout-contract";
 import type { RemoteCallResult, RemoteHostSession } from "./controller";
 
 type TransferSession = Pick<RemoteHostSession, "operate" | "read" | "statusOf" | "retry"> & { readonly host?: { readonly carrier: string } };
@@ -76,6 +76,19 @@ export type DownloadResult =
   | { ok: false; reason: string; checkpoint?: DownloadCheckpoint };
 
 type Options<C> = { chunkBytes?: number; checkpoint?: C; onProgress?: (checkpoint: C) => void };
+
+/** One piece of a file whose sender asks for the next one itself. It waits for its turn on the line, and a lost answer is looked up. */
+export async function sendPiece(session: TransferSession, operation: string, destination: RemoteDestination, piece: { base64: string }): Promise<RemoteCallResult & { operationId?: string }> {
+  await pacerFor(session)?.take(wireBytes(base64Bytes(piece.base64)));
+  const sent = await session.operate(operation, destination, piece);
+  return { ...await settled(session, sent), ...(sent.operationId && { operationId: sent.operationId }) };
+}
+
+/** One piece of a file there. What it may cost is taken before it is asked for. */
+export async function readPiece(session: TransferSession, operation: string, destination: RemoteDestination, asked: { maxBytes: number }): Promise<RemoteCallResult> {
+  await pacerFor(session)?.take(wireBytes(asked.maxBytes));
+  return session.read(operation, destination, asked);
+}
 
 /**
  * Sends a file of up to MAX_RESUMABLE_BYTES in chunks: a new file, or with

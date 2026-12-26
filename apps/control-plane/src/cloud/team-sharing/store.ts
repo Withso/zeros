@@ -69,6 +69,9 @@ export class CloudTeamSharing {
         const { lostWork, ...workspace } = view.workspace;
         return { ...workspace,...(lostWork && proof.user.id === view.workspace.creatorUserId ? { lostWork } : {}),...(enriched ? { repository: enriched.repository, checkoutPath: enriched.checkoutPath,
           updatedAt: Date.parse(enriched.updatedAt) > Date.parse(view.workspace.updatedAt) ? enriched.updatedAt : view.workspace.updatedAt,
+          // A workspace of several repositories: without its project folder a client takes the first repository for the whole.
+          ...(enriched.root && enriched.repositories ? { root: enriched.root,repositories: enriched.repositories } : {}),
+          ...(enriched.project ? { project: enriched.project } : {}),
           ...(enriched.github ? { github: enriched.github } : {}) } : {}),
           teamSharing: 1 as const,createdByUserId: view.createdByUserId,viewerRole: view.role,
           ...(ownership ? { teamOwnership: 1 as const,creatorRevision: view.creatorRevision,noCreatorReason: view.noCreatorReason,

@@ -16,6 +16,7 @@ import {
 } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
 import { isChangesImage, loadChangesImages, type ChangesImages } from "./changes-image-diff";
+import { untrackedFileReadQuery } from "./changes-untracked-files";
 import { hashString } from "./use-viewed-files";
 
 export interface ChangesDiffData {
@@ -320,20 +321,24 @@ export function loadChangesDiffData(
   file: ChangedFile,
   cwd: string,
   depth: ChangesDiffDepth = "full",
+  /** A retry reads again: after a failed read, the file's last answer still
+   *  counts as recent, though it may be of an older version. */
+  retry = false,
 ): Promise<ChangesDiffData> {
+  const recent = retry ? { force: true } : { maxAgeMs: 15_000 };
   return cache.load(
     key,
     () =>
       bounded(async () => {
         if (showsChangesImages(file)) {
-          const patch = file.patch || (file.status === "untracked" ? "" : await loadWorkspaceFileDiff(query, { maxAgeMs: 15_000 }));
+          const patch = file.patch || (file.status === "untracked" ? "" : await loadWorkspaceFileDiff(query, recent));
           return { images: await loadChangesImages(cwd, file, query, patch) };
         }
         if (file.binary) return { message: "Binary file changed" };
         if (file.status === "conflicted") {
           const result = await loadWorkspaceFileRead(
             { cwd, path: file.path },
-            { maxAgeMs: 15_000 },
+            recent,
           );
           const contents = result.kind === "text" ? (result.content ?? "") : "";
           const parsed = parseMergeConflicts(contents);
@@ -355,7 +360,7 @@ export function loadChangesDiffData(
         try {
           patch = await loadWorkspaceFileDiff(
             { ...query, fullContext: depth === "full" },
-            { maxAgeMs: 15_000 },
+            recent,
           );
         } catch (error) {
           const message = outputLimitExplanation(error);
@@ -373,7 +378,7 @@ export function loadChangesDiffData(
           ) {
             const result = await loadWorkspaceFileRead(
               { cwd, path: file.path },
-              { maxAgeMs: 15_000 },
+              recent,
             );
             if (result.kind === "text")
               return withChangesDiffCopyText(complete, result.content ?? "");
@@ -382,8 +387,8 @@ export function loadChangesDiffData(
         }
         if (file.status === "untracked" || file.isNewFile) {
           const result = await loadWorkspaceFileRead(
-            { cwd, path: file.path },
-            { maxAgeMs: 15_000 },
+            untrackedFileReadQuery(cwd, file.path),
+            recent,
           );
           if (result.kind === "text") {
             if (!result.content) return { message: "Empty file", copyText: "" };

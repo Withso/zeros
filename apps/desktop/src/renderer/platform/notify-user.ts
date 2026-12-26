@@ -218,7 +218,7 @@ function subscribeAgentNotifications(): () => void {
         if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId) ||
             isAwaitingCloudTurnOwner(previous.sessions[id], previous.pendingLocalTurns[id])) continue;
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
-          const failed = slot.status === "failed" || cloudTurnEnding(slot)?.status === "failed";
+          const failed = slot.status === "failed" || slot.turnFailed || cloudTurnEnding(slot)?.status === "failed";
           notifyAgent(id, slot.cwd, failed ? "failed" : "finished");
         }
       }

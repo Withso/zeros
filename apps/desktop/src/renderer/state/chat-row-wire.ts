@@ -1,4 +1,5 @@
 import type { ChatRowWire } from "../features/agent/agent-history-client";
+import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { sanitizeChatDirectories } from "./chat-boot-cache";
 import { normalizeChatPermissionMode } from "./chat-permission";
 import type { ChatThread } from "./store";
@@ -71,7 +72,8 @@ export function rowToThread(r: ChatRowWire): ChatThread {
     ...(r.prePlanModeId ? { prePlanModeId: r.prePlanModeId } : {}),
     fast: !!r.fast, ...(r.speed ? { speed: r.speed } : {}),
     additionalDirectories: sanitizeChatDirectories(r.additionalDirectories),
-    title: r.title,
+    // A Cloud chat's row is made there with its first message, and has no name yet.
+    title: r.title || (isCloudWorkspace(r.folder) ? "Untitled" : r.title),
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     sessionId: r.sessionId ?? undefined,

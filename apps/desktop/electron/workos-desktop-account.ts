@@ -148,7 +148,8 @@ export function controlPlaneBaseUrl(): string {
 /** The signed-in account's `/v1/me` identity and its database-backed staff role (null when it has none). */
 export interface WorkOSDesktopAccount {
   accountId: string;
-  staffRole: string | null;
+  /** Whether Zeros lets this account use other computers. */
+  remoteMachines: boolean;
 }
 
 /** Waits before asking a busy server again. */
@@ -222,7 +223,6 @@ export async function resolveWorkOSDesktopAccount(
   if (!UUID_RE.test(accountId)) {
     throw new Error("The Zeros account response omitted its identifier");
   }
-  const user = (body as { user: Record<string, unknown> }).user;
-  const staffRole = typeof user.staffRole === "string" ? user.staffRole : null;
-  return { accountId, staffRole };
+  const { capabilities } = body as { capabilities?: { remoteMachines?: unknown } | null };
+  return { accountId, remoteMachines: capabilities?.remoteMachines === true };
 }

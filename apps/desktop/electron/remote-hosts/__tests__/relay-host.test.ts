@@ -23,6 +23,7 @@ import { readHostIdentity } from "../../../src/engine/host/host-db";
 import { readHostDeviceKey } from "../../../src/engine/host/device-key-store";
 import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
 import { loopbackHandovers } from "../../../src/engine/host/__tests__/handover-fixtures";
+import { madeProfileRoot, onWindows } from "../../../src/engine/host/__tests__/profile-fixtures";
 import { HANDOVER_PROBLEM_TEXT } from "../../../src/engine/host/handover-requests";
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
@@ -52,8 +53,10 @@ const LEASE = "zd-1/0123456789ab";
 const HOST_PHRASE = "host phrase for tests";
 const CLI_PHRASE = "cli phrase for tests";
 const source = join(__dirname, "../../../src/internal-host-entry.ts");
-// A Linux machine without systemd-creds: a stored unlock key goes to the user-only file.
-const STORE: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
+// A Linux machine without systemd-creds: a stored unlock key goes to the user-only file. Windows keeps it its own way.
+const STORE: HostUnlockStoreDeps = onWindows ? {} : { platform: "linux", exists: () => false };
+/** With the app's own half, which keeps its keys in a folder only a Mac or Linux can check. */
+const withApp = it.skipIf(onWindows);
 const never = async (): Promise<string> => { throw new Error("asked for a phrase"); };
 
 /** The typed lines a person enters at the host terminal. */
@@ -85,7 +88,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Aw
   }
   const target: TestRelayTarget = { account: { origin: origin! } };
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "relay-host-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, ...(onWindows && { maxRetries: 40, retryDelay: 100 }) }));
   const root = join(dir, "profile"), repo = join(dir, "repo"), home = join(dir, "home");
   mkdirSync(home, { mode: 0o700 });
   const init = async (folder: string) => {
@@ -244,7 +247,7 @@ async function pairAndResume(w: Awaited<ReturnType<typeof setup>>) {
   expect(await second.stop()).toBe(0);
 }
 
-it("asks about a full terminal in the step that takes the typed code, on an enrolled host", async () => {
+withApp("asks about a full terminal in the step that takes the typed code, on an enrolled host", async () => {
   const w = await setup(), owner = terminal();
   const opened = openHostProfile({ root: w.root });
   try {
@@ -274,7 +277,7 @@ it("asks about a full terminal in the step that takes the typed code, on an enro
   expect(grants.ok && "grants" in grants && grants.grants.map(grant => !!grant.fullTerminal)).toEqual([true, false]);
 }, 90_000);
 
-it("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
+withApp("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
   await pairAndResume(await setup());
 }, 120_000);
 
@@ -392,7 +395,7 @@ it("asks the Zeros it was enrolled with for work that agents hand over right aft
   expect(w.errors.filter(line => lines.includes(line))).toEqual([]);
 }, 90_000);
 
-it("tells a device over Relay why an enrolled host refuses it", async () => {
+withApp("tells a device over Relay why an enrolled host refuses it", async () => {
   const w = await setup(), owner = terminal();
   const opened = openHostProfile({ root: w.root });
   try {
@@ -442,11 +445,11 @@ it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through t
   expect(done.done ? null : JSON.parse(done.value)).toEqual({ disabled: true });
 }, 600_000);
 
-it("pairs a controller with an empty host through Relay, which brings a repository and works in it", async () => {
+withApp("pairs a controller with an empty host through Relay, which brings a repository and works in it", async () => {
   const w = await setup();
   const owner = terminal();
   const folder = join(w.dir, "code"), source = pathToFileURL(w.repo).href;
-  mkdirSync(folder);
+  madeProfileRoot(folder);
   const run = w.run([...w.base, "--preview", LEASE, "--prepare", source, "--prepare-folder", folder, "--grant", "read,create-workspace"], { lines: owner.lines });
   onTestFinished(async () => { await run.stop(); });
   await expect.poll(() => w.output.find(line => line.startsWith("{")), { timeout: 30_000 }).toBeTruthy();
@@ -677,6 +680,8 @@ it("starts unattended from the stored unlock key, and gives an ended or lapsed l
   expect(await unattended.stop()).toBe(0);
   expect(w.calls.length).toBe(calls);
 
+  // Windows seals it for its account, so nobody can write another one in its place.
+  if (onWindows) return;
   // Only a key the profile refuses is removed.
   const entry = JSON.parse(readFileSync(join(w.root, HOST_UNLOCK_FILE), "utf8"));
   writeFileSync(join(w.root, HOST_UNLOCK_FILE), JSON.stringify({ ...entry, key: randomBytes(32).toString("hex") }), { mode: 0o600 });
@@ -698,7 +703,7 @@ it("holds an update that nobody asked for back while an invitation is open, and 
   await run.done;
 }, 60_000);
 
-it("lets a paired device back in with a re-entry invitation once the room is registered again", async () => {
+withApp("lets a paired device back in with a re-entry invitation once the room is registered again", async () => {
   const w = await setup();
   const invite = (args: string[]) => inviteRelayDevice(args, { out: line => w.output.push(line), err: line => w.errors.push(line) });
   const reentry = ["--reentry", "--profile", w.root];
@@ -779,7 +784,7 @@ it("lets a paired device back in with a re-entry invitation once the room is reg
   expect(await again.stop()).toBe(0);
 }, 180_000);
 
-it("lets a paired device back in through its recovery pass once the room is registered again, never a copy of it or a revoked device", async () => {
+withApp("lets a paired device back in through its recovery pass once the room is registered again, never a copy of it or a revoked device", async () => {
   const w = await setup();
   const pairing = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
   const online = () => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length;
@@ -869,7 +874,7 @@ it("lets a paired device back in through its recovery pass once the room is regi
   expect(await last.stop()).toBe(0);
 }, 240_000);
 
-it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
+withApp("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
   const w = await setup();
   const owner = terminal();
   const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo, "--own-workspaces"], { lines: owner.lines });
@@ -1040,7 +1045,7 @@ it.each(["answers", "doesn't answer", "is waited for no longer"])("waits for the
   expect(seconds).toBeLessThan(20);
 }, 60_000);
 
-it("lets in a device that its owner adds through Zeros while setup waits, with nothing but the code of both sides", async () => {
+withApp("lets in a device that its owner adds through Zeros while setup waits, with nothing but the code of both sides", async () => {
   const w = await setup(), opened = openHostProfile({ root: w.root }), machineId = randomUUID(), ownerId = randomUUID(), identity = readHostIdentity(opened.hostDb)!;
   const plane = await loopbackDirectory({ ...identity, hostKey: readHostDeviceKey(opened.hostDb)! }, {
     revision: 1, maxAgeMs: null, projects: [], machine: { machineId, ownerId, kind: "personal", trustedPeople: false, offlineHistory: "prohibited" },
@@ -1095,7 +1100,7 @@ it("lets in a device that its owner adds through Zeros while setup waits, with n
   expect(grants.ok && "grants" in grants && grants.grants.length).toBe(1);
 }, 90_000);
 
-it("invites from the only installed host and requires the selected access and the Mac code", async () => {
+withApp("invites from the only installed host and requires the selected access and the Mac code", async () => {
   const w = await setup();
   const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
   onTestFinished(async () => { await run.stop(); });

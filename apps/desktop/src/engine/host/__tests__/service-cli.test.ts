@@ -201,6 +201,19 @@ it.skipIf(process.platform === "win32")("supervises one host per profile, stops 
   expect(await manageHostService(["stop", "--if-idle", "--profile", p.root], deps)).toBe(1);
   expect(serviceSupervisor(p.root)).toMatchObject({ pid: process.pid });
   expect(existsSync(join(p.root, SERVICE_STOP_FILE))).toBe(false);
+  // What an app asks in that very moment counts as work too: a person's update asks for ten seconds, one that nobody pressed for once.
+  const asked: string[] = [], pauses: number[] = [];
+  const refusing = { ...deps, wait: async (ms: number) => { pauses.push(ms); }, admin: (async (_root: string, request: { op: string }) => {
+    asked.push(request.op);
+    return request.op === "status" ? { ok: true, status: { bootId: "boot" } } : { ok: false, reason: "not-available" };
+  }) as unknown as ServiceCliDeps["admin"] };
+  expect(await manageHostService(["stop", "--if-idle", "--by-itself", "--profile", p.root], refusing)).toBe(1);
+  expect([asked.splice(0), pauses.splice(0)]).toEqual([["status", "stop-if-idle"], []]);
+  expect(await manageHostService(["stop", "--if-idle", "--profile", p.root], refusing)).toBe(1);
+  expect(p.lines.pop()).toBe("Update deferred. The host is busy or could not confirm it is idle.");
+  expect(pauses.reduce((sum, ms) => sum + ms, 0)).toBe(10_000);
+  expect(asked.filter(op => op === "stop-if-idle")).toHaveLength(pauses.length + 1);
+  expect(serviceSupervisor(p.root)).toMatchObject({ pid: process.pid });
   // Even when the host does not answer, the request reaches the supervisor, which stops the host itself.
   expect(await manageHostService(["stop", "--profile", p.root], { ...deps, stopHost: async () => false })).toBe(0);
   expect(p.lines.pop()).toMatch(/^Host service stopped\./);

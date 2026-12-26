@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { MachinesPanel, type OpenMachine } from "../machines-panel";
-import { requestMachineSettings } from "../settings-navigation";
+import { askedForMachineAgent, requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
@@ -27,9 +27,7 @@ vi.mock("../../../platform/runtime", async original => ({
   ...await original<typeof import("../../../platform/runtime")>(),
   nativeInvoke: state.devices, nativeListen: async () => () => {},
 }));
-vi.mock("../internal-features", async original => ({
-  ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
-}));
+vi.mock("../../remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
 const approvals = vi.hoisted(() => vi.fn((_shown: { machines: { name: string }[]; onPage?: boolean }) => null));
 vi.mock("../kept-approvals", () => ({ KeptApprovals: approvals }));
@@ -100,19 +98,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("names in Alpha the one line that installs Zeros and sets the computer up", async () => {
-  vi.resetModules();
-  vi.stubEnv("VITE_ZEROS_CHANNEL", "alpha");
-  onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
-  const { AddMachine } = await import("../machine-pairing");
-  root = createRoot(document.body.appendChild(document.createElement("div")));
-  await act(async () => root.render(createElement(AddMachine, { onClose: () => {} } as never)));
-  const line = [...document.querySelectorAll("code")].at(-1)!.textContent!;
-  expect(line).toBe("curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup");
-  // The folder and the address are the installer's own.
-  expect(readFileSync("install.sh", "utf8")).toContain(line.slice(0, line.indexOf(" && ")));
-  expect(readFileSync("install.sh", "utf8")).toContain("~/.local-zeros-alpha");
-});
+it.each([["alpha", "install.sh", "https://raw.githubusercontent.com/Withso/zeros/main", ".local-zeros-alpha"], ["stable", "apps/web/public/install.sh", "https://zeros.build", ".local-zeros"]])(
+  "names in %s the one line for each system that installs Zeros and sets the computer up", async (channel, script, from, folder) => {
+    vi.resetModules();
+    vi.stubEnv("VITE_ZEROS_CHANNEL", channel);
+    onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+    const { AddMachine } = await import("../machine-pairing");
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(AddMachine, { onClose: () => {} } as never)));
+    const [unix, windows, ...more] = [...document.querySelectorAll("code")].map(line => line.textContent!);
+    expect(more).toEqual([]);
+    expect(unix).toBe(`curl -fsSL ${from}/install.sh | sh && ~/${folder}/install/zeros setup`);
+    expect(windows).toBe(`irm ${from}/install.ps1 | iex; if (!$LASTEXITCODE) { & "$env:USERPROFILE\\${folder}\\install\\zeros" setup }`);
+    // The folder and the address are the installer's own.
+    const powershell = script.replace(".sh", ".ps1");
+    for (const [file, first, place] of [[script, unix!.slice(0, unix!.indexOf(" && ")), `~/${folder}`], [powershell, windows!.slice(0, windows!.indexOf(";")), folder]] as const) {
+      expect(readFileSync(file, "utf8")).toContain(`${first}\n`);
+      expect(readFileSync(file, "utf8")).toContain(`The program lies in ${place}`);
+    }
+  });
 
 it.each([true, false])("sends one invitation, handles the code before the IPC reply, and cancels while waiting, named %s", async wrapped => {
   const { pair, answer, cancel } = mount();
@@ -830,8 +834,10 @@ it("opens the computer another page asked for, once it is known to be this perso
   // Nobody is taken there later for a page they left.
   state.machines = [];
   draw(null);
-  act(() => requestMachineSettings(hostId));
+  act(() => requestMachineSettings(hostId, "codex"));
+  expect(askedForMachineAgent()).toEqual({ hostId, provider: "codex" });
   draw(null, false);
+  expect(askedForMachineAgent()).toBeNull();
   state.machines = [{ ...machine, organizationId: null }];
   draw(null);
   expect(opened).toHaveLength(1);

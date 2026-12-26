@@ -39,7 +39,7 @@ beforeEach(() => {
   native.data = mkdtempSync(join(tmpdir(), "zmac-")); chmodSync(native.data, 0o700); native.login = []; native.answers = []; native.sent = []; native.asking = native.starting = native.setting = undefined;
   writeFileSync(file(), JSON.stringify({ account: ACCOUNT, base: controlPlaneBaseUrl(), origin: ORIGIN, selection: "all" }), { mode: 0o600 });
   remoteHostsForTests.setAuthorizationRetryDelays([]);
-  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ lookup: async () => ({ accountId: native.user!.accountId, staffRole: "developer" }), api: () => controlPlaneBaseUrl() }),
+  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ lookup: async () => ({ accountId: native.user!.accountId, remoteMachines: true }), api: () => controlPlaneBaseUrl() }),
     () => ({ paired: () => [], repositoryLabels: () => ({}), status: () => ({}), shutdown: () => {}, noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(), openHistoryCache: () => null }) as unknown as RemoteHostController);
 });
 afterEach(async () => {
@@ -124,17 +124,17 @@ it("switches itself off, and tells the window, when the account's owner removed 
   expect(await ask("read")).toMatchObject({ enabled: false });
 });
 
-it.each([["still may", "developer", true], ["no longer may", null, false]] as const)("counts Allow, and shows the switch, once main has read again that this person %s", async (_name, role, enabled) => {
+it.each([["still may", true], ["no longer may", false]] as const)("counts Allow, and shows the switch, once main has read again that this person %s", async (_name, enabled) => {
   rmSync(file());
-  let staffRole: string | null = "developer", slow = 0;
+  let remoteMachines: boolean = true, slow = 0;
   remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ api: () => controlPlaneBaseUrl(), lookup: async () => {
     await new Promise(resolve => setTimeout(resolve, slow));
-    return { accountId: native.user!.accountId, staffRole };
+    return { accountId: native.user!.accountId, remoteMachines };
   } }));
   await remoteHostsFeature({ enabled: true } as never, from());
   await settle();
-  const again = () => { staffRole = role; slow = 100; void remoteHostsAuthorizationChanged(); };
-  // The question is open, and the answer comes while main reads the role again.
+  const again = () => { remoteMachines = enabled; slow = 100; void remoteHostsAuthorizationChanged(); };
+  // The question is open, and the answer comes while main asks Zeros again.
   native.asking = async () => { again(); };
   expect(await ask("enable")).toEqual(enabled ? expect.objectContaining({ enabled }) : null);
   expect(native.sent.some(message => !!message.config)).toBe(enabled);
@@ -149,9 +149,9 @@ it.each([["still may", "developer", true], ["no longer may", null, false]] as co
   expect(existsSync(file())).toBe(true);
 });
 
-it("goes on answering for a Mac that serves with its window closed, after the role may have changed", async () => {
-  const roles: Array<string | null> = ["developer", "developer", null];
-  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ api: () => controlPlaneBaseUrl(), lookup: async () => ({ accountId: native.user!.accountId, staffRole: roles.shift()! }) }));
+it("goes on answering for a Mac that serves with its window closed, after what they may do may have changed", async () => {
+  const answers = [true, true, false];
+  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ api: () => controlPlaneBaseUrl(), lookup: async () => ({ accountId: native.user!.accountId, remoteMachines: answers.shift()! }) }));
   await remoteHostsFeature({ enabled: true } as never, from());
   await settle();
   app.emit("destroyed");
@@ -163,7 +163,7 @@ it("goes on answering for a Mac that serves with its window closed, after the ro
   };
   await remoteHostsAuthorizationChanged();
   expect(await asked()).toEqual([["host.macAnswer", id]]);
-  // A role that is really gone stays gone.
+  // What is really gone stays gone.
   await remoteHostsAuthorizationChanged();
   expect(await asked()).toEqual([]);
 });

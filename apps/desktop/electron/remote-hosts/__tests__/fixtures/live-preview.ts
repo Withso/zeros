@@ -69,7 +69,7 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
       return app.request(route, { method, signal, headers: { "content-type": "application/json", ...(bearer && { authorization: "Bearer " + bearer }) }, ...(body && { body }) });
     const who = tokens.get(bearer ?? "");
     if (!who) return json(401, { error: { code: "unauthorized" } });
-    if (route === "/v1/me") return json(200, { user: { id: people[who].id, staffRole: STAFF_ROLE } });
+    if (route === "/v1/me") return json(200, { user: { id: people[who].id, staffRole: STAFF_ROLE }, capabilities: { createOrganization: false, remoteMachines: true } });
     if (route === "/v1/auth/sessions/end-current") { tokens.delete(bearer!); ended++; return json(204); }
     if (who !== "a") return json(403, { error: { code: "forbidden" } });
     const input = JSON.parse(body || "{}") as { roomId: string; roomKey: string; slot: string; issuedAt: number };

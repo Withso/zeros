@@ -122,7 +122,8 @@ import {
   setShowHiddenWorkspaces,
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
-import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
+import { useInternalFeature, useIsInternalUser } from "./internal-features";
+import { useComputersActive } from "../remote-hosts/computers-gate";
 import { RemoteAccessPauseRow } from "./remote-access-pause";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
@@ -605,7 +606,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [active, dispatch, setActive]);
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
-  const remoteWorkspaces = useInternalFeatureActive("remoteWorkspaces");
+  const computers = useComputersActive();
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -653,11 +654,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     () =>
       SECTIONS.filter((section) => isSettingsSectionAvailable(section.id, {
         local, cloudEnabled, terminalAgentsEnabled, computerUseSectionActive,
-        simulatorsActive, internalUser, remoteWorkspaces, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
+        simulatorsActive, internalUser, computers, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
         organizationMembers,
       })),
     [
-      terminalAgentsEnabled, internalUser, remoteWorkspaces, local, cloudEnabled,
+      terminalAgentsEnabled, internalUser, computers, local, cloudEnabled,
       computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
       organizationMembers,
     ],
@@ -1940,16 +1941,18 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             aria-label="New Design tab"
           />
         </SettingsRow>
-        <SettingsRow
-          label="Remote workspaces"
-          hint="Open and run workspaces on other computers."
-        >
-          <Switch
-            checked={remoteWorkspaces}
-            onCheckedChange={setRemoteWorkspaces}
-            aria-label="Remote workspaces"
-          />
-        </SettingsRow>
+        {isLocalDevelopment() && (
+          <SettingsRow
+            label="Remote workspaces"
+            hint="Open and run workspaces on other computers."
+          >
+            <Switch
+              checked={remoteWorkspaces}
+              onCheckedChange={setRemoteWorkspaces}
+              aria-label="Remote workspaces"
+            />
+          </SettingsRow>
+        )}
         <RemoteAccessPauseRow surfaceActive={surfaceActive} />
         <SettingsRow
           label="Bots"

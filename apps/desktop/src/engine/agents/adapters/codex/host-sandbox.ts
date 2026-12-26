@@ -81,13 +81,25 @@ export const codexFixedArgs = (fixed: { values: Record<string, string>; home: st
  * On Linux only what exists is named, by where it really lies. One name that leads through a link stops every command.
  * For a name that doesn't exist, Codex puts an empty file or folder there while a command runs outside the sandbox. It
  * stays when that command is stopped, and is then in the way of a login made later.
+ *
+ * `program` is this session's Codex. On Linux its sandbox starts it once more inside, and with it hidden no command
+ * runs. The one that Zeros installs lies in such a folder.
  */
-export function codexHostHidden(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
+export function codexHostHidden(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform, program?: string): string[] {
   if (platform === "win32") return outermost(denied, forms(cwd), platform);
-  const { whole, around } = splitAroundCheckout(denied, cwd);
+  const { whole, around } = splitAroundCheckout(program && platform === "linux" ? denied.flatMap(entry => besideProgram(entry, program)) : denied, cwd);
   // Codex refuses every command outside the sandbox when a hidden path is a link. What it leads to is hidden by its own name.
   const named = platform === "linux" ? [...whole, ...around].filter(liesThere) : [...whole, ...around.filter(entry => !isLink(entry))];
   return outermost([...new Set(named)], [], platform);
+}
+
+/**
+ * A hidden folder with the program in it, named by its other entries. Nothing is named in the one that leads to the program:
+ * the locks of an installation come and go in there, and Codex would leave an empty file for one that is gone.
+ */
+function besideProgram(entry: string, program: string): string[] {
+  const form = forms(program).find(form => insideOn("linux")(form, entry));
+  return form ? splitAroundCheckout([entry], path.join(entry, path.relative(entry, form).split(path.sep)[0]!)).around : [entry];
 }
 
 /** Whether a list made `before` still does for what is to hide `now`. On Linux it also names nothing that is gone. */

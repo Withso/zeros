@@ -12,7 +12,7 @@ import { RelayChildLink } from "../../apps/desktop/src/engine/transport/relay-ch
 import { RelayConnector, registerDevRoom } from "../../apps/desktop/electron/remote-hosts/relay-connector";
 import { generateDeviceKey } from "../../apps/desktop/src/engine/host/device-keys";
 import { linuxTerminalReadiness } from "../../apps/desktop/src/engine/host/linux-workspace-shell";
-import { managedOpenCode } from "../../apps/desktop/src/engine/host/agent-cli";
+import { managedOpenCode } from "../../apps/desktop/src/engine/host/__tests__/managed-opencode";
 import { createPrivateWindowsProfile, localWindowsPath } from "../../apps/desktop/src/engine/host/windows-profile";
 import { installOpenCode } from "../../apps/desktop/electron/remote-hosts/__tests__/installed-opencode";
 import { offlineOpenCode, scriptedOpenCodeModel } from "../../apps/desktop/electron/remote-hosts/__tests__/scripted-opencode-model";
@@ -64,7 +64,7 @@ export async function install(root, mark, commands) {
   const bootstrap = resolve("scripts/internal-release", windows ? "bootstrap.ps1" : "bootstrap.sh");
   execute(windows ? powershell : "/bin/sh", [...(windows ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] : []),
     bootstrap, release, join(release, "issuer.pub")], { cwd: folder, env, timeout: 120_000 });
-  const install = join(folder, ".local-zeros", "install");
+  const install = join(folder, ".local-zeros-dev", "install");
   const node = join(install, windows ? "node.exe" : "node"), script = join(install, "zeros.cjs");
   const cli = (...args) => execute(node, ["--no-global-search-paths", script, ...args], { cwd: folder, env, timeout: 150_000 });
   expect(cli("build-version")).toContain("Internal host version 1");

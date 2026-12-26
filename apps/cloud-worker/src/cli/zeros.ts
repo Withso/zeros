@@ -208,8 +208,9 @@ function human(value: unknown): string {
     const lines = list.map(item => {
       if (!item || typeof item !== "object") return String(item);
       const row = item as Record<string, unknown>;
-      return ["id", "number", "status", "state", "name", "title", "repository", "branch", "agent", "model", "type", "defaultBranch", "link"]
-        .filter(key => row[key] !== undefined && row[key] !== null && typeof row[key] !== "object").map(key => key === "number" ? `#${row[key]}` : String(row[key])).join("  ");
+      return ["id", "number", "status", "state", "name", "title", "repository", "repositories", "branch", "agent", "model", "type", "defaultBranch", "link"]
+        .map(key => [key, Array.isArray(row[key]) ? row[key].join(", ") : row[key]] as const)
+        .filter(([, item]) => item !== undefined && item !== null && typeof item !== "object").map(([key, item]) => key === "number" ? `#${item}` : String(item)).join("  ");
     });
     const more = !Array.isArray(value) && (value as { hasMore?: unknown }).hasMore === true ? ["(more: use --offset)"] : [];
     return [...lines, ...more].join("\n") + (lines.length || more.length ? "\n" : "");

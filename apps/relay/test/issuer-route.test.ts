@@ -133,6 +133,29 @@ it("reserves nothing while the operator or budget switch is off, but still remov
   await admin.setEnabled(true);
 });
 
+it("takes the present and the next secret of the control-plane issuer while it changes, and only the ones it was given", async () => {
+  const { relayIssuer } = await import("../../control-plane/src/remote-hosts/relay-issuer");
+  const [present, next, other] = [1, 2, 3].map(() => relayIssuer(Buffer.from(id() + id()), "dev"));
+  const now = { ISSUER_KEY: present.publicKeys.request, TICKET_PUBLIC_KEY: present.publicKeys.ticket };
+  const both = { ...now, NEXT_ISSUER_KEY: next.publicKeys.request, NEXT_TICKET_PUBLIC_KEY: next.publicKeys.ticket };
+  const room = async (service: typeof present) => {
+    const owner = present.owner("account"), pair = ed25519.keygen(), roomId = id(), { body, proof } = service.request("reserve", owner, roomId, encode(pair.publicKey));
+    const answer = await send("/issuer/reserve", { body, headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)), "X-Zeros-Issuer-Proof": proof } });
+    if (answer.status !== 200) return answer.status;
+    const { reservation } = (await answer.json()) as { reservation: Reservation }, ticket = service.ticket(owner, reservation);
+    return register({ Authorization: "Bearer " + ticket, "X-Zeros-Room-Proof": encode(ed25519.sign(registrationMessage(ticket), pair.secretKey)) });
+  };
+  for (const [bindings, taken] of [[now, [201, 401, 401]], [both, [201, 201, 401]], [{ ISSUER_KEY: both.NEXT_ISSUER_KEY, TICKET_PUBLIC_KEY: both.NEXT_TICKET_PUBLIC_KEY }, [401, 201, 401]]] as const) {
+    await mf.dispose();
+    await start("1", "dev", bindings);
+    expect([await room(present), await room(next), await room(other)]).toEqual(taken);
+  }
+  // A next key that is also a ticket key closes the issuer's routes, as the present one does.
+  await mf.dispose();
+  await start("1", "dev", { ...both, NEXT_ISSUER_KEY: now.TICKET_PUBLIC_KEY });
+  expect(await room(present)).toBe(404);
+});
+
 it("registers and removes a room with requests and tickets signed by the control-plane issuer", async () => {
   // The control plane deploys without this package; this is the contract between the two copies.
   const { relayIssuer } = await import("../../control-plane/src/remote-hosts/relay-issuer");

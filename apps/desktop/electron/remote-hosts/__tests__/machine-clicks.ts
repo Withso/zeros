@@ -50,7 +50,7 @@ export function machineClicks(page: Page) {
     /** Opens Create on that machine, under whichever owner lists it. */
     async createOn(machine: string, withAgent = true) {
       await leave();
-      if (!await seen(page.getByRole("textbox", { name: "Prompt" })).isVisible()) await button(/^(Create|New workspace|Create workspace)/).click();
+      if (!await page.locator("[data-remote-create]").isVisible()) await button(/^(Create|New workspace|Create workspace)/).click();
       for (let owner = 0; ; owner++) {
         await button("Run on").click();
         const item = page.getByRole("menuitem").filter({ hasText: new RegExp(`^${escaped(machine)}`) }).first();
@@ -67,13 +67,13 @@ export function machineClicks(page: Page) {
       if (withAgent) await button(/^Model: OpenCode/).waitFor({ timeout: 30_000 });
     },
     async create(text: string) {
-      await seen(page.getByRole("textbox", { name: "Prompt" })).fill(text);
+      await page.locator("[data-remote-create]").getByRole("textbox").fill(text);
       await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
       await seen(page.locator("[data-permission-card]")).waitFor({ timeout: 60_000 });
     },
     async approve() {
       const card = seen(page.locator("[data-permission-card]"));
-      await card.getByRole("button", { name: /Approve once/ }).click({ timeout: 40_000 });
+      await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click({ timeout: 40_000 });
       await card.waitFor({ state: "hidden" });
     },
     async send(text: string) {

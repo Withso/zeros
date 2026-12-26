@@ -1,4 +1,5 @@
 import { NAME_MATCH_TIER, nameMatchTier } from "@zeros/protocol/workspace-paths";
+import { foldWords } from "../shared/lib/name-match";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -94,6 +95,7 @@ export interface PaletteCapabilities {
   workspace: boolean;
   codeWorkspace: boolean;
   chatSteps: boolean;
+  sidebar: boolean;
   terminalAgent: boolean;
   browser: boolean;
   review: boolean;
@@ -134,6 +136,8 @@ export function paletteCapabilities(input: {
   activeChat: boolean;
   feedback: boolean;
   chatSteps: boolean;
+  /** The page has a sidebar; absent counts as yes. */
+  sidebar?: boolean;
   /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
   gitShortcuts?: ReadonlySet<GitShortcut>;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
@@ -172,6 +176,7 @@ export function paletteCapabilities(input: {
     workspace,
     codeWorkspace,
     chatSteps: input.onWorkspacePage && input.chatSteps,
+    sidebar: input.sidebar !== false,
     terminalAgent: codeWorkspace && input.terminalAgents,
     browser: workspace && !cloud && !remote,
     review: workspace && !!input.workspace?.prNumber,
@@ -524,6 +529,7 @@ const ACTIONS = [
     group: "View",
     icon: "sidebar",
     shortcut: "⌘B",
+    when: "sidebar",
   },
   {
     id: "toggle-workbench",
@@ -673,6 +679,8 @@ export interface PaletteEntry {
   wordsOnly?: boolean;
   /** Matched outside the palette (message search): shown for any query. */
   matched?: boolean;
+  /** A chat's workspace row that has its name and opens it: All lists that one alone. */
+  sameAs?: string;
   target: PaletteTarget;
   /** Workspace rows: what the row draws besides its label and detail. */
   workspace?: PaletteWorkspaceMeta;
@@ -720,13 +728,13 @@ export function paletteWorkspacesForOwner(
 
 /** The sidebar's rows on other computers that the window hasn't opened yet: it knows only the opened ones as workspaces. */
 export function unopenedMachineWorkspaces(
-  rows: readonly { key: string; label: string; updatedAt: number | null; repository: { name: string } }[],
+  rows: readonly { key: string; label: string; updatedAt: number | null; archivedAt?: number; repository: { name: string } }[],
   opened: readonly Pick<Workspace, "id">[],
 ): { workspace: Workspace; repository: string }[] {
   const known = new Set(opened.map((workspace) => workspace.id));
-  return rows.flatMap(({ key, label, updatedAt, repository }) => {
+  return rows.flatMap(({ key, label, updatedAt, archivedAt = null, repository }) => {
     const target = known.has(key) ? null : parseRemoteWorkspaceKey(key);
-    return target ? [{ workspace: { ...remoteWorkspaceRow(target, { branch: "", title: label }), lastActiveAt: updatedAt }, repository: repository.name }] : [];
+    return target ? [{ workspace: { ...remoteWorkspaceRow(target, { branch: "", title: label }), lastActiveAt: updatedAt, archivedAt }, repository: repository.name }] : [];
   });
 }
 
@@ -856,6 +864,7 @@ export function chatPaletteEntries(
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const day = 86_400_000;
+  const openChats = new Map<string, number>();
   const entries = chats
     .flatMap((chat) => {
       // Resolve against ALL owners before filtering. An unrelated nested
@@ -869,6 +878,7 @@ export function chatPaletteEntries(
         (chat.archived && workspaceIsReadOnly(workspace))
       )
         return [];
+      if (!chat.archived) openChats.set(workspace.id, (openChats.get(workspace.id) ?? 0) + 1);
       const age = today.getTime() - chat.updatedAt;
       return [
         {
@@ -891,6 +901,7 @@ export function chatPaletteEntries(
             // Another computer's row has no slug here, only its key.
             isRemoteDestinationValue(workspace.path) ? "" : workspace.repoSlug,
           ],
+          wordsOnly: true,
           icon:
             chat.kind === "terminal"
               ? ("terminal" as const)
@@ -906,7 +917,19 @@ export function chatPaletteEntries(
         },
       ];
     })
-    .sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id));
+    .sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id))
+    .map((entry): PaletteEntry & { target: typeof entry.target } => {
+      const { closed, folder, workspace } = entry.target;
+      const opensIt =
+        !closed &&
+        openChats.get(workspace.id) === 1 &&
+        folder === workspace.path &&
+        // Until this window opens it, only its computer knows all its chats.
+        (!isRemoteDestinationValue(workspace.path) || !!remoteProjectForFolder(workspace.path));
+      return opensIt && entry.label === entry.detail
+        ? { ...entry, sameAs: dynamicEntryId("workspace", workspace.id) }
+        : entry;
+    });
   return [
     ...entries.filter((entry) => !entry.target.closed),
     ...entries.filter((entry) => entry.target.closed),
@@ -1126,8 +1149,6 @@ export function settingsPaletteEntries(
 }
 
 const foldSearchText = (value: string) => value.normalize("NFC").toLowerCase();
-/** "lets talk" finds "Let’s talk". */
-const foldWords = (value: string) => foldSearchText(value).replace(/['’]/g, "");
 
 interface PaletteSearchText {
   label: string;
@@ -1198,7 +1219,6 @@ export function selectPaletteEntries(
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
-  const counts = new Map<string, number>();
   // Typing in Design goes on to everything else, below what the tab has.
   const everywhere = category === "all" || (category === "design" && searching);
   // Files keep the shared quick-open order. On All, the group follows other
@@ -1241,8 +1261,17 @@ export function selectPaletteEntries(
     for (const match of matches) if (match.entry.category === "design") match.rank = Math.max(match.rank, lead) + 0.75;
   }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
-  return matches
-    .filter(({ entry }) => {
+  const listed = withinLimits(matches.map(({ entry }) => entry), everywhere, searching);
+  if (category !== "all") return listed;
+  const rows = new Set(listed.map((entry) => entry.id));
+  const once = matches.flatMap(({ entry }) => entry.sameAs && rows.has(entry.sameAs) ? [] : [entry]);
+  return once.length === matches.length ? listed : withinLimits(once, everywhere, searching);
+}
+
+function withinLimits(entries: readonly PaletteEntry[], everywhere: boolean, searching: boolean): PaletteEntry[] {
+  const counts = new Map<string, number>();
+  return entries
+    .filter((entry) => {
       // Message matches have their own budget beside the chats found by name.
       const key = entry.matched ? "messages" : entry.category === "design" ? entry.group : entry.category;
       const count = counts.get(key) ?? 0;
@@ -1257,6 +1286,5 @@ export function selectPaletteEntries(
       counts.set(key, count + 1);
       return count < limit;
     })
-    .slice(0, 100)
-    .map(({ entry }) => entry);
+    .slice(0, 100);
 }

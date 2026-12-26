@@ -31,8 +31,9 @@ export interface QueueActions {
   /** Nothing goes out while one is being changed. */
   hold?: () => void;
   release?: () => void;
-  /** The message went out, or somebody took it back, while it was being changed. */
-  lost?: () => void;
+  /** The message went out, or somebody took it back, while it was being changed. `kept`: what was written stands in the box,
+   * above the draft from before. */
+  lost?: (kept: boolean) => void;
 }
 
 /** The chosen row and the one being changed. Kept apart from `useQueuedEdit`, since the editor's keys need them first. */
@@ -65,6 +66,13 @@ export function useQueueRows() {
 }
 export type QueueRows = ReturnType<typeof useQueueRows>;
 
+/** One below the other. */
+function both(above: ComposerInitialContent | null, below: ComposerInitialContent | null): ComposerInitialContent {
+  if (!above || !below) return above ?? below ?? { json: null, attachments: [] };
+  const lines = [above, below].flatMap(({ json }) => (json as { content?: object[] } | null)?.content ?? []);
+  return { json: { type: "doc", content: lines }, attachments: [...above.attachments, ...below.attachments] };
+}
+
 /** Choosing, changing, copying and removing a waiting message with the box and its keys. */
 export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLeave, onOtherSend }: {
   state: QueueRows;
@@ -83,6 +91,8 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
   /** The draft that was in the composer when a queued-message edit began —
    *  restored on cancel/save/target-vanish so the user's typing survives. */
   const stashRef = useRef<ComposerInitialContent | null>(null);
+  /** The message as it came into the box. */
+  const cameRef = useRef<object | null>(null);
   /** Re-entrancy latch for save (a second Enter while attachment
    *  encoding awaits would double-apply the edit). */
   const saveInFlightRef = useRef(false);
@@ -92,19 +102,26 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
 
   /** Leave queued-edit mode. Restores the stashed pre-edit draft, releases
    *  the provider-side queue hold, and hands focus back to the composer. */
-  const exitQueuedEdit = (releaseQueue = true) => {
+  const exitQueuedEdit = (releaseQueue = true, written: ComposerInitialContent | null = null) => {
     if (editingRef.current == null) return;
     generationRef.current++;
     editingRef.current = null;
     setEditingId(null);
     setSelectedId(null);
-    editor.setContent(stashRef.current ?? { json: null, attachments: [] });
+    editor.setContent(both(written, stashRef.current));
     stashRef.current = null;
     if (releaseQueue) queue.release?.();
     // setContent doesn't emit an editor change — re-sync the live draft to
     // the restored content explicitly.
     onDraft();
     if (interactive) queueMicrotask(() => editor.focus());
+  };
+
+  /** The message is gone, and what somebody wrote for it isn't. */
+  const loseQueuedEdit = () => {
+    const now = editor.serialize(), kept = now && !now.isEmpty && !(cameRef.current && isSubmittedComposerDocument(cameRef.current, now.json)) ? { json: now.json, attachments: now.attachments } : null;
+    queue.lost?.(kept !== null);
+    exitQueuedEdit(true, kept);
   };
 
   /** Load a queued message into the composer for editing. Stash the current
@@ -128,6 +145,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     setSelectedId(id);
     setCollapsed(false);
     editor.setContent(queue.content(id));
+    cameRef.current = editor.serialize()?.json ?? null;
     queueMicrotask(() => editor.focus());
   };
 
@@ -162,7 +180,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       if (!saved) return false;
     } finally {
       saveInFlightRef.current = false;
-      if (!saved && queue.lost && here() && !messagesRef.current.some((m) => m.id === id)) exitQueuedEdit();
+      if (!saved && queue.lost && here() && !messagesRef.current.some((m) => m.id === id)) loseQueuedEdit();
     }
     exitQueuedEdit(releaseQueue);
     return true;
@@ -302,8 +320,8 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     if (editingId && !messages.some((m) => m.id === editingId)) {
       // A place that saves a change by itself says there whether that came too late.
       if (queue.lost && saveInFlightRef.current) return;
-      queue.lost?.();
-      exitQueuedEdit();
+      if (queue.lost) loseQueuedEdit();
+      else exitQueuedEdit();
     } else if (selectedId && !rows.some((m) => m.id === selectedId)) {
       setSelectedId(null);
     }

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
 import { DESIGN_FRAMES_CONFIRM_CAPABILITY } from "@zeros/design-runtime/frame-confirm";
-import { bridgeDesignConfirmFrames, bridgeDesignLintFrames, bridgeDesignPrepareFrames, bridgeDesignSetRuntimeAudit, rememberDesignDirectoryIdentity } from "../design-bridge";
+import { bridgeDesignChangeDirectory, bridgeDesignConfirmFrames, bridgeDesignLintFrames, bridgeDesignPrepareFrames, bridgeDesignSetRuntimeAudit, rememberDesignDirectoryIdentity, supportsDesignDirectoryChanges } from "../design-bridge";
 import type { RuntimeClient } from "../ws-client";
 import { DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY,
   DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM, DESIGN_PREPARED_FRAME_INVALID_MESSAGE, designPreparedFrameSchema,
@@ -84,6 +85,18 @@ it.each(["local", "cloud://org/workspace"])("asks which held frames still hold o
   const old = { ...client(value), supportsEngineCapability: () => false };
   await expect(bridgeDesignConfirmFrames(old as unknown as RuntimeClient, asked)).resolves.toBeNull();
   expect(old.request).not.toHaveBeenCalled();
+});
+it.each(["local", "cloud://org/workspace"])("changes a Design folder and reads the list the answer carries, for %s", async (workspaceId) => {
+  const listing = { directories: ["Brand"], hidden: ["Old"], directoryIds: { Brand: "design_brand" }, pointer: "Brand", active: "Brand", target: { directory: "Brand", exists: true } };
+  const change = { kind: "rename" as const, directory: "Design", name: "Brand" };
+  const capable = (result: unknown) => ({ ...client(result), supportsEngineCapability: (capability: string) => capability === DESIGN_DIRECTORIES_CAPABILITY }) as unknown as RuntimeClient;
+  const bridge = capable({ directory: "Brand", listing });
+  expect(supportsDesignDirectoryChanges(bridge, workspaceId)).toBe(true);
+  await expect(bridgeDesignChangeDirectory(bridge, workspaceId, change)).resolves.toEqual({ directory: "Brand", listing });
+  expect(bridge.request).toHaveBeenCalledWith({ type: "WORKSPACE_REQUEST", op: "design.directory.change", params: { workspaceId, change } }, 60_000);
+  await expect(bridgeDesignChangeDirectory(capable({ refused: "taken", listing }), workspaceId, change)).resolves.toEqual({ refused: "taken", listing });
+  await expect(bridgeDesignChangeDirectory(capable({ directory: "Brand" }), workspaceId, change)).rejects.toThrow();
+  expect(supportsDesignDirectoryChanges({ ...client(null), supportsEngineCapability: () => false } as unknown as RuntimeClient, workspaceId)).toBe(false);
 });
 it("is told a frame shows nothing only after negotiating it, and refuses such a record otherwise", async () => {
   const component = { elements: [], reach: {}, notApplied: "nothing" as const };

@@ -1,0 +1,45 @@
+name: Production packages
+
+# `zeros` for other computers, for everybody. By hand only, from the release branch whose app is out, and only after somebody
+# approved it. Off until scripts/packages/production.json says otherwise.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production-packages
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    name: Approve Production packages
+    if: github.event.repository.fork == false && startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    environment: production-approval
+    permissions: {}
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+    steps:
+      # The version people read is the branch's, as for the app.
+      - name: Record the approval
+        id: version
+        run: |
+          NAME="${GITHUB_REF#refs/heads/release/}"
+          if ! printf '%s' "$NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Production's packages must be started from 'release/X.Y.Z' (got: $GITHUB_REF)."
+            exit 1
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Production packages $NAME approved for $GITHUB_SHA"
+
+  packages:
+    name: Production packages
+    needs: approve
+    permissions:
+      contents: write
+    uses: ./.github/workflows/packages.yml
+    with:
+      channel: production
+      name: ${{ needs.approve.outputs.name }}
+      publish: true
+    secrets: inherit

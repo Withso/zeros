@@ -1,5 +1,6 @@
 import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state";
 import { HostArchives } from "./archives";
+import { HostAttachments } from "./attachments";
 import { HostScripts } from "./scripts";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
@@ -35,6 +36,7 @@ import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
+import { diskFull } from "./file-problem";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
 import { endEarlierCommands } from "./session-marks";
 import { HostReceiptLedger } from "./receipt-ledger";
@@ -427,6 +429,7 @@ export function composeHostServices(
   if (github && detector) github.standing.onAccess = (name, token) => detector.setSource?.(name, [token]);
   const adapter: HostAdapter = sink.adapter = new HostAdapter({
     update, archives,
+    attachments: port instanceof RealHostEnginePort ? new HostAttachments(db, port.attachments, bindings, now) : undefined,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     scripts,
     ...(access ? { access } : {}),
@@ -439,7 +442,7 @@ export function composeHostServices(
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
-    now,
+    now, diskFull: () => diskFull(profile.layout.root),
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)), rewinds: new HostRewinds(db, new SqliteTranscriptSenders(db), now),
     promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), personModes: new HostPersonModes(db), keptApprovals: new HostKeptApprovals(db, now), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
@@ -448,6 +451,7 @@ export function composeHostServices(
   const transport = sink.transport = new RemoteHostTransport({
     hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,
     runtimeDir: profile.layout.runtimeDir,
+    connectionChanged: (id, connected) => port.terminalConnection?.(id, connected),
     authority: controllerAuthority(controllers), directory: directory ?? undefined,
     adapter,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),

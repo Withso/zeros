@@ -336,10 +336,10 @@ export class AcpSession {
             message: "Sign in to " + this.descriptor.name + " to start a chat.",
           });
         }
-        if (
-          (method === "session/resume" || method === "session/load") &&
-          (error.code === -32601 || error.code === -32002)
-        ) {
+        // OpenCode calls a session that it doesn't have an invalid parameter. Any other one is a real failure.
+        const gone = error.code === -32601 || error.code === -32002 ||
+          (error.code === -32602 && error.message.endsWith(`session not found: ${resumeId}`));
+        if ((method === "session/resume" || method === "session/load") && gone) {
           this.early = [];
           this.earlyBytes = 0;
           continue;

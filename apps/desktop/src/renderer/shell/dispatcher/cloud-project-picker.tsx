@@ -5,9 +5,8 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, GitBranch, Plus, Settings } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
-import { Tooltip } from "../../shared/ui/primitives";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuEmpty, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSearch, DropdownMenuSeparator, DropdownMenuSub,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub,
   DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import type { CloudProject, CloudProjects } from "../../platform/cloud-github-levels";
@@ -17,6 +16,7 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { computerBranchesCache, GITHUB_READ_MAX_AGE_MS } from "../../state/read-caches";
 import { computerSourceReadKey, readComputerBranches } from "./cloud-computer-source";
 import { CREATE_PICKER_SEARCH_MIN, nameMatches, sortByName, useCreatePickerQuery } from "./create-picker-search";
+import { CreateProjectMenu } from "./create-project-menu";
 
 /** The organization's projects, then this member's own; each group by name. */
 export function cloudProjectGroups(projects: readonly CloudProject[], organizationName: string, personal = false) {
@@ -45,27 +45,18 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
   const groups = cloudProjectGroups(searchable ? projects.projects.filter(project => nameMatches(project.name, query)) : projects.projects,
     organizationName, personal);
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={onOpenChange}>
-      <Tooltip label={selected?.name} disabled={menuOpen}>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" aria-label="Choose project" disabled={disabled}
-          onPointerEnter={() => { if (active && selected) warm(selected.id); }} onFocus={() => { if (active && selected) warm(selected.id); }}
-          className="text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent">
-          <span className="max-w-[180px] truncate">{selected?.name ?? (rememberedId ? "Project" : "Choose project")}</span>
-          <ChevronDown size={12} className="text-fg2 opacity-70" />
-        </Button>
-      </DropdownMenuTrigger>
-      </Tooltip>
-      <DropdownMenuContent align="start" sideOffset={4} className="min-w-[240px]"
-        header={searchable ? <DropdownMenuSearch value={query} onValueChange={setQuery} placeholder="Search projects" aria-label="Search projects" /> : undefined}
-        footer={<>
+    <CreateProjectMenu label={selected?.name ?? (rememberedId ? "Project" : "Choose project")} name={selected?.name} open={menuOpen} onOpenChange={onOpenChange} disabled={disabled} wide
+      onIntent={() => { if (active && selected) warm(selected.id); }}
+      count={projects.projects.length} shown={groups.length} query={query} onQuery={setQuery}
+      footer={<>
         {onNewProject && (
           <DropdownMenuItem onSelect={onNewProject}><Plus className="text-fg2" strokeWidth={1.5} /><span>New project</span></DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={() => { requestUserSettingsSection("cloud-computer"); dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }); }}>
           <Settings className="text-fg2" strokeWidth={1.5} /><span>Manage projects</span>
         </DropdownMenuItem>
-      </>}>
+      </>}
+    >
         {groups.map((group, index) => (
           <div key={group.label} role="group" aria-label={group.label}>
             {index > 0 && <DropdownMenuSeparator />}
@@ -88,9 +79,7 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
             })}
           </div>
         ))}
-        {searchable && groups.length === 0 && <DropdownMenuEmpty>No projects match</DropdownMenuEmpty>}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    </CreateProjectMenu>
   );
 }
 

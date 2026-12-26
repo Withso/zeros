@@ -43,6 +43,15 @@ it("renders loading, persisted off, denied and retry states with the last good p
   expect(render()).toContain("Off for Zeros in macOS System Settings.");
   expect(render()).toContain("Open System Settings");
 
+  // Asked once, gone from the screen, never answered: nothing arrives either.
+  h.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce("authorized");
+  await refreshAgentNotificationSettings();
+  expect(render()).not.toContain("Open System Settings");
+  h.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce("not-determined");
+  await refreshAgentNotificationSettings();
+  expect(render()).toContain("Off for Zeros in macOS System Settings.");
+  expect(render()).toContain("Open System Settings");
+
   h.invoke.mockRejectedValueOnce(new Error("write failed"));
   await setAgentNotifications(false);
   expect(render()).toContain("Couldn&#x27;t update the agent notifications setting.");

@@ -3,14 +3,21 @@
 // the comparison, so the runtime reads each side by id; a working-tree side Git
 // has not stored is the file on disk.
 import { readWorkspaceBlobImage, readWorkspaceFile, type ReadFileResult } from "@/renderer/platform/files";
+import { bytesToBase64 } from "../../workspace-media-bytes";
 import type { WorkspaceFileDiffQuery } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
 
-/** SVG stays a text diff. */
+/** An SVG has a text diff, and a preview beside it. */
 const IMAGE_PATH = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
 
 export function isChangesImage(path: string): boolean {
   return IMAGE_PATH.test(path);
+}
+
+/** An SVG's picture from its source. */
+export function svgPicture(source: string): ChangesImageSide {
+  const bytes = new TextEncoder().encode(source);
+  return { src: `data:image/svg+xml;charset=utf-8;base64,${bytesToBase64(bytes)}`, bytes: bytes.length };
 }
 
 export type ChangesImageSide = { src: string; bytes: number } | { unavailable: string };

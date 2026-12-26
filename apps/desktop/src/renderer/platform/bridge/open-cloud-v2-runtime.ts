@@ -1,6 +1,6 @@
 import type { CloudWorkspaceDocument } from "../cloud-workspace-contract";
 import type { CloudV2ConnectionTarget } from "@zeros/protocol/cloud-runtime-connection";
-import { connectCloudV2Workspace } from "../cloud-v2";
+import { cloudV2CheckoutPath, connectCloudV2Workspace } from "../cloud-v2";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import {
   acceptCloudEngineWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument,
@@ -270,7 +270,13 @@ export async function openCloudV2Runtime(
       throw new Error("Cloud workspace did not confirm its checkout");
     acceptCloudEngineWorkspace(target, workspace, account);
     // The worker has answered; refresh the pending catalog state without waiting for its next poll.
-    if (isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target))) void refreshCloudWorkspace(target, "runtime_open").catch(() => {});
+    const known = cloudWorkspaceDocument(target);
+    if (isCloudWorkspaceLifecyclePending(known)) {
+      const read = refreshCloudWorkspace(target, "runtime_open").catch(() => {});
+      // Create's answer doesn't name several repositories, and the root below holds for this whole connection.
+      if (known?.status === "provisioning" && !known.repositories) await waiting.wait(read);
+      waiting.check();
+    }
     opened = true;
     return {
       client,
@@ -295,4 +301,9 @@ export function cloudRuntimeRoot(document: Pick<CloudWorkspaceDocument, "root" |
   const root = document?.root, first = document?.repositories?.[0];
   return root && first && first.checkoutPath === checkout && checkout.startsWith(`${root}/`) && !checkout.slice(root.length + 1).includes("/")
     ? root : checkout;
+}
+
+/** The same root without a connection: a sleeping workspace's chats name the folders its machine worked in. */
+export function cloudHistoryRoot(document: Pick<CloudWorkspaceDocument, "root" | "repositories" | "checkoutPath" | "repository">): string {
+  return cloudRuntimeRoot(document, cloudV2CheckoutPath(document));
 }

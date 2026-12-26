@@ -186,6 +186,17 @@ describe("a model's effort and speed", () => {
     await vi.waitFor(() => expect(instance.agentLists.view(HOST_A)).toBeDefined());
     expect(read.mock.calls.find(([, operation]) => operation === "agents.list")![3]).toEqual({ models: true, speeds: true, ...(coming && { coming }) });
   });
+  it.each([
+    ["a person's own computer", null, 2, "available", { web: "acme/web" }], ["one that can't go on with a branch yet", null, 1, "available", {}],
+    ["one that doesn't say", null, 2, "unavailable", {}], ["an organization's", "org", 2, "available", {}],
+  ] as const)("asks for the repositories on GitHub only where a workspace can go on with a branch: %s", async (_which, organizationId, revision, state, expected) => {
+    const read = vi.fn(async () => ({ ok: true, result: { repositories: [{ repositoryId: "web", project: "acme/web" }] } }));
+    const { instance } = bridge({ hosts: [hostView({ organizationId })], commands: commands({ read, operations: async () => ({ ok: true, result: { operations: [
+      { operation: "workspace.create", revision, state: "available" }, { operation: "hostGithub.projects", revision: 1, state, ...(state === "unavailable" && { reason: "not-on-this-placement" }) },
+    ] } }) }) });
+    expect(await instance.githubProjects(HOST_A)).toEqual(expected);
+    expect(read.mock.calls).toEqual("web" in expected ? [[HOST_A, "hostGithub.projects", { kind: "host", hostId: HOST_A }, {}]] : []);
+  });
   it.each(["before", "now"] as const)("goes only to a computer that takes them: %s", async age => {
     const { revisions, ...takes } = ages[age], refused = vi.fn();
     const ask = (operation: string, params: unknown) => {
@@ -355,7 +366,7 @@ describe("a chat kept on this device", () => {
     report({ connected: true });
     expect(instance.connected(chatKey)).toBe(true);
     await expect(instance.request(read)).resolves.toMatchObject({ op: "messages.window" });
-    expect(instance.queues.drafts.get(chatKey)).toBe("half a sentence");
+    expect(instance.queues.drafts.get(chatKey)).toEqual({ text: "half a sentence" });
   });
 
   it("opens without a connection, and not once access moved while it was being read", async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cloudRepositoryRoute, type CloudRepositoryLayout } from "../cloud-repository-routing";
-import { cloudRuntimeRoot } from "../open-cloud-v2-runtime";
+import { cloudHistoryRoot, cloudRuntimeRoot } from "../open-cloud-v2-runtime";
+import { WorkspaceRuntimeClient } from "../workspace-runtime-client";
 
 const key = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const layout: CloudRepositoryLayout = { repositories: [{ repository: "withso/api", folder: "api" }, { repository: "withso/web", folder: "web" }] };
@@ -16,8 +17,11 @@ describe("requests on a workspace of several repositories", () => {
   });
 
   it("sends a file path in a repository's folder to that repository, relative to it", () => {
-    expect(cloudRepositoryRoute("file.read", { workspaceId: key, path: "web/src/app.ts" }, several))
-      .toEqual({ kind: "one", params: { workspaceId: key, repository: "withso/web", path: "src/app.ts" } });
+    const route = cloudRepositoryRoute("file.read", { workspaceId: key, path: "web/src/app.ts" }, several);
+    if (route.kind !== "each") throw new Error("expected a reply to put back");
+    expect(route.requests).toEqual([{ folder: "web", params: { workspaceId: key, repository: "withso/web", path: "src/app.ts" } }]);
+    expect(route.merge([{ kind: "text", path: "src/app.ts", bytes: 1, content: "x" }])).toEqual({ kind: "text", path: "web/src/app.ts", bytes: 1, content: "x" });
+    expect(route.merge([{ base64: "eA==", bytes: 1 }])).toEqual({ base64: "eA==", bytes: 1 });
     expect(cloudRepositoryRoute("file.write", { workspaceId: `${key}/api`, path: "README.md", content: "x" }, several))
       .toEqual({ kind: "one", params: { workspaceId: key, repository: "withso/api", path: "README.md", content: "x" } });
     for (const path of ["AGENTS.md", "docs/x.md", "web"])
@@ -131,6 +135,19 @@ describe("the runtime root of a cloud workspace", () => {
     expect(cloudRuntimeRoot({ root: "/home/user/other", repositories: document.repositories }, "/home/user/zeros-app/api")).toBe("/home/user/zeros-app/api");
     expect(cloudRuntimeRoot(undefined, "/home/user/withso/zeros")).toBe("/home/user/withso/zeros");
     expect(cloudRuntimeRoot({}, "/home/user/withso/zeros")).toBe("/home/user/withso/zeros");
+  });
+
+  it("is the same without a connection, so a sleeping workspace's chats stay in the workspace", async () => {
+    const repository = { forge: "github.com", owner: "withso", name: "api", revision: "main" };
+    const sleeping = { repository, checkoutPath: "/home/user/zeros-app/api", ...document };
+    expect(cloudHistoryRoot(sleeping)).toBe("/home/user/zeros-app");
+    expect(cloudHistoryRoot({ repository, checkoutPath: "/home/user/zeros-app/api" })).toBe("/home/user/zeros-app/api");
+    expect(cloudHistoryRoot({ repository })).toBe("/home/user/withso/api");
+    const client = new WorkspaceRuntimeClient({ open: async () => { throw new Error("asleep"); }, workspaces: () => [], historyRoot: () => cloudHistoryRoot(sleeping),
+      readHistory: async () => ({ chats: [{ id: "chat", folder: "/home/user/zeros-app" }, { id: "web", folder: "/home/user/zeros-app/web" }], chatDeletions: [] }) });
+    const listed = await client.request({ type: "WORKSPACE_REQUEST", op: "chats.list", params: { workspaceId: key } } as never) as unknown as { result: { chats: { folder: string }[] } };
+    expect(listed.result.chats.map(chat => chat.folder)).toEqual([key, `${key}/web`]);
+    client.dispose();
   });
 
   it("refuses a path that leaves its repository folder, before anything is sent", () => {

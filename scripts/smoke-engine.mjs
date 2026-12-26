@@ -15,7 +15,9 @@
 // apps/desktop/electron/sidecar.ts does (`serve --port <free> --root <tmp>`) and FAILS if it
 // doesn't sustain external exact-identity /health responses or complete a
 // create → archive → restore round trip — catching native-module crashes,
-// event-loop deadlocks, and bridge/lifecycle failures before they ship.
+// event-loop deadlocks, and bridge/lifecycle failures before they ship. It
+// starts on a database one step older and must leave a copy of it: macOS' own
+// SQLite, on which only this binary runs, once refused to write that copy.
 //
 // Runs on macOS (where the native arm64 binary can execute):
 //   - preflight.yml `source-sync` job (pull-request hard gate).
@@ -29,7 +31,7 @@
 
 import { execFileSync, execSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -396,6 +398,16 @@ try {
   process.exit(1);
 }
 
+// Somebody who updates has a database from the version before.
+let olderVersion;
+try {
+  olderVersion = execFileSync("bun", [join(__dirname, "smoke-engine-older-database.ts"), join(dataDir, "zeros.db")], { cwd: repoRoot, encoding: "utf8" }).trim();
+} catch (error) {
+  rmSync(sandbox, { recursive: true, force: true });
+  console.error(`[smoke-engine] ❌ could not make an older database: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+
 console.log(`[smoke-engine] booting ${binary}`);
 console.log(`[smoke-engine]   serve --port ${port} --root ${root}`);
 
@@ -581,6 +593,13 @@ if ((await probeHealth(port)) !== healthyInstance) {
     "engine stopped answering /health after workspace lifecycle smoke",
     output,
   );
+}
+
+// Without this copy nobody could go back. The app starts without it too, so only a look at the disk tells.
+const copies = readdirSync(dataDir).filter((name) => name.startsWith(`zeros.db.pre-migration-v${olderVersion}-`) && name.endsWith(".bak"));
+if (copies.length !== 1 || statSync(join(dataDir, copies[0])).size === 0 || (statSync(join(dataDir, copies[0])).mode & 0o777) !== 0o600) {
+  cleanup();
+  fail(`the engine made no whole, private copy of the version ${olderVersion} database before its next step (found: ${copies.join(", ") || "none"})`, output);
 }
 
 console.log(

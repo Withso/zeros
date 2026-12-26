@@ -253,6 +253,7 @@ import {
   hasPendingDesignRootSizing,
   trackDesignRootSizing,
   applyDesignHistoryCached,
+  designHistoryRunning,
   designHistoryGroupStep,
   designWorkspaceSnapshotCache,
   saveDesigns,
@@ -1941,7 +1942,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
   const playback = useDesignFramePlayback(workspaceId);
   const tokenCatalog = useDesignFrameTokenCatalog(workspaceId, frame?.file);
-  // Cloud workspaces have no Design preview; the control stays visible and inert.
+  // Cloud workspaces have no Design preview yet, so they don't offer one.
   const previewAllowed = !isCloudWorkspace(workspaceId);
   const previewDirectoryId = useDesignWorkspaceUiStore(state =>
     workspaceId ? state.byWorkspace[workspaceId]?.directoryId : undefined,
@@ -1999,8 +2000,12 @@ export const DesignInspector = React.memo(function DesignInspector({
   // workspace snapshot names it; that readback is current for the next edit.
   const runtimeAheadBySave = Boolean(workspaceId && runtimeSourceVersion &&
     runtimeSourceVersion !== frame?.sourceVersion && hasPendingDesignEdits(workspaceId));
+  // So is what an Undo or Redo paints ahead of its save, also once an earlier
+  // step lands under it: the panel stays usable between two quick steps.
+  const presentedHistoryFrame = useDesignHistoryPresentation(workspaceId)?.runtime.get(frame?.file ?? "");
   const currentReadback = (sourceVersion: string | undefined) =>
-    sourceVersion === frame?.sourceVersion || (runtimeAheadBySave && sourceVersion === runtimeSourceVersion);
+    sourceVersion === frame?.sourceVersion || (runtimeAheadBySave && sourceVersion === runtimeSourceVersion) ||
+    (presentedHistoryFrame !== undefined && sourceVersion === presentedHistoryFrame.sourceVersion);
   const explicitFrameIdentityNodeId = frame?.componentIdentity?.kind === "instance"
     ? frame.componentIdentity.nodeId
     : null;
@@ -2240,6 +2245,10 @@ export const DesignInspector = React.memo(function DesignInspector({
         // in place; the canvas wraps any other layer selection.
         const view = designWorkspaceView(workspaceId);
         const context = styleEditContextRef.current;
+        // The canvas waits for the layers that a running undo brings back.
+        if (!view.selectedTargets.length && designHistoryRunning(workspaceId)) return;
+        // This panel may still be drawn for a layer that was just deleted.
+        if (!view.selectedNodeId && !view.frameSelected && context.selectedNodeId) return;
         if (view.selectedNodeId && (view.selectedNodeIds.length > 1 || context.selectedNodeId !== view.selectedNodeId ||
           !designShiftAConvertsInPlace([context.elementDetails]))) return;
         event.preventDefault();
@@ -2294,17 +2303,12 @@ export const DesignInspector = React.memo(function DesignInspector({
   // screenshots and other nodes' details must not re-render every field.
   // An Undo or Redo painted ahead of its save reads its layers back; every
   // selected layer steps from that, as the primary one already does.
-  const presentedHistoryFrame = useDesignHistoryPresentation(workspaceId)?.runtime.get(frame?.file ?? "");
   const styleNodeDetails = useDesignRuntimeStore(useShallow((state) => {
     const frameState = workspaceId && frame
       ? state.byWorkspace[workspaceId]?.frames[frame.file]
       : undefined;
-    // Only an Undo still painted over the generation the frame holds.
-    const presented = presentedHistoryFrame?.sourceVersion === frameState?.sourceVersion
-      ? presentedHistoryFrame
-      : undefined;
     return styleNodeIds.map((nodeId) =>
-      presented?.details.get(nodeId) ?? frameState?.detailsByNode[nodeId] ?? null);
+      presentedHistoryFrame?.details.get(nodeId) ?? frameState?.detailsByNode[nodeId] ?? null);
   }));
   const styleDirectoryKey = workspaceId
     ? designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directoryId ??
@@ -4107,15 +4111,19 @@ export const DesignInspector = React.memo(function DesignInspector({
             {frameAction === "export" ? "Exporting…" : "Save PNG"}
           </Button>
         </DesignCardRow>
-        <DesignCardRow label="Preview">
-          <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={openingPreview || !active || !previewAllowed} aria-label="Open preview" onClick={() => void openPreview()}>Open</Button>
-        </DesignCardRow>
+        {previewAllowed ? (
+          <DesignCardRow label="Preview">
+            <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={openingPreview || !active} aria-label="Open preview" onClick={() => void openPreview()}>Open</Button>
+          </DesignCardRow>
+        ) : null}
       </DesignPanelGroup>
     ) : (
       <InspectorSection title="Export" data-design-export-section="">
-        <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active || !previewAllowed} onClick={() => void openPreview()}>
-          <ExternalLink /> Open preview
-        </Button>
+        {previewAllowed ? (
+          <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active} onClick={() => void openPreview()}>
+            <ExternalLink /> Open preview
+          </Button>
+        ) : null}
         <div className="grid grid-cols-[76px_minmax(0,1fr)] gap-2">
           {exportScaleSelect}
           <Button

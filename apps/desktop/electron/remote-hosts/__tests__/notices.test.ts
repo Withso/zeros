@@ -20,7 +20,7 @@ function setup(names = true) {
   });
   const row = (workspaceId: string, title: string | null) => ({ workspaceId, title, branch: SECRET, status: "ready", repository: { repositoryId: SECRET, name: SECRET }, chats: [{ chatId: CHAT, title: SECRET, agentId: null, updatedAt: 1 }] });
   const sync = (requests: RemoteHostPrompt[] = [], transcripts: unknown[] = []) =>
-    notices.sync(HOST, ME, { workspaces: [row(SHARED, "Checkout page"), row(OTHER, null)], transcripts } as never, requests);
+    notices.sync(HOST, ME, "pr-test", { workspaces: [row(SHARED, "Checkout page"), row(OTHER, null)], transcripts } as never, requests);
   const event = (value: Record<string, unknown>) => notices.event(HOST, ME, { workspaceId: SHARED, chatId: CHAT, ...value } as unknown as RemoteHostEventView);
   const message = (turnId: string, accountId: string | null = ME.account, controllerId = ME.controllerId) =>
     event({ kind: "message", turnId, state: "running", operationId: randomUUID(), text: SECRET, sender: { accountId, controllerId, operationId: randomUUID(), name: SECRET } });
@@ -46,10 +46,13 @@ it("says that an agent finished or needs an answer, names the workspace, and not
   expect(JSON.stringify(w.shown)).not.toContain(SECRET);
 });
 
-it("names a workspace without a title as the sidebar does, never by its branch or repository", () => {
+it("names the computer for a workspace without a title, never its branch, its repository or what stands in its chat", () => {
   const w = setup(), turn = randomUUID();
   w.event(w.permission(turn, { workspaceId: OTHER }) as never);
-  expect(w.shown).toMatchObject([{ workspaceName: "Untitled" }]);
+  // One made since this Mac last read the computer's list.
+  w.event(w.permission(turn, { workspaceId: randomUUID() }) as never);
+  expect(w.shown).toMatchObject([{ workspaceName: "pr-test" }, { workspaceName: "pr-test" }]);
+  expect(JSON.stringify(w.shown)).not.toContain(SECRET);
 });
 
 it("is quiet about other people's turns, a turn this person stopped, and a device's queued message", () => {

@@ -145,7 +145,9 @@ export function projectCloudPromptSession(slot: AgentSessionState): AgentSession
   if (view !== slot.cloudOutbox) slot = { ...slot, ...cloudPromptSessionPatch(slot, view) };
   const nativeIds = new Set(slot.messages.map(row => row.id));
   const windowStart = slot.messages.reduce((first, row) => Math.min(first, row.createdAt), Infinity);
-  const pending = new Map(view.rows.filter(row => nativeIds.has(row.id) || view!.states[row.id] !== "completed" ||
+  // Until the history is here, only what waits or runs: an ended message would stand there alone, without its chat.
+  const historyMissing = slot.transcriptState === "loading" && !slot.transcriptPresentation;
+  const pending = new Map(view.rows.filter(row => nativeIds.has(row.id) || (historyMissing ? view.pending?.[row.id] !== undefined : view.states[row.id] !== "completed") ||
     slot.transcriptState === "resident" && (windowStart === Infinity || row.createdAt >= windowStart)).map(row => [row.id,
       row.queued && cloudTurnEnding(slot, row.id) ? { ...row, queued: false, queuedDelivery: undefined, queuedEditable: undefined } : row]));
   const position = new Map(view.rows.map((row, index) => [row.id, index]));

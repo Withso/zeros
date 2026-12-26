@@ -523,6 +523,27 @@ describe("agent session continuity across a local renderer reload", () => {
     expect(state.conversationBindTokens.has("chat-1")).toBe(false);
   });
 
+  it("tells a window that opens which chats work, so that it can attach to those nobody opens", async () => {
+    const engine = new ZerosEngine({ root: process.cwd(), port: 29_896 }), state = internals(engine);
+    const prompt = (sessionId: string, overrides: Partial<ActivePromptRecord & { terminalPublished: boolean; cancelledByUser: boolean }> = {}) =>
+      state.activePromptContexts.set(sessionId, activePrompt({ sessionId, chatId: `chat of ${sessionId}`, turnId: `turn of ${sessionId}`, ...overrides }));
+    prompt("works");
+    prompt("over", { terminalPublished: true });
+    prompt("stopped", { cancelledByUser: true });
+    prompt("no-chat", { chatId: null });
+    prompt("silent", { lastActivityAt: 0 });
+    prompt("asks", { lastActivityAt: 0 });
+    state.pendingPermissionRequests.set("p", { agentId: "codex", request: { sessionId: "asks" } as RequestPermissionRequest });
+    const connect = async (kind: "local" | "cloud") => {
+      const { client, messages } = testClient(kind, kind);
+      await (engine as unknown as { handleConnect(client: TransportClient): Promise<void> }).handleConnect(client);
+      return messages.map(message => message.type === "AGENT_SESSION_UPDATE" ? [message.chatId, message.executionId, message.notification.update] : message.type);
+    };
+    expect(await connect("local")).toEqual(["ENGINE_READY", ...["works", "asks"].map(id =>
+      [`chat of ${id}`, id, { sessionUpdate: "turn_state", turnId: `turn of ${id}`, state: "running", startedAt: 1_234 }])]);
+    expect(await connect("cloud")).toEqual(["ENGINE_READY"]);
+  });
+
   it("prefers the chat's live execution over a stale explicit reload route", async () => {
     const engine = new ZerosEngine({ root: process.cwd(), port: 29_887 });
     const state = internals(engine);

@@ -9,7 +9,7 @@ const selectChatToRestoreForFolder = vi.fn();
 const newestUnreadChatInFolder = vi.fn();
 const pendingWorkspaceMode = vi.fn();
 const wake = vi.hoisted(() => ({ enabled: true, signedIn: true, entitled: true, request: vi.fn() }));
-vi.mock("../../features/settings/internal-features", () => ({ useInternalFeatureActive: () => wake.enabled }));
+vi.mock("../../features/remote-hosts/computers-gate", () => ({ computersActive: () => wake.enabled, useComputersActive: () => wake.enabled }));
 vi.mock("../../features/team/team-store", () => ({
   getOrganizationStoreGeneration: () => 0,
   getTeamStoreState: () => ({ me: wake.signedIn ? {

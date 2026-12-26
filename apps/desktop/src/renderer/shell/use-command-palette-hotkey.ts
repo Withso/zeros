@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { isMacPlatform } from "../platform/external-links";
 import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 
 type PaletteHotkeyEvent = Pick<
@@ -19,11 +20,12 @@ function plainChord(event: PaletteHotkeyEvent): boolean {
   );
 }
 
+/** On a Mac, Control+K alone deletes to the end of the line in terminals and text fields. */
 export function matchesCommandPaletteHotkey(
   event: PaletteHotkeyEvent,
 ): boolean {
   return (
-    (event.metaKey || event.ctrlKey) &&
+    (event.metaKey || (event.ctrlKey && !isMacPlatform())) &&
     plainChord(event) &&
     matchesShortcutLetter(event, "k")
   );

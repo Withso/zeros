@@ -31,7 +31,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
 
   await card.locator("[data-queued-id]").first().hover();
   await expect(card.locator("[data-queued-id]").first().getByRole("button")).toHaveCount(1);
-  await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(2);
+  await expect(card.locator("[data-queued-id]").nth(1).getByRole("button")).toHaveCount(3);
   check("Another person's message can only be copied", true);
 
   // A browser may keep its clipboard from the page, as CI's does. This one only notes what is copied.
@@ -81,6 +81,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   const program = card.getByText("Starts when Claude is ready on studio-linux.");
   await drive("program", {});
   await expect(program).toBeVisible();
+  await expect(button("Open Settings")).toHaveCount(0);
   await shot("program");
   // Nobody tells the app how it goes on there: it asks for as long as it shows this.
   await drive("program", { failed: "no-space" }, false);
@@ -88,6 +89,13 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await drive("program", null, false);
   await expect(program).toHaveCount(0, { timeout: 10_000 });
   check("What waits for its agent's program says so, and how that goes on", true);
+  await drive("signed", "signed-out");
+  await expect(card).toContainText("Starts when Claude is signed in on studio-linux.");
+  await expect(button("Open Settings")).toBeVisible();
+  await shot("sign-in");
+  await drive("signed", "signed-in");
+  await expect(button("Open Settings")).toHaveCount(0);
+  check("What waits for a sign-in leads to it", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");
@@ -212,18 +220,19 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await shot("plan");
   check("A choice made on another device shows here", true);
 
-  const files = type => box.evaluate((element, kind) => {
+  const files = (type, name = "notes.txt") => box.evaluate((element, [kind, named]) => {
     const data = new DataTransfer();
-    data.items.add(new File(["x"], "notes.txt", { type: "text/plain" }));
+    data.items.add(new File(["x"], named, { type: "text/plain" }));
     const event = kind === "paste" ? new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
       : new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true });
     return !element.dispatchEvent(event);
-  }, type);
-  const refusal = page.getByText("This isn't available in a workspace on another computer yet.");
-  const taken = [await files("paste"), await files("drop")];
-  await expect(refusal.first()).toBeVisible();
-  check("A pasted or dropped file is refused in words", taken.every(Boolean));
-
+  }, [type, name]);
+  const pasteText = (text, html) => box.evaluate((element, [plain, rich]) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", plain);
+    if (rich) data.setData("text/html", rich);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, [text, html]);
   const sent = async () => { await box.press("Enter"); await expect(box).toHaveText(""); return (await calls()).at(-1); };
   const typedText = "  /fix @src #12 $skill";
   await box.fill("");
@@ -231,22 +240,9 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(page.getByRole("listbox")).toHaveCount(0);
   const asTyped = await sent();
   const code = "\tif (ready) {\n\t\treturn [\"/a\", \"@b\"];\n\t}\n\n  // see https://github.com/acme/web/pull/12 and /Users/priya/notes.md";
-  await box.evaluate((element, text) => {
-    const data = new DataTransfer();
-    data.setData("text/plain", text);
-    data.setData("text/html", `<pre><b>${text}</b></pre>`);
-    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-  }, code);
+  await pasteText(code, `<pre><b>${code}</b></pre>`);
   const asPasted = await sent();
-  const long = Array.from({ length: 80 }, (_, line) => `line ${line}`).join("\n");
-  await box.evaluate((element, text) => {
-    const data = new DataTransfer();
-    data.setData("text/plain", text);
-    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-  }, long);
-  const asLong = await sent();
-  check("What is typed or pasted goes letter by letter", [[asTyped, typedText], [asPasted, code], [asLong, long]].every(([call, text]) => call === `save: ${text} (plan, null)`),
-    JSON.stringify([asTyped, asPasted, asLong.slice(0, 40)]));
+  check("What is typed or pasted goes letter by letter", [[asTyped, typedText], [asPasted, code]].every(([call, text]) => call === `save: ${text} (plan, null)`), JSON.stringify([asTyped, asPasted]));
 
   // Somebody writes while the approval comes, and only then looks up.
   const approval = page.locator("[data-permission-card]");
@@ -285,9 +281,86 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("Plan ready for review")).toBeVisible();
   await expect(box).toBeVisible();
   await shot("plan-ready");
-  await button("Approve").click();
+  await expect(box).toHaveText("Not yet");
+  await button("Approve with note").click();
   await expect(page.getByText("Plan ready for review")).toHaveCount(0);
-  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
+  await expect(box).toHaveText("");
+  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).slice(-2).join() === 'answer: {"decision":"allow"},save: Not yet', (await calls()).slice(-2).join());
+
+  // Files: over the button, by the clipboard and dropped.
+  const long = Array.from({ length: 400 }, (_, line) => `line ${line}`).join("\n");
+  const plus = button("Add attachment"), pills = box.locator("[data-attachment-pill]"), settled = pill => expect(pill).not.toHaveAttribute("aria-busy", "true");
+  const since = async from => (await calls()).slice(from);
+  for (const theme of ["", "?light"]) {
+    await page.goto(`${harnessBase}/harness-remote-chat-dock.html${theme}`);
+    await plus.click();
+    const items = page.getByRole("menuitem");
+    await expect(items).toHaveCount(1);
+    await shot(`files-menu${theme && "-light"}`);
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), items.click()]);
+    await chooser.setFiles([{ name: "plan.png", mimeType: "image/png", buffer: Buffer.from("not really a picture") }]);
+    await expect(pills).toHaveText(["plan.png"]);
+    await box.press("End");
+    await page.keyboard.type("What is wrong here?");
+    await files("paste");
+    await files("drop", "log.txt");
+    await expect(pills).toHaveCount(3);
+    for (let at = 0; at < 3; at++) await settled(pills.nth(at));
+    await shot(`files${theme && "-light"}`);
+  }
+  await expect.poll(() => page.evaluate(() => globalThis.remoteDock.draft())).toMatchObject({ text: expect.stringContaining("What is wrong here?"), files: [{ name: "plan.png" }, { name: "notes.txt" }, { name: "log.txt" }] });
+  await box.press("Enter");
+  await expect(box).toHaveText("");
+  await expect(card.locator("[data-queued-id]").last()).toContainText("What is wrong here?");
+  await shot("files-waiting");
+  const [one, two, three, message] = await since(0);
+  check("Chosen, pasted and dropped files go to the computer, then the message that names them",
+    [one, two, three].sort().join() === "attach: log.txt,attach: notes.txt,attach: plan.png" && message === "save: What is wrong here? (null, opus, null, off) + plan.png + notes.txt + log.txt", [one, two, three, message].join());
+
+  let from = (await calls()).length;
+  await drive("hold");
+  await pasteText(long);
+  await expect(pills).toHaveCount(1);
+  await expect(pills).toHaveAttribute("aria-busy", "true");
+  await button("Send message").click();
+  await page.waitForTimeout(300);
+  await shot("files-on-the-way");
+  const waits = (await since(from)).length === 0 && await pills.count() === 1;
+  await drive("go");
+  await expect(box).toHaveText("");
+  const last = card.locator("[data-queued-id]").last();
+  await expect(last).toContainText("Pasted text");
+  await shot("files-alone-waiting");
+  const alone = await since(from);
+  check("A long paste is a file, Send waits until it is there, and it can go without a word", waits && alone.length === 2 && /^attach: Pasted text .*\.txt$/.test(alone[0]) &&
+    /^save: {2}\(null, opus, null, off\) \+ Pasted text .*\.txt$/.test(alone[1]), JSON.stringify(alone));
+
+  from = (await calls()).length;
+  await files("paste", "wrong.txt");
+  await settled(pills);
+  await pills.getByRole("button", { name: "Remove wrong.txt" }).click();
+  await expect(pills).toHaveCount(0);
+  await page.waitForTimeout(500);
+  const soon = await since(from);
+  await expect.poll(() => since(from), { timeout: 8_000 }).toEqual(["attach: wrong.txt", "detach: wrong.txt"]);
+  check("A file that is taken out goes away on the computer too, but not in the same moment", soon.join() === "attach: wrong.txt", soon.join());
+
+  await drive("connect", false);
+  await plus.click();
+  await page.getByRole("menuitem").click();
+  const away = page.getByText("Connect to that computer first.");
+  await expect(away.first()).toBeVisible();
+  const kept = [await files("paste"), await files("drop"), await pills.count()];
+  check("Without a connection the button stays, and a file is refused in words", kept.join() === "true,true,0", kept.join());
+
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html?before`);
+  await expect(model("Opus 5.6")).toBeVisible();
+  const older = [await plus.count(), await files("paste"), await files("drop")];
+  await expect(page.getByText("This isn't available in a workspace on another computer yet.").first()).toBeVisible();
+  await pasteText(long);
+  const asLong = await sent();
+  check("A computer from before files has no button for them, refuses one in words, and gets a long paste letter by letter",
+    older.join() === "0,true,true" && asLong === `save: ${long} (null, opus)`, JSON.stringify([older, asLong.slice(0, 40), asLong.slice(-20)]));
 
   for (const theme of ["", "&light"]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);
@@ -374,5 +447,21 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await drive("empty");
   await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "What do you want to work on?");
   check("The message box invites a first message, then a follow-up", true);
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await drive("run");
+  const changing = card.locator("[data-queued-id]").nth(1);
+  await press(changing, "Edit");
+  await expect(box).toHaveText("Then update the changelog");
+  await box.fill("Then update the changelog and the docs");
+  await shot("changing");
+  await box.press("Enter");
+  await expect(changing).toContainText("and the docs");
+  await expect(box).toHaveText("");
+  await press(changing, "Send now");
+  // The computer reports its changed list.
+  await drive("behind", false);
+  await expect(card.locator("[data-queued-id]")).toHaveCount(1);
+  check("A waiting message takes other words where it waits, and joins the turn that runs", (await calls()).join() === "hold,change: Then update the changelog and the docs,steer", (await calls()).join());
+
   check("The dock runs without page errors", errors.length === 0, errors.join("; "));
 }

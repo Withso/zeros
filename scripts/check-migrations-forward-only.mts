@@ -22,16 +22,16 @@
 //
 // Structural, not regex: it imports the real `MIGRATIONS` array (the `up` bodies
 // are multi-line template literals a regex can't capture). Pure + offline —
-// migrations.ts only TYPE-imports better-sqlite3, which tsx erases, so importing
-// it runs no DB code. Run: `pnpm check:migrations`. Needs origin/main fetched
-// (CI: actions/checkout with fetch-depth: 0); when it isn't, the cross-ref check
-// is skipped with a notice and only (1) runs.
+// migrations.ts and its neighbours only TYPE-import better-sqlite3, which tsx
+// erases, so importing them runs no DB code. Run: `pnpm check:migrations`. Needs
+// origin/main fetched (CI: actions/checkout with fetch-depth: 0); when it isn't,
+// the cross-ref check is skipped with a notice and only (1) runs.
 // ──────────────────────────────────────────────────────────
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 interface Migration {
@@ -55,31 +55,36 @@ function headMigrations(): Promise<Migration[]> {
   return importMigrations(pathToFileURL(join(process.cwd(), MIG_PATH)).href);
 }
 
+/** The file at `path` and every neighbour that it needs when it runs, by name. A type-only import is erased at load. */
+export function withNeighbours(path: string, read: (path: string) => string): Map<string, string> {
+  const files = new Map<string, string>(), folder = posix.dirname(path);
+  const add = (name: string) => {
+    if (files.has(name)) return;
+    const source = read(posix.join(folder, name));
+    files.set(name, source);
+    for (const [, type, neighbour] of source.matchAll(/^import\s+(type\s)?[^;]*?from\s+"\.\/([\w-]+)";/gm))
+      if (!type) add(`${neighbour}.ts`);
+  };
+  add(posix.basename(path));
+  return files;
+}
+
 async function mainMigrations(): Promise<Migration[] | null> {
-  let src: string;
-  try {
-    try {
-      src = execFileSync("git", ["show", `origin/main:${MIG_PATH}`], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      // Keep the pre-move path as a fallback for checkouts where origin/main
-      // still has the migration file at its former location.
-      src = execFileSync("git", ["show", `origin/main:${LEGACY_MIG_PATH}`], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    }
-  } catch {
-    return null; // origin/main not fetched, or the file is absent there
-  }
-  // Write to a temp .mts so tsx transpiles + imports it (the only import in the
-  // file is `import type`, erased at load — no runtime deps to resolve).
+  const read = (path: string) => execFileSync("git", ["show", `origin/main:${path}`], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  // The pre-move path stays a fallback for checkouts where origin/main still
+  // has the migration file at its former location.
+  const path = [MIG_PATH, LEGACY_MIG_PATH].find(path => { try { read(path); return true; } catch { return false; } });
+  if (!path) return null; // origin/main not fetched, or the file is absent there
+  // From here on a file that can't be read fails the check, and never skips it.
+  const files = withNeighbours(path, read);
+  // Into a temp folder of its own, so that tsx transpiles and imports main's files and not this checkout's.
   const dir = mkdtempSync(join(tmpdir(), "zeros-mig-main-"));
-  const file = join(dir, "migrations.mts");
-  writeFileSync(file, src);
-  return importMigrations(pathToFileURL(file).href);
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  for (const [name, source] of files) writeFileSync(join(dir, name), source);
+  return importMigrations(pathToFileURL(join(dir, "migrations.ts")).href);
 }
 
 export function validateInternal(migs: Migration[]): string[] {

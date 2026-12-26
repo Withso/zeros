@@ -102,13 +102,14 @@ import { AppSidebar } from "./shell/app-sidebar";
 import { useMachineWorkspaceList } from "./features/remote-hosts/machine-workspaces";
 import { RemoteComputerExpired, useRemoteComputerExpired } from "./features/remote-hosts/remote-computer-expired";
 import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspace";
-import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
+import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
 import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
-import { sidebarPeekShown, useSidebarPeekPhase } from "./shell/sidebar-peek";
+import { DataGate } from "./shell/data-unavailable";
+import { sidebarPeekShown, toggleSidebar, useSidebarPeekPhase } from "./shell/sidebar-peek";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
 import { ConversationPane } from "./shell/conversation/conversation-pane";
@@ -736,7 +737,7 @@ function ShellRouter() {
   const dispatchMenuCommand = useWorkspaceDispatch();
   useMenuAppCommands({
     openSettings: () => dispatchMenuCommand({ type: "SET_ACTIVE_PAGE", page: "settings" }),
-    toggleSidebar: toggleSidebarCollapsed,
+    toggleSidebar,
     toggleRightPanel: toggleWorkbench,
   });
 
@@ -1400,10 +1401,12 @@ export function AppShell() {
         <AuthSecurityEventHandler />
         <ArchivedSyncCleanupNotifications />
         <AuthGate>
-          <AppShellBody />
-          <LocalCommandApprovalHost />
-          <CloudHandoutHost />
-          <NotifyUserHost />
+          <DataGate>
+            <AppShellBody />
+            <LocalCommandApprovalHost />
+            <CloudHandoutHost />
+            <NotifyUserHost />
+          </DataGate>
         </AuthGate>
       </AuthProvider>
     </AppearanceProvider>

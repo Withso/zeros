@@ -12,8 +12,9 @@ import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // permission posture are held locally (seeded from the default agent's
 // new-chat born defaults), so "Create" can stamp the fresh chat.
 //
-// The prompt shares the workspace composer's 106px resting height and 18px
-// corners. Project/source context is outside this card, owned by Create.
+// The card is CreateBox, which Create on another computer uses too. It shares
+// the workspace composer's 106px resting height and 18px corners.
+// Project/source context is outside this card, owned by Create.
 //
 // Empty composer → Create still works: the parent creates the workspace on the
 // chosen agent/model with no first turn. Non-empty → seed + auto-send.
@@ -22,33 +23,12 @@ import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Design create callback. The Create page itself uses only the Code composer.
 // ──────────────────────────────────────────────────────────
 
-import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { choiceIsOffered, createModelChoice, setCreateModelChoice } from "./create-model-choice";
 import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
-import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import {
-  CornerDownLeft,
-  FolderInput,
-  Paperclip,
-  PenTool,
-  Plus,
-} from "lucide-react";
+import { FolderInput, PenTool } from "lucide-react";
 
-import { Button } from "../../shared/ui";
-import { Tooltip } from "../../shared/ui/primitives";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
-} from "../../shared/ui/primitives/dropdown-menu";
-import {
-  PromptInput,
-  PromptInputBody,
-  PromptInputToolbar,
-  PromptInputTools,
-} from "../../shared/ui/primitives/elements";
+import { DropdownMenuItem } from "../../shared/ui/primitives/dropdown-menu";
 import {
   useComposerEditor,
   type ComposerSerialized,
@@ -66,15 +46,7 @@ import {
 } from "../../features/agent/new-chat-defaults";
 import { resolveModelConfiguration } from "../../features/agent/model-preferences";
 import { pickAgentForNewChat } from "../../features/settings/default-agent";
-import {
-  COMPOSER_FILE_ACCEPT,
-  COMPOSER_SURFACE_CLS,
-  COMPOSER_SURFACE_RADIUS,
-} from "../../features/agent/composer-shell";
-import { cn } from "../../shared/ui/cn";
 import { AddedDirectories } from "../../features/agent/added-directories";
-import { useAttachFilesShortcut } from "../../features/agent/use-attach-files-shortcut";
-import { ComposerResizeEdge } from "../../features/agent/composer-resize-edge";
 import { WorkspaceDirectoryPicker } from "../../features/agent/workspace-directory-picker";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import type { AvailableCommand } from "../../platform/bridge/agent-events";
@@ -92,9 +64,9 @@ import {
   AgentModelPicker,
   type AgentModelSelection,
 } from "./agent-model-picker";
-import { ZerosSpinner } from "@/renderer/shared/ui/loading";
+import { CreateBox } from "./create-box";
 import { toast } from "../../shared/ui/primitives/elements";
-import { createComposerDrafts, pendingCreateComposerDraftKey } from "../../state/create-composer-drafts";
+import { createComposerDrafts, pendingCreateComposerDraftKey, type CreateModelChoice } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource, supplyLegacyAttachmentBytes } from "../../features/agent/attachment-sources";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { textToDoc } from "../../features/agent/composer-editor/serialize";
@@ -240,23 +212,33 @@ export function DispatcherComposer({
     if (activeRef.current) onOpenAttachment?.(attachment);
   }, [onOpenAttachment]);
   const designMode = mode === "design" && design !== undefined;
-  const [selection, setSelection] = useState<AgentModelSelection | null>(initialConfiguration?.selection ?? null);
-  const [effort, setEffort] = useState<ChatEffort>(initialConfiguration?.effort ?? "high");
-  const [speed, setSpeed] = useState(chatSpeed(initialConfiguration?.speed, initialConfiguration?.fast));
+  // A text brings its own model. The page's choice counts where it was only left and opened again.
+  const choiceRef = useRef(initialDraft?.choice ?? createModelChoice());
+  const [start] = useState((): { from?: Partial<DispatcherComposerConfiguration>; unchecked?: boolean } => {
+    const kept = initialDraft?.choice ?? (initialConfiguration ? undefined : choiceRef.current);
+    if (!kept || (agents && !choiceIsOffered(agents, kept))) return { from: initialConfiguration };
+    const { effort, speed, ...selection } = kept;
+    const born = initialConfiguration?.selection.agentId === kept.agentId ? initialConfiguration : newChatBornDefaults(kept.agentId);
+    return { unchecked: !agents, from: { selection, effort, speed, permissionMode: born.permissionMode,
+      lastModeId: born.lastModeId ?? nativeModeIdForPosture(kept.agentId, born.permissionMode) } };
+  });
+  const uncheckedRef = useRef(!!start.unchecked);
+  useLayoutEffect(() => {
+    if (initialDraft?.choice) setCreateModelChoice(initialDraft.choice);
+  }, [initialDraft]);
+  const [selection, setSelection] = useState<AgentModelSelection | null>(start.from?.selection ?? null);
+  const [effort, setEffort] = useState<ChatEffort>(start.from?.effort ?? "high");
+  const [speed, setSpeed] = useState(chatSpeed(start.from?.speed, start.from?.fast));
   const fast = speed !== "off";
   const [permissionMode, setPermissionMode] =
-    useState<ChatPermissionMode>(initialConfiguration?.permissionMode ?? "auto");
+    useState<ChatPermissionMode>(start.from?.permissionMode ?? "auto");
   // The EXACT native mode id chosen (kept alongside the posture so a dispatcher
   // pick round-trips losslessly — see DispatcherCreatePayload.lastModeId). Seeded
   // from the born posture and updated on every Permissions-menu pick.
-  const [modeId, setModeId] = useState<string | null>(initialConfiguration?.lastModeId ?? null);
+  const [modeId, setModeId] = useState<string | null>(start.from?.lastModeId ?? null);
   const [linkedDirs, setLinkedDirs] = useState<string[]>(() => allowAdditionalDirectories ? initialDraft?.additionalDirectories ?? [] : []);
   const linkedDirsRef = useRef(linkedDirs);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const openFilePicker = useCallback(() => fileInputRef.current?.click(), []);
-  useAttachFilesShortcut(cardRef, active && !designMode && !busy && draftKey !== null, openFilePicker);
 
   // Model and permission choices belong to the open Create page, so replacing
   // its scoped document must not silently reset the selected agent or model.
@@ -271,8 +253,13 @@ export function DispatcherComposer({
   // CREATES a chat, so it relaxes down the same tiers rather than refusing.
   // The strict picker returns null once every runnable agent is disabled, which
   // left this surface with a dead Create button and no explanation.
-  useEffect(() => {
-    if (selection || !agents) return;
+  // Before paint: an open model menu gets the models and their options at once.
+  useLayoutEffect(() => {
+    if (!agents) return;
+    // One that was kept from before the agents were known.
+    const gone = uncheckedRef.current && !!choiceRef.current && !choiceIsOffered(agents, choiceRef.current);
+    uncheckedRef.current = false;
+    if (selection && !gone) return;
     const agent = pickAgentForNewChat(agents);
     if (!agent) return;
     const born = newChatBornDefaults(agent.id);
@@ -289,6 +276,13 @@ export function DispatcherComposer({
     );
   }, [agents, selection]);
 
+  const keepChoice = (choice: CreateModelChoice) => {
+    uncheckedRef.current = false;
+    choiceRef.current = choice;
+    setCreateModelChoice(choice);
+    draftChangedRef.current();
+  };
+
   // Picking a model restores that exact model's own effort/Fast memory.
   const handleSelect = (next: AgentModelSelection) => {
     const agentChanged = selection?.agentId !== next.agentId;
@@ -299,8 +293,10 @@ export function DispatcherComposer({
       next.model,
       null,
     );
+    const speed = chatSpeed(configuration.speed, configuration.fast);
     setEffort(configuration.effort);
-    setSpeed(chatSpeed(configuration.speed, configuration.fast));
+    setSpeed(speed);
+    keepChoice({ ...next, effort: configuration.effort, speed });
     // A native mode id can't cross families (Claude "accept-edits" is meaningless
     // to Codex), so reset the permission to the new agent's born default when the
     // AGENT changes. A model swap WITHIN one agent keeps the user's pick.
@@ -366,14 +362,8 @@ export function DispatcherComposer({
     clear,
     setContent,
     serialize,
-    insertFiles,
     hasPendingAttachmentReads,
     waitForAttachmentReads,
-    editorContent,
-    suggestionPopup,
-    imagePreviewOverlay,
-    dragActive,
-    dragHandlers,
   } = composer;
 
   const recovery = useSyncExternalStore(subscribeCloudCreateRecovery, () => getCloudCreateRecovery(draftKey ?? null));
@@ -386,6 +376,7 @@ export function DispatcherComposer({
     if (saved?.revision !== recovery.revision) return;
     const draft = structuredClone(saved.draft);
     setContent({ json: draft.json ?? textToDoc(draft.text), attachments: draft.attachments });
+    choiceRef.current = draft.choice;
     const configuration = recovery.configuration;
     if (configuration) {
       setSelection(configuration.selection);
@@ -414,7 +405,7 @@ export function DispatcherComposer({
       try {
         savingDraftRef.current = true;
         createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
-          additionalDirectories: linkedDirsRef.current });
+          additionalDirectories: linkedDirsRef.current, ...(choiceRef.current ? { choice: choiceRef.current } : {}) });
         draftWriteFailedRef.current = false;
       } catch (error) {
         draftWriteFailedRef.current = true;
@@ -426,26 +417,8 @@ export function DispatcherComposer({
     onAttachmentsChange?.(snapshot.attachments);
   };
   useEffect(() => {
-    composer.editor?.setEditable(active && draftKey !== null);
     if (!active) setWorkspacePickerOpen(false);
-  }, [active, composer.editor, draftKey]);
-  // Opening Create (⌘N or the sidebar) puts the caret in its prompt, so keys
-  // typed right away land there, once the prompt can take input. Switching
-  // placement later remounts this composer without the request, so keyboard
-  // focus on those controls stays put. An open dialog or menu keeps focus.
-  const { focus: focusComposer } = composer;
-  const focused = useLatestCallback(() => onFocused?.() || "");
-  useEffect(() => {
-    const editor = composer.editor;
-    if (!focusOnReady || !active || !editor || draftKey === null) return;
-    const early = focused();
-    // A menu animating closed (the one that opened Create) no longer owns focus.
-    const owner = document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]');
-    if (owner && owner.getAttribute("data-state") !== "closed" && !owner.closest("[inert], [aria-hidden='true']") &&
-      !owner.contains(editor.view.dom)) return;
-    focusComposer();
-    if (early && editor.isEditable) editor.view.dispatch(editor.state.tr.insertText(early));
-  }, [focusOnReady, active, composer.editor, draftKey, focusComposer, focused]);
+  }, [active]);
   useEffect(() => {
     if (!draftKey) return;
     const unsubscribe = createComposerDrafts.subscribe(key => {
@@ -453,6 +426,11 @@ export function DispatcherComposer({
         linkedDirsRef.current = [];
         setLinkedDirs([]);
         clear();
+        // Its workspace is made: the next one starts with the default model.
+        if (!createModelChoice()) {
+          choiceRef.current = undefined;
+          setSelection(null);
+        }
       }
     });
     const stopErrors = createComposerDrafts.onError(() => reportDraftError("Couldn't save the Create draft on this device. Keep Zeros open and try again."));
@@ -551,11 +529,6 @@ export function DispatcherComposer({
     setPermissionMode(permissionForAgentMode(id, agentId));
   };
 
-  const handleFileInput = async (files: FileList | null) => {
-    await insertFiles(files);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
   // The permission toggle cycles the agent's REAL native modes (Claude:
   // Manual/Accept Edits/Plan/Auto/Bypass — Haiku drops Auto; Codex: Ask for
   // approval/Approve for me/Full access; Cursor: Ask/Edit). Shown whenever the
@@ -563,190 +536,85 @@ export function DispatcherComposer({
   const showPermissionToggle = permissionModes && agentHasPermissionMenu(agentId, model);
 
   return (
-    <div
-      ref={cardRef}
-      data-dispatcher-composer=""
-      className={cn(
-        "relative flex w-full min-w-0 flex-col border px-3.5 py-3",
-        COMPOSER_SURFACE_CLS,
-        COMPOSER_SURFACE_RADIUS,
-      )}
-      {...(designMode ? {} : (dragHandlers ?? {}))}
-    >
-      <ComposerResizeEdge enabled={active && !designMode} />
-      {/* @ / # / slash pickers anchor to this surface (position: relative). */}
-      {!designMode && suggestionPopup}
-      {!designMode && dragActive && (
-        <div
-          className={cn(
-            "bg-bg3/75 text-fg2 pointer-events-none absolute inset-0 z-[5] flex flex-col items-center justify-center gap-1.5 p-3 text-xs",
-            COMPOSER_SURFACE_RADIUS,
-          )}
-          aria-hidden="true"
-        >
-          <Paperclip size={18} />
-          <span>Drop files to attach</span>
+    <CreateBox
+      composer={composer}
+      active={active}
+      writable={draftKey !== null}
+      focusOnReady={focusOnReady}
+      onFocused={onFocused}
+      attach={{
+        label: allowAdditionalDirectories ? "Add attachment or link a workspace" : "Add attachment",
+        disabled: busy || !active || draftKey === null,
+        menu: allowAdditionalDirectories && (
+          <DropdownMenuItem onSelect={() => window.setTimeout(() => setWorkspacePickerOpen(true), 0)}>
+            <FolderInput size={14} />
+            Link workspaces
+          </DropdownMenuItem>
+        ),
+      }}
+      above={linkedDirs.length > 0 && (
+        // Linked workspaces (Claude /add-dir): removable chips, same as the chat composer.
+        <div className="pb-2">
+          <AddedDirectories
+            dirs={linkedDirs}
+            onRemove={(dir) => updateLinkedDirs((prev) => prev.filter((d) => d !== dir))}
+          />
         </div>
       )}
-      <PromptInput
-        onSubmit={(e) => {
-          e.preventDefault();
-          // Only the explicit Create control may submit this form. Editor
-          // keyboard submission has its own handler; a nested pill/menu
-          // button must never accidentally acquire create authority.
-          const submitter = (e.nativeEvent as SubmitEvent).submitter;
-          if (!submitter?.hasAttribute("data-create-submit")) return;
-          submitRef.current();
-        }}
-      >
-        <PromptInputBody className="items-stretch gap-0 rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
-          {/* Design mode: the editor's slot carries what entry will do to the
-              repository. Same min height as the editor so the card does not
-              jump when the toggle flips. */}
-          {designMode && (
-            <div
-              data-dispatcher-design-summary=""
-              className="text-fg2 flex min-h-[44px] flex-col gap-1 text-sm"
-            >
-              <span className="text-fg1 inline-flex items-center gap-2 font-medium">
-                <PenTool size={14} strokeWidth={1.5} aria-hidden="true" />
-                <span>
-                  Design workspace
-                  {design.projectName ? ` · ${design.projectName}` : ""}
-                </span>
-              </span>
-              <span>{designCreateSummary(design)}</span>
-            </div>
-          )}
-          {/* Code mode's prompt surface. Hidden + inert (not unmounted) in
-              Design mode so a typed prompt survives a toggle round trip. */}
-          <div
-            data-dispatcher-prompt=""
-            className={designMode ? "hidden" : "contents"}
-            {...(designMode ? { inert: "" } : {})}
-          >
-            {/* Linked workspaces (Claude /add-dir) — removable chips above the
-              editor, same as the chat composer. */}
-            {linkedDirs.length > 0 && (
-              <div className="pb-2">
-                <AddedDirectories
-                  dirs={linkedDirs}
-                  onRemove={(dir) =>
-                    updateLinkedDirs((prev) => prev.filter((d) => d !== dir))
-                  }
-                />
-              </div>
-            )}
-            {editorContent}
-          </div>
-          <PromptInputToolbar className="min-w-0 flex-nowrap gap-1.5 px-0 pt-1 pb-1">
-            {/* gap-0.5: exactly 2px between + / configured model / permission,
-                matching the chat composer. The agent pills are Code's; Design
-                keeps only the Create button (hidden + inert, same reasoning as
-                the editor above). */}
-            <PromptInputTools
-              className={designMode ? "hidden" : "min-w-0 flex-nowrap gap-0.5"}
-              {...(designMode ? { inert: "" } : {})}
-            >
-              {/* "+" menu — add an attachment, link a workspace, or set the
-                  permission posture. The same composer affordance the chat uses.
-                  Actions deferred past menu-close so the file dialog / modal
-                  don't fight Radix's focus-restore. */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <IconButton
-                    size="standard"
-                    type="button"
-                    label={allowAdditionalDirectories ? "Add attachment or link a workspace" : "Add attachment"}
-                    disabled={busy || !active || draftKey === null}
-                    className="rounded-sm"
-                  >
-                    <Plus size={14} />
-                  </IconButton>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="top">
-                  {/* Opens upward: the usual action sits next to the button
-                      and starts highlighted. */}
-                  {allowAdditionalDirectories && <DropdownMenuItem
-                    onSelect={() =>
-                      window.setTimeout(() => setWorkspacePickerOpen(true), 0)
-                    }
-                  >
-                    <FolderInput size={14} />
-                    Link workspaces
-                  </DropdownMenuItem>}
-                  <DropdownMenuItem
-                    data-initial-focus=""
-                    aria-keyshortcuts="Meta+U"
-                    onSelect={() => window.setTimeout(openFilePicker, 0)}
-                  >
-                    <Paperclip size={14} />
-                    Add attachment
-                    <DropdownMenuShortcut aria-hidden="true">⌘U</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  {/* Permission modes moved OUT of this menu (2026-07-10):
-                  they're cycled by the PermissionToggle in the pill row. */}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={COMPOSER_FILE_ACCEPT}
-                multiple
-                style={{ display: "none" }}
-                onChange={(e) => void handleFileInput(e.target.files)}
-              />
-              <AgentModelPicker
-                agents={agents}
-                discoveryCwd={localModelDiscovery && active ? cwd : undefined}
-                value={selection}
-                effort={effort}
-                fast={fast} speed={speed}
-                onConfigure={(configuration) => {
-                  setEffort(configuration.effort);
-                  setSpeed(chatSpeed(configuration.speed, configuration.fast));
-                }}
-                onChange={handleSelect}
-              />
-              {/* The permission toggle is icon-only, cycles the agent's native
-                  modes on click,
-                  names the current mode on hover. The current id is coerced to
-                  one THIS model offers (a Claude "auto" seed on Haiku shows
-                  Accept Edits), matching the chat composer's coercion. */}
-              {showPermissionToggle && (
-                <PermissionToggle
-                  agentId={agentId}
-                  model={model}
-                  currentModeId={coerceModeIdForModel(agentId, model, modeId)}
-                  onSelectMode={selectNativeMode}
-                  cycleRef={permissionCycleRef}
-                />
-              )}
-            </PromptInputTools>
-            <Tooltip label={designMode ? undefined : "Create without sending"} shortcut="⌥↵">
-            <Button
-              variant="primary"
-              type="submit"
-              data-create-submit=""
-              className="h-7 gap-1.5"
-              disabled={
-                busy || readingAttachments || disabled || (!designMode && !selection)
-              }
-            >
-              {busy || readingAttachments ? (
-                <ZerosSpinner size={14} tone="inverted" />
-              ) : (
-                <>
-                  <span>Create</span>
-                  <CornerDownLeft className="size-3" />
-                </>
-              )}
-            </Button>
-            </Tooltip>
-          </PromptInputToolbar>
-        </PromptInputBody>
-      </PromptInput>
-      {imagePreviewOverlay}
+      // Design mode: the editor's slot carries what entry will do to the
+      // repository. Same min height as the editor so the card does not jump
+      // when the toggle flips. The agent pills are Code's.
+      instead={designMode ? (
+        <div
+          data-dispatcher-design-summary=""
+          className="text-fg2 flex min-h-[44px] flex-col gap-1 text-sm"
+        >
+          <span className="text-fg1 inline-flex items-center gap-2 font-medium">
+            <PenTool size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              Design workspace
+              {design.projectName ? ` · ${design.projectName}` : ""}
+            </span>
+          </span>
+          <span>{designCreateSummary(design)}</span>
+        </div>
+      ) : undefined}
+      pills={<>
+        <AgentModelPicker
+          agents={agents}
+          discoveryCwd={localModelDiscovery && active ? cwd : undefined}
+          value={selection}
+          effort={effort}
+          fast={fast} speed={speed}
+          onConfigure={(configuration) => {
+            const speed = chatSpeed(configuration.speed, configuration.fast);
+            setEffort(configuration.effort);
+            setSpeed(speed);
+            if (selection) keepChoice({ ...selection, effort: configuration.effort, speed });
+          }}
+          onChange={handleSelect}
+        />
+        {/* The permission toggle is icon-only, cycles the agent's native
+            modes on click,
+            names the current mode on hover. The current id is coerced to
+            one THIS model offers (a Claude "auto" seed on Haiku shows
+            Accept Edits), matching the chat composer's coercion. */}
+        {showPermissionToggle && (
+          <PermissionToggle
+            agentId={agentId}
+            model={model}
+            currentModeId={coerceModeIdForModel(agentId, model, modeId)}
+            onSelectMode={selectNativeMode}
+            cycleRef={permissionCycleRef}
+          />
+        )}
+      </>}
+      create={{
+        onCreate: () => submitRef.current(),
+        busy: busy || readingAttachments,
+        disabled: disabled || (!designMode && !selection),
+      }}
+    >
       {/* "Link workspaces" picker — pick worktrees / browse a folder to grant
           the agent extra access; stamped onto the new chat's
           additionalDirectories on Create. */}
@@ -762,6 +630,6 @@ export function DispatcherComposer({
           updateLinkedDirs((prev) => prev.filter((d) => d !== dir))
         }
       />
-    </div>
+    </CreateBox>
   );
 }

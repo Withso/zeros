@@ -258,6 +258,8 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
+  /** First admitted session and last disconnect of each device. */
+  connectionChanged?(controllerId: string, connected: boolean): void;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
   adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
   /** The host administrator's repository approval, checked again at every delivery. */
@@ -840,6 +842,7 @@ export class RemoteHostTransport {
     let set = this.sessions.get(session.principal.controllerId);
     if (!set) this.sessions.set(session.principal.controllerId, set = new Set());
     set.add(session);
+    if (set.size === 1) this.deps.connectionChanged?.(session.principal.controllerId, true);
     this.armExpiry(session);
   }
 
@@ -869,7 +872,10 @@ export class RemoteHostTransport {
     const set = this.sessions.get(session.principal.controllerId);
     if (!set) return;
     set.delete(session);
-    if (!set.size) this.sessions.delete(session.principal.controllerId);
+    if (!set.size) {
+      this.sessions.delete(session.principal.controllerId);
+      this.deps.connectionChanged?.(session.principal.controllerId, false);
+    }
   }
 
   private standing(session: Session): boolean {

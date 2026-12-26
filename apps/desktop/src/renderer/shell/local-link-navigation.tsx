@@ -27,7 +27,7 @@ import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { readLocalLinkSnapshot } from "../platform/local-link-snapshot";
 import { onLocalNavigation, type LocalNotificationLink, type NavigationLink, type RemoteNavigationLink } from "../platform/local-links";
 import { openRemoteLink, openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
-import { useInternalFeatureActive } from "../features/settings/internal-features";
+import { useComputersActive } from "../features/remote-hosts/computers-gate";
 import { isLocalDevelopment } from "../platform/runtime";
 import { toast } from "../shared/ui/primitives/elements";
 import { resolveLocalLinkDestination } from "../state/local-link-navigation";
@@ -202,7 +202,7 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
     navigationVersion: number;
   } | null>(null);
   const [there, setThere] = useState<{ destination: string; navigationVersion: number } | null>(null);
-  const computers = useInternalFeatureActive("remoteWorkspaces");
+  const computers = useComputersActive();
   // One identity, so a sessions or access change does not retire a read.
   const openWorkspace = useLatestCallback(useOpenWorkspace());
   const bridge = useBridge();

@@ -5,8 +5,8 @@ import { previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
 
 export interface BuiltPlace {
   /** What its files are called, and what a command is given inside the program in place of a preview. */
-  place: "alpha";
-  /** For people: "Zeros Alpha". */
+  place: "alpha" | "production";
+  /** For people: "Zeros Alpha", "Zeros". */
   title: string;
   api: string;
   auth: { clientId: string; issuer: string; jwksUrl: string; audience: string };
@@ -16,6 +16,8 @@ export interface BuiltPlace {
   packages: string;
 }
 declare const __ZEROS_CLI_PLACE__: BuiltPlace | null | undefined;
+/** The app of a place: what its files and folders on a Mac are called. */
+export const appChannel = (place: BuiltPlace["place"]): "alpha" | "stable" => place === "production" ? "stable" : place;
 export const builtPlace: BuiltPlace | null = typeof __ZEROS_CLI_PLACE__ === "undefined" ? null : __ZEROS_CLI_PLACE__;
 
 const PREVIEW = "zd-(?:[1-9][0-9]?|[a-z0-9]{8})", LEASE = "[0-9a-f]{12}";
@@ -26,8 +28,11 @@ export const isPlace = (value: string): boolean => place.test(value);
 /** The same as the name of its files. */
 export const isPlaceName = (value: string): boolean => name.test(value);
 
-/** In the person's home, so that a released program never opens what a Dev one keeps. */
-export const CLI_FOLDER = builtPlace ? `.zeros-cli-${builtPlace.place}` : ".zeros-cli-dev";
+/** In the person's home, so that no program opens what another place's keeps. People see and type these: Production's are the short ones. */
+const ending = builtPlace ? builtPlace.place === "production" ? "" : `-${builtPlace.place}` : "-dev";
+export const CLI_FOLDER = `.zeros-cli${ending}`;
+/** Where its packages are installed, with the computer's own profile. */
+export const INSTALL_FOLDER = `.local-zeros${ending}`;
 export const SERVER_TITLE = builtPlace?.title ?? "Zeros Dev";
 
 /** The control plane there. */

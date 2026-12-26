@@ -377,6 +377,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
+    'chats.attachments': 'read', 'chats.attachment': 'read',
     'chats.list': 'read', 'chats.queue': 'read', 'chats.agent': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
@@ -409,6 +410,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
     'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent', 'chats.rename': 'run-agent',
     'chats.rewind': 'run-agent', 'chats.undoRewind': 'run-agent',
+    // A file for the agent, which the host puts beside the work and never into it. It needs `read` there too.
+    'chats.attach': 'run-agent', 'chats.detach': 'run-agent',
     // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
     'agents.list': 'run-agent',
     // A provider's own login in a host terminal, from a workspace: the host also requires Read, Edit and Terminal there.

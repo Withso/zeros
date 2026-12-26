@@ -7,7 +7,7 @@ import { toast } from "../../../shared/ui/primitives/elements";
 import { MacRemoteAccess, useMacAccess } from "../mac-remote-access";
 
 const state = vi.hoisted(() => ({ gate: true, invoke: vi.fn(), changed: undefined as (() => void) | undefined }));
-vi.mock("../internal-features", () => ({ useInternalFeatureActive: () => state.gate }));
+vi.mock("../../remote-hosts/computers-gate", () => ({ useComputersActive: () => state.gate }));
 vi.mock("../../../platform/runtime", () => ({
   nativeInvoke: state.invoke, nativeListen: async (_name: string, changed: () => void) => { state.changed = changed; return () => { state.changed = undefined; }; },
 }));

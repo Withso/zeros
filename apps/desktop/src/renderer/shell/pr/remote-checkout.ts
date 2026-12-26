@@ -1,7 +1,7 @@
 // A workspace on another computer as the shared pull request row, its shortcuts and the hover card read any other one.
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useRemoteActivity } from "../../features/remote-hosts/remote-activity";
-import { useInternalFeatureActive } from "../../features/settings/internal-features";
+import { useComputersActive } from "../../features/remote-hosts/computers-gate";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import type { PanelActions } from "../../platform/bridge/remote-panel-actions";
 import { branchTarget } from "../../platform/bridge/remote-panel-requests";
@@ -86,7 +86,7 @@ const NO_GITHUB = "Agents on this computer can't use GitHub.";
 
 /** Null for every other workspace. `active`: reads there; otherwise it says what this window already knows. */
 export function useRemoteCheckout(workspace: Workspace | null, active: boolean): RemoteCheckout | null {
-  const enabled = useInternalFeatureActive("remoteWorkspaces"), account = remotePullRequestAccount();
+  const enabled = useComputersActive(), account = remotePullRequestAccount();
   const row = enabled && workspace && isRemoteWorkspaceRow(workspace) && workspace.id === workspace.path ? workspace : null, id = row?.id ?? "";
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const access = useSyncExternalStore(onRemoteRouterChange, () => id && bridge ? bridge.accessKey(id) : "", () => "");

@@ -25,7 +25,7 @@ import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
 import { noteChatsFinished } from "../agent/chat-unread";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
-import { isInternalFeatureActive, useInternalFeatureActive, useInternalFeatureRefused } from "../settings/internal-features";
+import { computersActive, useComputersActive, useComputersRefused } from "./computers-gate";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
 
@@ -86,7 +86,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   pairing: nativeRemotePairingCommands,
   report: reportRemoteWorkspacesGate,
   listen: handler => nativeListen<RemoteHostsMessage>("remote-hosts", handler),
-  active: () => isInternalFeatureActive("remoteWorkspaces"),
+  active: computersActive,
 };
 
 /** `local`: a separate host on this Mac itself, which the app attaches without asking. */
@@ -101,7 +101,7 @@ const subscribe = (listener: () => void) => {
 
 export const remoteMachines = () => machines;
 export function useRemoteMachines() {
-  const active = useInternalFeatureActive("remoteWorkspaces");
+  const active = useComputersActive();
   const rows = useSyncExternalStore(subscribe, remoteMachines, () => empty);
   return active ? rows : empty;
 }
@@ -255,7 +255,7 @@ export function subscribeActiveRemotePairing(listener: () => void): () => void {
 }
 
 export function RemoteWorkspacesSync() {
-  const active = useInternalFeatureActive("remoteWorkspaces");
+  const active = useComputersActive();
   useEffect(() => {
     if (!isElectron()) return;
     // Off is reported too: main may still hold this document's earlier "on".
@@ -265,8 +265,8 @@ export function RemoteWorkspacesSync() {
     }
     return startRemoteWorkspaces();
   }, [active]);
-  // At a start the role isn't known yet. Only a no takes away what was open.
-  const refused = useInternalFeatureRefused("remoteWorkspaces");
+  // At a start the account isn't known yet. Only a no takes away what was open.
+  const refused = useComputersRefused();
   useEffect(() => { if (refused) forgetRemoteWorkspaces(); }, [refused]);
   return active && isElectron() ? createElement(MachinePermissionPrompt) : null;
 }

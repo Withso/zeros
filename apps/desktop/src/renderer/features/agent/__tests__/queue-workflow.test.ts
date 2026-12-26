@@ -147,6 +147,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     backgroundBlocksPrompt,
     hasBackgroundAgentWork,
     takeQueuedPromptDispatch,
+    askForNotifications: vi.fn(),
     restoreDeferredLocalPrompt,
     definitiveCloudStopFailure,
     isCloudWorkspace,
@@ -286,6 +287,15 @@ it.each([true, false])("overrides an exact-execution restart deferral on Send no
   await h.actions.steerQueued("chat", "B", true);
   expect(h.sent).toHaveLength(1);
   expect(h.dispatches).toEqual([{ bubbleId: "B", localBackgroundOverride: true }]);
+});
+
+it.each(["/repo", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])("lets macOS ask about notifications when somebody sends a message in %s", async folder => {
+  const h = setup();
+  h.store.sessions.chat.cwd = folder;
+  h.context.cloudComputerV2 = isCloudWorkspace(folder);
+  expect(h.context.askForNotifications).not.toHaveBeenCalled();
+  await h.actions.sendPrompt("chat", "Next", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "queue");
+  expect(h.context.askForNotifications).toHaveBeenCalledOnce();
 });
 
 describe("ACP follow-up policy", () => {

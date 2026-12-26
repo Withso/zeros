@@ -52,6 +52,16 @@ describe("chat snapshot reconciliation", () => {
     expect(reconcileChatSnapshot([cached], [remote], [], [cloudFolder]).rowsToPush).toEqual([cached]);
     expect(reconcileChatSnapshot([cached], [], [], [cloudFolder + "-other"]).rowsToPush).toEqual([]);
   });
+  it("keeps a cloud chat's name over a row without one, once and only there", () => {
+    const named = { ...chat("cloud", 3, "Fix the menu"), folder: cloudFolder }, nameless = { ...named, title: "Untitled" };
+    const list = [named], again = reconcileChatSnapshot(list, [nameless], [], [cloudFolder]);
+    // Until that computer has it, each list says the same, and nothing on screen is new.
+    expect(again.chats).toBe(list);
+    expect(again.rowsToPush).toEqual([named]);
+    // This Mac's engine keeps the names of its own chats, also when a chat has none.
+    const local = chat("local", 3, "Fix the menu"), unnamed = { ...local, title: "Untitled", updatedAt: 4 };
+    expect(reconcileChatSnapshot([local], [unnamed], [])).toMatchObject({ chats: [unnamed], rowsToPush: [] });
+  });
   it("confirms a nested cloud cwd by its workspace owner without admitting malformed paths", () => {
     const confirmed = new Set([cloudFolder]);
     expect(canMirrorChat({ folder: cloudFolder + "/packages/app" }, confirmed)).toBe(true);

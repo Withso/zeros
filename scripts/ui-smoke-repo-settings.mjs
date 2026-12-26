@@ -253,11 +253,11 @@ export async function runRepoSettingsSmoke({ page, check }) {
   // The recorded Design canvas is an experiment staff opt into.
   await expect(page.getByRole("switch", { name: "Draw Design frames from recordings", exact: true })).not.toBeChecked();
   await expect(page.getByRole("switch", { name: "Show Bots", exact: true })).toBeChecked();
-  // Workspaces on other computers stay off until staff turn them on.
-  await expect(page.getByRole("switch", { name: "Remote workspaces", exact: true })).not.toBeChecked();
+  // Zeros says who may use other computers; only a build from source has a switch.
+  await expect(page.getByRole("switch", { name: "Remote workspaces", exact: true })).toHaveCount(0);
   // The new Design tab is built step by step; everybody starts on today's.
   await expect(page.getByRole("switch", { name: "New Design tab", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(6);
+  await expect(page.getByRole("switch")).toHaveCount(5);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();

@@ -1,6 +1,6 @@
 import type { HostDiffView } from "./adapter";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { runGitRead } from "../git/git-exec";
@@ -44,6 +44,20 @@ export function bufferContent(bytes: Buffer): CheckoutContent {
   };
 }
 
+/** Takes the room that `size` bytes need before anything in the file changes. Without that room it stays as it was. */
+export function takeRoom(fd: number, size: number): void {
+  const before = fstatSync(fd).size;
+  if (size <= before) return;
+  try {
+    const nothing = Buffer.alloc(Math.min(CHUNK, size - before));
+    for (let at = before; at < size;) at += writeSync(fd, nothing, 0, Math.min(nothing.length, size - at), at);
+    fsyncSync(fd);
+  } catch (error) {
+    ftruncateSync(fd, before);
+    throw error;
+  }
+}
+
 /** Copies `size` bytes from `source`, which must still hold exactly what was verified when the copy ends. */
 export function fileContent(source: number, size: number, sha256: string): CheckoutContent {
   return {
@@ -65,7 +79,7 @@ export function fileContent(source: number, size: number, sha256: string): Check
 
 // Ranged reads of one version ask for its digest once per chunk; a version is its file identity and change times.
 const digests = new Map<string, string>();
-function versionDigest(fd: number, stat: BigIntStats) {
+export function versionDigest(fd: number, stat: BigIntStats) {
   const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
   const known = digests.get(version);
   if (known) return known;
