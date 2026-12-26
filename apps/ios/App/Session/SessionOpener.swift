@@ -54,7 +54,8 @@ struct SessionOpener: View {
 
     var body: some View {
         Group {
-            if case .unavailableInThisVersion = detail?.value {
+            if case .unavailableInThisVersion = detail?.value, next == .first || failed {
+                // What was said there can still be read, so this stands only where there is no chat.
                 QuietScreen(line: "Not available in this version")
             } else if failed {
                 QuietScreen(line: scope.chats.online ? "Couldn’t load this chat" : "You’re offline", button: "Try again") {
