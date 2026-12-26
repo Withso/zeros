@@ -1,4 +1,5 @@
 import { NAME_MATCH_TIER, nameMatchTier } from "@zeros/protocol/workspace-paths";
+import { foldWords } from "../shared/lib/name-match";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -891,6 +892,7 @@ export function chatPaletteEntries(
             // Another computer's row has no slug here, only its key.
             isRemoteDestinationValue(workspace.path) ? "" : workspace.repoSlug,
           ],
+          wordsOnly: true,
           icon:
             chat.kind === "terminal"
               ? ("terminal" as const)
@@ -1126,8 +1128,6 @@ export function settingsPaletteEntries(
 }
 
 const foldSearchText = (value: string) => value.normalize("NFC").toLowerCase();
-/** "lets talk" finds "Let’s talk". */
-const foldWords = (value: string) => foldSearchText(value).replace(/['’]/g, "");
 
 interface PaletteSearchText {
   label: string;
