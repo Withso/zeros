@@ -68,6 +68,19 @@ export type RuntimeReleaseStore = RuntimeArchiveStore & {
   saveReceipt(receipt: RuntimeReleaseReceipt): Promise<void>;
   saveEvent(event: RuntimeEvent): Promise<void>;
 };
+
+/** The pre-hosted job has only Alpha read access. Verify both the downloaded bytes and their embedded source. */
+export async function verifyAlphaArchive(store: Pick<RuntimeReleaseStore, "download">, manifest: RuntimeManifest) {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-check-alpha-")), path = join(directory, "worker.tar.gz");
+  try {
+    await store.download(manifest.sha256, path);
+    const archive = await inspectRuntimeArchive(path);
+    requireCheck(archive.sha256 === manifest.sha256 && archive.bytes === manifest.bytes && archive.commit === manifest.sourceSha &&
+      archive.sourceSha256 === manifest.sourceSha256 && archive.features, "Alpha archive does not match its build");
+  } catch { throw new PromotionError("The Alpha worker archive is missing, unreadable or changed. Publish and qualify a fresh Alpha build."); }
+  finally { await rm(directory, { recursive: true, force: true }); }
+}
+
 export function runtimeReleaseStore(storage: CloudV2RuntimeStore, repository: string, options: {
   client?: Client; inspect?: typeof inspectRuntimeArchive;
 } = {}): RuntimeReleaseStore {

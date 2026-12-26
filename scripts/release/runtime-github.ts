@@ -3,11 +3,12 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SHA, requireCheck } from "./contracts";
+import { DIGEST, SHA, requireCheck } from "./contracts";
 import { assertRequiredCI, requiredCIEvidence, REQUIRED_CI } from "./ci";
 import { command, jsonClient, type Command } from "./io";
 import type { RuntimeReleaseConfig } from "./runtime-contracts";
 import { requireCurrentAlphaRuntime } from "./runtime-alpha";
+import { readAlphaReceipt, requireCheckedReceipt } from "./runtime-receipt";
 import { runtimeCaller, runtimeJobNames } from "./runtime-caller";
 
 export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessEnv, options: { fetch?: typeof fetch; command?: Command } = {}) {
@@ -48,7 +49,16 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
   }
   return {
     read, mainSource,
-    alphaCurrent: (sha256: string) => requireCurrentAlphaRuntime(sha256, options.fetch),
+    async alphaCurrent(sha256: string) {
+      if (config.workflowFile !== "release.yml") return requireCurrentAlphaRuntime(sha256, options.fetch);
+      const expected = env.RUNTIME_ALPHA_RECEIPT;
+      requireCheck(expected && DIGEST.test(expected), "Automatic promotion requires the checked Alpha receipt");
+      const result = await readAlphaReceipt({ repository: config.repository, sourceSha: config.expectedCpSha, read, token: env.GH_TOKEN! });
+      requireCheckedReceipt(expected, sha256, result);
+      const { qualification } = result.release;
+      requireCheck(qualification.runId === config.alphaRunId && qualification.runAttempt === config.alphaRunAttempt,
+        "The selected worker differs from the checked Alpha publication attempt");
+    },
     async source() {
       requireCheck((await execute("git", ["rev-parse", "HEAD"])).trim() === config.workflowSha &&
         !(await execute("git", ["status", "--porcelain", "--untracked-files=normal"])).trim(), "Runtime controller checkout must be the clean dispatched commit");

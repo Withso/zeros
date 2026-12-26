@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runtimeReleaseStore } from "./runtime-storage";
+import { runtimeReleaseStore, verifyAlphaArchive } from "./runtime-storage";
 import { runtimeJournal, type RuntimeEvent } from "./runtime-journal";
 import { activeRuntimeQualification, readRuntimeCapabilities, runtimeCapabilitiesKey } from "../../apps/control-plane/src/cloud/runtime-capabilities";
 import * as runtimeSource from "../../apps/control-plane/src/cloud/runtime-source";
@@ -64,6 +64,20 @@ function storage(capabilitiesRead?: "missing" | "incomplete") {
 }
 
 describe("runtime release archive retention and copying", () => {
+  it.each(["intact", "changed byte", "deleted"])("checks Alpha bytes before any writes (%s)", async state => {
+    const f = await fixture(), s = storage(), manifest = await s.store.publish(f.archive, sourceSha, sourceSha256);
+    if (state === "changed byte") {
+      const bytes = s.objects.get(`cloud-v2/runtime/releases/archives/${manifest.sha256}.tar.gz`)!;
+      bytes[0] ^= 1;
+    }
+    if (state === "deleted") s.objects.clear();
+    s.calls.length = 0;
+    const check = verifyAlphaArchive(s.store, manifest);
+    if (state === "intact") await expect(check).resolves.toBeUndefined();
+    else await expect(check).rejects.toThrow(/archive/);
+    expect(s.calls.length).toBeGreaterThan(0);
+    expect(s.calls.every(c => c.name === "GetObjectCommand")).toBe(true);
+  });
   it("publishes the archive's capability record for the control plane before returning its manifest", async () => {
     const f = await fixture(), s = storage(), manifest = await s.store.publish(f.archive, sourceSha, sourceSha256);
     const expected = { version: 1, sha256: manifest.sha256, sourceSha256, commit: sourceSha, features };
