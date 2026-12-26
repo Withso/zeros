@@ -62,6 +62,10 @@ final class SessionModel {
     var key: ChatCacheKey { store.key }
     var workspaces: WorkspaceStore { scope.workspaces }
     var workspace: ChatCacheKey.Workspace { store.key.workspace }
+    /// Asks the running workspace over its live connection: files, diffs, skills. A sleeping one is never woken.
+    var requests: any WorkspaceRequests { bridge }
+    /// The same connection, for frames that aren't operations and for the workspace's news.
+    var bridge: WorkspaceBridge { scope.chats.bridges[workspace] }
     var row: CloudWorkspaceDocument? { workspaces.document(workspace) }
     var page: TranscriptPage? { store.transcript.value }
 
