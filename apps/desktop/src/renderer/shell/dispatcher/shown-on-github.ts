@@ -1,111 +1,103 @@
 // An issue's Markdown without what GitHub doesn't show its readers. An agent would
 // read that too, and anyone can write an issue.
-import { Lexer, Tokenizer, type Token, type Tokens } from "marked";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 
 /** Characters without a look. Joiners stay, as emoji and some scripts need them. */
 const UNSEEN = /[\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E0FFF}]/gu;
 export const withoutUnseen = (text: string) => text.replace(UNSEEN, "");
 /** Comments, also one that never ends, and what a browser takes for one. */
 const UNSEEN_HTML = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?:[!?]|\/[^A-Za-z])[^>]*(?:>|$)/g;
+/** A text without any of these has nothing to hide. */
+const CAN_HIDE = /<(?:[!?]|\/[^A-Za-z])|\]:|\||```|~~~/;
+/** Bold and struck text hides nothing, and long runs of it take seconds. */
+const MARKDOWN = { extensions: [gfm(), { disable: { null: ["attention", "strikethrough"] } }], mdastExtensions: [gfmFromMarkdown()] };
+const COSTLY = /[|>[]/g;
+/** So many quotes and lists in each other, begun in one line. */
+const DEEP = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+){100}/m;
+/** The time to read a text grows with the square of these. All texts of an issue share it: far more than people write. */
+export const roomToRead = () => ({ left: 12_000 });
 
-const before = (source: string, unseen: RegExp) => {
-  const at = source.search(unseen);
-  return at > 0 ? source.slice(0, at + 1) : source;
-};
-/** marked reads on in some places where GitHub starts HTML: at a line with one of these. */
-class GithubTokenizer extends Tokenizer {
-  private static readonly html = /\n {0,3}<[?!]/;
-  override paragraph(source: string) {
-    const text = before(source, GithubTokenizer.html), token = super.paragraph(text);
-    let raw = token?.raw ?? "";
-    // A table that isn't one, as its rows don't fit, doesn't end a paragraph on GitHub.
-    for (let more = token; more; raw += more ? "\n" + more.raw : "") {
-      const rest = text.slice(raw.length + 1);
-      more = !/^(?! {0,3}(?:[>#]|[*+-] |\d+[.)] |```|~~~)).*\S/.test(rest) ? undefined
-        : this.rules.block.table?.test(rest) && !super.table(rest) ? super.paragraph(rest) : super.lheading(rest) as Tokens.Paragraph | undefined;
-    }
-    return !token || raw === token.raw ? token : { ...token, raw, text: raw, tokens: this.lexer.inline(raw) };
-  }
-  override lheading(source: string) { return super.lheading(before(source, GithubTokenizer.html)); }
-  override table(source: string) { return super.table(before(source, GithubTokenizer.html)); }
-  override def(source: string) { return super.def(before(source, GithubTokenizer.html)); }
-  override blockquote(source: string) { return super.blockquote(before(source, GithubTokenizer.html)); }
-  override list(source: string) { return super.list(before(source, /\n<[?!]/)); }
-  // Bold and struck text hides nothing, and long runs of it take minutes.
-  override emStrong() { return undefined; }
-  override del() { return undefined; }
-  override html(source: string) {
-    const token = super.html(source);
-    // It ends with its line.
-    if (token && /^ {0,3}<[?!]/.test(token.raw) && !token.raw.endsWith("\n")) token.raw += /^[^\n]*\n*/.exec(source.slice(token.raw.length))![0];
-    return token;
-  }
-}
+type Page = ReturnType<typeof fromMarkdown>;
+/** What to leave out of a text, or to write in its place. */
+type Edit = [from: number, to: number, instead?: string];
 
-interface Page {
-  /** The labels of link addresses that a link uses. */
-  used: Set<string>;
-  /** A comment was opened and not closed yet: nothing behind it shows. */
-  open: boolean;
-}
-
-const partsOf = (token: Token): Token[] => token.type === "list" ? (token as Tokens.List).items
-  : token.type === "table" ? [(token as Tokens.Table).header, ...(token as Tokens.Table).rows].flat().flatMap(cell => cell.tokens)
-    : (token as Tokens.Generic).tokens ?? [];
-
-function labels(tokens: Token[], used: Set<string>): Set<string> {
-  for (const token of tokens) {
-    const label = token.type === "link" || token.type === "image" ? /\[((?:\\.|[^[\]\\])*)\](?:\[\])?$/.exec(token.raw)?.[1] : undefined;
-    if (label) used.add(label.toLowerCase().replace(/\s+/g, " "));
-    labels(partsOf(token), used);
-  }
-  return used;
-}
-
-function shownHtml(raw: string, page: Page): string {
-  const end = page.open ? raw.indexOf("-->") : -3;
-  page.open = end === -1;
-  if (page.open) return "";
-  return raw.slice(end + 3).replace(UNSEEN_HTML, unseen => {
-    if (unseen.startsWith("<!--") && !/--!?>$/.test(unseen)) page.open = true;
-    return "";
+/** Where in the source each character of some HTML is. Quotes and lists stand before its lines. */
+function placesOf(value: string, written: string, from: number): number[] {
+  const rows = written.split("\n"), places: number[] = [];
+  value.split("\n").forEach((line, at) => {
+    const row = rows[at] ?? "", before = Math.max(0, row.length - line.length);
+    for (let index = 0; index <= line.length; index++) places.push(from + before + index);
+    from += row.length + 1;
   });
+  return places;
 }
 
-const shownAll = (tokens: Token[], page: Page) => tokens.map(token => shown(token, page)).join("");
-/** The token as it was written, or without what is hidden in it. */
-function shown(token: Token, page: Page): string {
-  if (token.type === "html") return shownHtml(token.raw, page);
-  if (page.open) return "";
-  if (token.type === "def") return !page.used.has(token.tag) ? "" : token.title ? `[${token.tag}]: <${token.href}>\n` : token.raw;
-  // Only the language behind a fence means something, and none of it shows.
-  if (token.type === "code") return token.raw.replace(/^( {0,3}(?:`{3,}|~{3,}))[ \t]*([\w+#.-]{0,30})[^\n]*/, "$1$2");
-  // Always written again: GitHub drops the cells that a row has too many.
-  if (token.type === "table") {
-    const { header, rows } = token as Tokens.Table;
-    const [head, ...body] = [header, ...rows].map(cells => `| ${cells.map(cell => shownAll(cell.tokens, page).replaceAll("|", "\\|")).join(" | ")} |`);
-    return [head, `|${" --- |".repeat(header.length)}`, ...body].join("\n") + "\n\n";
+/** For GitHub, `<!` in a text begins HTML only before a capital, so the parser gets something else there. */
+const NO_HTML = "\uE000\uE001";
+
+function edits(source: string): Edit[] {
+  const left: (Page | Page["children"][number])[] = [fromMarkdown(source.replace(/<!(?=[a-z])/g, NO_HTML), MARKDOWN)], nodes: typeof left = [];
+  for (let node = left.pop(); node; node = left.pop()) {
+    nodes.push(node);
+    if ("children" in node) for (const child of [...node.children].reverse()) left.push(child);
   }
-  const parts = partsOf(token), written = parts.map(part => part.raw).join(""), left = shownAll(parts, page);
-  if (left === written) return token.raw;
-  switch (token.type) {
-    case "blockquote": return left.trimEnd().replace(/^/gm, "> ") + "\n\n";
-    case "list_item": {
-      const bullet = /^ *(?:[-*+]|\d+[.)]) */.exec(token.raw)?.[0] ?? "- ";
-      return bullet + left.trimEnd().replace(/\n(?=[^\n])/g, "\n" + " ".repeat(bullet.length)) + "\n";
+  const used = new Set(nodes.map(node => node.type === "footnoteReference" ? `footnoteDefinition ${node.identifier}`
+    : node.type === "linkReference" || node.type === "imageReference" ? `definition ${node.identifier}` : ""));
+  const found: Edit[] = [];
+  // Where a comment began that its HTML didn't end: all of the page is in it until some later HTML does.
+  let open = -1, skipped = 0;
+  for (const node of nodes) {
+    // A link made of a plain address has no position, and hides nothing.
+    const from = node.position?.start.offset ?? -1, to = node.position?.end.offset ?? -1, written = source.slice(from, to);
+    if (from < skipped) continue;
+    switch (node.type) {
+      case "html": {
+        const value = node.value.replaceAll(NO_HTML, "<!"), places = placesOf(value, written, from), end = open < 0 ? 0 : value.indexOf("-->") + 3;
+        if (open >= 0 && end < 3) break;
+        if (open >= 0) found.push([open, places[end]!]);
+        open = -1;
+        for (const { 0: unseen, index } of value.slice(end).matchAll(UNSEEN_HTML)) {
+          if (unseen.startsWith("<!--") && !/--!?>$/.test(unseen)) open = places[end + index]!;
+          else found.push([places[end + index]!, places[end + index + unseen.length]!]);
+        }
+        break;
+      }
+      // An address or a footnote shows only through what refers to it, and only the first of its name.
+      case "definition": case "footnoteDefinition":
+        if (!used.delete(`${node.type} ${node.identifier}`)) found.push([from, skipped = to]);
+        else if (node.type === "definition" && node.title) found.push([from, to, `[${node.label}]: <${node.url}>`]);
+        break;
+      // What stands behind a fence means its language.
+      case "code": {
+        const [fence, language] = /^(?:`{3,}|~{3,})[ \t]*([\w+#.-]{0,30})/.exec(written) ?? [];
+        if (language !== undefined) found.push([from + fence!.length, from + /^.*/.exec(written)![0].length]);
+        break;
+      }
+      case "table": for (const { children: cells, position } of node.children.slice(1)) {
+        const [first] = cells.slice(node.children[0]!.children.length);
+        if (first) found.push([first.position!.start.offset!, position!.end.offset!]);
+      }
     }
-    default: return token.raw.includes(written) ? token.raw.replace(written, () => left) : left;
   }
+  if (open >= 0) found.push([open, source.length]);
+  return found.sort((a, b) => a[0] - b[0]);
 }
 
 /** The text that GitHub shows for this Markdown, still as Markdown. */
-export function shownOnGithub(text: string): string {
-  const source = withoutUnseen(text).replace(/\r\n?/g, "\n");
-  try {
-    const tokens = Lexer.lex(source + "\n", { gfm: true, tokenizer: new GithubTokenizer() });
-    return shownAll(tokens, { used: labels(tokens, new Set()), open: false }).trim();
+export function shownOnGithub(text: string, room = roomToRead()): string {
+  const source = text.replace(/\r\n?/g, "\n");
+  let shown = "", at = 0;
+  if (CAN_HIDE.test(source)) try {
+    room.left -= source.match(COSTLY)?.length ?? 0;
+    if (room.left < 0 || DEEP.test(source.replace(/^[-* \t]+$/gm, ""))) throw new RangeError();
+    for (const [from, to, instead = ""] of edits(source)) if (to > at) {
+      shown += source.slice(at, Math.max(at, from)) + (from < at ? "" : instead);
+      at = to;
+    }
   } catch {
-    // Nested deeper than anybody writes.
-    return "This text is nested too deep to read here. It is on GitHub.";
+    return "This text is too complex to read here. It is on GitHub.";
   }
+  return withoutUnseen(shown + source.slice(at)).replace(/^(?:[ \t]*\n)+/, "").trimEnd();
 }

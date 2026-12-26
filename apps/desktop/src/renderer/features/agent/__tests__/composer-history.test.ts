@@ -240,7 +240,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
 
   it("puts a file and its words in place of the words, and takes both back in one step", async () => {
     await render(cwd);
-    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "issue-1.md", text: "x", after: "Work on issue #1" }, { instead: () => true }); });
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "issue-1.md", text: "x", after: "Work on issue #1" }, { insteadOf: "none.md" }); });
     const { doc, selection } = api.editor!.state;
     expect([doc.childCount, api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name), selection.empty, selection.to]).toEqual([1, "Work on issue #1", ["issue-1.md"], true, doc.content.size - 1]);
     act(() => { api.editor!.commands.undo(); });
@@ -251,7 +251,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     await render(cwd);
     act(() => { api.clear(); });
     for (const name of ["notes.md", "issue-1.md", "log.txt"]) act(() => { api.insertTextAttachment({ sourceKey: name, name, text: "x", ...(name === "issue-1.md" && { after: "Work on issue #1" }) }, { atEnd: true }); });
-    act(() => { api.insertTextAttachment({ sourceKey: "issue-2.md", name: "issue-2.md", text: "y", after: "Work on issue #2" }, { instead: ({ name, sourceKey }) => name === "issue-1.md" && sourceKey === name }); });
+    act(() => { api.insertTextAttachment({ sourceKey: "issue-2.md", name: "issue-2.md", text: "y", after: "Work on issue #2" }, { insteadOf: "issue-1.md" }); });
     expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name)]).toEqual(["Work on issue #2", ["notes.md", "log.txt", "issue-2.md"]]);
   });
 

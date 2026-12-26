@@ -257,8 +257,8 @@ export interface ComposerEditorApi {
      *  attachment is excluded at send, and a caller that ignores it ships a chip for
      *  a file the agent never receives. */
   }, options?: { focus?: boolean; atEnd?: boolean;
-    /** At the end, and takes the place of all words and of the files this says yes to. */
-    instead?: (file: { name: string; sourceKey: string }) => boolean }) => AttachmentValidation | null;
+    /** At the end, and takes the place of all words and of the file with this name. */
+    insteadOf?: string }) => AttachmentValidation | null;
   /** Remove whatever is staged under `sourceKey`. No-op when absent. */
   removeAttachmentBySourceKey: (sourceKey: string) => void;
   /** The sourceKeys in the document, recomputed on every change, so transcript
@@ -1236,7 +1236,7 @@ export function useComposerEditor(
       reference?: unknown;
       after?: string;
       managedHandoff?: boolean;
-    }, options?: { focus?: boolean; atEnd?: boolean; instead?: (file: { name: string; sourceKey: string }) => boolean }): AttachmentValidation | null => {
+    }, options?: { focus?: boolean; atEnd?: boolean; insteadOf?: string }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
       // would throw into a torn-down view and report a successful read as failed.
@@ -1270,15 +1270,15 @@ export function useComposerEditor(
       // this box would put the half-done text back.
       const transaction = ed.chain().command(({ tr, commands }) => {
         for (const hit of findAttachmentsBySourceKey(tr.doc, input.sourceKey)) tr.delete(hit.from, hit.to);
-        const { instead } = options ?? {}, gone: { from: number; to: number }[] = [];
-        if (instead) tr.doc.descendants((node, from) => {
-          if (node.type.name === "attachment" ? instead({ name: String(node.attrs.name), sourceKey: String(node.attrs.sourceKey ?? "") }) : node.isText && node.text!.trim())
+        const insteadOf = options?.insteadOf, gone: { from: number; to: number }[] = [];
+        if (insteadOf) tr.doc.descendants((node, from) => {
+          if (node.type.name === "attachment" ? node.attrs.name === insteadOf : node.isText && node.text!.trim())
             gone.push({ from, to: from + node.nodeSize });
         });
         for (const { from, to } of gone.reverse()) tr.delete(from, to);
         // At the end, a delivery from outside the editor never replaces text the
         // user had selected in it before looking away.
-        return options?.atEnd || instead
+        return options?.atEnd || insteadOf
           ? commands.insertContentAt(TextSelection.atEnd(tr.doc).to, content, { updateSelection: options?.focus !== false })
           : commands.insertContent(content);
       });

@@ -2,9 +2,9 @@
 // and an empty message says what to work on. Nothing is sent before Create.
 import type { GithubIssue, GithubIssueRow } from "@zeros/protocol/github-issues";
 import type { ComposerEditorApi } from "../../features/agent/composer-editor";
-import { shownOnGithub, withoutUnseen } from "./shown-on-github";
+import { roomToRead, shownOnGithub, withoutUnseen } from "./shown-on-github";
 
-const SOURCE = "github-issue:";
+const fileOf = (number: number | string) => `issue-${number}.md`;
 
 /** The rows a search shows: those loaded that match as it is typed, then what GitHub found, the typed number first. */
 export function searchIssues(loaded: readonly GithubIssueRow[], found: readonly GithubIssueRow[], query: string): GithubIssueRow[] {
@@ -21,15 +21,15 @@ const by = (author: string | null) => author ?? "a deleted account";
 const day = (iso: string) => iso.slice(0, 10);
 
 const line = (text: string) => withoutUnseen(text).replace(/\s+/g, " ").trim();
-/** As a quote: nothing in it can look like a heading of this file, or like the next comment. */
-const quote = (text: string) => {
-  const shown = shownOnGithub(text);
-  return shown && shown.split("\n").map(row => `> ${row}`.trimEnd()).join("\n");
-};
 
 /** The issue as the file that goes with the message. */
 export function issueFile(issue: GithubIssue): string {
-  const { omittedComments: omitted } = issue, labels = issue.labels.map(line).filter(Boolean);
+  const { omittedComments: omitted } = issue, labels = issue.labels.map(line).filter(Boolean), room = roomToRead();
+  // As a quote, nothing in it can look like a heading of this file, or like the next comment.
+  const quote = (text: string) => {
+    const shown = shownOnGithub(text, room);
+    return shown && shown.split("\n").map(row => `> ${row}`.trimEnd()).join("\n");
+  };
   return [
     `# GitHub issue #${issue.number}`,
     `${repositoryOf(issue)}, ${issue.state}. Opened by ${by(issue.author)} on ${day(issue.createdAt)}.\n${issue.url}`,
@@ -48,11 +48,10 @@ export function issueFile(issue: GithubIssue): string {
 export function attachIssue(composer: Pick<ComposerEditorApi, "serialize" | "insertTextAttachment">, issue: GithubIssue): void {
   const written = composer.serialize();
   if (!written) return;
-  // Nothing but the sentence of an issue picked before: this one takes its place.
-  const text = written.displayText.trim(), instead = /^Work on issue #\d+$/.test(text);
+  const text = written.displayText.trim(), before = /^Work on issue #(\d+)$/.exec(text)?.[1];
   composer.insertTextAttachment({
-    sourceKey: `${SOURCE}${repositoryOf(issue)}#${issue.number}`, name: `issue-${issue.number}.md`, text: issueFile(issue),
-    ...(!text || instead ? { after: `Work on issue #${issue.number}` } : {}),
-    // A message kept for another computer remembers its files by name only.
-  }, instead ? { instead: ({ name, sourceKey }) => sourceKey.startsWith(SOURCE) || /^issue-\d+\.md$/.test(name) } : { atEnd: true });
+    sourceKey: `github-issue:${repositoryOf(issue)}#${issue.number}`, name: fileOf(issue.number), text: issueFile(issue),
+    ...(!text || before ? { after: `Work on issue #${issue.number}` } : {}),
+    // Nothing but the sentence of the issue picked before: this one takes its place.
+  }, before ? { insteadOf: fileOf(before) } : { atEnd: true });
 }
