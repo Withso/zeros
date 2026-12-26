@@ -79,8 +79,8 @@ private struct SessionFileContent: View {
         }
         .navigationSubtitle(Text(verbatim: place.folder))
         .toolbar {
-            if let file, let change = changes.page(file)?.value, SessionShareButton.can(change) {
-                ToolbarItem(placement: .topBarTrailing) { SessionShareButton(file: file, change: change) }
+            if let file, let change = changes.page(file)?.value, SessionShareChange.can(change) {
+                ToolbarItem(placement: .topBarTrailing) { SessionShareChange(file: file, change: change) }
             }
         }
         .task(id: Read(path: file?.path, round: changes.round)) {
@@ -90,7 +90,7 @@ private struct SessionFileContent: View {
 }
 
 /// Shares the lines as text, or the picture.
-private struct SessionShareButton: View {
+private struct SessionShareChange: View {
     let file: ChangedFile
     let change: FileChange
 

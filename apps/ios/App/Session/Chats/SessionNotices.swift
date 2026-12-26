@@ -18,7 +18,7 @@ enum SessionNotices {
         if model.isArchived { return SessionNotice(id: "archived", words: String(localized: "Archived")) }
         if model.isViewOnly { return SessionNotice(id: "view-only", words: String(localized: "View only")) }
         if model.isClosed {
-            let chat = model.chat, again = SessionNotice.Action(title: String(localized: "Open again")) { model.reopen(chat) }
+            let chat = model.listedChat, again = SessionNotice.Action(title: String(localized: "Open again")) { model.reopen(chat) }
             return SessionNotice(id: "closed", words: String(localized: "Closed"), action: model.canEditChats ? again : nil)
         }
         return nil

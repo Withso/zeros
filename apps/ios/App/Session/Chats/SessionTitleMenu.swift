@@ -39,7 +39,7 @@ struct SessionTitleMenu: View {
         .accessibilityIdentifier("session-title")
     }
 
-    private var detail: String { model.isAsleep && !model.isArchived ? String(localized: "Asleep") : model.chat.name }
+    private var detail: String { model.isAsleep && !model.isArchived ? String(localized: "Asleep") : model.listedChat.name }
 }
 
 private struct SessionTitleChats: View {

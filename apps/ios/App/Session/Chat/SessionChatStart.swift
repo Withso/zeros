@@ -52,10 +52,3 @@ struct SessionChatStart: View {
                      model: SessionNames.model(turn?.model ?? store.lastRun?.model, of: agent, in: options))
     }
 }
-
-extension SessionModel {
-    /// The agents and models the workspace offers, once they are read.
-    var agentOptions: CloudAgentOptions? {
-        if case .options(let options) = workspaces.agentOptions(workspace)?.value { options } else { nil }
-    }
-}
