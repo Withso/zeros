@@ -516,6 +516,8 @@ export function FileViewer({
     diskResult?.kind === "error" &&
     diskResult.error === "file no longer exists on disk";
   const result = pendingPreview ?? diskResult;
+  // A confirmed deletion has its own placeholder or Git diff in this tab.
+  const fileReadError = result?.kind === "error" && !fileMissing;
   // The editable source stays mounted while an SVG shows its preview, so a
   // draft survives the switch like Markdown's does.
   const svgSource =
@@ -534,10 +536,10 @@ export function FileViewer({
     {
       active,
       error:
-        hasPendingPreview ? null : readSnapshot.error ?? (result?.kind === "error" ? result.error : null),
+        hasPendingPreview ? null : readSnapshot.error ?? (fileReadError ? result.error : null),
       pending: !hasPendingPreview && (readSnapshot.loading || readSnapshot.refreshing),
       primary: true,
-      hasContent: !!result && result.kind !== "error",
+      hasContent: !!result && !fileReadError,
       retry: () => loadWorkspaceFileRead(shownQuery, { force: true }),
     },
     JSON.stringify([cwd, path, "read"]),
@@ -987,7 +989,7 @@ export function FileViewer({
                 action={<FileNoPreviewActions cwd={cwd} path={path} />}
               />
             )}
-            {result?.kind === "error" && !fileMissing && !diffShown && (
+            {fileReadError && !diffShown && (
               <WorkbenchEmptyState type="files" message="Retry to load this file." />
             )}
             {missingDisposition === "show-missing" && !diffShown && (
