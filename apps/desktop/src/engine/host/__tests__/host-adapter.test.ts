@@ -4824,6 +4824,30 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first", "three"]);
   });
 
+  it.each(["steered", "interrupted"] as const)("announces and records a waiting message that a turn takes once, under its own number (%s)", async outcome => {
+    const host = await sharedChat(), mine = host.send(me, "mine"), id = mine.input.operationId;
+    await host.run(mine);
+    Object.assign(host.port, { steerTurn: async () => outcome });
+    expect(await host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "What is shown", replaces: id, turnId: host.turnId }, second))).toMatchObject({ ok: true, result: { state: outcome } });
+    expect(host.events.flatMap(({ event }) => event.kind === "message" && event.text === "mine" ? [[event.state, event.turnId, event.operationId]] : []))
+      .toEqual([["queued", null, id], ["running", host.turnId, id]]);
+    expect(host.db.prepare("SELECT s.operation_id FROM host_transcript t JOIN host_transcript_senders s USING (turn_id, seq) WHERE t.kind = 'user' ORDER BY t.seq DESC LIMIT 1").pluck().get()).toBe(id);
+  });
+
+  it("leaves a waiting message in its place, and out of the record, when this computer stops before the turn took it", async () => {
+    const host = await sharedChat(), mine = host.send(me, "mine"), id = mine.input.operationId;
+    await host.run(mine);
+    let answer!: (outcome: "steered") => void;
+    Object.assign(host.port, { steerTurn: () => new Promise(resolve => { answer = resolve; }) });
+    const asked = host.run(request("AGENT_STEER", host.destination, { chatId: host.chatId, prompt: "mine", replaces: id, turnId: host.turnId }, me));
+    await flush();
+    host.adapter.stopQueuedTurns();
+    answer("steered");
+    expect(await asked).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect(new SqlitePromptStore(host.db).load()[0]?.waiting.map(message => message.prompt)).toEqual(["mine"]);
+    expect(host.db.prepare("SELECT count(*) FROM host_transcript_senders WHERE operation_id = ?").pluck().get(id)).toBe(0);
+  });
+
   it.each(["steered", "queued"] as const)("removes no message that a turn is just being asked to take, which answers %s", async outcome => {
     const host = await sharedChat(), mine = host.send(me, "mine");
     await host.run(mine);
