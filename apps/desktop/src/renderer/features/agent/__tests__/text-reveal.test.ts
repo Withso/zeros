@@ -126,6 +126,12 @@ describe("unit segmentation", () => {
     ["See [the docs", "["],
     ["See [the docs](https://example", "["],
     ["Done **bold** and `code` ok.", null],
+    ["Given \\(x_1\\) and \\(y_1", "\\("],
+    ["Then \\[\nx = [1", "\\["],
+    ["Then $$\nx = 1", "$$"],
+    ["Given \\(x\\), \\[y\\] and $$z$$.", null],
+    ["The shell's own number is `$$`, and `**` is a glob, see `a[`.", null],
+    ["Not `$$` but **bold", "**"],
     ["See [the docs](https://example.test) now.", null],
   ])("finds the earliest unclosed opener in %j", (source, opener) => {
     expect(tailHold(source).opener).toBe(opener);

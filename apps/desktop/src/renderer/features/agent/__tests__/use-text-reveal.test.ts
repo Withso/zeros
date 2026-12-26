@@ -60,6 +60,19 @@ describe("useTextReveal", () => {
     expect(second.dataset.revealInert).toBe("");
   });
 
+  it("does not hold back lines for a sign inside code", () => {
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(
+      Array.from({ length: 5 }, (_, line) => new DOMRect(0, line * 20, 100, 18)) as unknown as DOMRectList);
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 10, 18));
+    const words = "is the shell's own number, over several lines";
+    render({ html: `<p>Then <code>$$</code> ${words}</p>`, source: `Then \`\`$$\`\` ${words}`, phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("79.0px");
+    act(() => root.unmount());
+    root = createRoot(host);
+    render({ html: `<p>Then <code data-formula="$$">$$</code></p>`, source: "Then $$", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("0.0px");
+  });
+
   it("keeps a released unit whole when an image in it loads and grows it", () => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       const bottom = Number(this.getAttribute("data-bottom") ?? HEIGHT);

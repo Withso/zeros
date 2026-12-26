@@ -27,12 +27,12 @@ export const UNDECIDED_STEP_LINES = 3;
 // ── Units ───────────────────────────────────────────────
 
 /** Blocks shown whole. A code block may release its lines in steps. */
-const ATOMIC = "pre, .zeros-md-codeblock, img, svg, hr, video, iframe, .katex-display, [data-reveal-unit]";
+const ATOMIC = "pre, .zeros-md-codeblock, img, svg, hr, video, iframe, [data-reveal-unit]";
 const CODE = "pre, .zeros-md-codeblock";
 const TEXT_BLOCK = "p, h1, h2, h3, h4, h5, h6, li, dt, dd";
 /** Block children that split a text block into several units. Inline media
  * (an image with its caption) stays in its paragraph's unit. */
-const NESTED = `${TEXT_BLOCK}, pre, .zeros-md-codeblock, hr, video, iframe, .katex-display, [data-reveal-unit], tr, blockquote`;
+const NESTED = `${TEXT_BLOCK}, pre, .zeros-md-codeblock, hr, video, iframe, [data-reveal-unit], tr, blockquote`;
 export const INTERACTIVE_SELECTOR = "a[href], button, input, select, textarea, summary, [tabindex]";
 
 export type UnitKind = "text" | "code" | "block" | "row";
@@ -112,7 +112,7 @@ export function tailClosed(source: string): boolean {
 
 /** Inline openers that, unclosed at the tail, render literally and later
  * resolve: a line holding one may still change. */
-const INLINE_OPENERS = ["**", "__", "~~", "`", "["] as const;
+const INLINE_OPENERS = ["**", "__", "~~", "`", "$$", "\\(", "\\[", "["] as const;
 
 /** What the tail of a still-streaming source asks the reveal to hold back.
  * - `block`: the last block may still change kind (an open code fence, a
@@ -131,10 +131,12 @@ export function tailHold(source: string): TailHold {
     /^ {0,3}(#{1,6}|>|[-*+]|\d+[.)])?\s*$/.test(lastLine) && lastLine.trim().length > 0 ||
     /^ {0,3}(=+|-+)\s*$/.test(lastLine);
   const paragraph = source.slice(source.lastIndexOf("\n\n") + 1);
+  // What stands in closed inline code is literal: it opens nothing.
+  const prose = paragraph.replace(/`[^`]*`/g, (code) => " ".repeat(code.length));
   let opener: string | null = null;
   let earliest = Infinity;
   for (const marker of INLINE_OPENERS) {
-    const index = unclosedAt(paragraph, marker);
+    const index = unclosedAt(marker === "`" ? paragraph : prose, marker);
     if (index >= 0 && index < earliest) {
       earliest = index;
       opener = marker;
@@ -145,6 +147,10 @@ export function tailHold(source: string): TailHold {
 
 /** Index of an unclosed `marker` in `text`, or -1. */
 function unclosedAt(text: string, marker: string): number {
+  if (marker[0] === "\\") {
+    const open = text.lastIndexOf(marker);
+    return open < 0 || text.includes(marker === "\\(" ? "\\)" : "\\]", open) ? -1 : open;
+  }
   if (marker === "[") {
     // A link or reference still being typed: "[text" or "[text](url".
     const open = text.lastIndexOf("[");

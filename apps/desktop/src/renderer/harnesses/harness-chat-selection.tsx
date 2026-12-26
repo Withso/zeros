@@ -11,7 +11,7 @@ import { EventRowRenderer } from "../features/agent/renderers/event-row-renderer
 import type { RendererContext } from "../features/agent/renderers/types";
 import { useComposerEditor } from "../features/agent/composer-editor";
 import { ChatSelectionPopup, stageChatText } from "../features/agent/chat-selection-popup";
-import { formatReply, replyMessage } from "../features/agent/chat-selection";
+import { copyFormulaSources, formatReply, replyMessage } from "../features/agent/chat-selection";
 import { Button } from "../shared/ui/primitives/button";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { cloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
@@ -56,6 +56,15 @@ const answer = [
   "const popup = placePopup({ selection, bounds, width, height });",
   "```",
 ].join("\n");
+const formulas = [
+  "The wait before try $n$ is",
+  "",
+  "\\[",
+  "d_n = \\min\\left(b \\cdot 2^{n},\\ 60\\right) + r_1 + r_2 + r_3 + r_4 + r_5 + r_6 + r_7 + r_8",
+  "\\]",
+  "",
+  "with \\(b = 0.5\\), for $5 a day.",
+].join("\n");
 const filler = Array.from({ length: 12 }, (_, index) =>
   `Earlier answer ${index + 1}: the transcript is long enough to scroll, so a selection can leave the view and come back.`);
 
@@ -86,6 +95,7 @@ function Chat({ cwd }: { cwd: string }) {
       <div
         ref={setScroller}
         data-testid="transcript"
+        onCopy={copyFormulaSources}
         className="zeros-agent-body zeros-agent-scrollbar relative isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
       >
         <div className="zeros-agent-messages mx-auto flex w-full max-w-(--chat-column) min-w-0 flex-col gap-5 px-7 pt-8 pb-8">
@@ -94,6 +104,9 @@ function Chat({ cwd }: { cwd: string }) {
               <TextMessage message={{ id: `filler-${index}`, kind: "text", role: "agent", text, createdAt: index }} ctx={ctx} />
             </div>
           ))}
+          <div data-testid="formula-message" className="zeros-agent-turn [content-visibility:auto]">
+            <TextMessage message={{ id: "formulas", kind: "text", role: "agent", text: formulas, createdAt: 19 }} ctx={ctx} />
+          </div>
           <div data-testid="user-message" className="bg-bg2 w-fit max-w-7/8 min-w-0 self-end rounded-lg px-3 py-2">
             <TextMessage message={{ id: "user", kind: "text", role: "user", text: "What do you want to work on?", createdAt: 20 }} ctx={ctx} />
           </div>

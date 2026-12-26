@@ -207,6 +207,7 @@
     "isomorphic-git": "^1.38.6",
     "jose": "6.2.2",
     "jsonc-parser": "3.3.1",
+    "katex": "^0.16.47",
     "lucide-react": "^1.17.0",
     "marked": "^18.0.2",
     "mdast-util-from-markdown": "2.0.3",

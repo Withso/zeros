@@ -139,13 +139,14 @@ function measure(root: HTMLElement, state: RevealState, complete: boolean): void
   state.inertFor = NaN;
 }
 
-/** The top of the line where the last unclosed `opener` renders literally. */
+/** The top of the line where the last unclosed `opener` renders literally: in
+ * text, or in a formula still being written, but not in ordinary code. */
 function openerTop(el: Element, opener: string, top: number): number {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let found: { node: Text; at: number } | null = null;
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     const at = node.data.lastIndexOf(opener);
-    if (at >= 0) found = { node, at };
+    if (at >= 0 && !node.parentElement?.closest("code:not([data-formula])")) found = { node, at };
   }
   if (!found) return Infinity;
   const range = document.createRange();
