@@ -28,7 +28,7 @@ import React from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { PanelRight } from "lucide-react";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
-import { shortcutText } from "@/renderer/state/shortcuts";
+import { useShortcutText } from "@/renderer/state/shortcuts";
 
 // The 28px chrome tool, like Summary beside it, with a 1px-stroke glyph.
 const TOGGLE_BTN_CLS =
@@ -43,8 +43,9 @@ export function WorkbenchToggleButton({
   workbenchCollapsed,
   onToggle,
 }: WorkbenchToggleButtonProps) {
+  const shortcut = useShortcutText("toggle-right-panel");
   return (
-    <Tooltip label={workbenchCollapsed ? "Show panel" : "Hide panel"} shortcut={shortcutText("toggle-right-panel")}>
+    <Tooltip label={workbenchCollapsed ? "Show panel" : "Hide panel"} shortcut={shortcut}>
       <IconButton
         size="standard"
         className={TOGGLE_BTN_CLS}

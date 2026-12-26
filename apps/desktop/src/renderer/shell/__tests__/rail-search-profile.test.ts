@@ -81,7 +81,8 @@ afterEach(() => {
 
 describe("the rail's Search", () => {
   it("opens ⌘K's palette, with the key in its tooltip", () => {
-    expect(RAIL).toContain('label="Search" shortcut={shortcutText("command-palette")}');
+    expect(RAIL).toContain('const search = { shortcut: useShortcutText("command-palette"),');
+    expect(RAIL).toContain('{...search} label="Search"');
     expect(SIDEBAR).toContain('onSearch={() => requestAppPalette("commands")}');
   });
 

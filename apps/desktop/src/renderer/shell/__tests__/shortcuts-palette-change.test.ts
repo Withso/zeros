@@ -1,0 +1,426 @@
+// @vitest-environment jsdom
+import { act, createElement, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { patchShortcutChanges, type ShortcutChanges, type ShortcutPatch } from "../../../../shared/shortcut-changes";
+import { loadShortcuts, useShortcut } from "../../state/shortcuts";
+import { ShortcutsPalette } from "../shortcuts-palette";
+import { useShortcutsHotkey } from "../use-shortcuts-hotkey";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+Element.prototype.scrollIntoView ??= () => {};
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
+
+let root: Root;
+let saved: ShortcutChanges;
+let recording: boolean[];
+let fails: boolean;
+let swallowed: (press: unknown) => void;
+const searchFiles = vi.fn();
+
+function App() {
+  const [open, setOpen] = useState(true);
+  useShortcutsHotkey(() => setOpen((value) => !value));
+  useShortcut("search-files", searchFiles, { capture: true });
+  return createElement("div", null, createElement("main"), createElement(ShortcutsPalette, { open, onOpenChange: setOpen }));
+}
+
+async function open(changes: ShortcutChanges = {}) {
+  saved = changes;
+  await loadShortcuts();
+  await act(async () => { root.render(createElement(App)); });
+}
+
+beforeEach(() => {
+  recording = [];
+  fails = false;
+  searchFiles.mockClear();
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  Object.assign(window, {
+    __ZEROS_NATIVE__: {
+      isElectron: true,
+      on: (_event: string, handler: typeof swallowed) => { swallowed = handler; return () => {}; },
+      invoke: async (command: string, args?: { patch?: ShortcutPatch; on?: boolean }) => {
+        if (command === "shortcuts_record") return void recording.push(args!.on!);
+        if (command === "shortcuts_save") {
+          if (fails) throw new Error("disk full");
+          saved = patchShortcutChanges(saved, args!.patch!);
+        }
+        return saved;
+      },
+    },
+  });
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+const list = () => document.querySelector("[role=dialog]");
+const search = () => document.querySelector<HTMLInputElement>("[aria-label='Search shortcuts']")!;
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-shortcut-row='${id}']`)!;
+const item = (id: string) => row(id).querySelector<HTMLElement>("[cmdk-item]")!;
+/** What a row shows after its name. */
+const end = (id: string) => [...item(id).lastElementChild!.childNodes].map((node) => node.textContent).filter(Boolean).join(" | ");
+const message = (id: string) => row(id).querySelector("[role=alert]")?.textContent ?? null;
+const button = (name: string) => [...list()!.querySelectorAll("button")].find((candidate) => candidate.textContent === name)!;
+const lit = () => [...document.querySelectorAll("[cmdk-item][data-selected=true]")].map((node) => node.closest("[data-shortcut-row]")!.getAttribute("data-shortcut-row"));
+const click = (target: Element) => act(async () => { (target as HTMLElement).click(); });
+async function press(key: string, code: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, ...init });
+  await act(async () => { (document.activeElement ?? document.body).dispatchEvent(event); });
+  return event;
+}
+const point = (id: string) => act(async () => { item(id).dispatchEvent(new Event("pointermove", { bubbles: true })); });
+const type = (text: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), text);
+  search().dispatchEvent(new Event("input", { bubbles: true }));
+});
+const P = ["p", "KeyP", { metaKey: true, ctrlKey: true }] as const;
+const O = ["O", "KeyO", { metaKey: true, shiftKey: true }] as const;
+
+describe("pointing and choosing", () => {
+  it("lights nothing until the person points or presses an arrow", async () => {
+    await open();
+    expect(lit()).toEqual([]);
+    expect(end("search-files")).toBe("⌘P");
+    await point("command-palette");
+    expect(lit()).toEqual(["command-palette"]);
+    expect(end("command-palette")).toBe("Change | ⌘K");
+    await press("ArrowDown", "ArrowDown");
+    expect(lit()).toEqual(["search-files"]);
+  });
+
+  it("lights nothing again after another tab, then the row under the pointer", async () => {
+    await open();
+    await point("command-palette");
+    await click(button("View"));
+    expect(lit()).toEqual([]);
+    await point("previous-side-tab");
+    expect(lit()).toEqual(["previous-side-tab"]);
+  });
+
+  it("lights the first result of a search, so that Return works at once", async () => {
+    await open();
+    await type("files");
+    expect(lit()).toEqual(["search-files"]);
+    await press("Enter", "Enter");
+    expect(end("search-files")).toBe("Turn offCancel | Press new keys");
+    await press("Escape", "Escape");
+    await type("");
+    expect(lit()).toEqual([]);
+  });
+
+  it("says why a shortcut can't be changed, and doesn't start", async () => {
+    await open();
+    await point("quit");
+    expect(end("quit")).toBe("Mac apps always quit with ⌘Q | ⌘Q");
+    await click(item("quit"));
+    expect(recording).toEqual([]);
+    expect(item("quit").getAttribute("aria-label")).toBe("Quit Zeros, Command Q. Mac apps always quit with ⌘Q.");
+  });
+});
+
+describe("pressing new keys", () => {
+  it("shows what is held, then saves, says so and gives the keyboard back", async () => {
+    await open();
+    await click(item("search-files"));
+    expect(recording).toEqual([true]);
+    expect(document.activeElement).not.toBe(search());
+    await press("Control", "ControlLeft", { ctrlKey: true });
+    await press("Meta", "MetaLeft", { ctrlKey: true, metaKey: true });
+    expect(end("search-files")).toBe("Turn offCancel | ⌃⌘");
+    await press(...P);
+    expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
+    expect(end("search-files")).toBe("Was ⌘P | Reset | Change | ⌃⌘P");
+    expect(list()!.querySelector("[role=status]")!.textContent).toBe("Search files is now Control Command P.");
+    expect(document.activeElement).toBe(search());
+    expect(recording).toEqual([true, false]);
+    expect(lit()).toEqual(["search-files"]);
+  });
+
+  it("does nothing more while the keys that ended it are held", async () => {
+    await open();
+    await click(item("search-files"));
+    await press(...P);
+    expect(end("search-files")).toContain("⌃⌘P");
+    await press("p", "KeyP", { metaKey: true, ctrlKey: true, repeat: true });
+    expect(search().value).toBe("");
+    await click(item("search-files"));
+    await press("Escape", "Escape");
+    await press("Escape", "Escape", { repeat: true });
+    expect(list()).not.toBeNull();
+    await click(item("search-files"));
+    await press(...O);
+    await click(button("Replace"));
+    await press("Enter", "Enter", { repeat: true });
+    expect(document.querySelector("[data-shortcut-waiting]")).toBeNull();
+  });
+
+  it("finds a row by the keys a person gave it, wherever they sit, also a function key", async () => {
+    Object.assign(navigator, { keyboard: { getLayoutMap: async () => new Map([["Semicolon", "ö"]]) } });
+    try {
+      await open({ "search-files": { keys: "⇧⌘Ö", code: "Semicolon" }, "open-folder": { keys: "F6", code: "F6" } });
+      await press("Ö", "Semicolon", { metaKey: true, shiftKey: true });
+      expect(search().value).toBe("⇧⌘Ö");
+      expect(lit()).toEqual(["search-files"]);
+      await press("F6", "F6");
+      expect(search().value).toBe("F6");
+      expect(lit()).toEqual(["open-folder"]);
+      // A standard sign goes by its place, and this keyboard has another sign there.
+      await press("!", "Slash", { metaKey: true });
+      expect(lit()).toEqual(["open-model-picker"]);
+    } finally {
+      Reflect.deleteProperty(navigator, "keyboard");
+    }
+  });
+
+  it("keeps a row that was found by its keys when it gets others or none, until the search changes", async () => {
+    await open();
+    await press("p", "KeyP", { metaKey: true });
+    expect(lit()).toEqual(["search-files"]);
+    await press("Enter", "Enter");
+    await press(...P);
+    expect(end("search-files")).toContain("Was ⌘P | Reset");
+    await click(button("Reset"));
+    expect(end("search-files")).toBe("Change | General | ⌘P");
+    await press("Enter", "Enter");
+    await press("Backspace", "Backspace");
+    expect(end("search-files")).toContain("Turn on");
+    await press("o", "KeyO", { metaKey: true });
+    await press("p", "KeyP", { metaKey: true });
+    expect(list()!.textContent).toContain("Nothing uses ⌘P.");
+  });
+
+  it("runs no shortcut while it waits", async () => {
+    await open();
+    await click(item("open-settings"));
+    await press("p", "KeyP", { metaKey: true });
+    expect(searchFiles).not.toHaveBeenCalled();
+    expect(message("open-settings")).toBe("Already used by Search files. Replace turns that one off.");
+    await press("÷", "Slash", { metaKey: true, altKey: true });
+    expect(message("open-settings")).toBe("Already used by Show all shortcuts. Replace turns that one off.");
+    expect(list()).not.toBeNull();
+  });
+
+  it("takes keys that only the main process sees", async () => {
+    await open();
+    await click(item("search-files"));
+    await act(async () => { swallowed({ key: "r", code: "KeyR", meta: true, shift: true, alt: false, control: false }); });
+    expect(message("search-files")).toBe("Zeros can't use ⇧⌘R. Press other keys.");
+    await act(async () => { swallowed({ key: "r", code: "KeyR", meta: true, shift: false, alt: false, control: false }); });
+    expect(message("search-files")).toBe("Already used by Run. It can't be changed yet.");
+  });
+
+  it.each([
+    ["p", "KeyP", {}, "P types a letter. Add ⌘ or ⌃."],
+    ["P", "KeyP", { shiftKey: true }, "⇧P types a letter. Add ⌘ or ⌃."],
+    ["5", "Digit5", {}, "5 types a number. Add ⌘ or ⌃."],
+    [";", "Semicolon", {}, "; types a sign. Add ⌘ or ⌃."],
+    ["π", "KeyP", { altKey: true }, "⌥P types π. Add ⌘ or ⌃."],
+    ["Dead", "KeyE", { altKey: true }, "⌥E starts an accent. Add ⌘ or ⌃."],
+    ["ArrowUp", "ArrowUp", {}, "↑ is used in text. Add ⌘ or ⌃."],
+    ["F5", "F5", {}, "Zeros can't use F5. Press other keys."],
+    ["q", "KeyQ", { metaKey: true }, "⌘Q always quits Zeros. Press other keys."],
+    ["Enter", "Enter", { metaKey: true, shiftKey: true }, "⇧⌘↵ always allows for the whole project. Press other keys."],
+    ["ArrowLeft", "ArrowLeft", { metaKey: true }, "⌘← moves the text cursor. Press other keys."],
+    ["3", "Digit3", { metaKey: true }, "Already used by Go to tab 1–8. It can't be changed yet."],
+    ["=", "Equal", { metaKey: true }, "Already used by Zoom in. It can't be changed yet."],
+  ])("refuses %s (%s, %j) and goes on listening", async (key, code, init, text) => {
+    await open();
+    await click(item("search-files"));
+    await press(key, code, init);
+    expect(message("search-files")).toBe(text);
+    expect([...row("search-files").querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Cancel"]);
+    await press(...P);
+    expect(message("search-files")).toBeNull();
+    expect(saved).toHaveProperty("search-files.keys", "⌃⌘P");
+  });
+
+  it("takes a function key, and says where a Control key doesn't work", async () => {
+    await open();
+    await click(item("search-files"));
+    await press("F6", "F6");
+    expect(end("search-files")).toBe("Was ⌘P | Reset | Change | F6");
+    await click(item("search-files"));
+    await press("g", "KeyG", { ctrlKey: true });
+    expect(item("search-files").textContent).toContain("Search filesNot in a terminal");
+    await click(item("search-files"));
+    await press("k", "KeyK", { ctrlKey: true });
+    expect(item("search-files").textContent).toContain("Search filesNot while typing or in a terminal");
+    expect(item("search-files").getAttribute("aria-label")).toBe("Change keys for Search files, Control K. Not while typing or in a terminal.");
+    // The menu bar runs this one's standard keys, also over a page.
+    await click(item("open-settings"));
+    await press("F7", "F7");
+    expect(item("open-settings").textContent).toContain("Open SettingsNot in a web page");
+  });
+
+  it("changes nothing for the keys it has, and forgets a change back to the standard ones", async () => {
+    await open({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
+    await click(item("search-files"));
+    await press(...P);
+    expect(end("search-files")).toBe("Was ⌘P | Reset | Change | ⌃⌘P");
+    await click(item("search-files"));
+    await press("p", "KeyP", { metaKey: true });
+    expect(saved).toEqual({});
+    expect(end("search-files")).toBe("Change | ⌘P");
+  });
+
+  it("says so when it can't save, and keeps the old keys", async () => {
+    await open();
+    await click(item("open-folder"));
+    await press("Backspace", "Backspace");
+    expect(list()!.querySelector("[role=status]")!.textContent).toBe("Open folder, off");
+    fails = true;
+    await click(item("search-files"));
+    await press(...P);
+    expect(list()!.querySelector("[role=status]")!.textContent!.trim()).toBe("Couldn't save the shortcut.");
+    expect(end("search-files")).toBe("Change | ⌘P");
+  });
+});
+
+describe("stopping", () => {
+  it("ends only the change on the first Escape, and closes the list on the next", async () => {
+    await open();
+    await click(item("search-files"));
+    await press("Escape", "Escape");
+    expect(list()).not.toBeNull();
+    expect(end("search-files")).toBe("Change | ⌘P");
+    expect(document.activeElement).toBe(search());
+    await press("Escape", "Escape");
+    expect(list()).toBeNull();
+  });
+
+  it("ends only the change on a click beside the list", async () => {
+    await open();
+    await click(item("search-files"));
+    const beside = () => act(async () => { document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });
+    await beside();
+    expect(list()).not.toBeNull();
+    expect(recording).toEqual([true, false]);
+    await beside();
+    expect(list()).toBeNull();
+  });
+
+  it("ends it with Tab, a click elsewhere in the list, and another app in front", async () => {
+    await open();
+    for (const leave of [
+      () => press("Tab", "Tab"),
+      () => click(button("General")),
+      () => act(async () => { window.dispatchEvent(new Event("blur")); }),
+    ]) {
+      await click(item("search-files"));
+      expect(recording.at(-1)).toBe(true);
+      await leave();
+      expect(recording.at(-1)).toBe(false);
+      expect(list()).not.toBeNull();
+    }
+    expect(saved).toEqual({});
+  });
+
+  it("ends it when a dialog opens over the list, which keeps the keyboard", async () => {
+    await open();
+    await click(item("search-files"));
+    const field = document.body.appendChild(document.createElement("input"));
+    // Not through the list's own focus trap: a dialog over it pauses that.
+    await act(async () => { field.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); });
+    expect(recording).toEqual([true, false]);
+    expect(end("search-files")).toBe("Change | ⌘P");
+    expect(document.activeElement).not.toBe(search());
+  });
+
+  it("moves on to another row that is clicked", async () => {
+    await open();
+    await click(item("search-files"));
+    await click(item("open-settings"));
+    expect(end("open-settings")).toContain("Press new keys");
+    expect(end("search-files")).toBe("⌘P");
+  });
+});
+
+describe("keys that are taken", () => {
+  it("asks, and Replace turns the other one off, with Undo", async () => {
+    await open({ "search-files": { off: true } });
+    await click(item("search-files"));
+    await press(...O);
+    expect(message("search-files")).toBe("Already used by Open folder. Replace turns that one off.");
+    expect(saved).toEqual({ "search-files": { off: true } });
+    await click(button("Replace"));
+    expect(saved).toEqual({ "search-files": { keys: "⇧⌘O", code: "KeyO" }, "open-folder": { off: true } });
+    expect(end("open-folder")).toBe("Was ⇧⌘O | Turn on | Off");
+    expect(list()!.textContent).toContain("Open folder has no keys now.");
+    await click(button("Undo"));
+    expect(saved).toEqual({ "search-files": { off: true } });
+    expect(end("open-folder")).toBe("⇧⌘O");
+    expect(list()!.textContent).not.toContain("has no keys now");
+  });
+
+  it("leaves Tab and Return to the buttons of the question, and other keys to the row", async () => {
+    await open();
+    await click(item("search-files"));
+    await press(...O);
+    expect((await press("Tab", "Tab")).defaultPrevented).toBe(false);
+    await act(async () => { button("Replace").focus(); });
+    expect((await press("Enter", "Enter")).defaultPrevented).toBe(false);
+    expect(message("search-files")).not.toBeNull();
+    await press(...P);
+    expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
+  });
+
+  it("asks nothing about a smaller place", async () => {
+    await open();
+    await click(item("search-files"));
+    await press("u", "KeyU", { metaKey: true });
+    expect(saved).toEqual({ "search-files": { keys: "⌘U", code: "KeyU" } });
+  });
+});
+
+describe("off and back", () => {
+  it("turns off with the button or Delete, and on again with the keys it had", async () => {
+    await open({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
+    await click(item("search-files"));
+    await press("Backspace", "Backspace");
+    expect(end("search-files")).toBe("Was ⌃⌘P | Turn on | Change | Off");
+    expect(item("search-files").getAttribute("aria-label")).toBe("Change keys for Search files, off");
+    await click(button("Turn on"));
+    expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
+    await click(item("search-files"));
+    await click(button("Turn off"));
+    expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP", off: true } });
+  });
+
+  it("resets at once, or asks when the standard keys are taken", async () => {
+    await open({ "search-files": { keys: "⌃⌘P", code: "KeyP" }, "open-folder": { keys: "⌘P", code: "KeyP" } });
+    await click(button("Reset"));
+    expect(message("search-files")).toBe("Already used by Open folder. Replace turns that one off.");
+    await click(button("Replace"));
+    expect(saved).toEqual({ "open-folder": { keys: "⌘P", code: "KeyP", off: true } });
+    expect(end("open-folder")).toBe("Was ⌘P | Turn on | Off");
+    await click(row("open-folder").querySelector("button")!);
+    await press("Escape", "Escape");
+    expect(saved).toHaveProperty("open-folder.off", true);
+  });
+});
+
+it("finds a shortcut by the keys it has now", async () => {
+  await open({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
+  await press(...P);
+  expect(search().value).toBe("⌃⌘P");
+  expect(document.querySelectorAll("[cmdk-item]")).toHaveLength(1);
+  await press("p", "KeyP", { metaKey: true });
+  expect(list()!.textContent).toContain("Nothing uses ⌘P.");
+});
+
+it("is only read outside the Mac app", async () => {
+  Object.assign(window, { __ZEROS_NATIVE__: undefined });
+  await act(async () => { root.render(createElement(App)); });
+  await point("search-files");
+  await click(item("search-files"));
+  expect(end("search-files")).not.toContain("Change");
+  expect(end("quit")).toBe("⌘Q");
+  expect(document.querySelector("[data-shortcut-waiting]")).toBeNull();
+});

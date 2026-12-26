@@ -102,7 +102,3 @@ export function installExternalLinkRouter(input: {
     input.target.removeEventListener("auxclick", listener, true);
   };
 }
-
-export function isMacPlatform(): boolean {
-  return typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform ?? "");
-}

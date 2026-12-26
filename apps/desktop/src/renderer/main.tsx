@@ -22,8 +22,10 @@ import { applyBootLayoutVars } from "./shell/boot-layout-vars";
 import { installResizeGestureFreeze } from "./shell/resize-gesture-freeze";
 import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
 import { installRendererMemoryReports } from "./shell/renderer-memory-report";
-import { installExternalLinkRouter, isMacPlatform } from "./platform/external-links";
+import { installExternalLinkRouter } from "./platform/external-links";
+import { isMacPlatform } from "./platform/mac";
 import { isElectron } from "./platform/runtime";
+import { loadShortcuts } from "./state/shortcuts";
 import { localTranscriptPerformance } from "./features/agent/local-transcript-performance";
 import { getTranscriptBenchmarkNavigationState } from "./state/workspace-store";
 
@@ -57,6 +59,8 @@ installRendererMemoryReports();
 // The app's web links open in the person's browser through the shell command;
 // main opens nothing a window.open asks for (platform/external-links.ts).
 if (isElectron()) installExternalLinkRouter({ target: window, mac: isMacPlatform() });
+// The standard shortcuts are on until the person's own are read.
+void loadShortcuts().catch((error) => console.warn("[shortcuts] could not be read", error));
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {

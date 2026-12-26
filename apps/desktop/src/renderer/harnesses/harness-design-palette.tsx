@@ -1,7 +1,8 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { readDesignPalette } from "../features/design-workspace/state/design-palette-source";
 import { CommandPalette } from "../shell/command-palette";
 import { designActionEntries, settingsPaletteEntries, type PaletteCategory, type PaletteEntry } from "../shell/command-palette-model";
+import { onAppPaletteRequest } from "../shell/palette-requests";
 import { useCommandPaletteHotkey } from "../shell/use-command-palette-hotkey";
 
 const SETTINGS = settingsPaletteEntries({
@@ -26,5 +27,6 @@ function OpenPalette({ close }: { close: () => void }) {
 export function HarnessDesignPalette() {
   const [open, setOpen] = useState(false);
   useCommandPaletteHotkey(useCallback(() => setOpen((value) => !value), []));
+  useEffect(() => onAppPaletteRequest(() => setOpen(true)), []);
   return open ? <OpenPalette close={() => setOpen(false)} /> : null;
 }

@@ -66,7 +66,7 @@ import { changeErrorDescription, showPendingChange } from "./pending-remote-chan
 import { remoteActions, type RemoteCheckout } from "./remote-checkout";
 import { useShowReviewTab } from "./use-open-review-tab";
 import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 import { GitStatusCard } from "./git-status-card";
 import {
   deriveGitStatus,

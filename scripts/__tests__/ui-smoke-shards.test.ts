@@ -150,6 +150,7 @@ const originalOrder = [
   "create-project-selection",
   "folder-create",
   "folder-design-setup",
+  "shortcuts-list",
   "dialog-chrome",
   "terminal-workbench",
   "workspace-archives",

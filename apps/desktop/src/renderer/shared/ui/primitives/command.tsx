@@ -117,17 +117,15 @@ function CommandDialog({
   );
 }
 
-function CommandInput({
-  className,
-  showSearchIcon = true,
-  onClear,
-  ...props
-}: React.ComponentProps<typeof CommandPrimitive.Input> & {
-  /** Keep command-search spacing while allowing iconless embedded pickers. */
-  showSearchIcon?: boolean;
-  /** Shows a clear-× at the field's end while it holds text. */
-  onClear?: () => void;
-}) {
+const CommandInput = React.forwardRef<
+  React.ComponentRef<typeof CommandPrimitive.Input>,
+  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input> & {
+    /** Keep command-search spacing while allowing iconless embedded pickers. */
+    showSearchIcon?: boolean;
+    /** Shows a clear-× at the field's end while it holds text. */
+    onClear?: () => void;
+  }
+>(({ className, showSearchIcon = true, onClear, ...props }, ref) => {
   return (
     <div
       data-slot="command-input-wrapper"
@@ -135,6 +133,7 @@ function CommandInput({
     >
       {showSearchIcon && <ControlIcon name="search" className="text-fg3 size-3.5 shrink-0" />}
       <CommandPrimitive.Input
+        ref={ref}
         data-slot="command-input"
         className={cn(
           // Fills the row its wrapper sets (36px, 44 in the dialog) instead
@@ -158,23 +157,24 @@ function CommandInput({
       )}
     </div>
   );
-}
+});
+CommandInput.displayName = CommandPrimitive.Input.displayName;
 
-function CommandList({
-  className,
-  ...props
-}: React.ComponentProps<typeof CommandPrimitive.List>) {
-  return (
-    <CommandPrimitive.List
-      data-slot="command-list"
-      className={cn(
-        "max-h-[300px] scroll-py-1.5 overflow-x-hidden overflow-y-auto",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+const CommandList = React.forwardRef<
+  HTMLDivElement,
+  React.ComponentPropsWithoutRef<typeof CommandPrimitive.List>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive.List
+    ref={ref}
+    data-slot="command-list"
+    className={cn(
+      "max-h-[300px] scroll-py-1.5 overflow-x-hidden overflow-y-auto",
+      className,
+    )}
+    {...props}
+  />
+));
+CommandList.displayName = "CommandList";
 
 /** A list's one message line: no results, or a source that could not load. */
 export const COMMAND_EMPTY_CLS =

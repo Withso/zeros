@@ -15,6 +15,7 @@ import { PanelLeft } from "lucide-react";
 
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { useShortcutText } from "../state/shortcuts";
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
 
 /** The sidebar root's id, so the toggle can name what it controls. */
@@ -30,8 +31,9 @@ const TOGGLE_CLS =
  * is dimmed and does nothing. */
 export function SidebarToggleButton({ collapsed, unavailable = false }: { collapsed: boolean; unavailable?: boolean }) {
   const label = collapsed ? "Show sidebar" : "Hide sidebar";
+  const shortcut = useShortcutText("toggle-sidebar");
   return (
-    <Tooltip label={unavailable ? "" : label} side="bottom">
+    <Tooltip label={unavailable ? "" : label} shortcut={shortcut} side="bottom">
       <IconButton
         type="button"
         size="dense"

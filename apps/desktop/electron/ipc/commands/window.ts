@@ -299,6 +299,11 @@ export const appearanceSetMode: CommandHandler = async (args) => {
   }
 };
 
+/** `window_close`: Close window, on keys the menu bar can't take. */
+export const windowClose: CommandHandler = async (_args, event) => {
+  windowFromEvent(event)?.close();
+};
+
 /** `app_zoom_set` — Settings › Appearance › Zoom: apply to the window and keep it for the next launch. */
 export const appZoomSet: CommandHandler = async (args, event) => {
   const factor = clampAppZoom((args as { factor?: unknown } | undefined)?.factor);

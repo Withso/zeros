@@ -28,6 +28,7 @@ import {
   repoNeedsFirstWorkspace,
 } from "./create-workspace";
 import { leftmostLiveWorkspace } from "./workspace-tabs";
+import { useShortcut } from "../state/shortcuts";
 import { useWorkspaceDispatch } from "../state/store";
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
@@ -456,6 +457,7 @@ export function AddProjectProvider({
     });
     return () => unlisten?.();
   }, []);
+  useShortcut("open-folder", () => openProject());
 
   const openGithubProject = useCallback((options: AddProjectOptions = {}) => {
     setOpenGithubTarget(options);

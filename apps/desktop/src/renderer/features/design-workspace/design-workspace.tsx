@@ -9,8 +9,8 @@
 
 import { useDesignSurfaceChord } from "./design-canvas-controls";
 import { DesignCanvasSurface } from "./design-canvas-surface";
+import { requestAppPalette } from "../../shell/palette-requests";
 import { designCanvasOf } from "./design-card-frame";
-import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
@@ -547,9 +547,10 @@ export function DesignWorkspaceColumn({
   const corners = useMemo(() => ({ frames: designFrameViews(pageSnapshot), ownBackground: storedCanvasBackground !== null }),
     [pageSnapshot, storedCanvasBackground]);
   const openCommands = useCallback(() => {
-    const canvas = designCanvasOf(sectionRef.current);
-    if (canvas) pressDesignKeys(canvas, { key: "k", meta: true });
-  }, []);
+    // What ⌘K lists first depends on what has the keyboard.
+    focusCanvas();
+    requestAppPalette("commands");
+  }, [focusCanvas]);
 
   const toggleDesignSystem = useCallback(() => {
     if (!workspaceId) return;

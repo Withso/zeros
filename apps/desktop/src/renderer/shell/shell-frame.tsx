@@ -29,7 +29,7 @@ import React, {
   type ReactNode,
 } from "react";
 
-import { handleShortcut } from "../state/shortcuts";
+import { useShortcut } from "../state/shortcuts";
 import { cn } from "../shared/ui/cn";
 import { useAppSidebarMinPx, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
@@ -171,17 +171,7 @@ export function ShellFrame({
   // The sidebar's key toggles it from anywhere, text fields included (Shell
   // decision 7, 16 Dec). A surface that claims the chord first (the Design
   // canvas bolds selected text) has already prevented its default.
-  useEffect(() => {
-    const controller = new AbortController();
-    const handler = (e: KeyboardEvent) => {
-      handleShortcut(e, "toggle-sidebar", toggleSidebar, controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, []);
+  useShortcut("toggle-sidebar", toggleSidebar, { once: true });
 
   // The list docked by other means, or Settings took the column: a peek ends.
   useEffect(() => {

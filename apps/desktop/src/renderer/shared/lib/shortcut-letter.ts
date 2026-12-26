@@ -15,6 +15,13 @@ export function shortcutPressTaken(event: KeyboardEvent): boolean {
   return event.defaultPrevented && !layoutByEvent.has(event);
 }
 
+const layoutKeyboard = () => (navigator as Navigator & { keyboard?: LayoutKeyboard }).keyboard;
+
+/** What the key at a place types by itself, or undefined where the layout can't be read. */
+export async function readLayoutKey(code: string): Promise<string | undefined> {
+  return (await layoutKeyboard()?.getLayoutMap?.().catch(() => undefined))?.get(code);
+}
+
 /** Runs `action` when `matches` accepts what the key types without Option. */
 export function handleLayoutKey(
   event: KeyboardEvent,
@@ -23,7 +30,7 @@ export function handleLayoutKey(
   signal?: AbortSignal,
 ): void {
   if (shortcutPressTaken(event) || event.isComposing || signal?.aborted) return;
-  const keyboard = (navigator as Navigator & { keyboard?: LayoutKeyboard }).keyboard;
+  const keyboard = layoutKeyboard();
   if (!keyboard?.getLayoutMap) return;
 
   // Electron can deliver the first Option chord after a layout switch without

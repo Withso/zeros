@@ -122,6 +122,7 @@ import {
   ghPatRestore,
   withNativeErrors,
 } from "./github";
+import { shortcutsGet, shortcutsRecord, shortcutsSave } from "./shortcuts";
 // Detach-mode IPC removed (dead — zero renderer callers; its detach_state access
 // was the last DB-touching path in main). Engine impl stays for a future re-wire.
 import {
@@ -131,6 +132,7 @@ import {
   windowDragStart,
   windowSetBackground,
   windowZoomToggle,
+  windowClose,
 } from "./window";
 import { appInfo, appSettingGet, appSettingSet, engineRestart, localNavigationReady } from "./app";
 import { logSubmit, logsExportOpen, logsRecent } from "./logs";
@@ -392,6 +394,7 @@ export function registerAllCommands(): void {
   setCommand("window_drag_start", windowDragStart);
   setCommand("window_drag_end", windowDragEnd);
   setCommand("window_zoom_toggle", windowZoomToggle);
+  setCommand("window_close", windowClose);
   // Theme-aware native window background (see window.ts) — the
   // renderer reports the resolved --bg1 after each theme change.
   setCommand("window_set_background", windowSetBackground);
@@ -401,4 +404,8 @@ export function registerAllCommands(): void {
   setCommand("appearance_set_mode", appearanceSetMode);
   // Settings › Appearance › Zoom, kept in userData for the next launch.
   setCommand("app_zoom_set", appZoomSet);
+  // The shortcuts the person changed; main owns them for the menu.
+  setCommand("shortcuts_get", shortcutsGet);
+  setCommand("shortcuts_save", shortcutsSave);
+  setCommand("shortcuts_record", shortcutsRecord);
 }

@@ -14,6 +14,8 @@ import {
   nativeListen,
   useNativeRuntime,
 } from "../../platform/runtime";
+import { shortcutPress } from "../../../../shared/shortcut-keys";
+import { useShortcutStates } from "../../state/shortcuts";
 import type { ForkSnapshotPayload } from "./variant-types";
 import { sanitizeForkBehavior } from "./fork-behavior-policy";
 import {
@@ -1081,6 +1083,14 @@ export function useIframeWebview(
       postToPicker("set-regions", { live: regions.live, colors: regions.colors });
   }, [postToPicker]);
 
+  /** The page takes the keys of Design Mode itself while it has the keyboard. */
+  const toggleShortcut = useShortcutStates().get("browser-design-mode")!;
+  const sendToggleKeys = useCallback(() => {
+    const { now } = toggleShortcut;
+    postToPicker("toggle-keys", { keys: now?.code ? shortcutPress(now) : now ? undefined : null });
+  }, [postToPicker, toggleShortcut]);
+  useEffect(sendToggleKeys, [sendToggleKeys]);
+
   // The handler refs are reassigned every render, so the stable listeners below
   // always see current state without re-attaching.
   const handleLoadRef = useRef<() => void>(() => {});
@@ -1313,6 +1323,7 @@ export function useIframeWebview(
       if (op === "ready") {
         // Picker booted (initial inject or post-navigation re-inject).
         // If design mode is supposed to be on, tell it to activate.
+        sendToggleKeys();
         if (designModeActive) activatePicker();
         return;
       }
@@ -1561,6 +1572,7 @@ export function useIframeWebview(
     setDesignMode,
     postToPicker,
     activatePicker,
+    sendToggleKeys,
     captureElementScreenshot,
     pickerViewport,
     cancelPendingFork,

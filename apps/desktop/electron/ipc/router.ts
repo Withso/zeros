@@ -399,6 +399,7 @@ const commandTable: Record<string, CommandHandler> = {
   window_drag_start: notImpl("window_drag_start", 0),
   window_drag_end: notImpl("window_drag_end", 0),
   window_zoom_toggle: notImpl("window_zoom_toggle", 0),
+  window_close: notImpl("window_close", 0),
   // Theme plumbing (registered in commands/command-registry.ts): the renderer reports the
   // resolved --bg1 hex + theme mode so the native window chrome matches. They
   // were registered via setCommand without a table entry, which warned
@@ -407,6 +408,9 @@ const commandTable: Record<string, CommandHandler> = {
   window_set_background: notImpl("window_set_background", 0),
   appearance_set_mode: notImpl("appearance_set_mode", 0),
   app_zoom_set: notImpl("app_zoom_set", 0),
+  shortcuts_get: notImpl("shortcuts_get", 0),
+  shortcuts_save: notImpl("shortcuts_save", 0),
+  shortcuts_record: notImpl("shortcuts_record", 0),
 };
 
 export function listCommandNames(): string[] {

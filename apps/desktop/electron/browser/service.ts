@@ -2801,7 +2801,7 @@ function createLease(
   const guardDirectPageKeys = (event: Electron.Event, input: Electron.Input) => {
     const side = sideKey(input);
     const forSide = side && record.lease === lease && lease.attachedTo !== lease.parkingWindow
-      ? browserSideKeyDisposition({ actor: lease.actor, agentDispatched: lease.agentInputDepth > 0, held: side.held })
+      ? browserSideKeyDisposition({ actor: lease.actor, agentDispatched: lease.agentInputDepth > 0, held: side.held, inMenuBar: side.inMenuBar })
       : "pass";
     if (side && forSide !== "pass") {
       event.preventDefault();

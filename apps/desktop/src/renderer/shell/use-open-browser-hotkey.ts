@@ -1,6 +1,5 @@
-import { useEffect } from "react";
 import { workspacePreviewAvailable } from "../platform/cloud-workspace-access";
-import { handleShortcut } from "../state/shortcuts";
+import { useShortcut } from "../state/shortcuts";
 import { useWorkspaceStore, workbenchScopeKey } from "../state/workspace-store";
 
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
@@ -18,16 +17,5 @@ export function useOpenBrowserHotkey(
   const openBrowser = useOpenBrowserInWorkbench(onReveal);
   const scope = useWorkspaceStore(workbenchScopeKey);
   const available = openBrowserHotkeyEnabled(enabled, scope);
-  useEffect(() => {
-    if (!available) return;
-    const controller = new AbortController();
-    const handler = (event: KeyboardEvent) => {
-      handleShortcut(event, "open-browser", openBrowser, controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, [available, openBrowser]);
+  useShortcut("open-browser", () => void openBrowser(), { enabled: available });
 }
