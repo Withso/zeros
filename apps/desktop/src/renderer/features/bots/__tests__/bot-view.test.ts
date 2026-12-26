@@ -26,9 +26,12 @@ vi.mock("../../../platform/cloud-github-levels", () => projects);
 
 import type { BotSummary } from "../../../platform/cloud-bots";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { BotView } from "../bot-view";
-import { botHistoryCache, botProfileCache, clearBotsScope } from "../bots-data";
+import { discardPendingSend } from "../bot-send";
+import { botHistoryCache, botKey, botProfileCache, clearBotsScope } from "../bots-data";
+import { setBotDraft } from "../bots-nav";
 
 const scope = { userId: "user", organizationId: ORG };
 const summary: BotSummary = {
@@ -46,6 +49,8 @@ beforeEach(() => {
   botHistoryCache.clear();
   botProfileCache.clear();
   clearBotsScope(scope);
+  discardPendingSend(botKey(scope, BOT));
+  setBotDraft(botKey(scope, BOT), "");
   projects.getCloudProjects.mockClear();
   client.getBot.mockResolvedValue({
     ...summary, organizationId: ORG, ownerUserId: "user", projectId: "p", instructions: null,
@@ -219,6 +224,83 @@ describe("BotView", () => {
     act(() => { host.querySelector<HTMLButtonElement>("[data-bot-name-pill]")!.click(); });
     await settle();
   };
+
+  const typeInto = (input: HTMLTextAreaElement, text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const pressEnter = (input: HTMLTextAreaElement) => act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  const lostHistory = (recovery: "replace" | "restart" | null, queue: unknown[] = []) =>
+    ({ messages: [], nextAfter: null, queue, lifecycle: "active", activity: recovery ? "failed" : "idle", recovery });
+  const renderView = async () => {
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    return host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
+  };
+
+  it.each(["replace", "restart"] as const)("sends nothing while the machine needs recovery (%s), keeps the draft and says so", async (recovery) => {
+    client.getBotMessages.mockResolvedValue(lostHistory(recovery));
+    const input = await renderView();
+    expect(input.placeholder).toBe("Recover to send");
+    typeInto(input, "Also check taxes");
+    expect(input.disabled).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(true);
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(input.value).toBe("Also check taxes");
+    expect(host.querySelector("[data-bot-pending='recovery'] [data-bot-pending-action='retry']")).not.toBeNull();
+
+    // Recovered: the same draft can go out.
+    client.getBotMessages.mockResolvedValue(lostHistory(null));
+    act(() => { botHistoryCache.invalidate(botKey(scope, BOT)); });
+    await settle();
+    expect(input.placeholder).toBe("Message Scout");
+    expect(input.value).toBe("Also check taxes");
+    expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(false);
+  });
+
+  it("still saves an edit to a queued message while the machine needs recovery", async () => {
+    const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
+    client.getBotMessages.mockResolvedValue(lostHistory("replace", [queued]));
+    const input = await renderView();
+    act(() => { host.querySelector<HTMLElement>(`[data-bot-queue-row='${queued.id}'] [data-bot-queue-edit]`)!.click(); });
+    client.getBotMessages.mockResolvedValue(lostHistory("replace", [{ ...queued, revision: 6, editing: true }]));
+    await settle();
+    expect(input.placeholder).toBe("Edit queued message");
+    typeInto(input, "Check refunds and taxes");
+    pressEnter(input);
+    await settle();
+    expect(client.updateBotQueue).toHaveBeenLastCalledWith(ORG, BOT, queued.id, { expectedRevision: 6, text: "Check refunds and taxes", editing: false });
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps Recover in reach, and the message, when the machine was lost as it was sent", async () => {
+    client.getBotMessages.mockResolvedValue(lostHistory(null));
+    const input = await renderView();
+    client.sendBotMessage.mockRejectedValue(new ControlPlaneError(409, "bot_parent_unavailable", "Recover the Bot's machine before sending."));
+    client.getBotMessages.mockResolvedValue(lostHistory("restart"));
+    typeInto(input, "Also check taxes");
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
+    const card = host.querySelector("[data-bot-pending]")!;
+    expect(card.getAttribute("data-bot-pending")).toBe("recovery");
+    expect(card.querySelectorAll("[data-bot-pending-action]")).toHaveLength(1);
+    expect(card.querySelector("[data-bot-pending-action]")!.textContent).toContain("Recover");
+    const row = card.querySelector("[data-bot-queue-row='held']")!;
+    expect(row.textContent).toContain("Also check taxes");
+
+    // Editing it joins what was typed since; nothing is lost.
+    typeInto(input, "And refunds");
+    act(() => { row.querySelector<HTMLElement>("[data-bot-queue-edit]")!.click(); });
+    expect(input.value).toContain("Also check taxes");
+    expect(input.value).toContain("And refunds");
+  });
 
   it("never presents an unread profile as project-free and holds replacement until it loads", async () => {
     client.getBot.mockImplementation(() => new Promise(() => {}));
