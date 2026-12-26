@@ -873,6 +873,7 @@ export function ChangesSurface({
   const toolbar = (
     <Inline gap={1} align="center" className="shrink-0">
       <ChangesScopeMenu
+        workspaceId={workspaceId}
         scope={model.scope}
         commits={model.commits}
         turns={model.turns}
