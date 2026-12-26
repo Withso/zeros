@@ -11,28 +11,30 @@ import { beginChatScrollNavigation } from "../chat-scroll-navigation";
 import type { LiveAgentTextSource } from "../local-live-text";
 import { hasShortcutPriorityClaim } from "../shortcut-priority";
 import type { AgentMessage } from "../use-agent-session";
-import { ChatFind, type ChatFindHost } from "./chat-find";
+import { ChatFind, type ChatFindTranscript } from "./chat-find";
 import type { FindFolds } from "./find-folds";
-import type { FindTranscript } from "./find-rows";
+import type { FindHistoryHost } from "./find-history";
 
 /** Within this of its end, a chat goes on following the agent once find closes. */
 const AT_END_PX = 32;
 
-interface ChatFindBarProps extends Omit<FindTranscript, "readLive"> {
+interface ChatFindBarProps extends Omit<ChatFindTranscript, "readLive"> {
   /** This chat is on screen and owns the keyboard. */
   active: boolean;
   scroller: HTMLElement | null;
   /** The chat's composer while the Design canvas shows it. */
   composerSlotRef: RefObject<HTMLElement | null>;
   folds: FindFolds;
+  /** A permission or question above the composer takes the keys. */
+  cardHoldsKeyboard: boolean;
   liveTextSource?: LiveAgentTextSource;
   hasOlder: boolean;
-  loadOlder: ChatFindHost["loadOlder"];
+  history: FindHistoryHost;
   onOpenChange: (open: boolean) => void;
 }
 
 export function ChatFindBar(props: ChatFindBarProps) {
-  const { active, scroller, composerSlotRef, onOpenChange } = props;
+  const { active, scroller, composerSlotRef, cardHoldsKeyboard, onOpenChange } = props;
   /** Counts each ⌘F while the bar is open; 0 is closed. */
   const [request, setRequest] = useState(0);
   const find = useRef<ChatFind | null>(null);
@@ -60,6 +62,14 @@ export function ChatFindBar(props: ChatFindBarProps) {
     return () => window.removeEventListener("keydown", handler, true);
   }, [active, scroller, composerSlotRef, open]);
 
+  // The composer gives up the cursor when such a card arrives, so closing find
+  // does not put it back there.
+  useEffect(() => {
+    if (cardHoldsKeyboard && returnFocus.current instanceof HTMLElement && returnFocus.current.isContentEditable) {
+      returnFocus.current = null;
+    }
+  }, [cardHoldsKeyboard]);
+
   const close = useCallback(() => {
     setRequest(0);
     const back = returnFocus.current;
@@ -81,13 +91,14 @@ function ownsKey(target: Element, scroller: HTMLElement, composerSlot: HTMLEleme
 function OpenBar({
   scroller,
   folds,
+  messages,
   turns,
   subagentChildren,
   editBaselines,
   live,
   liveTextSource,
   hasOlder,
-  loadOlder,
+  history,
   find,
   focusRequest,
   onClose,
@@ -97,24 +108,19 @@ function OpenBar({
   focusRequest: number;
   onClose: () => void;
 }) {
-  const [query, setQuery] = useState("");
   const [result, setResult] = useState(NO_FIND_RESULT);
   const frame = useRef<HTMLDivElement>(null);
-  const load = useRef(loadOlder);
-  useLayoutEffect(() => {
-    load.current = loadOlder;
-  });
 
   useLayoutEffect(() => {
     const own = new ChatFind({
       scroller,
       folds,
+      history,
       onResult: setResult,
       covered: () => {
         const bar = frame.current?.querySelector("[data-find-bar]");
         return bar ? bar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top + 8 : 0;
       },
-      loadOlder: (...read) => load.current(...read),
     });
     find.current = own;
     return () => {
@@ -123,14 +129,14 @@ function OpenBar({
       const atEnd = layoutScrollHeight(scroller) - scroller.scrollTop - scroller.clientHeight <= AT_END_PX;
       if (atEnd) beginChatScrollNavigation(scroller, { follow: true });
     };
-  }, [scroller, folds, find]);
+  }, [scroller, folds, history, find]);
 
   const readLive = useMemo(() => liveTextSource && ((message: AgentMessage) =>
     message.kind === "text" ? liveTextSource.read(message)
       : message.kind === "tool" ? liveTextSource.readTool?.(message) ?? message : message), [liveTextSource]);
   const update = useCallback(
-    () => find.current?.update({ turns, subagentChildren, editBaselines, live, readLive }, hasOlder),
-    [find, turns, subagentChildren, editBaselines, live, readLive, hasOlder],
+    () => find.current?.update({ messages, turns, subagentChildren, editBaselines, live, readLive }, hasOlder),
+    [find, messages, turns, subagentChildren, editBaselines, live, readLive, hasOlder],
   );
   useLayoutEffect(update, [update]);
   // Text that streams outside React is counted as it grows.
@@ -142,11 +148,7 @@ function OpenBar({
         <FindBar
           className="pointer-events-auto"
           label="Find in chat"
-          query={query}
-          onQueryChange={(next) => {
-            setQuery(next);
-            find.current?.find(next);
-          }}
+          onQueryChange={(next) => find.current?.find(next)}
           result={result}
           onStep={(direction) => find.current?.step(direction)}
           onClose={onClose}

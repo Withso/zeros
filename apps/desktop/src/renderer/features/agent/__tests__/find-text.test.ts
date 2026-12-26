@@ -42,6 +42,10 @@ describe("the query", () => {
     expect(parseFindQuery("  ")).toBeNull();
   });
 
+  it("cuts a pasted file, which no pattern could hold", () => {
+    expect(parseFindQuery("(".repeat(100_000))!.text).toHaveLength(1_000);
+  });
+
   it("finds a phrase across a line break but never across two blocks", () => {
     expect(count("the session\n  cookie", "session cookie")).toBe(1);
     expect(count(joinFindText(["the session", "cookie"]), "session cookie")).toBe(0);

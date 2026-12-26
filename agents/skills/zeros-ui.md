@@ -31,7 +31,7 @@ Use the current shared primitives, token sources, and the checked-in frames in
    Switch, Slider, Tabs, DropdownMenu, ContextMenu, Command, Popover, Dialog,
    Tooltip, Kbd, Badge, Pill, PanelHeader, ListRow, …), the layout blocks
    in `shared/ui/layout/` (`Inline`, `Stack`, `Surface`) and `WorkbenchTabFrame`
-   for every tab body. ⌘F in a surface opens the shared `FindBar`
+   for every tab body. ⌘F in a chat opens the shared `FindBar`
    (`shared/ui/find-bar.tsx`) at its top right, with matches marked by
    `shared/ui/find-highlights.ts`. Missing a variant? Extend the primitive in `shared/ui/`
    with a test; never hand-build a `<button>`, `<input>`, `<select>` or

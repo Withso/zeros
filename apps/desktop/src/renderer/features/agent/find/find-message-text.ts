@@ -4,8 +4,10 @@
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 
+import { isPrAutoAction } from "../auto-action";
 import { parseReply, previewText } from "../chat-selection";
 import { renderMarkdownSegments, renderMarkdown } from "../markdown";
+import { skillFileName } from "../mentions";
 import { fallbackDisplayText, fallbackProse } from "../model-fallback";
 import { isTransientConnectionNotice } from "../transcript-notices";
 import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "../use-agent-session";
@@ -15,7 +17,7 @@ import { asObject, readClaudeTask, text as firstText } from "../renderers/claude
 import { BackgroundTaskRecord } from "../renderers/background-task-record";
 import { splitCommandOutput } from "../renderers/command-output";
 import { metaForEvent, isImagePath, type EventMeta } from "../renderers/event-meta";
-import { EventRowRenderer, shownAsMcpToast } from "../renderers/event-row-renderer";
+import { EventRowRenderer, readSafetyReview, shownAsMcpToast } from "../renderers/event-row-renderer";
 import { ModelSwitchRecordCard } from "../renderers/model-switch-card";
 import { nativeAgentWait } from "../renderers/native-tool-presentation";
 import { readPlan } from "../renderers/plan-body";
@@ -93,7 +95,9 @@ function sentText(message: AgentTextMessage): FindSource {
   if (reply) return plain(previewText(reply.quote), reply.reply);
   if (segments.length === 0) return plain(...(message.attachments ?? []).map(({ name }) => name), message.text.trimEnd());
   return new FindSource(segments.map((segment) =>
-    segment.type === "text" ? segment.text : `${FIND_BREAK}${segment.type === "mention" ? segment.label : segment.name}${FIND_BREAK}`,
+    segment.type === "text" ? segment.text
+      : segment.type === "mention" ? (segment.kind === "file" && skillFileName(segment.path)) || segment.label
+      : `${FIND_BREAK}${segment.name}${FIND_BREAK}`,
   ).join(""));
 }
 
@@ -137,6 +141,13 @@ function resourceTexts(tool: AgentToolMessage): (string | undefined)[] {
 /** An opened tool row: the operation, then its result. */
 function toolDetail(tool: AgentToolMessage): FindSource {
   const text = () => {
+    const review = readSafetyReview(tool);
+    if (review) return joinFindText([
+      `Status: ${review.retried ? "Retried" : review.status}`,
+      review.actionType && `Action: ${review.actionType}`,
+      review.riskLevel && `Risk: ${review.riskLevel}`,
+      review.rationale,
+    ]);
     const wait = nativeAgentWait(tool);
     if (wait) return wait.result ?? "";
     const operation = operationText(tool);
@@ -237,6 +248,11 @@ export function messageFindParts(message: AgentMessage, baseline?: string): Find
   const { Component } = resolveRenderer(message);
   const is = (renderer: unknown) => (Component as unknown) === renderer;
   if (message.kind === "text" && is(TextMessage)) {
+    // A pull request action, and under it the draft that went along.
+    if (message.role === "user" && message.segments?.length && isPrAutoAction(message.autoAction)) return [
+      { key: message.id, head: sentText({ ...message, attachments: undefined, segments: undefined }) },
+      { key: findPartKey(message.id, "draft"), head: sentText({ ...message, text: "" }) },
+    ];
     const head = textSource(message);
     return head ? [{ key: message.id, head }] : [];
   }

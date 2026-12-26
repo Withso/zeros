@@ -5,6 +5,7 @@
    matches meet. */
 ::highlight(zeros-find-match) {
   background-color: color-mix(in srgb, var(--yellow-wash) 35%, transparent);
+  color: var(--fg1);
 }
 
 ::highlight(zeros-find-current) {

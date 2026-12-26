@@ -59,6 +59,7 @@ import { turnKey, type Turn } from "./turn-grouping";
 import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "./chat-selection";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
+import { findPartKey } from "./find/find-text";
 import { PILL_GROUND } from "./composer-editor/pill-views";
 
 export {
@@ -437,7 +438,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
               PROMPT_SURFACE_RADIUS,
             )}
           >
-            <PromptFold messageId={messageId} surfaceActive={surfaceActive}>{forwardedDraft}</PromptFold>
+            <PromptFold messageId={messageId && findPartKey(messageId, "draft")} surfaceActive={surfaceActive}>{forwardedDraft}</PromptFold>
           </div>
         </div>
       )}

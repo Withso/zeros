@@ -1,8 +1,8 @@
 import "./find-highlights.css";
 
 // Matches are painted as ranges over the page, so finding never changes the
-// text it searches. The registry belongs to the document and split panes can
-// search side by side: each open bar owns only its own ranges.
+// text it searches. The registry belongs to the document and several bars can be
+// open at once: each owns only its own ranges.
 
 const MATCH = "zeros-find-match";
 const CURRENT = "zeros-find-current";
@@ -39,4 +39,3 @@ export function createFindHighlights() {
     },
   };
 }
-export type FindHighlights = ReturnType<typeof createFindHighlights>;

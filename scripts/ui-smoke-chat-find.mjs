@@ -7,8 +7,10 @@ function painted(page) {
       const range = document.createRange();
       range.setStart(mark.startContainer, mark.startOffset);
       range.setEnd(mark.endContainer, mark.endOffset);
-      const { top, bottom } = range.getClientRects()[0] ?? { top: -1, bottom: -1 };
-      return { text: range.toString(), around: mark.startContainer.data, top, bottom };
+      const { top, bottom, left } = range.getClientRects()[0] ?? { top: -1, bottom: -1, left: -1 };
+      const owner = mark.startContainer.parentElement, root = owner?.getRootNode();
+      const hit = root?.elementFromPoint?.(left + 2, (top + bottom) / 2);
+      return { text: range.toString(), around: mark.startContainer.data, top, bottom, onScreen: !!hit && (hit.contains(owner) || owner.contains(hit)) };
     });
     const chat = document.querySelector("[data-chat-pane]:not([inert]) .zeros-agent-body");
     const view = chat.getBoundingClientRect();
@@ -22,7 +24,7 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
   page.on("pageerror", (error) => errors.push(error.message));
   const bar = page.getByRole("search", { name: "Find in chat" });
   const field = bar.getByRole("textbox");
-  const count = bar.getByRole("status");
+  const count = bar.locator("[data-find-count]");
   const composer = page.locator("[data-chat-pane]:not([inert]) .composer-pm");
   const driver = (name, ...args) => page.evaluate(([name, args]) => window.chatFind[name](...args), [name, args]);
   const open = async (query = "") => {
@@ -39,13 +41,14 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
   const lights = async (around, within) => {
     await expect.poll(async () => (await painted(page)).current?.around ?? "").toContain(around);
     // The chat may still settle on it.
-    await expect.poll(async () => { const { current, view } = await painted(page); return !!current && current.top >= view.top && current.bottom <= view.bottom; }).toBe(true);
+    await expect.poll(async () => { const { current, view } = await painted(page); return !!current && current.onScreen && current.top >= view.top && current.bottom <= view.bottom; }).toBe(true);
     if (within) await expect(count).toHaveText(within);
   };
 
   for (const query of ["?theme=dark", "?theme=light&cloud"]) {
     const name = query.includes("cloud") ? "Cloud" : "Local";
     await open(query);
+    check(`${name}: the page has the theme it is named after`, query.includes(await page.evaluate(() => `theme=${document.documentElement.dataset.theme}`)));
     await composer.click();
     const before = await painted(page);
     await find("cookie");
@@ -70,11 +73,11 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
     check(`${name}: stepping opens the folded steps and lights up a changed line`, true);
     check(`${name}: ⇧⌘G steps back while the bar is open and stays from Git`, (await page.evaluate(() => window.chatFind.log.gitShortcuts)) === 0);
 
-    for (const [words, around] of [["zanzibar", "zanzibar suite"], ["quokka", "the word quokka"], ["wombat", "wombat: 30 days"], ["narwhal", "The narwhal report"], ["remembered", "Remembered device"]]) {
+    for (const [words, around] of [["zanzibar", "zanzibar suite"], ["quokka", "the word quokka"], ["wombat", "wombat: 30 days"], ["narwhal", "The narwhal report"], ["remembered", "Remembered device"], ["pangolin about callback.ts", "Tell the pangolin"]]) {
       await find(words);
       await lights(around, "1 of 1");
     }
-    check(`${name}: it reaches command output, a long folded message, a sub-agent's steps, its report and a table`, true);
+    check(`${name}: it reaches command output, a long folded message, a sub-agent's steps, its report, a table and a draft sent along with an action`, true);
 
     const { scrollTop } = await painted(page);
     await find("xyzzy");
@@ -85,6 +88,18 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
     const closed = await painted(page);
     check(`${name}: Escape closes, clears the marks and gives the cursor back`,
       closed.current === null && closed.others.length === 0 && await composer.evaluate((element) => element.contains(document.activeElement)));
+    // The cursor stays in the bar, so Enter never sends the message that waits below.
+    await page.keyboard.type("Not sent yet");
+    await find("cookie");
+    await expect(count).toHaveText(/of 6$/);
+    const { around } = (await painted(page)).current;
+    await bar.getByRole("button", { name: "Previous match" }).click();
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Enter");
+    await lights(around);
+    await page.keyboard.press("Escape");
+    await expect(composer).toHaveText("Not sent yet");
+    check(`${name}: an arrow keeps the cursor in the bar`, await composer.evaluate((element) => element.contains(document.activeElement)));
     await page.keyboard.press("Shift+Meta+g");
     check(`${name}: with the bar closed ⇧⌘G is Git's again`, (await page.evaluate(() => window.chatFind.log.gitShortcuts)) === 1);
   }
@@ -114,7 +129,29 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
   const grown = await painted(page);
   check("while the agent writes the count goes up and the chat stays still",
     grown.current?.around === still.current?.around && Math.abs(grown.current.top - still.current.top) < 1, JSON.stringify([still.current, grown.current]));
+  check("a screen reader is not told each time the count grows", await bar.getByRole("status").textContent() === "6 of 6");
   await driver("done");
+  await page.keyboard.press("Escape");
+
+  // The last match is at the very end, where a chat follows its agent.
+  await open();
+  await composer.click();
+  await find("another site");
+  await page.keyboard.press("Escape");
+  await find("sign-in");
+  await page.keyboard.press("Enter");
+  await lights("sign-in");
+  await find("how to allow it");
+  await lights("how to allow it", "1 of 1");
+  const last = await painted(page);
+  await driver("prompt", "And now?");
+  for (let line = 0; line < 6; line++) await driver("write", `${"The agent goes on writing. ".repeat(12)}\n\n`);
+  await expect.poll(async () => (await painted(page)).atEnd).toBe(false);
+  check("a match at the end of the chat stays put while the agent goes on", Math.abs((await painted(page)).current.top - last.current.top) < 1);
+  await driver("done");
+  await field.fill("(".repeat(20_000));
+  await expect(count).toHaveText("No matches");
+  check("a long paste is cut", (await field.inputValue()).length === 1_000);
   await page.keyboard.press("Escape");
 
   // A thousand older messages that only the engine holds.
@@ -134,6 +171,24 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
   await page.keyboard.press("Shift+Enter");
   await expect(count).toHaveText("1 of 1");
   check("the plus goes once the whole history was read", true);
+  await find("kiwano");
+  await lights("The kiwano is here", "1 of 1+");
+  check("a match deep inside a long answer that was never drawn is on screen", true);
+  await page.keyboard.press("Escape");
+  await open("?older=1000");
+  await composer.click();
+  const loaded = await driver("loaded"), { scrollTop } = await painted(page);
+  await find("xyzzy");
+  await expect(count).toHaveText("No matches");
+  check("a word that is nowhere loads nothing and never moves the chat", await driver("loaded") === loaded && (await painted(page)).scrollTop === scrollTop);
+  await page.keyboard.press("Escape");
+
+  // The loaded part starts inside a turn whose own message stands above the gap.
+  await open("?older=1000&inside");
+  await composer.click();
+  await find("older");
+  await lights("Older answer 249");
+  check("messages in the gap come before the message above it", true);
   await page.keyboard.press("Escape");
   check("find in chat raises no page error", errors.length === 0, errors.join("\n"));
 }

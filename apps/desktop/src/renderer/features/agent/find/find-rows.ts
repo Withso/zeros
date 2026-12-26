@@ -3,7 +3,8 @@
 // scrolled away rows count too.
 
 import { partitionTurnSequence } from "../turn-partition";
-import { turnKey, type Turn } from "../turn-grouping";
+import { groupMessagesIntoTurns, turnKey, type Turn } from "../turn-grouping";
+import { transcriptParentId } from "../transcript-parent";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { workingFeedEvents } from "../working-group";
 import { resolveRenderer } from "../renderers/registry";
@@ -15,9 +16,13 @@ import { findPartKey, type FindQuery, type FindSource } from "./find-text";
 
 /** The words of one part of one row. Several matches share it. */
 export interface FindRow extends FindTarget {
+  /** Names this part for as long as the bar is open. */
+  id: string;
   turnKey: string;
   source: FindSource;
 }
+
+export const findRowId = (key: string, part: FindPartName): string => `${part}:${key}`;
 
 export interface FindTranscript {
   turns: readonly Turn[];
@@ -42,13 +47,25 @@ export function createFindReader() {
   };
 
   return {
-    matches: (message: AgentMessage, query: FindQuery) =>
-      read(message, undefined).some(({ head, body }) => head.count(query) > 0 || (body?.count(query) ?? 0) > 0),
+    /** Whether a page of older messages has a match in a row the chat would show. */
+    holds(page: readonly AgentMessage[], query: FindQuery): boolean {
+      const tools = new Set(page.flatMap((message) => message.kind === "tool" ? [message.toolCallId] : []));
+      const subagentChildren = new Map<string, AgentMessage[]>();
+      const own = page.filter((message) => {
+        const parent = transcriptParentId(message);
+        if (!parent || !tools.has(parent)) return (message.kind as string) !== "mode_switch";
+        subagentChildren.set(parent, subagentChildren.get(parent) ?? []);
+        subagentChildren.get(parent)!.push(message);
+        return false;
+      });
+      return this.rows({ turns: groupMessagesIntoTurns(own), subagentChildren, editBaselines: new Map(), live: false })
+        .some(({ source }) => source.count(query) > 0);
+    },
 
     rows({ turns, subagentChildren, editBaselines, live, readLive }: FindTranscript): FindRow[] {
       const rows: FindRow[] = [];
       const add = (turn: string, path: string[], part: FindPart) => {
-        const row = (name: FindPartName, source: FindSource) => rows.push({ key: part.key, part: name, path, turnKey: turn, source });
+        const row = (name: FindPartName, source: FindSource) => rows.push({ id: findRowId(part.key, name), key: part.key, part: name, path, turnKey: turn, source });
         row("head", part.head);
         if (part.body) row("body", part.body);
       };
@@ -79,7 +96,6 @@ export function createFindReader() {
     },
   };
 }
-export type FindReader = ReturnType<typeof createFindReader>;
 
 const shown = (events: AgentMessage[], options: Parameters<typeof partitionTurnSequence>[1]): AgentMessage[] =>
   workingFeedEvents(partitionTurnSequence(events, options).flatMap((segment) => segment.events));

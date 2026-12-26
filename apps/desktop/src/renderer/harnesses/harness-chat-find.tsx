@@ -8,14 +8,16 @@ import { EditorView } from "@codemirror/view";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AgentMessage } from "../features/agent/use-agent-session";
+import type { LeadingPrompt } from "../features/agent/transcript-leading-prompt";
 import type { SessionsActions } from "../features/agent/sessions-context";
+import { setPrefs } from "../shared/theme/store";
 import { cloudScopedId, cloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 
 const params = new URLSearchParams(location.search);
 const cloud = params.has("cloud");
-document.documentElement.dataset.theme = params.get("theme") ?? "dark";
 localStorage.clear();
+setPrefs({ mode: params.get("theme") === "light" ? "light" : "dark" });
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloud ? cloudWorkspaceKey(target) : "/Users/dev/zeros/workspaces/example/amber";
@@ -34,10 +36,16 @@ const older: AgentMessage[] = Array.from({ length: Number(params.get("older") ??
   if (index % 4 === 0) return user(`old-${index}`, index === 0 ? "Start here: write the marmalade guide." : `Older question ${turn}`);
   if (index % 4 === 1) return tool(`old-${index}`, "execute", "Bash", { command: `pnpm vitest run part-${turn}` }, { exitCode: 0, output: `part ${turn} passed` });
   if (index % 4 === 2) return tool(`old-${index}`, "read", "Read", { path: `src/part-${turn}.ts` }, [{ type: "text", text: "source" }]);
+  // One answer is many screens long.
+  if (turn === 200) return say(`old-${index}`, Array.from({ length: 300 }, (_, line) =>
+    `${line === 270 ? "The kiwano is here." : `Line ${line}.`} The parser reads one line at a time.`).join("\n\n"));
   return say(`old-${index}`, `Older answer ${turn}. ${"The parser reads one line at a time. ".repeat(6)}`);
 });
 
 const messages: AgentMessage[] = [
+  { ...user("c0", "Create a pull request"), autoAction: "create-pr", segments: [
+    { type: "text", text: "Tell the pangolin about " }, { type: "mention", label: "callback.ts", path: "src/auth/callback.ts", kind: "file" },
+  ] } as AgentMessage,
   user("c1", "People who sign in on Safari land back on the login page. Find out why and fix it."),
   tool("c2", "read", "Read", { path: "src/auth/callback.ts" }, [{ type: "text", text: "source" }]),
   tool("c3", "search", "Grep", { pattern: "set-cookie" }, "src/auth/session.ts"),
@@ -96,7 +104,9 @@ const chats = chatIds.map((id, index) => ({ id, folder, agentId: "claude", agent
 useWorkspaceStore.setState({ chats, activeChatId: chatIds[0], activePage: "workspace" });
 for (const [index, id] of chatIds.entries()) useSessionsStore.getState().setSession(id, { ...BLANK, agentId: "claude", agentName: "Claude",
   cwd: folder, status: "ready", sessionId: id, executionId: id, transcriptState: "resident", hasTranscript: true,
-  messages: index ? [user("o1", "Another chat about a cookie.")] : messages });
+  // ?inside: the loaded part starts inside a long turn, whose own message stands above the gap.
+  leadingPrompt: !index && params.has("inside") ? older[0] as LeadingPrompt : null,
+  messages: index ? [user("o1", "Another chat about a cookie.")] : params.has("inside") ? messages.slice(2) : messages });
 
 const session = () => useSessionsStore.getState().sessions[chatIds[0]];
 Object.assign(window, {

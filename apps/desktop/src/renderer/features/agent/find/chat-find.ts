@@ -7,9 +7,11 @@ import { createFindHighlights } from "@/renderer/shared/ui/find-highlights";
 import type { FindResult } from "@/renderer/shared/ui/find-bar";
 import { beginChatScrollNavigation } from "../chat-scroll-navigation";
 import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "../chat-selection";
+import { captureHistoryPageScrollPosition, historyPageScrollTarget, type HistoryPageScrollPosition } from "../transcript-paging";
 import type { AgentMessage } from "../use-agent-session";
 import type { FindFolds } from "./find-folds";
-import { createFindReader, type FindRow, type FindTranscript } from "./find-rows";
+import { FindHistory, type FindHistoryHost, type FindHistoryOutcome } from "./find-history";
+import { createFindReader, findRowId, type FindRow, type FindTranscript } from "./find-rows";
 import {
   collectPreviews,
   collectRowText,
@@ -22,7 +24,7 @@ import {
 } from "./find-text";
 
 const TYPING_MS = 80;
-/** The chat only moves once typing pauses. */
+/** The chat only moves, or reads older messages, once typing pauses. */
 const MOVE_MS = 300;
 /** How often a growing chat is counted again, and its page marked again. */
 const GROWTH_MS = 250;
@@ -34,55 +36,67 @@ const PAINT_MARGIN_PX = 600;
 /** Frames a row may take to mount and draw before the page counts as right. */
 const DRAW_FRAMES = 20;
 const REVEAL_MS = 3_000;
+/** How long older messages may take to appear once they are loaded. */
+const APPEAR_MS = 3_000;
 /** Frames a found match is kept in place while the text around it lays out. */
 const SETTLE_FRAMES = 30;
 const EDGE_PX = 24;
 
-export interface ChatFindHost {
+export interface ChatFindTranscript extends FindTranscript {
+  /** Every loaded message, oldest first. */
+  messages: readonly AgentMessage[];
+}
+
+interface ChatFindHost {
   scroller: HTMLElement;
   folds: FindFolds;
+  history: FindHistoryHost;
   onResult(result: FindResult): void;
   /** How much of the top of the chat the bar covers. */
   covered(): number;
-  /** Loads older messages through the nearest one that `matches`. False when
-   * none does, null when they could not be read. */
-  loadOlder(matches: (message: AgentMessage) => boolean, isCurrent: () => boolean): Promise<boolean | null>;
 }
 
 interface Hit {
-  row: FindRow;
-  /** Which match of the row's part, from 0. */
+  /** The row part it is in. */
+  id: string;
+  /** Which match of that part, from 0. */
   index: number;
 }
 
 interface PaintedPart {
-  row: FindRow;
+  id: string;
   ranges: StaticRange[];
 }
 
-const partId = ({ key, part }: Pick<FindRow, "key" | "part">) => `${part}:${key}`;
+const GESTURES = ["wheel", "touchstart", "pointerdown"];
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 export class ChatFind {
   private readonly reader = createFindReader();
+  private readonly history: FindHistory;
   private readonly highlights = createFindHighlights();
-  private transcript: FindTranscript | null = null;
+  private transcript: ChatFindTranscript | null = null;
   private hasOlder = false;
-  private olderAppeared = false;
   private query: FindQuery | null = null;
   private typed = "";
   private rows: FindRow[] = [];
-  private byPart = new Map<string, FindRow>();
+  private byId = new Map<string, FindRow>();
   private total = 0;
   private current: Hit | null = null;
   /** Where the current match was on screen, so a longer word stays on it. */
   private anchor: number | null = null;
   /** Older messages hold no match of this query. */
   private olderRead = false;
+  /** Older messages turned up that this query has not looked at yet. */
+  private olderIsNew = false;
   private loading = false;
   /** Counts what moves the chat. An older move stops when a newer one starts. */
   private move = 0;
   private settling = false;
+  /** Where the chat stood before older messages loaded. */
+  private held: HistoryPageScrollPosition | null = null;
+  /** Boxes the person can't scroll, which had to scroll for the current match. */
+  private readonly shifted = new Map<HTMLElement, { left: number; top: number }>();
   private painted = new Map<Element, { parts: PaintedPart[]; previews: StaticRange[] }>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private paintFrame = 0;
@@ -90,14 +104,12 @@ export class ChatFind {
   private readonly growth: MutationObserver;
 
   constructor(private readonly host: ChatFindHost) {
-    const { scroller } = host;
-    this.growth = new MutationObserver(() => this.after("repaint", REPAINT_MS, () => {
-      this.painted.clear();
-      this.paint();
-    }));
+    const { scroller, history } = host;
+    this.history = new FindHistory(history);
+    this.growth = new MutationObserver(() => this.after("repaint", REPAINT_MS, () => this.repaint()));
     this.observe(scroller);
     scroller.addEventListener("scroll", this.onScroll, { capture: true, passive: true });
-    for (const type of ["wheel", "touchstart", "pointerdown"]) scroller.addEventListener(type, this.onGesture, { passive: true });
+    for (const type of GESTURES) scroller.addEventListener(type, this.onGesture, { passive: true });
   }
 
   dispose(): void {
@@ -109,21 +121,23 @@ export class ChatFind {
     this.highlights.clear();
     const { scroller } = this.host;
     scroller.removeEventListener("scroll", this.onScroll, { capture: true });
-    for (const type of ["wheel", "touchstart", "pointerdown"]) scroller.removeEventListener(type, this.onGesture);
+    for (const type of GESTURES) scroller.removeEventListener(type, this.onGesture);
+    this.unshift();
   }
 
   /** The loaded chat changed: it grew, or older messages came in. */
-  update(transcript: FindTranscript, hasOlder: boolean): void {
+  update(transcript: ChatFindTranscript, hasOlder: boolean): void {
     // Whether a chat has older messages is only known a moment after it opens.
-    this.olderAppeared ||= hasOlder && !this.hasOlder;
+    this.olderIsNew ||= hasOlder && !this.hasOlder;
+    const grewBack = this.transcript?.messages[0]?.id !== transcript.messages[0]?.id;
     this.transcript = transcript;
     this.hasOlder = hasOlder;
+    if (grewBack) this.holdStill();
     if (!this.query) return;
     this.after("growth", GROWTH_MS, () => {
       this.read();
       this.paint();
-      if (this.olderAppeared && !this.total && !this.loading) void this.readOlder();
-      this.olderAppeared = false;
+      if (this.olderIsNew && !this.total && !this.loading && this.older) void this.readOlder();
     });
   }
 
@@ -131,19 +145,17 @@ export class ChatFind {
     this.typed = text;
     this.cancel("move");
     this.after("typing", text.trim() ? TYPING_MS : 0, () => this.search());
+    this.publish();
   }
 
   step(direction: 1 | -1): void {
     if (this.cancel("typing")) this.search();
     this.cancel("move");
-    if (!this.query || this.loading) return;
+    // While older messages are read, only a step forward has somewhere to go.
+    if (!this.query || (this.loading && (direction < 0 || !this.total))) return;
     this.read();
     const position = this.position();
-    const next = position ? position + direction : this.nearest();
-    if (next >= 1 && next <= this.total) void this.go(this.hitAt(next), direction);
-    else if (next < 1 && this.hasOlder && !this.olderRead) void this.readOlder();
-    else if (this.total) void this.go(this.hitAt(next < 1 ? this.total : 1), direction);
-    else this.publish();
+    this.seek(position ? position + direction : this.nearest(), direction);
   }
 
   // ── Matches ────────────────────────────────────────────
@@ -158,8 +170,10 @@ export class ChatFind {
     this.move += 1;
     this.settling = false;
     this.loading = false;
+    this.olderIsNew = false;
     this.current = null;
     this.painted.clear();
+    this.unshift();
     if (!query) {
       this.rows = [];
       this.total = 0;
@@ -175,38 +189,44 @@ export class ChatFind {
 
   /** Picks the match to begin at: one in view, else the nearest above it. */
   private start(): void {
-    if (this.current || this.loading) return;
-    if (!this.total) {
-      if (this.hasOlder && !this.olderRead) void this.readOlder();
-      return;
+    if (!this.current && !this.loading) {
+      this.current = this.shownHit();
+      if (this.current) {
+        // Already in view: the chat stays where it is, also while it grows.
+        beginChatScrollNavigation(this.host.scroller);
+        this.paint();
+      } else if (this.total || this.older) {
+        this.after("move", MOVE_MS, () => this.seek(this.nearest(), -1));
+      }
     }
-    const shown = this.shownHit();
-    if (shown) {
-      // Already in view: the chat stays where it is, also while it grows.
-      this.current = shown;
-      beginChatScrollNavigation(this.host.scroller);
-      this.paint();
-      this.publish();
-    } else {
-      this.after("move", MOVE_MS, () => void this.go(this.hitAt(this.nearest()), -1));
-    }
+    this.publish();
+  }
+
+  /** Goes to a match by its place, or to an older one before the loaded ones. */
+  private seek(position: number, direction: 1 | -1): void {
+    const from = this.position();
+    const edge = this.edge();
+    if (this.older && position <= edge && (position < 1 || !from || from > edge)) void this.readOlder();
+    else if (this.total) void this.go(this.hitAt(position < 1 ? this.total : position > this.total ? 1 : position), direction);
+    else this.publish();
   }
 
   private read(): void {
     if (!this.transcript || !this.query) return;
     this.rows = this.reader.rows(this.transcript);
-    this.byPart = new Map(this.rows.map((row) => [partId(row), row]));
-    if (this.current) {
-      const row = this.byPart.get(partId(this.current.row));
-      this.current = row ? { row, index: this.current.index } : null;
+    this.byId = new Map(this.rows.map((row) => [row.id, row]));
+    if (this.olderRead && !this.history.isComplete()) {
+      // The chat reads from somewhere else now, or let go of its oldest part.
+      this.olderRead = false;
+      this.olderIsNew = true;
     }
     this.count();
   }
 
   private count(): void {
-    const { query } = this;
+    const { query, current } = this;
     this.total = query ? this.rows.reduce((total, { source }) => total + source.count(query), 0) : 0;
-    if (query && this.current && this.current.index >= this.current.row.source.count(query)) this.current = null;
+    if (query && current && current.index >= (this.byId.get(current.id)?.source.count(query) ?? 0)) this.current = null;
     this.publish();
   }
 
@@ -215,45 +235,65 @@ export class ChatFind {
     this.host.onResult({
       position: this.position(),
       total: this.total,
-      more: !!this.query && this.hasOlder && !this.olderRead,
-      searching: this.loading,
+      more: !!this.query && this.older,
+      searching: this.loading || this.timers.has("typing") || (!this.total && this.timers.has("move")),
     });
   }
 
-  /** Matches before a row, in the order of the chat. */
-  private before(row: FindRow | undefined): number {
+  /** Whether older messages may still hold a match. */
+  private get older(): boolean {
+    return this.hasOlder && !this.olderRead;
+  }
+
+  /** Matches before a row, in the order of the chat. All of them without one. */
+  private before(id: string | undefined): number {
     let count = 0;
-    for (const candidate of this.rows) {
-      if (candidate === row) break;
-      count += candidate.source.count(this.query!);
+    for (const row of this.rows) {
+      if (row.id === id) break;
+      count += row.source.count(this.query!);
     }
     return count;
   }
 
   private position(): number {
-    return this.current && this.query ? this.before(this.current.row) + this.current.index + 1 : 0;
+    return this.current && this.query ? this.before(this.current.id) + this.current.index + 1 : 0;
   }
 
   private hitAt(position: number): Hit | null {
     let rest = position;
-    for (const row of this.rows) {
-      const count = row.source.count(this.query!);
-      if (rest <= count) return rest > 0 ? { row, index: rest - 1 } : null;
+    for (const { id, source } of this.rows) {
+      const count = source.count(this.query!);
+      if (rest <= count) return rest > 0 ? { id, index: rest - 1 } : null;
       rest -= count;
     }
     return null;
   }
 
-  /** The match closest above the end of the view, or the first below it. */
+  /** The oldest row with nothing missing after it. A chat that starts inside a
+   * long turn shows that turn's message above a gap. */
+  private firstLoaded(): string | undefined {
+    const top = this.rows[0]?.path[0];
+    if (top === undefined || this.transcript?.messages.some(({ id }) => id === top)) return this.rows[0]?.id;
+    return this.rows.find(({ path }) => path[0] !== top)?.id;
+  }
+
+  /** The last match above that gap, or 0. */
+  private edge(): number {
+    return this.total ? this.before(this.firstLoaded()) : 0;
+  }
+
+  /** The match closest above the end of the view, or the first below it. 0 when
+   * nothing loaded matches. */
   private nearest(): number {
-    const bottom = this.host.scroller.getBoundingClientRect().bottom;
+    if (!this.total) return 0;
+    const { bottom } = this.host.scroller.getBoundingClientRect();
     const turn = this.turns().filter((element) => element.getBoundingClientRect().top < bottom).at(-1);
     if (!turn) return this.total;
-    const row = [...turn.querySelectorAll(`[${FIND_ROW}]`)]
+    const last = [...turn.querySelectorAll(`[${FIND_ROW}]`)]
       .filter((element) => element.getBoundingClientRect().top < bottom)
-      .flatMap((element) => this.partsOf(element)).at(-1);
-    const last = row ?? this.rows.filter(({ turnKey }) => turnKey === turn.dataset.turnKey).at(-1);
-    return last ? Math.max(1, this.before(last) + last.source.count(this.query!)) : this.total;
+      .flatMap((element) => this.partsOf(element)).at(-1)
+      ?? this.rows.filter(({ turnKey }) => turnKey === turn.dataset.turnKey).at(-1);
+    return last ? Math.max(1, this.before(last.id) + last.source.count(this.query!)) : this.total;
   }
 
   // ── The page ───────────────────────────────────────────
@@ -264,7 +304,7 @@ export class ChatFind {
 
   private partsOf(element: Element): FindRow[] {
     const key = element.getAttribute(FIND_ROW)!;
-    return (["head", "body"] as const).flatMap((part) => this.byPart.get(partId({ key, part })) ?? []);
+    return (["head", "body"] as const).flatMap((part) => this.byId.get(findRowId(key, part)) ?? []);
   }
 
   private observe(root: Node): void {
@@ -310,14 +350,14 @@ export class ChatFind {
               part.source.correct(query, found.length);
               corrected = true;
             }
-            row.parts.push({ row: part, ranges: found });
+            row.parts.push({ id: part.id, ranges: found });
           }
           this.painted.set(element, row);
         }
         ranges.push(...row.previews);
         for (const part of row.parts) {
           for (const [index, range] of part.ranges.entries()) {
-            if (this.current?.index === index && partId(this.current.row) === partId(part.row)) current = range;
+            if (this.current?.index === index && this.current.id === part.id) current = range;
             else ranges.push(range);
           }
         }
@@ -332,16 +372,16 @@ export class ChatFind {
    * the newest in view. */
   private shownHit(): Hit | null {
     const hits = [...this.painted.values()].flatMap(({ parts }) => parts)
-      .flatMap(({ row, ranges }) => ranges.map((range, index) => ({ row, index, range, top: rectOf(range)?.top ?? 0 })));
+      .flatMap(({ id, ranges }) => ranges.map((range, index) => ({ id, index, range, top: rectOf(range)?.top ?? 0 })));
     const { anchor } = this;
     if (anchor !== null) hits.sort((a, b) => Math.abs(b.top - anchor) - Math.abs(a.top - anchor));
-    for (const { row, index, range } of hits.reverse()) if (this.inView(range)) return { row, index };
-    return null;
+    const shown = hits.reverse().find(({ range }) => this.inView(range));
+    return shown ? { id: shown.id, index: shown.index } : null;
   }
 
   private inView(range: StaticRange): boolean {
     const rect = rectOf(range);
-    if (!rect) return false;
+    if (!rect || undrawnBox(range.startContainer)) return false;
     const view = this.safeArea();
     if (rect.top < view.top || rect.bottom > view.bottom) return false;
     return clippingAncestors(range.startContainer, this.host.scroller).every((element) => {
@@ -360,19 +400,22 @@ export class ChatFind {
   private async go(hit: Hit | null, direction: 1 | -1): Promise<void> {
     const move = ++this.move;
     const isCurrent = () => this.move === move;
+    this.loading = false;
+    this.unshift();
     // From here the chat stays where the match is, also while it grows.
     beginChatScrollNavigation(this.host.scroller);
     let next = hit;
     for (let round = 0; next && round < MOVE_ROUNDS; round++) {
       this.current = next;
       this.publish();
-      const range = await this.reveal(next, isCurrent);
+      const found = await this.reveal(next, isCurrent);
       if (!isCurrent()) return;
-      if (range) return this.settle(isCurrent);
+      if (found) return this.settle(isCurrent);
       // The page shows fewer matches here than the data has. Go past them.
-      const { row } = next;
+      const { id } = next;
       this.count();
-      const end = this.before(row) + row.source.count(this.query!);
+      const end = this.before(id) + (this.byId.get(id)?.source.count(this.query!) ?? 0);
+      if (direction < 0 && end <= this.edge() && this.older) return this.readOlder();
       next = direction > 0 ? this.hitAt(end + 1) ?? this.hitAt(1) : this.hitAt(end || this.total);
     }
     this.current = null;
@@ -380,30 +423,32 @@ export class ChatFind {
     this.publish();
   }
 
-  /** Opens what stands in front of a match and returns where it is, or null
-   * once the page has drawn the row without it. */
-  private async reveal({ row, index }: Hit, isCurrent: () => boolean): Promise<StaticRange | null> {
+  /** Opens what stands in front of a match. False once the page has drawn the
+   * row without it. */
+  private async reveal({ id, index }: Hit, isCurrent: () => boolean): Promise<boolean> {
     const query = this.query!;
     const deadline = performance.now() + REVEAL_MS;
-    for (let drawn = 0; isCurrent() && performance.now() < deadline; await nextFrame()) {
-      const turn = this.turns().find((element) => element.dataset.turnKey === row.turnKey);
+    let row = this.byId.get(id);
+    for (let drawn = 0; row && isCurrent() && performance.now() < deadline; await nextFrame(), row = this.byId.get(id)) {
+      const { turnKey } = row;
+      const turn = this.turns().find((element) => element.dataset.turnKey === turnKey);
       if (turn?.hasAttribute("data-transcript-deferred")) {
         turn.dispatchEvent(new Event(TRANSCRIPT_SELECTION_REVEAL_EVENT));
         continue;
       }
       if (this.host.folds.reveal(row)) continue;
       const found = this.locate(row, query);
-      if (found?.[index]) return found[index];
+      if (found?.[index]) return true;
       // A diff may first have to load its syntax colours.
       if (!found && this.awaitsDiff(row)) continue;
       drawn += 1;
       if (drawn >= DRAW_FRAMES) {
         row.source.correct(query, found?.length ?? 0);
-        return null;
+        return false;
       }
     }
-    if (isCurrent()) row.source.correct(query, 0);
-    return null;
+    if (isCurrent()) row?.source.correct(query, 0);
+    return false;
   }
 
   private elementOf(row: FindRow): Element | null {
@@ -424,14 +469,20 @@ export class ChatFind {
   /** Keeps the current match in place while the turns around it, which had only
    * an estimated height, lay out. A gesture takes over at once. */
   private async settle(isCurrent: () => boolean): Promise<void> {
+    const { scroller, folds } = this.host;
     this.settling = true;
-    for (let frame = 0; frame < SETTLE_FRAMES && this.settling && isCurrent() && this.current; frame++) {
+    for (let frame = 0; frame < SETTLE_FRAMES && this.settling && isCurrent(); frame++) {
+      const row = this.current && this.byId.get(this.current.id);
+      if (!row) break;
       // A long message only folds once it is on screen.
-      const opened = this.host.folds.reveal(this.current.row);
-      const range = this.locate(this.current.row, this.query!)?.[this.current.index];
-      if (range && !opened && this.bringIntoView(range)) frame = Math.min(frame, SETTLE_FRAMES / 2);
+      const opened = folds.reveal(row);
+      const range = this.locate(row, this.query!)?.[this.current!.index];
+      const moved = !!range && !opened && this.bringIntoView(range);
+      if (moved) frame = Math.min(frame, SETTLE_FRAMES / 2);
       if (frame === 0) this.repaint();
       await nextFrame();
+      // A match near the end of the chat must not start following the agent.
+      if (moved && this.settling && isCurrent()) beginChatScrollNavigation(scroller);
     }
     if (isCurrent()) this.repaint();
   }
@@ -445,24 +496,39 @@ export class ChatFind {
   private bringIntoView(range: StaticRange): boolean {
     if (this.inView(range)) return false;
     const { scroller } = this.host;
+    const view = this.safeArea();
+    const scrollBy = (distance: number) => {
+      const { scrollTop } = scroller;
+      scroller.scrollTop += distance;
+      return scroller.scrollTop !== scrollTop;
+    };
+    // Lines the browser has yet to draw have no place. Their turn comes first.
+    const undrawn = undrawnBox(range.startContainer);
+    if (undrawn) return scrollBy(undrawn.getBoundingClientRect().top - view.top);
     let moved = false;
     for (const element of clippingAncestors(range.startContainer, scroller)) {
       const rect = rectOf(range);
       if (!rect) return false;
       const box = element.getBoundingClientRect();
-      const { scrollTop, scrollLeft } = element;
+      const { scrollTop: top, scrollLeft: left } = element;
       if (rect.top < box.top || rect.bottom > box.bottom) element.scrollTop += rect.top - box.top - box.height / 3;
       if (rect.left < box.left || rect.right > box.right) element.scrollLeft += rect.left - box.left - box.width / 3;
-      moved ||= element.scrollTop !== scrollTop || element.scrollLeft !== scrollLeft;
+      if (element.scrollTop === top && element.scrollLeft === left) continue;
+      moved = true;
+      const { overflowX, overflowY } = getComputedStyle(element);
+      if ((overflowX === "hidden" || overflowY === "hidden") && !this.shifted.has(element)) this.shifted.set(element, { left, top });
     }
     const rect = rectOf(range);
-    const view = this.safeArea();
     if (rect && (rect.top < view.top || rect.bottom > view.bottom)) {
-      const { scrollTop } = scroller;
-      scroller.scrollTop += rect.top - view.top - (view.bottom - view.top) / 3;
-      moved ||= scroller.scrollTop !== scrollTop;
+      moved = scrollBy(rect.top - view.top - (view.bottom - view.top) / 3) || moved;
     }
     return moved;
+  }
+
+  /** Cut off text goes back to its start once the match in it is left. */
+  private unshift(): void {
+    for (const [element, { left, top }] of this.shifted) element.scrollTo({ left, top, behavior: "instant" });
+    this.shifted.clear();
   }
 
   // ── Older messages ─────────────────────────────────────
@@ -472,32 +538,45 @@ export class ChatFind {
     const query = this.query!;
     const move = ++this.move;
     const isCurrent = () => this.move === move && !this.disposed;
-    const first = this.rows[0] && partId(this.rows[0]);
+    const first = this.firstLoaded();
     this.loading = true;
+    this.olderIsNew = false;
     this.publish();
+    let outcome: FindHistoryOutcome;
     let hit: Hit | null = null;
-    for (;;) {
-      const found = await this.host.loadOlder((message) => this.reader.matches(message, query), isCurrent);
+    do {
+      const oldest = this.transcript?.messages[0]?.id;
+      outcome = await this.history.through({
+        holds: (messages) => this.reader.holds(messages, query),
+        isWanted: isCurrent,
+        onLoad: () => {
+          this.held = captureHistoryPageScrollPosition(this.host.scroller);
+        },
+      });
+      const deadline = performance.now() + APPEAR_MS;
+      const appeared = () => this.transcript?.messages[0]?.id !== oldest;
+      while (outcome === "found" && isCurrent() && !appeared() && performance.now() < deadline) await nextFrame();
       if (!isCurrent()) return;
-      if (!found) {
-        this.olderRead = found === false;
-        break;
-      }
+      if (outcome === "found" && !appeared()) outcome = "failed";
       this.read();
-      for (let frame = 0; frame < DRAW_FRAMES && isCurrent() && this.rows[0] && partId(this.rows[0]) === first; frame++) {
-        await nextFrame();
-        this.read();
-      }
-      if (!isCurrent()) return;
-      const start = this.before(first === undefined ? undefined : this.byPart.get(first));
-      hit = this.hitAt(start);
-      if (hit) break;
-      // The match was in a message the chat does not show. Read on.
-    }
+      hit = this.hitAt(this.before(first));
+      // Without one, the match was in a message the chat does not show. Read on.
+    } while (outcome === "found" && !hit);
     this.loading = false;
+    this.olderRead = outcome === "none";
+    // It read its share. The next step goes on from there.
+    if (outcome === "paused" && this.current) return this.publish();
+    hit ??= this.hitAt(this.total);
     this.publish();
-    if (!hit && this.total) hit = this.hitAt(this.total);
     if (hit) await this.go(hit, -1);
+  }
+
+  /** Older messages came in above: what is on screen stays where it is. */
+  private holdStill(): void {
+    const { held, host: { scroller } } = this;
+    this.held = null;
+    const top = held && historyPageScrollTarget(scroller, held, true);
+    if (top !== null && top !== scroller.scrollTop) scroller.scrollTop = top;
   }
 
   // ── Timers ─────────────────────────────────────────────
@@ -530,6 +609,21 @@ function rectOf(range: StaticRange): DOMRect | null {
     return null; // The text changed after it was read. The next paint reads it.
   }
   return live.getClientRects()[0] ?? null;
+}
+
+const parentOf = (node: Node): Element | null =>
+  node.parentElement ?? (node.getRootNode() instanceof ShadowRoot ? (node.getRootNode() as ShadowRoot).host : null);
+
+/** The box around a node that the browser has not drawn inside yet, because it
+ * is far outside the view (`content-visibility`). */
+function undrawnBox(node: Node): Element | null {
+  let undrawn = false;
+  for (let element = parentOf(node); element; element = parentOf(element)) {
+    if (element.checkVisibility({ contentVisibilityAuto: true })) return undrawn ? element : null;
+    // An element without a box of its own always answers no.
+    undrawn ||= getComputedStyle(element).display !== "contents";
+  }
+  return null;
 }
 
 /** The boxes between a match and the chat that can hide it, innermost first. */

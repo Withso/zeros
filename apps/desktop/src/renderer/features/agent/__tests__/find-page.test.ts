@@ -111,6 +111,8 @@ describe("the words of a row, in the data and in the page", () => {
       ["Read 2 lines | cookie.ts", "/w/src/cookie.ts | const cookie = 1;\nsave(cookie);"]],
     ["a command that reads files", [tool({ rawInput: { command: "cat a.ts b.ts", commandActions: [{ type: "read", path: "src/a.ts" }, { type: "read", path: "src/b.ts" }] }, rawOutput: output("cookie one\ncookie two") })],
       ["Read 2 lines total | a.ts", "$ cat a.ts b.ts | cookie one\ncookie two", "Read 2 lines total | b.ts"]],
+    ["a safety review", [tool({ title: "Review", toolKind: "other", rawInput: { command: "rm jar" }, rawOutput: { zerosSafetyReview: { status: "denied", actionType: "command", riskLevel: "high", rationale: "It deletes the cookie jar.", retryId: "secret-id" } } })],
+      ["Review", "Status: denied | Action: command | Risk: high | It deletes the cookie jar."]],
     ["an error", [{ kind: "error_notice", id: "e1", message: "The cookie jar is full.", createdAt: 20 } as unknown as AgentMessage],
       ["The cookie jar is full."]],
     ["something unknown", [{ kind: "unknown", id: "u1", rawPayload: { cookie: "jar" }, createdAt: 20 } as unknown as AgentMessage],

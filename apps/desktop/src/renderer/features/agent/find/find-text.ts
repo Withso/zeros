@@ -1,6 +1,7 @@
 // The words find in chat searches. A message that is only data and its row in
 // the page are read the same way, so match N in one is match N in the other.
 
+import { FIND_QUERY_LIMIT } from "@/renderer/shared/ui/find-bar";
 import type { FindPartName } from "./find-folds";
 
 /** Stands between two blocks. No query matches it, so a phrase is never found
@@ -25,7 +26,7 @@ const escape = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 /** Plain text, any case. A space matches any run of white space, so a phrase
  * is still found where its line wraps in the source. */
 export function parseFindQuery(query: string): FindQuery | null {
-  const text = query.trim();
+  const text = query.slice(0, FIND_QUERY_LIMIT).trim();
   if (!text) return null;
   return {
     text,
@@ -45,13 +46,14 @@ export function countMatches(text: string, { pattern }: FindQuery): number {
  * diff) only runs for a source that holds the query's words. */
 export class FindSource {
   private last: { query: string; count: number } | null = null;
+  private formatted: string | null = null;
 
   constructor(private readonly raw: string, private readonly format?: () => string) {}
 
   count(query: FindQuery): number {
     if (this.last?.query !== query.text) {
       const count = query.words.every((word) => word.test(this.raw))
-        ? countMatches(this.format ? this.format() : this.raw, query)
+        ? countMatches(this.format ? this.formatted ??= this.format() : this.raw, query)
         : 0;
       this.last = { query: query.text, count };
     }

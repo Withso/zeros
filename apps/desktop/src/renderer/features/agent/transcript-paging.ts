@@ -63,12 +63,12 @@ export interface HistoryThroughRead<P> {
   cachedPage: P | null;
 }
 
-/** Reads older pages from `cursor` until one holds a target, history ends or
+/** Reads older pages from `cursor` until one holds `targetId`, history ends or
  *  `maxPages` were read. Null once `isCurrent` fails, so a retired surface
  *  publishes nothing. */
 export async function readHistoryThrough<P>(
   readPage: (cursor: string) => Promise<{ older: AgentMessage[]; cachedPage: P | null }>,
-  options: { cursor: string; isTarget(message: AgentMessage): boolean; pageSize: number; maxPages: number; isCurrent(): boolean },
+  options: { cursor: string; targetId: string; pageSize: number; maxPages: number; isCurrent(): boolean },
 ): Promise<HistoryThroughRead<P> | null> {
   const pages: AgentMessage[][] = [];
   let cursor = options.cursor;
@@ -82,7 +82,7 @@ export async function readHistoryThrough<P>(
     if (read.older.length > 0) {
       pages.unshift(read.older);
       cursor = read.older[0].id;
-      found = read.older.some(options.isTarget);
+      found = read.older.some((message) => message.id === options.targetId);
     }
     exhausted = read.older.length < options.pageSize;
   }

@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { navigationShortcutBlocked } from "@/renderer/shared/lib/navigation-shortcuts";
 import { FindBar, findCountLabel, findStepShortcut, isFindShortcut, type FindBarProps } from "../../find-bar";
 import { TooltipProvider } from "../tooltip";
 
@@ -14,7 +15,7 @@ describe("findCountLabel", () => {
     ["login", { position: 4, total: 6, more: true }, "4 of 6+"],
     ["login", { position: 0, total: 6 }, "6"],
     ["login", { position: 0, total: 0 }, "No matches"],
-    ["login", { position: 0, total: 0, more: true }, ""],
+    ["login", { position: 0, total: 0, more: true }, "No matches yet"],
     ["login", { position: 0, total: 0, searching: true }, ""],
     ["the", { position: 1_000, total: 4_310 }, "1,000 of 1,000+"],
     ["the", { position: 1_204, total: 4_310 }, "1,000+"],
@@ -46,7 +47,6 @@ describe("FindBar", () => {
   const outside = vi.fn();
   const props = {
     label: "Find in chat",
-    query: "login",
     onQueryChange: vi.fn(),
     result: { position: 4, total: 6 },
     onStep: vi.fn(),
@@ -56,6 +56,12 @@ describe("FindBar", () => {
   const render = (next: Partial<FindBarProps> = {}) =>
     act(() => root.render(createElement(TooltipProvider, null, createElement(FindBar, { ...props, ...next }))));
   const input = () => host.querySelector("input")!;
+  const type = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const count = () => host.querySelector("[data-find-count]")!.textContent;
+  const spoken = () => host.querySelector('[role="status"]')!.textContent;
   const press = (init: KeyboardEventInit, target: Element = input()) => {
     const event = key(init);
     act(() => { target.dispatchEvent(event); });
@@ -68,6 +74,7 @@ describe("FindBar", () => {
     root = createRoot(host);
     document.addEventListener("keydown", outside);
     render();
+    type("login");
   });
   afterEach(() => {
     act(() => root.unmount());
@@ -111,6 +118,12 @@ describe("FindBar", () => {
     expect(props.onStep).not.toHaveBeenCalled();
   });
 
+  it("keeps ⌘ with an arrow for the caret in its field", () => {
+    const event = press({ key: "ArrowLeft", metaKey: true });
+    expect(event.defaultPrevented).toBe(false);
+    expect(navigationShortcutBlocked(event)).toBe(true);
+  });
+
   it("lets Enter press the button that has focus", () => {
     const next = host.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!;
     expect(press({ key: "Enter" }, next).defaultPrevented).toBe(false);
@@ -119,9 +132,42 @@ describe("FindBar", () => {
   });
 
   it("shows the count, and nothing to step to when there is no match", () => {
-    expect(host.querySelector('[role="status"]')?.textContent).toBe("4 of 6");
+    expect(count()).toBe("4 of 6");
     render({ result: { position: 0, total: 0 } });
-    expect(host.querySelector('[role="status"]')?.textContent).toBe("No matches");
+    expect(count()).toBe("No matches");
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!.disabled).toBe(true);
+  });
+  it("reads out a new answer, but not each match a growing chat adds", () => {
+    expect(spoken()).toBe("4 of 6");
+    render({ result: { position: 4, total: 9 } });
+    expect([count(), spoken()]).toEqual(["4 of 9", "4 of 6"]);
+    render({ result: { position: 5, total: 9 } });
+    expect(spoken()).toBe("5 of 9");
+    render({ result: { position: 5, total: 9, searching: true } });
+    expect(spoken()).toBe("5 of 9");
+  });
+
+  it("keeps the cursor in the field when the bar is clicked", () => {
+    const outsider = document.body.appendChild(document.createElement("input"));
+    outsider.focus();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    host.querySelector('button[aria-label="Next match"]')!.dispatchEvent(down);
+    outsider.remove();
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input());
+    const inField = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    input().dispatchEvent(inField);
+    expect(inField.defaultPrevented).toBe(false);
+  });
+
+  it("searches for what an input method wrote once it is done, and its Enter is no step", () => {
+    props.onQueryChange.mockClear();
+    act(() => { input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    type("に");
+    expect(props.onQueryChange).not.toHaveBeenCalled();
+    press({ key: "Enter", isComposing: true });
+    act(() => { input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+    expect(props.onQueryChange).toHaveBeenCalledExactlyOnceWith("に");
+    expect(props.onStep).not.toHaveBeenCalled();
   });
 });

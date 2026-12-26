@@ -25,8 +25,8 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { ChatFindBar } from "./find/chat-find-bar";
-import type { ChatFindHost } from "./find/chat-find";
 import { createFindFolds, FindFoldsContext } from "./find/find-folds";
+import { useFindHistory } from "./find/use-find-history";
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, escapeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
@@ -3111,18 +3111,14 @@ function AgentChatBody({
       if (!awaitingRestore) finishRequest();
     }
   }, [chatId, loadingOlder, scrollEl, settleScroll]);
-  // Pages history in through the nearest older row `isTarget` accepts and
-  // publishes the pages at once. It holds loadOlder's request lock and fences,
-  // so auto-paging cannot interleave with it. False when history has no such
-  // row, null when this read never got to answer.
-  const loadThrough = useCallback(async (
-    isTarget: (message: AgentMessage) => boolean,
-    { isWanted = () => true, onFound }: { isWanted?: () => boolean; onFound?: (published: boolean) => void } = {},
-  ): Promise<boolean | null> => {
-    if (!chatId || !surfaceActiveRef.current || olderPageRequestRef.current) return null;
+  // Selecting a prompt the rail lists from the index pages history in through
+  // it, publishes the pages at once and then jumps there. It holds loadOlder's
+  // request lock and fences, so auto-paging cannot interleave with it.
+  const loadThroughCheckpoint = useCallback(async (id: string) => {
+    if (!chatId || !surfaceActiveRef.current || olderPageRequestRef.current) return;
     const slot = useSessionsStore.getState().sessions[chatId];
     const oldest = slot?.messages[0];
-    if (!oldest || !canApplyHistoryPage(slot, slot)) return null;
+    if (!oldest || !canApplyHistoryPage(slot, slot)) return;
     const request = {};
     const epoch = olderPageEpochRef.current;
     const current = () =>
@@ -3132,18 +3128,24 @@ function AgentChatBody({
     try {
       const read = await readHistoryThrough(
         (cursor) => readOlderHistoryPage(chatId, slot, cursor, LOAD_OLDER_PAGE),
-        { cursor: oldest.id, isTarget, pageSize: LOAD_OLDER_PAGE, maxPages: LOAD_THROUGH_MAX_PAGES,
-          isCurrent: () => current() && isWanted() },
+        { cursor: oldest.id, targetId: id, pageSize: LOAD_OLDER_PAGE, maxPages: LOAD_THROUGH_MAX_PAGES, isCurrent: current },
       );
-      if (!read) return null;
+      if (!read) return;
+      const { found, exhausted, cachedPage } = read;
       const latest = useSessionsStore.getState().sessions[chatId];
-      if (!canApplyHistoryPage(slot, latest)) return null;
-      if (!read.found) return read.exhausted ? false : null;
-      if (read.exhausted) setHasOlder(false);
-      const { cachedPage } = read;
+      if (!canApplyHistoryPage(slot, latest)) return;
+      if (exhausted) setHasOlder(false);
+      if (!found) {
+        // The index named a prompt history no longer holds (an edit since the read).
+        invalidateChatPromptIndex(chatId);
+        return;
+      }
       const messages = prependHistoryPage(latest.messages, read.older);
-      onFound?.(messages !== latest.messages);
-      if (messages === latest.messages) return true;
+      if (messages === latest.messages) {
+        checkpointJumpRef.current?.(id);
+        return;
+      }
+      pendingCheckpointJumpRef.current = id;
       useSessionsStore.getState().patchSession(chatId, {
         messages,
         ...(cachedPage ? { leadingPrompt: cachedPage.leadingPrompt,
@@ -3151,10 +3153,8 @@ function AgentChatBody({
           transcriptDirty: latest.transcriptDirty } : {}),
         historyExpanded: true,
       });
-      return true;
     } catch (err) {
-      if (current()) console.warn("[Zeros] reading older history failed:", err);
-      return null;
+      if (current()) console.warn("[Zeros] load-through-checkpoint failed:", err);
     } finally {
       if (olderPageRequestRef.current === request) {
         olderPageRequestRef.current = null;
@@ -3162,23 +3162,9 @@ function AgentChatBody({
       }
     }
   }, [chatId]);
-  // Selecting a prompt the rail lists from the index loads through it and then
-  // jumps there.
-  const loadThroughCheckpoint = useCallback(async (id: string) => {
-    const found = await loadThrough((message) => message.id === id, {
-      onFound: (published) => {
-        if (published) pendingCheckpointJumpRef.current = id;
-        else checkpointJumpRef.current?.(id);
-      },
-    });
-    // The index named a prompt history no longer holds (an edit since the read).
-    if (found === false && chatId) invalidateChatPromptIndex(chatId);
-  }, [chatId, loadThrough]);
-  const loadOlderMatch = useCallback<ChatFindHost["loadOlder"]>(async (matches, isWanted) => {
-    // A page the reader scrolled for comes in first.
-    while (olderPageRequestRef.current && isWanted()) await new Promise((resolve) => setTimeout(resolve, 50));
-    return isWanted() ? loadThrough(matches, { isWanted }) : null;
-  }, [loadThrough]);
+  const findHistory = useFindHistory({
+    chatId, surfaceActiveRef, requestRef: olderPageRequestRef, epochRef: olderPageEpochRef, readPage: readOlderHistoryPage,
+  });
   // Auto-page older history near the top. Each prepend pushes the viewport down,
   // and the next scroll event re-evaluates nearTop, so loading chains only while
   // the reader keeps pulling up.
@@ -5361,17 +5347,20 @@ function AgentChatBody({
           jumpRef={checkpointJumpRef}
         />
         <ChatFindBar
+          key={chatId}
           active={transcriptActive}
           scroller={scrollEl}
           composerSlotRef={canvasComposerSlotRef}
           folds={findFolds}
+          cardHoldsKeyboard={cardHoldsKeyboard}
+          messages={session.messages}
           turns={turns}
           subagentChildren={subagentChildren}
           editBaselines={editBaselines}
           live={isStreaming}
           liveTextSource={liveTextSource}
           hasOlder={hasOlder}
-          loadOlder={loadOlderMatch}
+          history={findHistory}
           onOpenChange={setFindOpen}
         />
       </div>

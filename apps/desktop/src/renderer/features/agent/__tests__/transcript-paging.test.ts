@@ -32,7 +32,7 @@ function collect(node: ts.Node): void {
   if (
     ts.isVariableDeclaration(node) &&
     ts.isIdentifier(node.name) &&
-    ["loadOlder", "loadThrough", "loadThroughCheckpoint", "loadOlderMatch", "probe", "settleScroll"].includes(node.name.text) &&
+    ["loadOlder", "loadThroughCheckpoint", "probe", "settleScroll"].includes(node.name.text) &&
     node.initializer
   ) {
     const initializer = ts.isCallExpression(node.initializer)
@@ -226,7 +226,6 @@ function setup(agentId = "claude", strictWindowReceivers = false) {
   vm.runInContext(code, runtime);
   const loadOlder = runtime.loadOlder as () => Promise<void>;
   const loadThroughCheckpoint = runtime.loadThroughCheckpoint as (id: string) => Promise<void>;
-  const loadOlderMatch = runtime.loadOlderMatch as (matches: (message: AgentMessage) => boolean, isWanted: () => boolean) => Promise<boolean | null>;
   const probe = runtime.probe as () => Promise<void>;
   const autoPage = runtime.autoPage as () => void;
   const watchNearTop = runtime.watchNearTop as () => () => void;
@@ -247,7 +246,6 @@ function setup(agentId = "claude", strictWindowReceivers = false) {
     frames,
     loadOlder,
     loadThroughCheckpoint,
-    loadOlderMatch,
     probe,
     autoPage,
     watchNearTop,
@@ -824,8 +822,7 @@ describe("loading history through an indexed prompt", () => {
     await pending;
     expect(test.store.sessions.chat).toBe(before);
     expect(test.context.invalidateChatPromptIndex).toHaveBeenCalledExactlyOnceWith("chat");
-    // The short page was not published, so scrolling up must still reach it.
-    expect(test.context.setHasOlder).not.toHaveBeenCalledWith(false);
+    expect(test.context.setHasOlder).toHaveBeenLastCalledWith(false);
   });
 
   it("reads a provisional cloud copy's older pages from its cache and keeps its provenance", async () => {
@@ -840,40 +837,5 @@ describe("loading history through an indexed prompt", () => {
     await pending;
     expect(test.store.sessions.chat.transcriptState).toBe("loading");
     expect(test.store.sessions.chat.messages[3].id).toBe("c3");
-  });
-
-  it("reads back to the nearest page with a match for find, and leaves no jump behind", async () => {
-    const test = setup();
-    const pending = test.loadOlderMatch((message) => message.id === "p2-7", () => true);
-    test.requests[0].resolve(page("p1-"));
-    await flushPageEffects();
-    test.requests[1].resolve(page("p2-"));
-    expect(await pending).toBe(true);
-    expect(test.store.sessions.chat.messages[0].id).toBe("p2-0");
-    expect(test.context.pendingCheckpointJumpRef.current).toBeNull();
-    expect(test.context.olderPageRequestRef.current).toBeNull();
-  });
-
-  it("publishes nothing when history holds no match, and keeps it reachable", async () => {
-    const test = setup();
-    const before = test.store.sessions.chat;
-    const pending = test.loadOlderMatch(() => false, () => true);
-    test.requests[0].resolve(page("p1-", 20));
-    expect(await pending).toBe(false);
-    expect(test.store.sessions.chat).toBe(before);
-    expect(test.context.setHasOlder).not.toHaveBeenCalledWith(false);
-    expect(test.context.invalidateChatPromptIndex).not.toHaveBeenCalled();
-  });
-
-  it("drops a read once the search moved on", async () => {
-    const test = setup();
-    const before = test.store.sessions.chat;
-    let wanted = true;
-    const pending = test.loadOlderMatch(() => true, () => wanted);
-    wanted = false;
-    test.requests[0].resolve(page("p1-"));
-    expect(await pending).toBeNull();
-    expect(test.store.sessions.chat).toBe(before);
-    expect(test.context.olderPageRequestRef.current).toBeNull();
   });
 });

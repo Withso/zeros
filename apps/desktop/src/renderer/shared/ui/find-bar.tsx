@@ -1,11 +1,12 @@
-// The one find bar: chat and terminals open the same field, count and keys, so
-// ⌘F reads and behaves alike wherever the cursor is. It owns no search. The
-// surface under it finds, highlights and scrolls, and passes the result in.
+// The one find bar, so ⌘F reads and behaves alike wherever the cursor is. It
+// owns no search. The surface under it finds, highlights and scrolls, and
+// passes the result in.
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 
 import { matchesShortcutLetter } from "@/renderer/shared/lib/shortcut-letter";
+import { useImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -14,7 +15,9 @@ import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 
 /** A very common word is counted up to here and then reads "1,000+". */
-export const FIND_COUNT_LIMIT = 1_000;
+const FIND_COUNT_LIMIT = 1_000;
+/** A longer paste is cut. No search takes a whole file as its word. */
+export const FIND_QUERY_LIMIT = 1_000;
 /** Only a search that takes longer than this shows a spinner. */
 const SPINNER_DELAY_MS = 300;
 
@@ -31,10 +34,11 @@ export const NO_FIND_RESULT: FindResult = { position: 0, total: 0 };
 
 const formatCount = (count: number) => count.toLocaleString("en-US");
 
-/** "4 of 6", "6+" while more may follow, "1,000+", "No matches". */
+/** "4 of 6", "6+" while more may follow, "1,000+", "No matches", and "No
+ * matches yet" where the next step searches on. */
 export function findCountLabel(query: string, { position, total, more, searching }: FindResult): string {
   if (!query.trim()) return "";
-  if (total === 0) return more || searching ? "" : "No matches";
+  if (total === 0) return searching ? "" : more ? "No matches yet" : "No matches";
   const capped = total > FIND_COUNT_LIMIT;
   const count = `${formatCount(Math.min(total, FIND_COUNT_LIMIT))}${capped || more ? "+" : ""}`;
   return position > 0 && position <= FIND_COUNT_LIMIT ? `${formatCount(position)} of ${count}` : count;
@@ -61,7 +65,6 @@ export function findStepShortcut(event: FindKeyEvent): 1 | -1 | null {
 export interface FindBarProps {
   /** What is searched, "Find in chat". Names the field and its placeholder. */
   label: string;
-  query: string;
   onQueryChange: (query: string) => void;
   result: FindResult;
   onStep: (direction: 1 | -1) => void;
@@ -71,8 +74,10 @@ export interface FindBarProps {
   className?: string;
 }
 
-export function FindBar({ label, query, onQueryChange, result, onStep, onClose, focusRequest, className }: FindBarProps) {
+export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRequest, className }: FindBarProps) {
   const input = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const ime = useImeEnterGuard();
   useLayoutEffect(() => {
     input.current?.focus({ preventScroll: true });
     input.current?.select();
@@ -91,7 +96,7 @@ export function FindBar({ label, query, onQueryChange, result, onStep, onClose, 
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const native = event.nativeEvent;
-    if (native.isComposing) return;
+    if (native.isComposing || (event.target === input.current && ime.shouldIgnoreKeyDown(event))) return;
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const step = findStepShortcut(native) ??
       (plain && event.key === "Enter" && event.target === input.current ? (event.shiftKey ? -1 : 1) : null);
@@ -106,7 +111,19 @@ export function FindBar({ label, query, onQueryChange, result, onStep, onClose, 
     event.stopPropagation();
   };
 
+  // A click on an arrow or the count leaves the cursor in the field, where
+  // Enter and Esc belong to this bar.
+  const onMouseDown = (event: MouseEvent) => {
+    if (event.target === input.current) return;
+    event.preventDefault();
+    input.current?.focus({ preventScroll: true });
+  };
+
   const count = findCountLabel(query, result);
+  // Read out when the answer changes, not each time a growing chat adds to it.
+  const [spoken, setSpoken] = useState({ about: "", words: "" });
+  const about = slow ? "searching" : [result.position, result.total > 0, query].join();
+  if ((slow || !searching) && about !== spoken.about) setSpoken({ about, words: slow ? "Searching" : count });
   const empty = result.total === 0 && !result.more;
   return (
     <Toolbar
@@ -115,6 +132,7 @@ export function FindBar({ label, query, onQueryChange, result, onStep, onClose, 
       data-find-bar=""
       className={cn("w-95 max-w-full bg-bg2", className)}
       onKeyDown={onKeyDown}
+      onMouseDown={onMouseDown}
     >
       <span className="text-fg3 flex size-7 shrink-0 items-center justify-center" aria-hidden="true">
         {slow ? <ZerosSpinner size={14} /> : <Search className="size-3.5" />}
@@ -123,15 +141,29 @@ export function FindBar({ label, query, onQueryChange, result, onStep, onClose, 
         ref={input}
         aria-label={label}
         placeholder={label}
+        appearance="bare"
         value={query}
-        onChange={(event) => onQueryChange(event.currentTarget.value)}
+        maxLength={FIND_QUERY_LIMIT}
+        onChange={(event) => {
+          setQuery(event.currentTarget.value);
+          if (!ime.isComposing()) onQueryChange(event.currentTarget.value);
+        }}
+        onCompositionStart={ime.onCompositionStart}
+        onCompositionEnd={(event) => {
+          ime.onCompositionEnd();
+          onQueryChange(event.currentTarget.value);
+        }}
+        onKeyUp={ime.onKeyUp}
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
-        className="-ml-1 h-7 flex-1 border-transparent px-0 hover:border-transparent"
+        className="-ml-2 flex-1"
       />
-      <span role="status" className="text-fg3 shrink-0 px-1.5 text-xs leading-4.5 whitespace-nowrap tabular-nums">
+      <span aria-hidden="true" data-find-count="" className="text-fg3 shrink-0 px-1.5 text-xs leading-4.5 whitespace-nowrap tabular-nums">
         {count}
+      </span>
+      <span role="status" className="sr-only">
+        {spoken.words}
       </span>
       <Tooltip label="Previous match" shortcut="⇧⌘G">
         <IconButton label="Previous match" disabled={empty} onClick={() => onStep(-1)}>

@@ -275,7 +275,7 @@ interface SafetyReviewView {
   retried?: boolean;
 }
 
-function readSafetyReview(tool: AgentToolMessage): SafetyReviewView | null {
+export function readSafetyReview(tool: AgentToolMessage): SafetyReviewView | null {
   if (!tool.rawOutput || typeof tool.rawOutput !== "object") return null;
   const value = (tool.rawOutput as Record<string, unknown>).zerosSafetyReview;
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -322,9 +322,9 @@ function SafetyReviewDetail({
   return (
     <div className="text-fg2 space-y-2 text-xs">
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-        <span>Status: {review.retried ? "Retried" : review.status}</span>
-        {review.actionType ? <span>Action: {review.actionType}</span> : null}
-        {review.riskLevel ? <span>Risk: {review.riskLevel}</span> : null}
+        <span data-find-part="">Status: {review.retried ? "Retried" : review.status}</span>
+        {review.actionType ? <span data-find-part="">Action: {review.actionType}</span> : null}
+        {review.riskLevel ? <span data-find-part="">Risk: {review.riskLevel}</span> : null}
       </div>
       {review.rationale ? (
         <p className="whitespace-pre-wrap">{review.rationale}</p>
