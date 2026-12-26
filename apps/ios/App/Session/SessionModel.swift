@@ -34,6 +34,9 @@ final class SessionModel {
     @ObservationIgnored private let select: (ChatCacheKey) -> Void
     @ObservationIgnored let showStatus: () -> Void
 
+    /// The chat as it is shown, and the workspace's background tasks.
+    let chat = SessionChat()
+
     /// The message field has the keyboard.
     var fieldFocused = false
     var dictating = false
