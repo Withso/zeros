@@ -1,23 +1,24 @@
 import {
-  useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
+  useContext, useLayoutEffect, useRef, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
 } from "react";
 
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
 import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
-import { PanelHeader, PanelHeaderTitle, PopoverPages } from "../../shared/ui/primitives";
+import { PanelHeader, PanelHeaderTitle } from "../../shared/ui/primitives";
 import { observeDesignCanvasPaint } from "./design-canvas-camera";
 import { designFullPanelOf } from "./design-canvas-insets";
 import {
   DESIGN_CARD_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, designSurfaceAround, hideDesignCard, markDesignCardMoved, moveDesignCardAlong, observeDesignPan,
   passDesignCanvasWheel, showDesignCard, standDesignCard, type DesignCardSurface,
 } from "./design-card-frame";
+import { DesignBesideCards, hasDesignListOpen } from "./design-card-beside";
 import { moveDesignCardByHead } from "./design-card-move";
 import { DesignColorField, readDesignColor } from "./design-color-picker";
 import { formatDesignColor } from "./design-color-values";
 import { DesignFieldOriginsContext } from "./design-field-origins";
 import { InspectorEditField } from "./design-inspector";
-import { DesignCardContext, DesignCardPagesContext, DesignCardRow, InspectorSelect } from "./design-inspector-kit";
+import { DesignCardContext, DesignCardRow, InspectorSelect } from "./design-inspector-kit";
 import type { DesignMarkedWords } from "./design-marked-text-field";
 import { designRoomForCards, DesignStyleCardStand, placeMovedDesignCard } from "./design-selection-placement";
 import { DesignFieldOverlays } from "./design-style-card";
@@ -54,7 +55,6 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
 }) {
   const { field, frame } = edit;
   const elementRef = useRef<HTMLDivElement>(null), rowsRef = useRef<HTMLDivElement>(null);
-  const [pages, setPages] = useState<HTMLElement | null>(null);
   const catalog = useDesignFrameTokenCatalog(workspaceId, frame);
   const inPanel = useDesignWorkspaceUiStore((state) => state.byWorkspace[workspaceId]?.propertiesOpen === true);
 
@@ -120,8 +120,9 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
     if (panel) {
       // A card or the panel, never both: here the words have the panel's own place.
       const cover = () => {
-        const { x, y, width, height } = measure.inCanvas(panel);
-        Object.assign(element.style, { transform: `translate(${x}px, ${y}px)`, width: `${width}px`, height: `${height}px` });
+        const at = measure.inCanvas(panel), { width, height } = at;
+        Object.assign(element.style, { width: `${width}px`, height: `${height}px` });
+        standDesignCard(element, at, false, at);
         element.style.setProperty("--design-card-room", `${height}px`);
       };
       cover();
@@ -158,7 +159,7 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
     if (missing) zoomActionsRef.current?.makeRoom?.("words", missing, designCardMovesAtOnce());
     else showDesignCard(element);
     const inUse = () => at.current.within || at.current.holding || element.matches(":hover");
-    const settle = () => { if (!hasOpenPart()) place(true); showDesignCard(element); };
+    const settle = () => { if (!hasDesignListOpen(element)) place(true); showDesignCard(element); };
     let timer = missing ? window.setTimeout(settle, REST_MS) : 0, zoom: number | null = null;
     const settleSoon = () => {
       window.clearTimeout(timer);
@@ -168,7 +169,7 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
       const to = atFrame.move(by);
       if (!to || designCardSpot(card)) return;
       settleSoon();
-      if (!element.hasAttribute("data-aside") && !hasOpenPart()) moveDesignCardAlong(element, to);
+      if (!element.hasAttribute("data-aside") && !hasDesignListOpen(element)) moveDesignCardAlong(element, to);
     });
     const stopZoom = observeDesignCanvasPaint(world, (camera) => {
       const before = zoom;
@@ -221,8 +222,7 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
       data-entering=""
       data-design-card="words"
       data-design-controls=""
-      {...popoverBoundaryProps}
-      className="zd-design-card bg-bg1 absolute flex flex-col overflow-hidden"
+      className="zd-design-card bg-bg1 absolute flex flex-col"
       onPointerDownCapture={() => Object.assign(at.current, { pressed: true, holding: true, chose: false })}
       onMouseDown={(event: MouseEvent) => {
         // A press beside the values leaves the keyboard in the text.
@@ -257,12 +257,10 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
       }}
     >
       <DesignCardContext.Provider value="card">
-        <DesignCardPagesContext.Provider value={pages}>
-          <DesignTokenCatalogContext.Provider value={catalog}>
-            <div ref={rowsRef} data-design-inspector="" data-design-inspector-view="card" className="flex min-h-0 flex-col">
-              <PopoverPages ref={setPages} />
-              {/* One part, which a page such as the colors takes the place of. */}
-              <div className="flex min-h-0 flex-col">
+        <DesignTokenCatalogContext.Provider value={catalog}>
+          <div ref={rowsRef} data-design-inspector="" data-design-inspector-view="card" className="flex min-h-0 flex-col">
+            <DesignBesideCards workspaceId={workspaceId}>
+              <div {...popoverBoundaryProps} className="flex min-h-0 flex-col overflow-hidden rounded-xl">
                 <PanelHeader size="panel" divider={false} data-design-card-head="">
                   <PanelHeaderTitle data-design-inspector-title="">{words.words.replace(/\s+/g, " ").trim()}</PanelHeaderTitle>
                   <span className="text-fg3 shrink-0 text-xs">in the text</span>
@@ -290,9 +288,9 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
                   </div>
                 </WordOverlays>
               </div>
-            </div>
-          </DesignTokenCatalogContext.Provider>
-        </DesignCardPagesContext.Provider>
+            </DesignBesideCards>
+          </div>
+        </DesignTokenCatalogContext.Provider>
       </DesignCardContext.Provider>
     </div>
   );

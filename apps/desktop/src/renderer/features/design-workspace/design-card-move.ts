@@ -18,7 +18,11 @@ export function moveDesignCardByHead({ element, card, canvas, area, place }: {
   place(): void;
 }): () => void {
   let cancel: (() => void) | null = null;
-  const headOf = ({ target }: Event) => target instanceof Element && !target.closest(CONTROLS) ? target.closest<HTMLElement>("[data-design-card-head]") : null;
+  const headOf = ({ target }: Event) => {
+    const head = target instanceof Element && !target.closest(CONTROLS) ? target.closest<HTMLElement>("[data-design-card-head]") : null;
+    // A card opened from this one is in it, and has a head of its own.
+    return head?.closest("[data-movable]") === element ? head : null;
+  };
   const press = (event: PointerEvent) => {
     for (const other of element.parentElement?.querySelectorAll(":scope > [data-front]") ?? []) other.removeAttribute("data-front");
     element.setAttribute("data-front", "");

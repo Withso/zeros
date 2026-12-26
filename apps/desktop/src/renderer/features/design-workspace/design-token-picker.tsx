@@ -382,6 +382,7 @@ export function DesignTokenPicker({
       {edge ? <PopoverAnchor virtualRef={edge} /> : <InspectorPopoverAnchor />}
       <DesignPropertyPopover
         title={label}
+        opener={() => anchor ?? trigger?.current ?? null}
         data-design-token-picker=""
         aria-label={`${label} token`}
         onInteractOutside={(event) => {

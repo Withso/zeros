@@ -315,3 +315,51 @@ export class DesignStyleCardStand {
     return [home, ...others].filter(clear).sort((a, b) => way(a) - way(b))[0] ?? kept;
   }
 }
+
+/** Room between a card and the one that a row of it opens. */
+const BESIDE_GAP = 8;
+/** From the top of a card to the middle of its head. */
+const HEAD_MIDDLE = 20;
+/** How much of the selection a card level with its row may cover. */
+const COVERED_BESIDE = 0.25;
+
+/** The card that a row opens stands beside the card of that row, its head level
+ * with the row: at `side`, or else at the other one, or under or over that card.
+ * It covers none of the cards it came from while there is another place, and
+ * leaves most of the selection free, which shows what is changed. */
+export function placeDesignBesideCard({ row, from, cards = [], others = [], selection, side, card, area }: {
+  row: DesignCanvasRect;
+  from: DesignCanvasRect;
+  /** The cards that `from` itself came from. */
+  cards?: readonly DesignCanvasRect[];
+  /** What else stands around, such as Layers. */
+  others?: readonly DesignCanvasRect[];
+  selection: DesignCanvasRect | null;
+  side: "left" | "right";
+  card: { width: number; height: number };
+  area: DesignPlacementArea;
+}): { x: number; y: number } {
+  const columnsOf = (rect: DesignCanvasRect) => {
+    const left = rect.x - BESIDE_GAP - card.width, right = rect.x + rect.width + BESIDE_GAP;
+    return side === "left" ? [left, right] : [right, left];
+  };
+  const level = row.y + row.height / 2 - HEAD_MIDDLE, near = columnsOf(from), far = columnsOf(designBoundsOf([from, ...cards]) ?? from);
+  const free = selection ? [selection.y + selection.height + CARD_GAP, selection.y - CARD_GAP - card.height] : [];
+  const places = [
+    ...near.map((x) => ({ x, y: level })),
+    { x: from.x, y: from.y + from.height + BESIDE_GAP },
+    { x: from.x, y: from.y - BESIDE_GAP - card.height },
+    ...far.map((x) => ({ x, y: level })),
+    ...free.flatMap((y) => [...near, ...far].map((x) => ({ x, y }))),
+  ].map((at) => ({ ...card, ...inside(at, card, area) }));
+  const seen = selection && shared(selection, { x: area.left, y: area.top, width: area.right - area.left, height: area.bottom - area.top });
+  const covers = (place: DesignCanvasRect) => {
+    const share = selection && seen ? shared(place, selection) / seen : 0;
+    const own = [from, ...cards].reduce((sum, rect) => sum + shared(place, rect), 0), other = others.reduce((sum, rect) => sum + shared(place, rect), 0);
+    return (own * 8 + other) / (card.width * card.height) + (share > COVERED_BESIDE ? share : 0);
+  };
+  return point(places.reduce((best, place) => covers(place) < covers(best) ? place : best));
+}
+
+/** A place moved as little as the area asks for. */
+export { inside as insideDesignArea };

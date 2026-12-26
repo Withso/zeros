@@ -39,6 +39,8 @@ interface DesignFloatingPanelProps {
    * puts in its place. It is one element with the panel, so either one is
    * there, and saving, undo and the field keys have one owner. */
   card?: boolean;
+  /** Its rows open cards beside it, so its parts end at its edge on their own. */
+  calm?: boolean;
   /** The Layers tab is shown in place of the inspector's panels. */
   layersExpanded: boolean;
   layers: React.ReactNode;
@@ -51,7 +53,7 @@ export const DesignFloatingPanel = React.forwardRef<
   HTMLElement,
   DesignFloatingPanelProps
 >(function DesignFloatingPanel(
-  { workspaceId, active, visible, card = false, layersExpanded, layers, inspector, info = null },
+  { workspaceId, active, visible, card = false, calm = card, layersExpanded, layers, inspector, info = null },
   forwardedRef,
 ) {
   const panelRef = useRef<HTMLElement | null>(null);
@@ -148,12 +150,14 @@ export const DesignFloatingPanel = React.forwardRef<
       data-design-card={card ? "style" : undefined}
       data-aside={card ? "" : undefined}
       data-design-panel-view={layersExpanded ? "layers" : "properties"}
-      // A menu of the small card may be higher than the card.
-      {...(card ? null : popoverBoundaryProps)}
+      // A menu of the small card may be higher than the card, and one of a card
+      // beside the panel is outside of the panel.
+      {...(calm ? null : popoverBoundaryProps)}
       {...(!visible && !card ? { inert: "", "aria-hidden": true } : {})}
       className={cn(
         card ? "zd-design-card" : "zd-design-floating-panel",
-        "bg-bg1 absolute flex min-h-0 flex-col overflow-hidden",
+        "bg-bg1 absolute flex min-h-0 flex-col",
+        !calm && "overflow-hidden",
         !visible && !card && "hidden",
       )}
     >

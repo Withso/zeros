@@ -75,12 +75,13 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   const at = await scrolled();
   const windows = await page.locator("[role=dialog]").count();
   await row("Color").getByRole("button").first().click();
-  await expect(panel.locator("[data-popover-pages]").getByText("Custom", { exact: true })).toBeVisible();
-  const inside = await page.locator("[role=dialog]").evaluateAll((all) => all.every((page) => page.closest("[data-design-inspector]")));
+  const colors = panel.locator('[data-design-card="beside"]');
+  await expect(colors.getByText("Custom", { exact: true })).toBeVisible();
+  const [side, card] = [await panel.boundingBox(), await colors.boundingBox()], stayed = await row("Color").isVisible();
   await shot("3-color");
   await page.keyboard.press("Escape");
-  await expect(row("Color")).toBeVisible();
-  check("a color opens in the panel itself and leads back to its row", inside && windows === 0 && await scrolled() === at);
+  await expect(colors).toHaveCount(0);
+  check("a color opens beside the panel, whose rows stay", card.x + card.width <= side.x && stayed && windows === 0 && await scrolled() === at);
 
   await panel.getByRole("button", { name: "Rarely used: Text" }).click();
   await expect(row("Hyphens")).toBeVisible();
