@@ -226,7 +226,7 @@ export function ReviewChangesSection({
             >
               <RowChevron open={open} />
               <FilePathLabel
-                path={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                path={f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path}
               />
               {chip && (
                 <span
