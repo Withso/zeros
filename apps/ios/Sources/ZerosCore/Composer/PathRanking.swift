@@ -114,16 +114,6 @@ public enum PathRanking {
     static func tier(_ query: String, name: String, fuzzy: Bool = true) -> Tier? {
         tier(Array(query.utf16), Array(name.utf16)[...], fuzzy: fuzzy)
     }
-
-    /// The words being typed after a mark such as "@" and where that mark stands: only at the start of a word, so an
-    /// email address asks for nothing. `caret` counts UTF-16 units.
-    public static func typed(after mark: Character, in text: String, caret: Int) -> (start: Int, query: String)? {
-        let end = String.Index(utf16Offset: min(max(0, caret), text.utf16.count), in: text)
-        let word = text[..<end].reversed().prefix { !$0.isWhitespace }.reversed()
-        guard word.first == mark, !word.dropFirst().contains(mark) else { return nil }
-        let query = String(word.dropFirst())
-        return (text[..<end].utf16.count - query.utf16.count - String(mark).utf16.count, query)
-    }
 }
 
 private typealias Units = ArraySlice<UInt16>

@@ -70,7 +70,7 @@ struct AttachmentFilesTests {
         // A file with a hole for its content is as long as the largest video and takes no room.
         let huge = try pick("huge", Data())
         let handle = try FileHandle(forWritingTo: huge)
-        try handle.truncate(atOffset: UInt64(AttachmentFiles.maxBytes) + 1)
+        try handle.truncate(atOffset: UInt64(AttachmentPolicy.maxBytes) + 1)
         try handle.close()
         await #expect(throws: AttachmentFilesError.tooLarge) { try await files.copy(huge, as: "huge", in: chat) }
         #expect(try await files.names(in: chat) == ["fits"])

@@ -93,15 +93,4 @@ struct PathRankingTests {
         #expect(row.folderMatches == [0] && row.nameMatches == [0, 2])
         #expect(PathMention(entry: WorkspacePath("a.ts"), matches: [0]).nameMatches == [0])
     }
-
-    @Test func aMarkAsksForAListOnlyAtTheStartOfAWord() {
-        func typed(_ mark: Character, _ text: String) -> String? {
-            PathRanking.typed(after: mark, in: text, caret: text.utf16.count).map { "\($0.start) \($0.query)" }
-        }
-        #expect(typed("@", "look at @src/features") == "8 src/features")
-        #expect(typed("@", "🐈 @") == "3 ")
-        #expect(typed("@", "ping me@example") == nil && typed("@", "@a b") == nil && typed("@", "@a@b") == nil)
-        #expect(typed("#", "see #12") == "4 12")
-        #expect(PathRanking.typed(after: "@", in: "@src and more", caret: 3)?.query == "sr")
-    }
 }

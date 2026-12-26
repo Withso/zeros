@@ -37,8 +37,6 @@ public actor AttachmentUploads {
     public typealias Request = @Sendable (_ op: String, _ params: [String: CloudJSONValue],
                                           _ timeout: Duration) async throws -> CloudJSONValue
 
-    static let pieceBytes = 1024 * 1024
-    static let atOnce = 2
     /// How long the Mac waits for an answer too.
     static let timeout: Duration = .seconds(60)
     /// Before the second try and before the third.
@@ -117,7 +115,7 @@ public actor AttachmentUploads {
             let known = fromDraft || jobs.contains { $0.item.id == item.id }
             let job = Job(item, places: known ? [0] : [])
             if item.state == .failed { job.state = .failed }
-            if item.size > AttachmentFiles.maxBytes { job.state = .tooLarge }
+            if item.size > AttachmentPolicy.maxBytes { job.state = .tooLarge }
             jobs.append(job)
             tell(job)
         }
@@ -172,7 +170,7 @@ public actor AttachmentUploads {
         guard blocked == nil else { return }
         for job in jobs where job.task == nil && (job.state == .waiting || job.cancelled) {
             let going = jobs.filter { $0.task != nil }
-            guard going.count < Self.atOnce else { return }
+            guard going.count < AttachmentPolicy.uploadsAtOnce else { return }
             // One that was taken away and added again starts once the first has gone.
             guard !going.contains(where: { $0.item.id == job.item.id }) else { continue }
             job.task = Task {
@@ -233,7 +231,7 @@ public actor AttachmentUploads {
             throw Final(state: .notFound)
         }
         // The file says how large it is; the item was only told.
-        guard file.size <= AttachmentFiles.maxBytes else { throw Final(state: .tooLarge) }
+        guard file.size <= AttachmentPolicy.maxBytes else { throw Final(state: .tooLarge) }
         // It may have arrived with its last answer lost, and the workspace never takes a file twice.
         if !job.places.isEmpty, let place = try await find(job) { return place }
         job.places.remove(file.size)
@@ -259,11 +257,11 @@ public actor AttachmentUploads {
     /// earlier place, or the file from its beginning.
     private func step(_ job: Job, _ file: AttachmentFile) async throws -> ComposerItem.State? {
         if let received = job.received {
-            return try await send(job, file, at: received, count: min(Self.pieceBytes, file.size - received))
+            return try await send(job, file, at: received, count: min(AttachmentPolicy.pieceBytes, file.size - received))
         }
         if let place = job.places.max(), place > 0 {
             do {
-                return try await send(job, file, at: place, count: min(Self.pieceBytes, file.size - place))
+                return try await send(job, file, at: place, count: min(AttachmentPolicy.pieceBytes, file.size - place))
             } catch let error as AttachmentRequestError where error.isMisplaced {
                 return nil
             }

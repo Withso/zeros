@@ -574,11 +574,11 @@ struct AttachmentUploadsTests {
     @Test func aFileOverTheLimitNeverLeavesThisIPhone() async throws {
         let bench = Bench(), uploads = bench.uploads()
         let said = ComposerItem(id: "said", kind: .video, name: "a.mov", detail: "", mimeType: "video/quicktime",
-                                size: AttachmentFiles.maxBytes + 1)
+                                size: AttachmentPolicy.maxBytes + 1)
         // A file with a hole for its content takes no room.
         let grown = try await bench.item("grown", Data())
         let handle = try FileHandle(forWritingTo: try #require(bench.files.url("grown", in: bench.chat)))
-        try handle.truncate(atOffset: UInt64(AttachmentFiles.maxBytes) + 1)
+        try handle.truncate(atOffset: UInt64(AttachmentPolicy.maxBytes) + 1)
         try handle.close()
         await uploads.add([said, grown])
         await uploads.settled()

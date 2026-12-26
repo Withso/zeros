@@ -62,9 +62,6 @@ public final class AttachmentFile: Sendable {
 /// named by its item's id: the name you see never becomes a path. Access that ended is fenced as in the chat cache, so
 /// a late copy or save can't put anything back.
 public actor AttachmentFiles {
-    /// The most a workspace takes for one file (the server's attachment policy).
-    public static let maxBytes = 500_000_000
-    static let pieceBytes = 1024 * 1024
     static let draftName = "draft.json"
 
     private let directory: URL
@@ -84,7 +81,7 @@ public actor AttachmentFiles {
     /// not at all.
     @discardableResult
     public func copy(_ source: URL, as id: String, in chat: ChatCacheKey,
-                     limit: Int = AttachmentFiles.maxBytes) throws -> Int {
+                     limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
         let source = try AttachmentFile(source)
         guard source.size <= limit else { throw AttachmentFilesError.tooLarge }
         try place(id, in: chat) { copy in
@@ -94,7 +91,7 @@ public actor AttachmentFiles {
             let writing = try Self.create(copy)
             var offset = 0
             while offset < source.size {
-                let piece = try source.read(at: offset, count: min(Self.pieceBytes, source.size - offset))
+                let piece = try source.read(at: offset, count: min(AttachmentPolicy.pieceBytes, source.size - offset))
                 guard !piece.isEmpty else { throw AttachmentFilesError.failed }
                 try writing.write(contentsOf: piece)
                 offset += piece.count
