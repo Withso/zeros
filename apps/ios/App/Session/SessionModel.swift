@@ -32,6 +32,11 @@ final class SessionModel {
     @ObservationIgnored private let select: (ChatCacheKey) -> Void
     @ObservationIgnored let showStatus: () -> Void
 
+    /// The chat as it is shown, and the workspace's background tasks.
+    let chat = SessionChat()
+    /// The pictures and files of the workspace.
+    @ObservationIgnored lazy var files = SessionFiles.shared(by: self)
+
     /// The message field has the keyboard.
     var fieldFocused = false { didSet { if fieldFocused { showsCards = false } } }
     let field = SessionField()
@@ -46,6 +51,10 @@ final class SessionModel {
 
     var sheet: SessionDestination?
     var pushed: SessionDestination?
+    /// Pictures over the whole screen.
+    var cover: SessionPictureShow?
+    /// A second sheet over the first, such as a file opened from a group's steps.
+    var over: SessionDestination?
 
     /// A small card asked for its whole self: your words stay in the field, and the cards are whole until you write on.
     private var showsCards = false

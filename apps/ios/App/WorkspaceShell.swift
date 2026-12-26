@@ -257,12 +257,16 @@ extension WorkspaceShell {
                     }
                 }
             }
+        } else if SessionDesign.isOn, case .chat = route {
+            SessionGone(leave: leaveGone)
         } else {
-            WorkspaceGone {
-                place = .home
-                path.removeAll()
-            }
+            WorkspaceGone(leave: leaveGone)
         }
+    }
+
+    private func leaveGone() {
+        place = .home
+        path.removeAll()
     }
 
     private func routed(from old: [Route], to new: [Route]) {
