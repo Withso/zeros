@@ -47,6 +47,42 @@ describe("cloud private review identities", () => {
   });
 });
 
+describe("folders of the machine", () => {
+  // Rooted at the first repository while nobody has said yet that there are several: the agent works one folder above it.
+  const early: CloudRuntimeScope = { ...scope, root: "/home/user/two/api" };
+  const everywhere = (value: string) => [
+    cloudIncoming(early, { type: "AGENT_SESSION", cwd: value, session: { cwd: value }, request: { cwd: value }, response: { cwd: value }, notification: { cwd: value } }),
+    cloudIncoming(early, { type: "PTY_LIST_RESULT", terminals: [{ sessionId: "one", cwd: value }] }),
+    cloudIncoming(early, { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: [{ id: "chat", folder: value, repoRoot: value }], summaries: [{ id: "chat", folder: value }] } }),
+    cloudIncoming(early, { type: "WORKSPACE_RESPONSE", op: "db.pull", result: { messages: [{ chatId: "chat", folder: value }] } }),
+    cloudIncoming(early, { type: "WORKSPACE_RESPONSE", op: "chats.titleSeeds", result: { seeds: [{ chatId: "chat", folder: value }] } }),
+  ];
+
+  it.each(["/home/user/two", "/home/user/two/web", "/home/user", "/home/user/two/api-lookalike", "/tmp/build", "/", "~/two"])("%s never leaves as a folder of this Mac", folder => {
+    for (const message of everywhere(folder)) {
+      const folders = [...JSON.stringify(message).matchAll(/"(?:cwd|folder|repoRoot)":"([^"]*)"/g)].map(match => match[1]);
+      expect(folders.length).toBeGreaterThan(0);
+      expect(new Set(folders)).toEqual(new Set([key]));
+    }
+  });
+
+  it("knows the project's own Run by the project folder, so it opens as Run and not as somebody's Terminal", () => {
+    // The machine starts it in the first repository and names it after the project folder.
+    const native = { sessionId: runSessionId("/home/user/two", "dev"), cwd: "/home/user/two/api" };
+    const seen = (root: string) => (cloudIncoming({ ...scope, root }, { type: "PTY_LIST_RESULT", terminals: [native] }) as { terminals: { sessionId: string; cwd: string }[] }).terminals[0]!;
+    expect(seen("/home/user/two")).toEqual({ sessionId: cloudScopedId(scope, runSessionId(key, "dev")), cwd: `${key}/api` });
+  });
+
+  it("keeps what is inside the root, what is scoped already and what is no path", () => {
+    const folders = (value: string) => (cloudIncoming(early, { type: "X", cwd: value }) as { cwd: string }).cwd;
+    expect(folders("/home/user/two/api")).toBe(key);
+    expect(folders("/home/user/two/api/src")).toBe(`${key}/src`);
+    expect(folders(`${key}/src`)).toBe(`${key}/src`);
+    expect(folders("web")).toBe("web");
+    expect(folders("")).toBe("");
+  });
+});
+
 describe("cloud branch navigation identities", () => {
   it("scopes the checked out branch in a raw branch-list response", () => {
     const rows = [{ name: "work", worktreePath: scope.root, isCheckedOut: true },
