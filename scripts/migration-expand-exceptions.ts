@@ -23,13 +23,19 @@ BEGIN
   -- Profiles predating the explicit binding still use their first turn.
   machine := coalesce(OLD.parent_workspace_id,
     (SELECT workspace_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1));
-  IF machine IS NOT NULL AND NOT EXISTS (
+  IF EXISTS (
     SELECT 1 FROM cloud_v2_workspaces w
-    WHERE w.id=machine AND w.org_id=OLD.org_id AND w.creator_user_id=OLD.owner_user_id
-      AND w.private_owner_user_id=OLD.owner_user_id AND w.bot_parent->>'id'=OLD.id::text
-      AND w.state IN ('running','stopped') AND w.archived_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
-        AND p.state IN ('queued','inboxed','dispatching','accepted'))
+    WHERE w.id=machine AND (
+      w.org_id=OLD.org_id AND w.creator_user_id=OLD.owner_user_id AND w.private_owner_user_id=OLD.owner_user_id
+      AND w.bot_parent->>'id'=OLD.id::text
+      AND w.bot_parent->>'chatId'=coalesce(OLD.parent_chat_id,
+        (SELECT chat_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1))::text
+      AND w.execution_mode<>'active' AND w.project_id IS NOT DISTINCT FROM OLD.project_id
+      AND (w.state IN ('failed','deleted') OR (w.state IN ('running','stopped') AND w.archived_at IS NULL))
+    ) IS NOT TRUE
+  ) OR EXISTS (
+    SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=machine
+      AND p.state IN ('queued','inboxed','dispatching','accepted')
   ) THEN
     RAISE EXCEPTION 'Bot is not idle' USING ERRCODE = '42501';
   END IF;

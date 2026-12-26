@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import pg from "pg";
+import { withSystemTx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -266,6 +267,46 @@ database("private Bot conversations", () => {
     expect(payload).toMatchObject({ agentId: "cursor", model: "grok-4.7", effort: "high", chatId: (await parent())[0].bot_parent.chatId });
     expect(await parent()).toMatchObject([{ id, state: "running" }]);
   });
+
+  it("allows another choice before the next send even while the old machine names the previous provider", async () => {
+    const { answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const bot = await profile();
+    const choose = (revision: number, agent: string, model: string) => withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,fast=false,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, agent, model])).rowCount;
+    });
+    expect(await choose(bot.revision, "claude", "claude-haiku-5-5")).toBe(1);
+    expect(await choose(bot.revision + 1, "claude", "claude-opus-5-5[1m]")).toBe(1);
+    expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
+  });
+
+  it.each(["missing", "deleted", "failed", "foreign", "creating", "starting", "stopping", "deleting", "pending"])(
+    "checks a %s machine under the application role before changing the model", async state => {
+      expect((await send()).status).toBe(202);
+      const [{ id }] = await parent();
+      const bot = await profile();
+      if (state !== "pending")
+        await pool.query("UPDATE cloud_v2_prompt_outbox SET state='cancelled',terminal_at=now() WHERE workspace_id=$1", [id]);
+      if (state === "missing" || state === "foreign") {
+        await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1 WHERE id=$2",
+          [state === "foreign" ? f.workspace.id : randomUUID(), bot.id]);
+      } else {
+        await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [id, state === "pending" ? "running" : state]);
+      }
+      const change = withSystemTx(pool, async tx => {
+        expect((await tx.query("SELECT current_user")).rows[0].current_user).toBe("zeros_app");
+        await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+          [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+        return (await tx.query(`UPDATE cloud_v2_bots SET agent='claude',model='claude-haiku-5-5',effort='low',fast=false,
+          revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id])).rowCount;
+      });
+      if (["missing", "deleted", "failed"].includes(state)) expect(await change).toBe(1);
+      else await expect(change).rejects.toMatchObject({ code: "42501" });
+    });
 
   it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
     const { answer, finish, worker } = await running();
