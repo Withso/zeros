@@ -1515,6 +1515,18 @@ describe("remote conversations never use the Local queue or journal", () => {
     return Object.assign(journal, { write: vi.fn(journal.write.bind(journal)), read: vi.fn(journal.read.bind(journal)) });
   };
 
+  it("publishes queue state only on the Local legs of Local → Host → Local and Local → Cloud → Local", () => {
+    const h = setup("codex");
+    const send = vi.fn();
+    Object.assign(h.context.bridge, { send, supportsEngineCapability: () => true });
+    for (const cwd of ["/repo", REMOTE, "/repo", REMOTE.replace("remote:", "cloud:"), "/repo"]) {
+      h.store.sessions.chat.cwd = cwd;
+      h.actions.publishQueue("chat");
+      expect(send).toHaveBeenCalledTimes(cwd === "/repo" ? 1 : 0);
+      send.mockClear();
+    }
+  });
+
   it.each(owners)("refuses an AGENT_PROMPT send for %s before queueing, journaling or the optimistic bubble", async (_label, own) => {
     const journal = spyJournal(), h = setup("claude", "ready", journal), notify = vi.fn();
     h.context.notifyRemoteUnavailable = notify;

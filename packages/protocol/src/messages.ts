@@ -301,7 +301,7 @@ export interface EngineErrorMessage extends BaseMessage {
 export interface ConnectedMessage extends BaseMessage {
   type: "CONNECTED";
   capabilities: string[];
-  /** Client's bridge protocol version. Absent = legacy, assumed compatible. */
+  /** Bridge version required by this greeting. Absent = legacy, assumed compatible. */
   protocolVersion?: number;
   /** Access token for account-binding (relay clients; engine-verified post-
    *  decryption so the relay stays blind). */

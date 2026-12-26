@@ -6,7 +6,7 @@ import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure, 
 // Shared desktop/Linux transport. Environment ports carry no workspace authority.
 import type { BridgeMessage } from "./messages";
 import { createMessageId } from "./messages";
-import { PROTOCOL_VERSION } from "@zeros/protocol/version";
+import { BRIDGE_GREETING_VERSION } from "@zeros/protocol/version";
 import { RuntimeConnectionTargetSchema, type CloudRuntimeConnectionTarget,
   type RuntimeConnectionTarget } from "@zeros/protocol/cloud-runtime-connection";
 export type { CloudRuntimeConnectionTarget, RuntimeConnectionTarget };
@@ -931,7 +931,7 @@ export class RuntimeClient {
       type: "CONNECTED",
       source: "browser",
       capabilities: ["element-select"],
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: BRIDGE_GREETING_VERSION,
       ...(authToken ? { authToken } : {}),
     });
 

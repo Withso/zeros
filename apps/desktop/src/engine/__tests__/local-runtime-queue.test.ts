@@ -58,3 +58,23 @@ it.each(["codex", "cursor"] as const)("dispatches a paused Local queue for %s an
   await vi.advanceTimersByTimeAsync(1);
   expect(retire).toHaveBeenLastCalledWith("chat");
 });
+
+it("admits old and current greetings and rejects versions outside 2–23 before binding", async () => {
+  const engine = Object.assign(Object.create(ZerosEngine.prototype), { clientAccount: new Map(), verifyAccountBinding: vi.fn() });
+  for (const protocolVersion of [1, 2, 21, 22, 23, 24]) {
+    const client = { kind: "local", id: "client", send: vi.fn(), close: vi.fn() };
+    const frame = safeParseClientBridgeMessage({ id: "hello", source: "browser", timestamp: 1,
+      type: "CONNECTED", capabilities: [], protocolVersion });
+    await engine.dispatchMessage(frame, client);
+    if (protocolVersion === 1 || protocolVersion === 24) {
+      expect(client.send).toHaveBeenCalledWith(expect.objectContaining({ type: "CONNECTION_REJECTED",
+        reason: protocolVersion === 1 ? "protocol-too-old" : "protocol-too-new", engineProtocolVersion: 23, minProtocolVersion: 2 }));
+      expect(client.close).toHaveBeenCalledWith(1002, "protocol version mismatch");
+      expect(engine.verifyAccountBinding).not.toHaveBeenCalled();
+    } else {
+      expect(engine.verifyAccountBinding).toHaveBeenCalledWith(frame, client);
+      expect(client.close).not.toHaveBeenCalled();
+    }
+    engine.verifyAccountBinding.mockClear();
+  }
+});
