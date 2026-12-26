@@ -1278,7 +1278,7 @@ export function useComposerEditor(
           else if (node.attrs.name === insteadOf) files.push({ from, to, placed: !!node.attrs.sourceKey });
         });
         // A file of the person's own can have the same name. A restored draft no longer says which one was placed here.
-        const file = files.findLast(({ placed }) => placed) ?? (hits.length && input.name === insteadOf ? undefined : files.at(-1));
+        const file = files.filter(({ placed }) => placed).at(-1) ?? (hits.length && input.name === insteadOf ? undefined : files.at(-1));
         for (const { from, to } of [...words, ...file ? [file] : []].sort((a, b) => b.from - a.from)) tr.delete(from, to);
         // At the end, a delivery from outside the editor never replaces text the
         // user had selected in it before looking away.
