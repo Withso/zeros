@@ -19,6 +19,8 @@ const targets = [
   ["a65e9f5a5fd3df2fcffa309140f3ac8de428d596c709391976d17b9f73d75ff8", "9878389e-c91f-431d-bd96-2ca406601147", "09b079c2-9dbe-4ba5-8f5a-b21c20e17f2b"],
   ["9bfe309ad13ee3332476d558a434b2ce58c91d6ba072ba43ca59a244fa2b74de", "41ef161b-4a12-4aa2-8ed3-b6746b23058f", "c18f1af9-da38-47cc-869e-af3ea9398744"],
   ["7d08470912538ebc875a65d840cbc14bee9737dc94e7ae9585dd6fc0c45bb47c", "24a32d5d-3d97-4e5a-b2e7-fa18bbecca08", "0e997799-e02f-46b5-a8e8-54afc59c507a"],
+  ["035958952aee84d92958505ddc57a6e644a2ba1d67b6d6db7d84ec849bee6e0d", "0e2db3c3-d740-4eac-9f77-b7dfab7d63c9", "a41f3181-eadb-422e-b254-e77f86362669"],
+  ["6350de50b17022b6ddd6c5725d4115d0b84027a1c7639e623e0983ac7f08233b", "6e4c0e2c-2199-4511-a30b-3f5dcfa061ae", "601cc4a5-a3cb-4df0-96f0-bb3b9532be85"],
 ] as const;
 const dispatch = z.object({
   change: z.enum(["give", "take"]), mode: z.enum(["look", "apply"]),

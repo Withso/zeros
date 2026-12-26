@@ -16,7 +16,7 @@ const until = "2027-01-10T00:00:00.000Z";
 const options = { mode: "look" as const, change: "give" as const, reason: "approved fixture operation" };
 const start = new Date("2026-12-27T00:00:00Z");
 function fixture() {
-  const rows = [1, 2, 3].map(slot => ({ slot, id: String(slot), email: slot + "@example.invalid", actor: "owner", state: "absent" }));
+  const rows = [1, 2, 3, 4, 5].map(slot => ({ slot, id: String(slot), email: slot + "@example.invalid", actor: "owner", state: "absent" }));
   const pool = { query: vi.fn(async () => ({ rows })) };
   const run = (apply = false, take = false) => changeTestPro(pool as never, "test", {
     ...options, mode: apply ? "apply" : "look", change: take ? "take" : "give",
@@ -35,18 +35,18 @@ afterEach(() => vi.clearAllMocks());
 it("plans all accounts first, reuses each exact approval, verifies the result and can retire only these grants", async () => {
   const { run } = fixture();
   await run();
-  expect(manage.mock.calls).toHaveLength(3);
+  expect(manage.mock.calls).toHaveLength(5);
   expect(manage.mock.calls.every(([, , opts]) => !opts.execute)).toBe(true);
   manage.mockClear();
   await run(true);
-  expect(manage.mock.calls.map(([, , opts]) => opts.approval)).toEqual([undefined, undefined, undefined, "plan-1", "plan-2", "plan-3"]);
+  expect(manage.mock.calls.map(([, , opts]) => opts.approval)).toEqual([undefined, undefined, undefined, undefined, undefined, "plan-1", "plan-2", "plan-3", "plan-4", "plan-5"]);
   for (const [, input] of manage.mock.calls)
     expect(input).toMatchObject({ channel: "alpha", actorUserId: "owner", enabled: true, validUntil: until, reason: options.reason });
   manage.mockClear();
   await run(true);
   expect(manage).not.toHaveBeenCalled();
   await run(true, true);
-  expect(manage).toHaveBeenCalledTimes(6);
+  expect(manage).toHaveBeenCalledTimes(10);
   expect(manage.mock.calls.every(([, input]) => (input as { enabled: boolean }).enabled === false)).toBe(true);
 });
 
@@ -55,7 +55,7 @@ it("refuses missing identities, unrelated entitlements, stale plans, incomplete 
   missing.rows.pop();
   await expect(missing.run(true)).rejects.toThrow();
   const foreign = fixture();
-  foreign.rows[2]!.state = "foreign";
+  foreign.rows[4]!.state = "foreign";
   await expect(foreign.run(true, true)).rejects.toThrow();
   expect(manage).not.toHaveBeenCalled();
   const changed = fixture();
