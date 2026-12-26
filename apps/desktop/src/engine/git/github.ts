@@ -62,6 +62,7 @@ import {
   type GithubCredential,
   type GithubCredentialHealth,
 } from "@zeros/protocol/github-auth";
+import { readGithubIssue, readGithubIssueList, type GithubIssue, type GithubIssueList, type GithubIssueRead } from "@zeros/protocol/github-issues";
 import type { RunFileOptions, RunFileResult } from "./git-exec";
 
 /** Lazy module cache for @octokit/rest. The module is resolved once
@@ -2292,6 +2293,30 @@ export async function listUserRepositories(): Promise<GithubRepositoryRow[]> {
   return rows.data.slice(0, 100).filter(row => !row.archived && !row.disabled).map(row => ({
     owner: row.owner.login, name: row.name, private: row.private, pushedAt: row.pushed_at ?? null,
   }));
+}
+
+const readIssues: GithubIssueRead = (path, schema) => withAuthRetry(async oct => {
+  try { return schema.parse((await oct.request(`GET ${path}`)).data); } catch (error) {
+    // The repository was just read, so this is an issue that was deleted.
+    if (githubStatus(error) === 404 || githubStatus(error) === 410) return null;
+    throw error;
+  }
+});
+async function issueRepository(repository: { owner: string; repo: string }) {
+  const { data } = await withAuthRetry(oct => oct.repos.get(repository));
+  return { path: `/repos/${data.full_name}`, fullName: data.full_name, hasIssues: data.has_issues };
+}
+
+export async function listIssues(opts: { owner: string; repo: string; search?: string }): Promise<GithubIssueList> {
+  const list = await readGithubIssueList(readIssues, await issueRepository({ owner: opts.owner, repo: opts.repo }), opts.search);
+  if (!list) throw new GitError({ code: "NETWORK_ERROR", message: "Issues couldn't be loaded. Try again." });
+  return list;
+}
+
+export async function getIssue(opts: { owner: string; repo: string; number: number }): Promise<GithubIssue> {
+  const issue = await readGithubIssue(readIssues, await issueRepository({ owner: opts.owner, repo: opts.repo }), opts.number);
+  if (!issue) throw new GitError({ code: "VALIDATION_FAILED", message: "This issue is no longer in this repository." });
+  return issue;
 }
 
 export interface ListPrsOptions {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
+import type { GithubIssue } from "@zeros/protocol/github-issues";
 import { type RemoteChatChoice, withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
@@ -22,12 +23,14 @@ import { useMachinePage, useManagesAgents } from "../../features/remote-hosts/us
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { useFilesAnswer } from "../../features/remote-hosts/use-takes-files";
 import { useSettingsEscape } from "../../features/settings/settings-escape";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { toast } from "../../shared/ui/primitives/elements";
 import { repositoryOriginKey } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { goBackInShellHistory } from "../shell-tabs-actions";
 import type { AgentModelSelection } from "./agent-model-picker";
+import { attachIssue } from "./create-issue";
 import { useCreateOpenFocus } from "./create-open-focus";
 import { consumeCreateFromSourceRequest, useCreateFromSourceRequest } from "./create-source-request";
 import type { DispatcherBase } from "./dispatcher-source";
@@ -132,6 +135,7 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const phase = flow?.snapshot().phase, busy = asking || phase === "running" || phase === "done";
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef<(hold: boolean) => void>(NOTHING);
+  const openGithubSettings = useOpenGithubSettings();
   const composer = useComposerEditor({
     agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS,
     attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, true), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
@@ -258,7 +262,8 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   return {
     composer, preview, openFocus, still,
     project: { rows: repositories, selected: repository, open: menuOpen && active && !still, onOpenChange: setMenuOpen, disabled: still || !repositories.length, onSelect: chooseRepository },
-    source: { ...sources, value: base, disabled: still || !host?.connected, onChange: pickBase, request: sourceRequest, onRequestHandled: () => setSourceRequest(null) },
+    source: { ...sources, value: base, disabled: still || !host?.connected, onChange: pickBase, request: sourceRequest, onRequestHandled: () => setSourceRequest(null),
+      issueActions: takesFiles && !empty ? { onPick: (issue: GithubIssue) => attachIssue(composer, issue), onOpenSettings: openGithubSettings } : undefined },
     target: merges ? { value: target, onChange: pickTarget } : null,
     tray: {
       message: said ?? off ?? alone ?? behind,

@@ -42,6 +42,7 @@ const forkPr = {
   headRepository: "contributor/repo",
 };
 let listedPr = forkPr;
+const issueActions = { onPick: () => {}, onOpenSettings: () => {} };
 
 vi.mock("../../../platform/bridge/use-bridge", () => ({
   useBridgeStatus: () => "connected",
@@ -122,6 +123,7 @@ it.each(["Local", "Local GitHub", "Cloud"])(
               readKey: '["user","org","example/repo","example","repo"]',
             })
           : createElement(CreateFromSource, {
+              issueActions,
               ...props,
               project: {
                 id: "fixture",
@@ -184,6 +186,7 @@ it("selects the exact Local fork PR source with a same-named base branch", async
   await act(async () =>
     root.render(
       createElement(CreateFromSource, {
+        issueActions,
         onChange,
         value: null,
         project: {
@@ -254,10 +257,10 @@ it("updates the selected Local pull request head and target after its PR list re
       },
     },
   };
-  await act(async () => root.render(createElement(CreateFromSource, props)));
+  await act(async () => root.render(createElement(CreateFromSource, { ...props, issueActions })));
   expect(onChange).not.toHaveBeenCalled();
   listedPr = { ...forkPr, headSha: "c".repeat(40), baseBranch: "release" };
-  await act(async () => root.render(createElement(CreateFromSource, props)));
+  await act(async () => root.render(createElement(CreateFromSource, { ...props, issueActions })));
   expect(onChange).toHaveBeenCalledExactlyOnceWith({
     ...props.value,
     localPullRequest: {

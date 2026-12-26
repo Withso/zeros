@@ -151,9 +151,18 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
   await expect(
     dialog.getByRole("tab", { name: "GitHub branches", exact: true }),
   ).toHaveAttribute("data-state", "active");
-  await expect(
-    dialog.getByRole("tab", { name: "Issues", exact: true }),
-  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: "Issues", exact: true }).click();
+  await dialog.getByRole("searchbox", { name: "Search sources" }).fill("safari");
+  await dialog.getByRole("button", { name: /^#128 · / }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card.locator("[data-attachment-pill]")).toHaveText("issue-128.md");
+  await expect(editor).toContainText("Work on issue #128");
+  await expect(editor).toBeFocused();
+  await expect(source).toHaveAttribute("aria-label", "Create from GitHub branch: main");
+  await editor.fill("");
+  check("An issue goes into the message and leaves the branch as it was", true);
+  await source.click();
+  await dialog.getByRole("tab", { name: "GitHub branches", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "main Default", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");

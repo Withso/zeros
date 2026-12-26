@@ -238,6 +238,33 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     expect(api.editor!.state.selection.from).toBe(3);
   });
 
+  it("puts a file and its words in place of the words, and takes both back in one step", async () => {
+    await render(cwd);
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "issue-1.md", text: "x", after: "Work on issue #1" }, { instead: () => true }); });
+    const { doc, selection } = api.editor!.state;
+    expect([doc.childCount, api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name), selection.empty, selection.to]).toEqual([1, "Work on issue #1", ["issue-1.md"], true, doc.content.size - 1]);
+    act(() => { api.editor!.commands.undo(); });
+    expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments]).toEqual(["draft", []]);
+  });
+
+  it("keeps the files that aren't replaced", async () => {
+    await render(cwd);
+    act(() => { api.clear(); });
+    for (const name of ["notes.md", "issue-1.md", "log.txt"]) act(() => { api.insertTextAttachment({ sourceKey: name, name, text: "x", ...(name === "issue-1.md" && { after: "Work on issue #1" }) }, { atEnd: true }); });
+    act(() => { api.insertTextAttachment({ sourceKey: "issue-2.md", name: "issue-2.md", text: "y", after: "Work on issue #2" }, { instead: ({ name, sourceKey }) => name === "issue-1.md" && sourceKey === name }); });
+    expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name)]).toEqual(["Work on issue #2", ["notes.md", "log.txt", "issue-2.md"]]);
+  });
+
+  it("swaps the file under its key without a moment in which neither is there", async () => {
+    await render(cwd);
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "a.md", text: "x" }); });
+    const seen: string[][] = [], look = () => { seen.push(api.serialize()!.attachments.map(({ name }) => name)); };
+    api.editor!.on("update", look);
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "b.md", text: "x" }, { atEnd: true }); });
+    api.editor!.off("update", look);
+    expect(seen).toEqual([["b.md"]]);
+  });
+
   it("appends text literally, never as HTML", async () => {
     await render(cwd);
     act(() => api.appendText("\n\nsrc/<p>a.ts:L2", { focus: false }));
