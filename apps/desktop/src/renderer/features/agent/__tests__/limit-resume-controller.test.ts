@@ -7,6 +7,7 @@ import type { AgentMessage } from "@zeros/protocol/agent-messages";
 const f = vi.hoisted(() => ({ on: true, listeners: new Set<() => void>(), archived: [] as unknown[], bridge: "connected", retry: vi.fn(async (..._args: unknown[]) => {}),
   sessions: {
     getCloseActivity: vi.fn(() => ({ running: false, queuedCount: 0 })), hydrateChat: vi.fn(async () => {}), ensureSession: vi.fn(async (_id: string, ..._rest: unknown[]) => {}),
+    loadIntoChat: vi.fn(async (_id: string, ..._rest: unknown[]) => true),
     recoverCloudPrompt: vi.fn(async () => false), getSession: vi.fn((_id: string): unknown => undefined),
   } }));
 vi.mock("../sessions-hooks", () => ({ useAgentSessions: () => f.sessions }));
@@ -38,6 +39,7 @@ beforeEach(() => {
   useWorkspaceStore.setState({ chats: [chat] as never });
   useSessionsStore.setState({ sessions: { chat: { ...BLANK, agentId: "claude", cwd: FOLDER, status: "streaming", transcriptState: "resident", messages: [], sessionId: "live" } } });
   f.sessions.getSession.mockImplementation((id: string) => useSessionsStore.getState().sessions[id]);
+  f.sessions.loadIntoChat.mockImplementation(async (id: string) => { useSessionsStore.getState().patchSession(id, { sessionId: "live", status: "ready" }); return true; });
 });
 afterEach(() => { unmount(); vi.useRealTimers(); });
 const end = (turnId = "turn") => act(async () => {
@@ -65,6 +67,7 @@ it("starts the agent of a chat that was closed over a restart, and waits for the
   f.sessions.hydrateChat.mockImplementation(async () => {
     useSessionsStore.getState().setSession("chat", { ...BLANK, agentId: "claude", cwd: FOLDER, status: "idle", transcriptState: "resident", messages: stopped("turn") });
   });
+  f.sessions.loadIntoChat.mockImplementation(async () => false);
   f.sessions.ensureSession.mockImplementation(async () => { useSessionsStore.getState().patchSession("chat", { sessionId: "new", status: "ready" }); });
   mount();
   await vi.advanceTimersByTimeAsync(5 * LIMIT_RESUME_TICK_MS);
@@ -73,6 +76,22 @@ it("starts the agent of a chat that was closed over a restart, and waits for the
   await vi.advanceTimersByTimeAsync(2 * LIMIT_RESUME_TICK_MS);
   expect(f.sessions.ensureSession).toHaveBeenCalledExactlyOnceWith("chat", "claude", expect.objectContaining({ cwd: FOLDER }));
   expect(f.retry).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["on its agent", { status: "failed" }, 1],
+  ["after a restart", { status: "ready", turnFailed: true }, 1],
+  ["in a cloud workspace", { status: "ready", foregroundTurnId: "turn", cloudOutbox: { rows: [], states: { turn: "failed" }, pendingCount: 0, waiting: false } }, 1],
+  ["with an answer", { status: "ready" }, 0],
+  ["while the setting is off", { status: "failed" }, 0],
+] as const)("reads a chat again once that let go of its messages when its turn ended %s", async (name, end, reads) => {
+  f.on = name !== "while the setting is off";
+  mount();
+  await act(async () => {
+    useSessionsStore.getState().patchSession("chat", { ...end, transcriptState: "cold", messages: [] } as never);
+    await vi.advanceTimersByTimeAsync(10 * LIMIT_RESUME_TICK_MS);
+  });
+  expect(f.sessions.hydrateChat).toHaveBeenCalledTimes(reads);
 });
 
 it("gives up when the workspace was archived, and when the setting is turned off", async () => {
