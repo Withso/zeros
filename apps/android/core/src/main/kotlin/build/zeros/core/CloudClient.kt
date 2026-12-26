@@ -9,6 +9,12 @@ import build.zeros.core.chat.HistoryRequest
 import build.zeros.core.chat.MessageChanges
 import build.zeros.core.chat.MessagePage
 import build.zeros.core.link.LinkTicket
+import build.zeros.core.send.Posted
+import build.zeros.core.send.PromptList
+import build.zeros.core.send.PromptReply
+import build.zeros.core.send.StopBody
+import build.zeros.core.send.StopReply
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import java.io.IOException
@@ -96,6 +102,55 @@ public class CloudClient(
         return ask(HttpRequest("POST", url, headers, body), LinkTicket.serializer())
     }
 
+    /** Sends one message. It never throws, because what an answer proves decides what becomes of the message. */
+    internal suspend fun post(
+        chat: ChatAddress,
+        messageId: String,
+        body: String,
+    ): Posted =
+        try {
+            val reply = send(HttpRequest("POST", prompts(chat.workspace), JSON, body.encodeToByteArray()))
+            val receipt = WireJson.decodeFromString<PromptReply>(reply.body.decodeToString()).receipt
+            // Any other one says nothing about this message.
+            val isIts = receipt.chatId == chat.chatId && receipt.userMessageId == messageId
+            if (isIts) Posted.Accepted(receipt) else Posted.Lost
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            Posted.of(failure)
+        }
+
+    /** The messages of everyone after [after], the oldest first, without what they say. */
+    internal suspend fun prompts(
+        chat: ChatAddress,
+        after: Long,
+        limit: Int = 100,
+    ): PromptList {
+        val query = "chatId=${encoded(chat.chatId)}&after=$after&limit=$limit&includePayload=false"
+        val headers = HEADERS + PROMPT_ENDS
+        return ask(HttpRequest("GET", "${prompts(chat.workspace)}?$query", headers), PromptList.serializer())
+    }
+
+    /** Ends every message of the session that was sent up to [epoch]. Returns the epoch after that. */
+    internal suspend fun stop(
+        chat: ChatAddress,
+        epoch: Long,
+    ): Long {
+        val body = WireJson.encodeToString(StopBody(chat.chatId, "$epoch")).encodeToByteArray()
+        return ask(HttpRequest("POST", "${prompts(chat.workspace)}/stop", JSON, body), StopReply.serializer()).epoch
+    }
+
+    /** Starts a workspace that sleeps or failed. One that is broken needs a recovery, where the server offers that. */
+    internal suspend fun start(
+        workspace: WorkspaceAddress,
+        isRecovery: Boolean,
+    ): Workspace {
+        val url = "$workspaces/${encoded(workspace.workspaceId)}/${if (isRecovery) "recover" else "start"}"
+        return ask(HttpRequest("POST", url, JSON, ByteArray(0)), WorkspaceResponse.serializer()).workspace
+    }
+
+    private fun prompts(workspace: WorkspaceAddress) = "$workspaces/${encoded(workspace.workspaceId)}/prompts"
+
     private suspend fun <T> history(
         workspace: WorkspaceAddress,
         request: HistoryRequest,
@@ -172,6 +227,15 @@ public class CloudClient(
             mapOf(
                 "X-Zeros-Team-Sharing" to "1",
                 "X-Zeros-Client-Features" to "workspace-title-code-points",
+            )
+
+        val JSON = HEADERS + ("Content-Type" to "application/json")
+
+        /** Without them, the server doesn't say why a message ended. */
+        val PROMPT_ENDS =
+            mapOf(
+                "X-Zeros-Client-Features" to
+                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
             )
 
         /** Without it, a workspace of several repositories refuses the connection. */

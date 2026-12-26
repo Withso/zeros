@@ -1,5 +1,6 @@
 package build.zeros.core
 
+import build.zeros.core.trouble.LostWork
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -79,6 +80,8 @@ public data class Workspace(
     val chatEdits: Int? = null,
     /** It failed, and starting it can still bring it back. */
     val recoverable: Boolean? = null,
+    /** What a restart couldn't bring back. Null for everyone but the creator. */
+    val lostWork: LostWork? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?

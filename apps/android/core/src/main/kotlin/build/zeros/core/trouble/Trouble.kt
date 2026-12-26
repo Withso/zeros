@@ -27,10 +27,10 @@ public sealed interface Trouble {
         /** Opens the sign-in page of the tool. */
         SignIn,
 
-        /** `POST .../start` */
+        /** The workspace's `start`. */
         Start,
 
-        /** `POST .../recover` */
+        /** The workspace's `recover`. */
         Recover,
 
         Show,
