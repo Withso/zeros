@@ -43,6 +43,7 @@ struct SessionScreen: View {
             .sheet(item: $model.sheet) { $0.content().sessionOver(model, inSheet: true) }
             .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
+            .environment(model)
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
             // again, when the workspace sends what it still waits on.
             .task(id: scenePhase == .background ? nil : model.listensTo) {
