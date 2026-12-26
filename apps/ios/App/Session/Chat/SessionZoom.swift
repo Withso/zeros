@@ -9,7 +9,7 @@ struct SessionZoom: UIViewRepresentable {
     let isShown: Bool
     let tap: () -> Void
 
-    func makeUIView(context: Context) -> SessionZoomView { SessionZoomView() }
+    func makeUIView(context: Context) -> SessionZoomView { SessionZoomView(frame: .zero) }
 
     func updateUIView(_ view: SessionZoomView, context: Context) {
         view.tap = tap
@@ -24,8 +24,8 @@ final class SessionZoomView: UIScrollView, UIScrollViewDelegate {
     /// The size the picture was last laid out for.
     private var laidOut = CGSize.zero
 
-    init() {
-        super.init(frame: .zero)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         delegate = self
         contentInsetAdjustmentBehavior = .never
         showsHorizontalScrollIndicator = false

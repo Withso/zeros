@@ -12,7 +12,7 @@ struct SessionCodeView: UIViewRepresentable {
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 13
     @Environment(\.colorSchemeContrast) private var contrast
 
-    func makeUIView(context: Context) -> SessionCodeScroll { SessionCodeScroll() }
+    func makeUIView(context: Context) -> SessionCodeScroll { SessionCodeScroll(frame: .zero) }
 
     func updateUIView(_ view: SessionCodeScroll, context: Context) {
         view.show(text, language: language, line: line, size: size, strongNumbers: contrast == .increased)
@@ -64,8 +64,8 @@ final class SessionCodeScroll: UIScrollView {
     /// It hasn't gone to its line yet.
     private var arrives = false
 
-    init() {
-        super.init(frame: .zero)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         backgroundColor = .clear
         // One way at a time, so reading down doesn't slide to the side.
         isDirectionalLockEnabled = true

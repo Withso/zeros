@@ -123,8 +123,6 @@ nonisolated struct SessionFilePlaces: Equatable, Sendable {
         return String(name[name.index(after: dot)...])
     }
 
-    /// "4 KB".
-    static func size(_ bytes: Int) -> String {
-        Int64(max(0, bytes)).formatted(.byteCount(style: .file, spellsOutZero: false))
-    }
+    /// "4 KB". Apple's newer format writes "4 kB".
+    static func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(max(0, bytes)), countStyle: .file) }
 }

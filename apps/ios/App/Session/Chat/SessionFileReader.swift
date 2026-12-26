@@ -164,6 +164,11 @@ nonisolated struct SessionDataAddress: Equatable, Sendable {
     /// `image/png`; nil when the text doesn't say.
     let type: String?
 
+    init(data: Data, type: String?) {
+        self.data = data
+        self.type = type
+    }
+
     init?(_ text: String) {
         guard text.utf8.count <= SessionFileReader.mostPictureBytes / 3 * 4 + 200 else { return nil }
         guard text.hasPrefix("data:") else {
