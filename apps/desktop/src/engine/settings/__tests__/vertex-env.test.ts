@@ -33,7 +33,6 @@ describe("Local Google Cloud route", () => {
       VERTEX_REGION_CLAUDE_HAIKU_4_5: "europe-west1",
       GOOGLE_CLOUD_QUOTA_PROJECT: "untrusted-project",
       GCE_METADATA_HOST: "untrusted.example.test",
-      ANTHROPIC_GOOGLE_CLOUD_BASE_URL: "https://untrusted.example.test",
       GOOGLE_CLIENT_ID: "the-app-under-development",
       GOOGLE_CLOUD_STORAGE_BUCKET: "the-app-under-development",
       ANTHROPIC_API_KEY: "synthetic-api-key",
@@ -81,7 +80,8 @@ describe("Local Google Cloud route", () => {
 
   it("keeps a key file and endpoint the person saved in Zeros", () => {
     vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", "/computer/key.json");
-    const saved = { GOOGLE_APPLICATION_CREDENTIALS: "/saved/key.json", ANTHROPIC_VERTEX_BASE_URL: "https://proxy.example.test" };
+    const saved = { GOOGLE_APPLICATION_CREDENTIALS: "/saved/key.json", ANTHROPIC_VERTEX_BASE_URL: "https://proxy.example.test",
+      ANTHROPIC_GOOGLE_CLOUD_BASE_URL: "https://proxy.example.test" };
     const env: Record<string, string> = { ...saved };
     applyVertexEnv(env, true, { picked: true, project: "fixture-project" });
     expect(env).toMatchObject(saved);
