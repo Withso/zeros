@@ -207,6 +207,33 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
       "A page choice made while history is pending remains selected after authority settles",
       true,
     );
+
+    // The page left for the one an undo or redo shows can be chosen again at once.
+    await picker.click();
+    await page.getByRole("menuitem", { name: "New page", exact: true }).click();
+    await assertEmptyPage("Page 2");
+    await holdHistory("undo");
+    await releaseHistory();
+    await expect(picker).toHaveAccessibleName("Page: Page 1");
+    const firstPage = (await confirmed()).activePageId;
+    await holdHistory("redo");
+    await assertEmptyPage("Page 2");
+    await picker.click();
+    await page
+      .getByRole("menuitemradio", { name: "Page 1", exact: true })
+      .click();
+    await expect(picker).toHaveAccessibleName("Page: Page 1");
+    await expect(
+      page.locator('[data-design-frame="page-1/home.html"]'),
+    ).toBeVisible();
+    await releaseHistory();
+    await expect.poll(async () => (await persisted()).pages.length).toBe(2);
+    await expect(picker).toHaveAccessibleName("Page: Page 1");
+    expect((await confirmed()).activePageId).toBe(firstPage);
+    check(
+      "The page left for the one a running redo shows can be chosen again at once",
+      true,
+    );
   } finally {
     await page.evaluate(() => window.__zerosHarnessPages?.releaseHistory?.());
     await visitPageStorage(page);

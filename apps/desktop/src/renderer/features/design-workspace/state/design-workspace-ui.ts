@@ -353,7 +353,7 @@ interface DesignWorkspaceUiStore {
   byWorkspace: Record<string, DesignWorkspaceViewState>;
   bindDirectory(workspaceId: string, directoryId: string): void;
   bindPages(workspaceId: string, directoryId: string | undefined, pages: readonly DesignPageSummary[]): void;
-  setActivePage(workspaceId: string, pageId: string, directoryId?: string, options?: { user?: boolean }): void;
+  setActivePage(workspaceId: string, pageId: string, directoryId?: string, options?: { user?: boolean; again?: boolean }): void;
   setSelectedFrame(workspaceId: string, frame: string | null, owner?: DesignPageOwner): void;
   setSelection(
     workspaceId: string,
@@ -461,7 +461,10 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
       if (!designPageIdSchema.safeParse(pageId).success) return;
       set(state => {
         const previous = state.byWorkspace[workspaceId];
-        if (!previous || (directoryId !== undefined && previous.directoryId !== directoryId) || previous.activePageId === pageId) return state;
+        if (!previous || (directoryId !== undefined && previous.directoryId !== directoryId)) return state;
+        // Chosen again while an undo shows another page: the choice is newer than that undo.
+        if (previous.activePageId === pageId) return options?.again ? { byWorkspace: { ...state.byWorkspace,
+          [workspaceId]: { ...previous, ownerRevision: ++nextOwnerRevision, pageNavigationEvent: ++nextPageNavigationEvent } } } : state;
         const memory = { ...previous.byPage };
         if (previous.activePageId) memory[previous.activePageId] = pageView(previous);
         const active = savedPage(memory, pageId) ?? pageView(DEFAULT_DESIGN_WORKSPACE_VIEW);
