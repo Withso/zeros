@@ -222,6 +222,7 @@ final class ChatRegistry {
     let connection: HomeConnection
     var online: Bool { connection.online }
     private var valid = true
+    private let began: Date
     /// The live connection of each workspace, for requests and for its news.
     let bridges: WorkspaceBridges
 
@@ -238,6 +239,7 @@ final class ChatRegistry {
         self.findSummary = findSummary ?? { _ in }
         self.cache = cache
         self.capacity = max(1, capacity)
+        began = now()
         bridges = WorkspaceBridges { try await transport.openBridge($0) }
     }
 
@@ -250,7 +252,8 @@ final class ChatRegistry {
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
-        if recent.count > capacity { recent.removeFirst() }
+        // One whose message still waits for its files sends it first.
+        if recent.count > capacity, let oldest = recent.firstIndex(where: { !$0.composer.isLeaving }) { recent.remove(at: oldest) }
         entries[key] = WeakStore(store: store)
         return store
     }
@@ -307,6 +310,12 @@ final class ChatRegistry {
             guard let store = entry.store, store.draft.isEmpty else { continue }
             store.draft = drafts.text(key)
         }
+        // Files wait beside the words. What no message needs any more, an earlier launch left behind.
+        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] where !draft.items.isEmpty {
+            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
+            drafts.keep(drafts.text(key), files: true, for: key)
+        }
+        try? await cache.attachments.sweep(owner.account, before: began)
     }
 
     /// Chats with messages saved from an earlier launch keep going without being opened.
