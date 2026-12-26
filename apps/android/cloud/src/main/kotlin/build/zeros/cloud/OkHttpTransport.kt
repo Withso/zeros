@@ -50,7 +50,10 @@ public class OkHttpTransport :
     /** A ping that isn't answered in time ends the socket. */
     private val sockets = client.newBuilder().pingInterval(PING_SECONDS, TimeUnit.SECONDS).build()
 
-    override suspend fun send(request: HttpRequest): HttpResponse = client.newCall(request.outgoing().build()).reply()
+    override suspend fun send(request: HttpRequest): HttpResponse {
+        val patient = request.patience?.let { client.newBuilder().readTimeout(it).build() } ?: client
+        return patient.newCall(request.outgoing().build()).reply()
+    }
 
     override fun lines(request: HttpRequest): Flow<String> =
         callbackFlow {

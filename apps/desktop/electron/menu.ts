@@ -8,6 +8,7 @@ import { devToolsAccelerator, toggleDevTools } from "./devtools";
 import { editHistoryItem } from "./edit-history";
 import { emitEvent, getMainWindow } from "./ipc/events";
 import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
+import type { SideCommand } from "./side-key";
 import {
   getUpdaterStatus,
   installStagedUpdate,
@@ -35,7 +36,7 @@ export function updateMenuItemView(status: UpdaterStatusSnapshot): {
 }
 
 /** Commands the renderer runs for these items (menu-app-commands.ts). */
-type MenuAppCommand = "settings" | "toggle-sidebar" | "toggle-right-panel";
+type MenuAppCommand = "settings" | SideCommand;
 
 function appCommandItem(
   label: string,
@@ -48,14 +49,9 @@ function appCommandItem(
     accelerator,
     // The window owns this key (the Design canvas can bold text with it); the
     // menu only shows it. macOS ignores this option and sends the presses the
-    // window's page doesn't see, so `fromKey` lets the renderer apply its rule.
+    // window's page doesn't see.
     ...(options.windowOwnsKey ? { registerAccelerator: false } : {}),
-    click: (_item, _window, event) => {
-      emitEvent("menu-app-command", {
-        command,
-        fromKey: event?.triggeredByAccelerator === true,
-      });
-    },
+    click: () => emitEvent("menu-app-command", { command }),
   };
 }
 
@@ -231,6 +227,7 @@ export function installAppMenu(): void {
         submenu: [
           appCommandItem("Toggle Sidebar", "CmdOrCtrl+B", "toggle-sidebar", { windowOwnsKey: true }),
           appCommandItem("Toggle Right Panel", "Alt+CmdOrCtrl+B", "toggle-right-panel", { windowOwnsKey: true }),
+          appCommandItem("Toggle Sidebar and Right Panel", "CmdOrCtrl+.", "toggle-both-sides", { windowOwnsKey: true }),
           { type: "separator" },
           {
             label: "Toggle Developer Tools",

@@ -1,0 +1,107 @@
+import Foundation
+import ZerosCore
+
+/// The few requests that the buttons on a trouble's card need, beside sending a message.
+nonisolated protocol SessionTroubleRequests: Sendable {
+    /// Wakes a stopped workspace.
+    func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
+    /// Starts a failed workspace again. The server refuses it (`workspace_not_recoverable`) where that can't help.
+    func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
+    /// You have seen that a rebuilt workspace lost work.
+    func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
+    /// Begins your sign-in to a connected tool, by the tool's id, and answers with the page to open.
+    func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL
+}
+
+/// Reading scripts in tests that never use these. `@concurrent`, because an actor that takes one of these from here crashes
+/// as it is called when Xcode 27.0 built it.
+extension SessionTroubleRequests {
+    @concurrent nonisolated func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        throw ShellError.missingFixture
+    }
+
+    @concurrent nonisolated func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        throw ShellError.missingFixture
+    }
+
+    @concurrent nonisolated func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        throw ShellError.missingFixture
+    }
+
+    @concurrent nonisolated func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {
+        throw ShellError.missingFixture
+    }
+}
+
+extension LiveTransport {
+    func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        try await change(.start, "start", key)
+    }
+
+    func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        try await change(.recover, "recover", key)
+    }
+
+    func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        try await change(.dismissLostWork, "lost-work/dismiss", key)
+    }
+
+    /// A change that needs no words of its own. The answer is the workspace as the server has it now.
+    private func change(_ route: CloudReadRoute, _ path: String,
+                        _ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        let request = try Self.post([String: String](), to: workspace(key).appending(path: path))
+        let result: CloudWorkspaceResponse = try await read(route, request, key.account)
+        guard result.workspace.id == key.workspaceID, result.workspace.organizationId == key.organizationID else {
+            throw ShellError.mismatchedOwner
+        }
+        return result
+    }
+
+    /// The server signs in to a tool as it is set up now, so its settings are read first and sent back as they are.
+    func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {
+        guard UUID(uuidString: owner.organizationID) != nil else { throw ShellError.mismatchedOwner }
+        let tools = api.appending(path: "v1/organizations").appending(component: owner.organizationID)
+            .appending(component: "extensions")
+        let list = URLRequest(url: tools.appending(queryItems: [URLQueryItem(name: "kind", value: "mcp")]))
+        let listed: SessionToolList = try await read(.tools, list, owner.account)
+        guard let tool = listed.extensions.first(where: { $0.id.lowercased() == server.lowercased() }) else {
+            throw CloudRefusal(status: 404, code: "not_found")
+        }
+        let start = SessionToolSignInRequest(config: tool.config, extensionId: tool.id, expectedRevision: tool.revision)
+        let request = try Self.post(start, to: tools.appending(path: "mcp/oauth/start"))
+        let reply: SessionToolSignIn = try await read(.toolSignIn, request, owner.account)
+        guard reply.authorizationUrl.scheme?.lowercased() == "https", reply.authorizationUrl.host() != nil else {
+            throw CloudReadFailure.unavailable
+        }
+        return reply.authorizationUrl
+    }
+
+    private static func post(_ body: some Encodable, to url: URL) throws -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key")
+        request.httpBody = try JSONEncoder().encode(body)
+        return request
+    }
+}
+
+/// The organization's connected tools, of which only what a sign-in sends back is read.
+nonisolated struct SessionToolList: Decodable, Sendable {
+    struct Tool: Decodable, Sendable {
+        let id: String
+        let revision: Int
+        let config: CloudJSONValue
+    }
+    let extensions: [Tool]
+}
+
+nonisolated struct SessionToolSignInRequest: Encodable, Sendable {
+    let config: CloudJSONValue
+    let extensionId: String
+    let expectedRevision: Int
+}
+
+nonisolated struct SessionToolSignIn: Decodable, Sendable {
+    let authorizationUrl: URL
+}

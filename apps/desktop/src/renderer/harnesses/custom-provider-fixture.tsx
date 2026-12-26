@@ -7,6 +7,7 @@ import type {
 import { Button } from "../shared/ui";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { BedrockConnectionFields } from "../features/settings/bedrock-connection-fields";
+import { VertexConnectionFields } from "../features/settings/vertex-connection-fields";
 import { ProviderConnectionDialog } from "../features/settings/provider-connection-dialog";
 
 const query = new URLSearchParams(location.search);
@@ -101,7 +102,7 @@ async function manage(command: CodexProviderCommand): Promise<ProviderResult> {
 
 export function CustomProviderFixture() {
   const [open, setOpen] = useState(true);
-  const [selected, setSelected] = useState(false);
+  const [selected, setSelected] = useState<"bedrock" | "vertex" | null>(null);
   const claude = query.get("providers") === "claude",
     cloud = query.has("cloud");
   return (
@@ -113,22 +114,40 @@ export function CustomProviderFixture() {
         open={open}
         onOpenChange={setOpen}
         method="account"
-        onMethodChange={() => setSelected(false)}
+        onMethodChange={() => setSelected(null)}
         connected
         busy={false}
         codexProviders={!claude && !cloud ? manage : undefined}
-        bedrock={
+        claudeRoutes={
           claude && !cloud
-            ? {
-                selected,
-                fields: onSaved => (
-                  <BedrockConnectionFields onSaved={onSaved}
-                    adding={!selected}
-                    needsAttention={false}
-                    onSave={async () => setSelected(true)}
-                  />
-                ),
-              }
+            ? [
+                {
+                  id: "bedrock",
+                  description: "Use AWS credentials from this computer.",
+                  selected: selected === "bedrock",
+                  detail: "AWS credentials",
+                  fields: onSaved => (
+                    <BedrockConnectionFields onSaved={onSaved}
+                      adding={selected !== "bedrock"}
+                      needsAttention={false}
+                      onSave={async () => setSelected("bedrock")}
+                    />
+                  ),
+                },
+                {
+                  id: "vertex",
+                  description: "Use Google Cloud credentials from this computer.",
+                  selected: selected === "vertex",
+                  detail: "my-project-123",
+                  fields: onSaved => (
+                    <VertexConnectionFields onSaved={onSaved}
+                      adding={selected !== "vertex"}
+                      needsAttention={query.has("signedOut")}
+                      onSave={async () => setSelected("vertex")}
+                    />
+                  ),
+                },
+              ]
             : undefined
         }
       >

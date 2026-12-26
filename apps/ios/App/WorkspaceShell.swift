@@ -113,6 +113,7 @@ struct WorkspaceShell: View {
                                 visibleChat: nil)
                 }
             }
+            if let sample = SessionSample.chosen { await open(sample) }
             // Access to the workspace you can send in ends while the app is open, as on the Home board's No longer available.
             if ProcessInfo.processInfo.arguments.contains("-fixture-workspace-removed") {
                 Task {
@@ -155,6 +156,28 @@ struct WorkspaceShell: View {
         }
     }
 }
+
+#if DEBUG
+extension WorkspaceShell {
+    /// Opens the sample's chat over its workspace, as after two taps.
+    fileprivate func open(_ sample: SessionSample) async {
+        let workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
+        let chat = ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)
+        path = [.workspace(workspace)]
+        for _ in 0..<100 where scope.workspaces.session(chat) == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        guard scope.authorizes(.chat(chat)) else { return }
+        scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
+        if !sample.draft.isEmpty { scope.chats.store(for: chat)?.draft = sample.draft }
+        path = [.chat(chat)]
+        if sample.reconnecting { scope.chats.connection.stream(away: true) }
+        if !sample.online {
+            // Once the chat was read, as when the network goes while you look at it.
+            try? await Task.sleep(for: .seconds(1))
+            scope.chats.connectivity(online: false)
+        }
+    }
+}
+#endif
 
 extension WorkspaceShell {
     /// One of the two places with what opens over it, also over its bar, so only the place you are in has a path.
@@ -202,18 +225,31 @@ extension WorkspaceShell {
                     withTransaction(swap) { path[path.count - 1] = .chat(chat) }
                     return true
                 }
+            case .workspace(let key) where SessionDesign.isOn:
+                SessionOpener(scope: scope, key: key) { chat in
+                    guard path.last == .workspace(key), scope.authorizes(.chat(chat)) else { return }
+                    // The chat takes this screen's place where it stands, as one screen.
+                    var swap = Transaction()
+                    swap.disablesAnimations = true
+                    withTransaction(swap) { path[path.count - 1] = .chat(chat) }
+                }
             case .workspace(let key):
                 WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
                                   open: { path.append($0) })
             case .chat(let key):
                 if let store = scope.chats.store(for: key) {
-                    TranscriptScreen(store: store, workspaces: scope.workspaces,
-                                     showStatus: { sheet = .status(key.workspace) },
-                                     select: { next in
+                    let showStatus = { sheet = .status(key.workspace) }
+                    let select = { (next: ChatCacheKey) in
                         guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
                         path[path.count - 1] = .chat(next)
-                    })
-                    .id(key)
+                    }
+                    if SessionDesign.isOn {
+                        SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select).id(key)
+                            .onAppear { scope.chats.shown(key) }
+                    } else {
+                        TranscriptScreen(store: store, workspaces: scope.workspaces, showStatus: showStatus, select: select)
+                            .id(key)
+                    }
                 }
             }
         } else {

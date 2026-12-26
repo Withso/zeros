@@ -105,6 +105,7 @@ export function AgentModelPicker({
     <AgentModelMenu
       agents={agents}
       agentsFailed={agentsFailed}
+      onReadAgents={onOpen}
       offered={offered}
       onManageOffered={onManageOffered}
       initialize={initialize}

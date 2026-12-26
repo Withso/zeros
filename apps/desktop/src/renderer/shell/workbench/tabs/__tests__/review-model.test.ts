@@ -22,6 +22,7 @@ import {
   recencyLabel,
   relTime,
   reviewActionBlockReason,
+  partialChecksNote,
   summarizeChecks,
   reviewCommentViewer,
 } from "../review-model";
@@ -223,6 +224,26 @@ describe("checks buckets + summary", () => {
     });
   });
 
+  it("never says every check passed from a list the token can't read in full, unless GitHub does", () => {
+    const partial: PrChecksResult = {
+      checks: [], deployments: [], total: 5, passed: 5, failed: 0, pending: 0, partial: { refused: [], unseen: [] },
+    };
+    for (const state of [undefined, "unstable", "blocked", "unknown"])
+      expect(summarizeChecks(partial, state)).toMatchObject({ tone: "none", label: "Some checks may be missing", fraction: "5/5" });
+    expect(summarizeChecks(partial, "clean")).toMatchObject({ tone: "success" });
+    expect(summarizeChecks({ ...partial, passed: 4, failed: 1 }, "unstable")).toMatchObject({ tone: "failure" });
+  });
+
+  it("says what a partial list leaves out and which permission would show more", () => {
+    expect(partialChecksNote({ refused: [], unseen: [] }, false))
+      .toBe("Some checks may be missing. This GitHub token can’t read every check.");
+    expect(partialChecksNote({ refused: ["actions", "statuses"], unseen: ["ci-ok"] }, false)).toBe(
+      "Some checks may be missing. This GitHub token can’t read every check. " +
+      "Give it read access to Actions and Commit statuses to show more. Required but not shown: ci-ok.");
+    expect(partialChecksNote({ refused: [], unseen: ["a", "b", "c", "d"] }, true)).toBe(
+      "A check hasn’t passed. This GitHub token can’t read every check. Required but not shown: a, b and 2 more.");
+  });
+
   it("hasPendingChecks reads both counters and rows", () => {
     expect(hasPendingChecks(null)).toBe(false);
     expect(
@@ -406,6 +427,31 @@ describe("derivePrStatusView", () => {
       waitForAllChecks: true,
     });
     expect([running.title, running.detail]).toEqual(["Checks running", "1 of 2 checks running"]);
+  });
+
+  it("keeps Merge with a list the token can't read in full, and reports what GitHub says about the rest", () => {
+    const view = (mergeableState: string, options: { waitForAllChecks?: boolean; unseen?: string[] } = {}) =>
+      derivePrStatusView({
+        pr: pr({ mergeableState, isMergeable: true }),
+        branch,
+        checks: { ...checks([check()]), partial: { refused: [], unseen: options.unseen ?? [] } },
+        timeline: [],
+        waitForAllChecks: options.waitForAllChecks,
+      });
+    expect(view("clean")).toMatchObject({ title: "Ready to merge", detail: null, tone: "success", done: "1 check passed" });
+    expect(view("unstable")).toMatchObject({
+      title: "Ready to merge", detail: "A check hasn’t passed", tone: "success", action: "merge", done: "1 check passed",
+    });
+    expect(view("clean", { waitForAllChecks: true }).title).toBe("Ready to merge");
+    expect(view("unstable", { waitForAllChecks: true })).toMatchObject({
+      title: "A check hasn’t passed", detail: "This GitHub token can’t show which", tone: "neutral",
+    });
+    expect(view("blocked", { unseen: ["ci-ok"] })).toMatchObject({
+      title: "Merge blocked",
+      blockers: [{ kind: "requirements", title: "Repository merge requirements aren’t met (not shown: ci-ok)" }],
+      done: "1 check passed · Some checks may be missing",
+    });
+    expect(view("blocked").blockers.map((b) => b.title)).toEqual(["Repository merge requirements aren’t met"]);
   });
 
   it("blocks Merge on a failing check and requested changes, each with Add to chat", () => {

@@ -39,6 +39,7 @@ const pull = {
 
 function fixture(
   respond: (path: string, init: RequestInit) => Response | Promise<Response>,
+  token = "synthetic-user-token",
 ) {
   const assertCurrent = vi.fn(async () => {});
   const fetch = vi.fn(
@@ -56,7 +57,7 @@ function fixture(
   );
   const api = new CloudGithubApi({
     apiBaseUrl: "https://api.github.com",
-    token: "synthetic-user-token",
+    token,
     assertCurrent,
     fetch,
   });
@@ -616,6 +617,96 @@ describe("cloud GitHub API", () => {
     ]);
     expect(result.expected).toEqual([{ name: "Preview deployment" }]);
   });
+  describe("with a fine-grained token that GitHub refuses the Checks API", () => {
+    const forbidden = () => Response.json({ message: "Resource not accessible by personal access token" }, { status: 403 });
+    const job = (id: number, name: string, conclusion: string | null) => ({
+      id, name, status: conclusion ? "completed" : "in_progress", conclusion, run_id: 1, steps: [],
+      html_url: `https://github.com/new-owner/project/actions/runs/1/job/${id}`,
+      started_at: "2026-01-01T00:00:00Z", completed_at: conclusion ? "2026-01-01T00:01:00Z" : null,
+    });
+    const paths: string[] = [];
+    const tokenFixture = (overrides: (path: string) => Response | undefined = () => undefined, token = "github_pat_fixture") => {
+      paths.length = 0;
+      return fixture((path) => {
+        paths.push(path);
+        const override = overrides(path);
+        if (override) return override;
+        if (path === "/repositories/42") return Response.json(repository);
+        if (path.includes("/check-runs")) return forbidden();
+        if (path.startsWith("/repositories/42/actions/runs?"))
+          return Response.json({ total_count: 2, workflow_runs: [{ id: 11, status: "completed" }, { id: 12, status: "in_progress" }] });
+        if (path.startsWith("/repositories/42/actions/runs/11/jobs"))
+          return Response.json({ total_count: 2, jobs: [job(101, "lint", "success"), job(103, "test", "failure")] });
+        if (path.startsWith("/repositories/42/actions/runs/12/jobs"))
+          return Response.json({ total_count: 1, jobs: [job(102, "build", null)] });
+        if (path.includes("/statuses"))
+          return Response.json([{ context: "ci/legacy", state: "success", target_url: null, description: null }]);
+        if (path === "/repositories/42/branches/main")
+          return Response.json({ protection: { required_status_checks: { contexts: ["test", "Preview deployment"], checks: [] } } });
+        if (path === "/repositories/42/rules/branches/main") return Response.json([]);
+        return Response.json(pull);
+      }, token);
+    };
+
+    it("lists the commit's Actions jobs and statuses, and says the list is partial", async () => {
+      const result = await tokenFixture().api.checks(target, 7, { partial: true });
+      expect(paths).toContain(`/repositories/42/actions/runs?head_sha=${head}&per_page=30`);
+      expect(result.checks).toEqual([
+        { name: "test", checkRunId: 103, status: "completed", conclusion: "failure", required: true, rerunnable: true,
+          detailsUrl: "https://github.com/new-owner/project/actions/runs/1/job/103",
+          startedAt: Date.parse("2026-01-01T00:00:00Z"), completedAt: Date.parse("2026-01-01T00:01:00Z") },
+        expect.objectContaining({ name: "build", checkRunId: 102, status: "in_progress", conclusion: null, completedAt: null }),
+        expect.objectContaining({ name: "lint", checkRunId: 101, conclusion: "success", required: false }),
+        expect.objectContaining({ name: "ci/legacy", conclusion: "success", required: false }),
+      ]);
+      expect(result).toMatchObject({ total: 4, passed: 2, failed: 1, pending: 1 });
+      expect(result.partial).toEqual({ refused: [], unseen: ["Preview deployment"] });
+      expect(result).not.toHaveProperty("expected");
+    });
+
+    it("names the permissions that would show more", async () => {
+      const { api } = tokenFixture((path) =>
+        path.includes("/actions/") || path.includes("/statuses") ? forbidden() : undefined);
+      const result = await api.checks(target, 7, { partial: true });
+      expect(result.checks).toEqual([]);
+      expect(result.partial).toEqual({ refused: ["actions", "statuses"], unseen: ["test", "Preview deployment"] });
+    });
+
+    it("keeps the refusal for a reader that can't tell a partial list from a whole one", async () => {
+      await expect(tokenFixture().api.checks(target, 7)).rejects.toMatchObject({ code: "github_cloud_access_denied" });
+      expect(paths.some((path) => path.includes("/actions/"))).toBe(false);
+    });
+
+    it("reads every job of a large run", async () => {
+      const { api } = tokenFixture((path) => {
+        if (!path.startsWith("/repositories/42/actions/runs/11/jobs")) return undefined;
+        const page = new URL(path, "https://api.github.com").searchParams.get("page");
+        return Response.json({ jobs: page === "1" ? Array.from({ length: 100 }, (_, i) => job(200 + i, `shard ${i}`, "success")) : [job(300, "report", "success")] });
+      });
+      expect((await api.checks(target, 7, { partial: true })).total).toBe(103);
+    });
+
+    it("keeps the whole list when GitHub allows it, as it does in a public repository", async () => {
+      const { api } = tokenFixture((path) =>
+        path.includes("/check-runs") ? Response.json({ total_count: 0, check_runs: [] }) : undefined);
+      const result = await api.checks(target, 7, { partial: true });
+      expect(result).not.toHaveProperty("partial");
+      expect(result.expected).toEqual([{ name: "test" }, { name: "Preview deployment" }]);
+      expect(paths.some((path) => path.includes("/actions/"))).toBe(false);
+    });
+
+    it("still fails for an outage, an organization sign-in and a refusal to any other connection", async () => {
+      const outage = tokenFixture((path) => path.includes("/actions/runs/12/jobs") ? new Response(null, { status: 502 }) : undefined);
+      await expect(outage.api.checks(target, 7, { partial: true })).rejects.toMatchObject({ code: "github_unavailable" });
+      const signIn = tokenFixture((path) =>
+        path.includes("/check-runs") ? new Response(null, { status: 403, headers: { "x-github-sso": "required; url=https://github.com/" } }) : undefined);
+      await expect(signIn.api.checks(target, 7, { partial: true })).rejects.toMatchObject({ code: "github_sso_required" });
+      const app = tokenFixture(undefined, "synthetic-user-token");
+      await expect(app.api.checks(target, 7, { partial: true })).rejects.toMatchObject({ code: "github_cloud_access_denied" });
+      expect(paths.some((path) => path.includes("/actions/"))).toBe(false);
+    });
+  });
+
   it("carries a plain-text reason only for runs that failed, were cancelled, timed out or failed to start", async () => {
     const run = (name: string, conclusion: string, output?: unknown) => ({
       name, status: "completed", conclusion, details_url: null, html_url: null, started_at: null, completed_at: null,

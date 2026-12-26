@@ -725,7 +725,10 @@
             ]
           }
         },
-        "cancelRequested": false
+        "cancelRequested": false,
+        "startFailed": true,
+        "cancelCause": "user",
+        "begun": true
       }
     ],
     "nextAfter": "1",

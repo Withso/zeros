@@ -120,6 +120,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["column", "sidebar", "workspace", "collapse"],
       },
       {
+        id: "toggle-both-sides",
+        label: "Toggle sidebar and right panel",
+        keys: ["⌘."],
+        keywords: ["both", "sides", "hide", "show", "focus", "zen", "full width"],
+      },
+      {
         id: "open-browser",
         label: "Open Browser",
         keys: ["⇧⌘B"],
