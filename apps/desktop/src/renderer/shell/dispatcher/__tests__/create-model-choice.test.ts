@@ -428,8 +428,11 @@ it("recovers a removed Cloud project's other text only after a current read", as
   expect(text()).toBe("For Site");
   s.stale = false;
   await show(null);
-  expect(texts()).toEqual(["For Site\n\nFor Shop"]);
-  expect(text()).toContain("For Shop");
+  expect(text()).toBe("For Site");
+  expect(texts()).toHaveLength(2);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect(texts()).toEqual(["For Shop"]);
+  expect(text()).toBe("For Shop");
 });
 
 const api: Row = { ...web, id: "acme/api", name: "api" };

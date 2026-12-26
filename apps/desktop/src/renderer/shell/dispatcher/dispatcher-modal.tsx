@@ -1,4 +1,4 @@
-import { createDraftTarget, createNoteOwner, onWorkspaceCreated, useCreateOpening } from "../../state/create-draft-target";
+import { createDraftTarget, createNoteOwner, onWorkspaceCreated, useCreateBusy, useCreateOpening } from "../../state/create-draft-target";
 import { useOrganizationProjects } from "../../state/use-organization-projects";
 // Create owns a draft before either a Local checkout or a cloud VM exists.
 // Project/source select its destination; attachment previews use app storage.
@@ -6,7 +6,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 import { useCreateOpenFocus } from "./create-open-focus";
 import { useSettingsEscape } from "../../features/settings/settings-escape";
 import { goBackInShellHistory } from "../shell-tabs-actions";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Cloud, Laptop } from "lucide-react";
 
 import { toast } from "../../shared/ui/primitives/elements";
@@ -134,7 +134,7 @@ import { CreatePage } from "./create-page";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
-import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts, parseCreateComposerDraftKey, type CreateComposerDraft, type CreateDraftScope, pendingCreateComposerDraftKey } from "../../state/create-composer-drafts";
+import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts, parseCreateComposerDraftKey, type CreateComposerDraft, type CreateDraftScope } from "../../state/create-composer-drafts";
 import { useCreateAttachmentPreview } from "./use-create-attachment-preview";
 import { cloudCreateConfiguration, missingCloudAgent, useCloudCreateAgents } from "./cloud-create-agents";
 
@@ -169,6 +169,8 @@ function resolveInitialProjectId(
   }
   return projects[0]?.id ?? null;
 }
+
+const subscribeDrafts = (listener: () => void) => createComposerDrafts.subscribe(listener);
 
 export function DispatcherPage(props: DispatcherPageProps) {
   const opening = useCreateOpening();
@@ -306,6 +308,7 @@ function ActiveDispatcherPage({
   const [projectDialog, setProjectDialog] = useState<"new" | "add" | null>(null);
   const [composerConfiguration, setComposerConfiguration] = useState<DispatcherComposerConfiguration>();
   const [busy, setBusy] = useState(false);
+  useCreateBusy(active && busy);
   // The page mounts each time Create opens; its prompt takes focus once.
   const openFocus = useCreateOpenFocus();
   const cloudCreateIntent = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -454,21 +457,31 @@ function ActiveDispatcherPage({
   };
   const draftOwner = draftOwnerFor(placement);
   const draftKey = draftKeyFor(placement);
-  // A project can disappear while a different text is in the box. Once the
-  // list is confirmed, use the same move as for the visible project. A Local
-  // removal has already put the words in the unassigned draft.
+  // A text that was out of sight when its project disappeared only ever
+  // fills an empty box. Clearing that box makes room for the next one.
+  const occupied = useSyncExternalStore(subscribeDrafts, () => !!draftKey && !!createComposerDrafts.get(draftKey));
   const [recovered, setRecovered] = useState(0);
   const refocusRecovered = useRef(false);
   useLayoutEffect(() => {
     if (!active || busy || !draftKey || !draftOwner || removed.holds) return;
+    // Resolve the shortcut before adopting an unassigned draft. Only the
+    // shortcut can join an existing text here. All other moves require space.
+    if (placement === "local" && !selectedProject) return;
+    const waiting = (key: string) => {
+      const project = parseCreateComposerDraftKey(key)?.project;
+      if (key === draftKey || !project) return false;
+      if (placement === "local") return !localProjects.some(row => row.repoRoot === project);
+      return cloud.listRead && !cloudUnread && cloudDraftProject && listedCloudProjects?.has(cloudDraftProject) && !listedCloudProjects.has(project);
+    };
+    const noted = placement === "local" ? createDraftTarget(null) : null;
+    const preferred = noted?.placement === "local" ? createComposerDraftKey(noted) : null;
     let moved = false;
-    if (placement === "local" && selectedProject) {
-      const pending = pendingCreateComposerDraftKey(draftKey);
-      if (pending) moved = createComposerDrafts.moveInto(pending, draftKey);
-    } else if (placement === "cloud" && cloud.listRead && !cloudUnread && cloudDraftProject && listedCloudProjects?.has(cloudDraftProject)) {
-      for (const key of createComposerDrafts.keysFor(draftOwner, placement)) {
-        const project = parseCreateComposerDraftKey(key)?.project;
-        if (project && !listedCloudProjects.has(project) && createComposerDrafts.moveInto(key, draftKey)) moved = true;
+    if (preferred && (waiting(preferred) || !noted?.project)) moved = createComposerDrafts.moveInto(preferred, draftKey);
+    else if (!createComposerDrafts.get(draftKey)) {
+      moved = !!createComposerDrafts.adoptPending(draftKey);
+      if (!moved) {
+        const next = createComposerDrafts.keysFor(draftOwner, placement).find(waiting);
+        if (next) moved = createComposerDrafts.carry(next, draftKey);
       }
     }
     if (moved) {
@@ -476,7 +489,7 @@ function ActiveDispatcherPage({
       refocusRecovered.current = !!document.activeElement?.closest("[data-dispatcher-composer] .ProseMirror");
       setRecovered(count => count + 1);
     }
-  }, [active, busy, draftKey, draftOwner, removed.holds, placement, selectedProject, localProjects, cloud.listRead, cloudUnread, cloudDraftProject, listedCloudProjects]);
+  }, [active, busy, draftKey, draftOwner, occupied, removed.holds, placement, selectedProject, localProjects, cloud.listRead, cloudUnread, cloudDraftProject, listedCloudProjects]);
   const choosePlacement = (next: CreatePlacement) => {
     if (next === placement || busy) return;
     const destination = draftKeyFor(next);

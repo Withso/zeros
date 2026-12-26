@@ -1,4 +1,4 @@
-import { createDraftTarget, editedCreateDraft } from "../../state/create-draft-target";
+import { createDraftTarget, editedCreateDraft, useCreateBusy } from "../../state/create-draft-target";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
@@ -102,7 +102,9 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const gone = last?.repositoryId && last.account === account && last.hostId === hostId && createDrafts.get(last) && !repositories.some(row => row.repositoryId === last.repositoryId) ? last : null;
   const goneFlow = gone && createFor(gone)?.snapshot().phase;
   /** Offline its list may be an old one, and a message on its way belongs to its own repository. */
-  const waits = !!gone && (!host?.connected || (!!goneFlow && goneFlow !== "failed"));
+  // While choosing a replacement, the unassigned slot may itself hold another text.
+  const waits = !!gone && (!host?.connected || (!!goneFlow && goneFlow !== "failed") ||
+    (!repository && !!createDrafts.get({ ...gone, repositoryId: null })));
   const shownId = waits ? gone.repositoryId : repository?.repositoryId ?? null;
   const scope = useMemo(() => ({ account, hostId, repositoryId: shownId }), [account, hostId, shownId]);
   const saved = !empty && createDrafts.get(scope) || EMPTY, { text } = saved;
@@ -136,6 +138,7 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const preview = useCreateAttachmentPreview(active, remoteDraftKey(scope));
   useSettingsEscape(active, () => { if (!preview.close()) goBackInShellHistory(); });
   const phase = flow?.snapshot().phase, busy = asking || phase === "running" || phase === "done";
+  useCreateBusy(active && busy);
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef<(hold: boolean) => void>(NOTHING);
   const composer = useComposerEditor({
@@ -181,23 +184,21 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       createDrafts.moveInto(scope, next);
     pick({ repositoryId });
   };
-  // Written before a repository was known, here or for another place.
-  useEffect(() => {
-    if (!scope.repositoryId || empty) return;
-    createDrafts.moveInto({ ...scope, repositoryId: null }, scope);
-  }, [scope, empty]);
-  // Where nobody may run an agent the box is hidden, so the words wait for the next repository.
+  // Move the visible text first. Unassigned and other removed drafts
+  // wait for an empty box, one at a time.
   useLayoutEffect(() => {
-    if (waits || (gone && empty)) return;
+    if (waits || empty || busy) return;
     if (gone) createDrafts.moveInto(gone, scope);
-    if (active && host?.connected && !empty && !busy && !gone) {
-      for (const from of createDrafts.projects(scope)) {
-        if (!repositories.some(row => row.repositoryId === from.repositoryId) && !createFor(from))
-          createDrafts.moveInto(from, scope);
+    else if (!createDrafts.get(scope)) {
+      const pending = { ...scope, repositoryId: null };
+      if (!createDrafts.moveInto(pending, scope) && active && host?.connected) {
+        const next = createDrafts.projects(scope).find(from =>
+          !repositories.some(row => row.repositoryId === from.repositoryId) && !createFor(from));
+        if (next) createDrafts.moveInto(next, scope);
       }
     }
     setLast(scope);
-  }, [active, busy, empty, gone, host?.connected, repositories, scope, waits]);
+  }, [active, busy, empty, gone, host?.connected, repositories, saved, scope, waits]);
   const holding = phase !== undefined && phase !== "failed";
   const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;

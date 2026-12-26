@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from "react";
 import { createDraftNotes } from "./create-draft-notes";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { isAttachmentSourceId, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
@@ -285,7 +286,9 @@ export class CreateComposerDraftStore {
   removeLocalProject(owns: (project: string) => boolean): void {
     for (const key of this.keysFor("local", "local")) {
       const project = parseCreateComposerDraftKey(key)?.project;
-      if (project && owns(project)) this.moveInto(key, pendingCreateComposerDraftKey(key)!);
+      // Never combine two waiting removals. The next text stays under its
+      // original key until an empty box is available.
+      if (project && owns(project)) this.carry(key, pendingCreateComposerDraftKey(key)!);
     }
     for (const [key, scope] of this.selections) if (scope.placement === "local" && scope.project && owns(scope.project)) {
       this.selections.delete(key);
@@ -333,6 +336,11 @@ function browserStorage(): DraftStorage | undefined {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
 }
 export const createComposerDrafts = new CreateComposerDraftStore(browserStorage(), createDraftNotes);
+export function useCreateComposerHasDraft(owner: string | null): boolean {
+  const subscribe = useCallback((listener: () => void) => createComposerDrafts.subscribePresence(owner, listener), [owner]);
+  const snapshot = useCallback(() => createComposerDrafts.hasDraft(owner), [owner]);
+  return useSyncExternalStore(subscribe, snapshot);
+}
 /** Membership reads are authoritative only for this account and backend. A
  * sign-out or an unrelated account's catalog must not discard unsent work. */
 export function pruneCreateComposerOwners(backend: string | null, userId: string, organizationIds: readonly string[]): void {

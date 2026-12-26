@@ -72,7 +72,7 @@ import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-s
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { useArchiveWorkspace } from "../state/archive-actions";
 import { draftChatIdsByWorkspace } from "../state/composer-draft-presence";
-import { reopenCreateDraft, useCreateDraftTarget } from "../state/create-draft-target";
+import { createIsBusy, reopenCreateDraft, useCreateDraftPresence, useCreateDraftTarget } from "../state/create-draft-target";
 import {
   dedupePendingCreates,
   useLiveVisible,
@@ -366,7 +366,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   });
   const ownerOrganizationId = getActiveOrganizationIdSnapshot();
   const filterOwner = sidebarRepositoryFilterOwner(userId ?? getTeamStoreState().me?.user.id, ownerOrganizationId);
-  const draftTarget = useCreateDraftTarget(userId ?? getTeamStoreState().me?.user.id ?? null, projects);
+  const account = userId ?? getTeamStoreState().me?.user.id ?? null;
+  const draftTarget = useCreateDraftTarget(account, projects);
   const preferences = useSidebarListPreferences();
   const repositoryIds = sidebarRepositoryIds(filterOwner);
   const unifiedPlacements = localWorkShowsEverywhere();
@@ -515,15 +516,16 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const dockBadge = isElectron();
   const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, true);
   const machines = useRemoteMachines();
-  const hasCreateDraft = !!draftTarget && (draftTarget.placement !== "remote" || machines.some(machine =>
-    machine.hostId === draftTarget.hostId && (machine.organizationId === undefined || machineShownHere(machine.organizationId)),
-  ));
-  const showCreateDraft = activePage !== "create" && hasCreateDraft;
+  const shown = (hostId: string) => machines.some(machine =>
+    machine.hostId === hostId && (machine.organizationId === undefined || machineShownHere(machine.organizationId)));
+  const hasDraftTarget = !!draftTarget && (draftTarget.placement !== "remote" || shown(draftTarget.hostId));
+  const anyDraft = useCreateDraftPresence(account, unifiedPlacements, shown);
+  const showCreateDraft = activePage !== "create" && anyDraft;
   const createProject = useCallback(() => {
-    if (!hasCreateDraft) return contextProject?.id ?? null;
+    if (!hasDraftTarget) return contextProject?.id ?? null;
     reopenCreateDraft();
     return null;
-  }, [hasCreateDraft, contextProject?.id]);
+  }, [hasDraftTarget, contextProject?.id]);
   const pairedRows = useMemo(() => remote && machines.length ? machineRows(remote, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
   const machineSignals = useMachineSignals(pairedRows);
@@ -920,7 +922,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   );
 
   const handleCreateWorkspace = useCallback(
-    () => openDispatcher(createProject() ?? undefined),
+    () => { if (!createIsBusy()) openDispatcher(createProject() ?? undefined); },
     [createProject, openDispatcher],
   );
   // ⌘1–9 and ⌥⌘↑/↓ follow the rows on screen: a collapsed section, repository
@@ -947,7 +949,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     return () => connectNextChatNeedingYou(null);
   }, [countedWorkspaces, openWorkspace, ownerOrganizationId]);
   const handleNewTab = useCallback(
-    () => openNewShellTab(createProject()),
+    () => { if (!createIsBusy()) openNewShellTab(createProject()); },
     [createProject],
   );
   // ⇧⌘N does the same with its branch and pull request picker open.

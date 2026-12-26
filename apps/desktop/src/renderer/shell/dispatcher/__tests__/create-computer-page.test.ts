@@ -820,11 +820,27 @@ it("keeps the words on screen until another project is chosen where several are 
   expect([prompt().value, at("api"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
 });
 
-it("puts words that were written before a project was known after a text that waits in it", async () => {
+it("keeps an unassigned draft until the destination is empty", async () => {
   createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Plan it" });
   createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
   await show();
-  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them\n\nPlan it", "Sharpen them\n\nPlan it", undefined]);
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them", "Sharpen them", "Plan it"]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it.each([true, false])("keeps an unassigned text separate from a removed repository (needs a choice: %s)", async choose => {
+  const leave = await onTools("web", ...(choose ? ["api"] : []));
+  leave();
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Waiting" });
+  const marked = () => createDrafts.hasDraft("me", host => host === HOST);
+  await show();
+  expect([prompt().value, at(null), marked()]).toEqual(["Plan it", "Waiting", true]);
+  if (choose) await chooseProject("api");
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, at(null), marked()]).toEqual(["Waiting", undefined, true]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, marked()]).toEqual(["", false]);
 });
 
 it("returns to the last text after a restart even when its repository comes second", async () => {
@@ -841,10 +857,15 @@ it("recovers a removed repository's other text without touching a second compute
   leave();
   createDrafts.set(other, { text: "Elsewhere" });
   createDrafts.set({ ...other, hostId: HOST }, { text: "Still here" });
+  createDrafts.set({ ...other, hostId: HOST, repositoryId: "gone-too" }, { text: "Next" });
   await show();
-  expect(prompt().value).toBe("Plan it\n\nStill here");
+  expect(prompt().value).toBe("Plan it");
+  for (const words of ["Still here", "Next", ""]) {
+    await act(async () => { box().editor.commands.clearContent(true); });
+    expect(prompt().value).toBe(words);
+  }
   expect(createDrafts.get(other)?.text).toBe("Elsewhere");
-  expect(at("gone")).toBeUndefined();
+  expect([at("gone"), at("gone-too")]).toEqual([undefined, undefined]);
 });
 
 it("takes the words along when their project was taken away while Create was closed", async () => {

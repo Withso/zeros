@@ -159,12 +159,13 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await expect(mark).toHaveCount(0);
     check("Skill-only and attachment-only Create drafts show a pencil, recover after reload, and clear on removal", true);
 
-    await page.evaluate(async () => {
+    const addProjects = () => page.evaluate(async () => {
       const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
       const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
       for (const repoRoot of ["/fixture/Shop", "/fixture/Tools"]) upsertProject({ repoRoot, isGitRepository: true });
       notifyProjectsChanged();
     });
+    await addProjects();
     const choose = async name => {
       await page.getByRole("button", { name: "Choose project", exact: true }).click();
       await page.getByRole("menuitem", { name, exact: true }).click();
@@ -192,7 +193,7 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await activity("Tools", "metadata");
     await expect(mark).toBeVisible();
     await activity("Tools");
-    await expect(mark).toHaveCount(0);
+    await expect(mark).toBeVisible();
     await open();
     await expect(editor).toHaveText("First text");
     await choose("Shop");
@@ -210,13 +211,46 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await expect(editor).toHaveText("Changed text");
     await card.getByRole("button", { name: "Create", exact: true }).click();
     await expect(card).toHaveCount(0);
-    await expect(mark).toHaveCount(0);
+    await expect(mark).toBeVisible();
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toHaveText("First text");
     await editor.fill("");
     await leave();
     await expect(mark).toHaveCount(0);
-    check("Create resumes the last edited project until work elsewhere, and recovers removed projects' words", true);
+    check("Create resumes the last edit until work elsewhere and marks drafts until the last one is sent or cleared", true);
+
+    for (const workedElsewhere of [false, true]) {
+      await addProjects();
+      await open();
+      await choose("Shop");
+      await editor.fill("Shop only");
+      await choose("Tools");
+      await editor.fill("Tools only");
+      await leave();
+      if (workedElsewhere) await activity("To-do app");
+      await page.evaluate(async () => {
+        const { loadProjects, removeProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+        const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+        for (const name of ["Shop", "Tools"]) removeProject(loadProjects().find(row => row.repoRoot === "/fixture/" + name).id);
+        notifyProjectsChanged();
+      });
+      await expect(mark).toBeVisible();
+      await open();
+      const order = workedElsewhere ? ["Shop only", "Tools only"] : ["Tools only", "Shop only"];
+      await expect(editor).toHaveText(order[0]);
+      await editor.press("ControlOrMeta+a");
+      await editor.press("Backspace");
+      await expect(editor).toHaveText(order[1]);
+      await leave();
+      await expect(mark).toBeVisible();
+      await open();
+      await expect(editor).toHaveText(order[1]);
+      await editor.press("ControlOrMeta+a");
+      await editor.press("Backspace");
+      await leave();
+      await expect(mark).toHaveCount(0);
+    }
+    check("Removed Local projects return one text at a time, with the last edit first until work elsewhere", true);
 
     await page.evaluate(() => window.setCreateOrganization("organization"));
     await expect(mark).toHaveCount(0);

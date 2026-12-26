@@ -95,6 +95,14 @@ export class RemoteCreateDrafts {
     return this.drafts.get(remoteDraftKey(scope));
   }
 
+  hasDraft(account: string | null, shown: (hostId: string) => boolean) {
+    if (account) for (const [key, draft] of this.drafts) {
+      const scope = parseRemoteDraftKey(key);
+      if (draft.since === undefined && scope?.account === account && shown(scope.hostId)) return true;
+    }
+    return false;
+  }
+
   projects({ account, hostId }: RemoteDraftScope): RemoteDraftScope[] {
     return [...this.drafts].flatMap(([key, draft]) => {
       const scope = parseRemoteDraftKey(key);

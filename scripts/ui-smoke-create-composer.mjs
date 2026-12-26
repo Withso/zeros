@@ -385,20 +385,16 @@ export async function runCreatePlacementSmoke({ page, check, harnessBase }) {
   await expect(create).toBeEnabled();
   await expect(editor).toHaveText(draft);
   await expect(tray).toHaveCount(0);
-  // The text on This Mac belongs to the device. Only the organization where
-  // it was edited gets a shortcut to it.
+  // A This Mac draft belongs to the device, so the rail's Create shows it under an organization.
   const rail = page.locator("[data-app-rail]");
   const sidebarCreate = rail.getByRole("button", { name: "Create workspace", exact: true });
   await rail.getByRole("button", { name: "Home", exact: true }).click();
   await expect(card).toHaveCount(0);
-  await expect(sidebarCreate.locator("[data-composer-draft]")).toHaveCount(0);
-  await page.getByRole("button", { name: "Show Create", exact: true }).click();
-  await expect(editor).toHaveText(draft);
-  await editor.fill(draft + " here");
-  await editor.fill(draft);
-  await rail.getByRole("button", { name: "Home", exact: true }).click();
   await expect(sidebarCreate.locator("[data-composer-draft]")).toBeVisible();
   await sidebarCreate.click();
+  // Earlier sections registered more projects; return to the draft's own.
+  await page.getByRole("button", { name: "Choose project", exact: true }).click();
+  await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();
   await expect(editor).toHaveText(draft);
   for (const owner of ["other", "sign-out", "personal"]) {
     await page.evaluate(next => window.setCreateOrganization(next), owner);
@@ -423,6 +419,10 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
   await page.route("https://api.example.test/**", async route => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: true }] },
+    });
     if (pathname === `/v1/cloud-v2/organizations/${organizationId}/computer/repositories` && request.method() === "GET") {
       await route.fulfill({ json: { repositories: [{ repository: "example/project", defaultBranch: "master" }] } });
     } else if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "GET") {
@@ -464,6 +464,17 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
     await editor.fill("Preserve this prompt while creation finishes");
     await card.getByRole("button", { name: "Create", exact: true }).click();
     await expect.poll(() => creates.length).toBe(1);
+    const submit = card.locator("[data-create-submit]");
+    const original = await editor.elementHandle();
+    const rail = page.locator("[data-app-rail]");
+    await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press("Meta+n");
+    await expect(submit).toBeDisabled();
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+    await editor.press("Enter");
+    expect(creates).toHaveLength(1);
+    check("The sidebar + and ⌘N keep the pending Cloud creation and its disabled submit button", true);
     expect(creates[0].pathname).toBe("/v1/cloud-v2/workspaces");
     expect(creates[0].body).toMatchObject({ organizationId, repository: "example/project" });
     expect(creates[0].body).not.toHaveProperty("baseBranch");

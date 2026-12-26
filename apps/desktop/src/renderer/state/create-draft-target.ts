@@ -8,7 +8,7 @@ import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { createDrafts, parseRemoteDraftKey } from "../features/remote-hosts/remote-create-drafts";
-import { createComposerDraftOwner, createComposerDrafts, parseCreateComposerDraftKey } from "./create-composer-drafts";
+import { useCreateComposerHasDraft, createComposerDraftOwner, createComposerDrafts, parseCreateComposerDraftKey } from "./create-composer-drafts";
 import { createDraftNotes, onWorkspaceWork } from "./create-draft-notes";
 
 // Local drafts are shared by the device. The decision to return to one belongs
@@ -61,6 +61,19 @@ function workedElsewhere(folder: string, projects: readonly Project[], target: N
   return !!project && (target.placement !== "local" || target.project !== project.repoRoot);
 }
 
+// Presence includes older drafts without a shortcut. Only the shortcut
+// decides which project opens.
+const subscribeRemoteDrafts = (listener: () => void) => createDrafts.subscribe(listener);
+export function useCreateDraftPresence(account: string | null, includeLocal: boolean, shown: (hostId: string) => boolean) {
+  const owner = createComposerDraftOwner({
+    backend: CONTROL_PLANE_URL, userId: account, organizationId: getActiveOrganizationIdSnapshot(),
+  });
+  const local = useCreateComposerHasDraft(includeLocal && owner !== "local" ? "local" : null);
+  const cloud = useCreateComposerHasDraft(owner);
+  const remote = useSyncExternalStore(subscribeRemoteDrafts, () => createDrafts.hasDraft(account, shown));
+  return local || cloud || remote;
+}
+
 export function useCreateDraftTarget(account: string | null, projects: readonly Project[]) {
   const owner = createNoteOwner();
   useSyncExternalStore(createDraftNotes.subscribe, () => createDraftNotes.get(owner));
@@ -74,6 +87,16 @@ export function useCreateDraftTarget(account: string | null, projects: readonly 
 
 // A new tab can open Create while Create is already showing. In that case
 // the route may stay identical, but the opening has a new destination.
+let busy = false;
+export function useCreateBusy(creating: boolean) {
+  useLayoutEffect(() => {
+    if (!creating) return;
+    busy = true;
+    return () => { busy = false; };
+  }, [creating]);
+}
+export function createIsBusy() { return busy; }
+
 let reopen: (() => void) | undefined;
 export function reopenCreateDraft() { reopen?.(); }
 export function useCreateOpening() {

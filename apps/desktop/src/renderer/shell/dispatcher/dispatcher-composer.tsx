@@ -67,7 +67,7 @@ import {
 } from "./agent-model-picker";
 import { CreateBox } from "./create-box";
 import { toast } from "../../shared/ui/primitives/elements";
-import { createComposerDrafts, pendingCreateComposerDraftKey, type CreateModelChoice } from "../../state/create-composer-drafts";
+import { createComposerDrafts, type CreateModelChoice } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource, supplyLegacyAttachmentBytes } from "../../features/agent/attachment-sources";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { textToDoc } from "../../features/agent/composer-editor/serialize";
@@ -200,14 +200,9 @@ export function DispatcherComposer({
   permissionModes = true,
 }: DispatcherComposerProps) {
   const [initialDraft] = useState(() => {
-    const pendingKey = draftKey ? pendingCreateComposerDraftKey(draftKey) : null;
-    const saved = (draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined) ??
-      (pendingKey ? createComposerDrafts.get(pendingKey)?.draft : undefined);
+    const saved = draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined;
     return saved ? structuredClone(saved) : undefined;
   });
-  useLayoutEffect(() => {
-    if (draftKey) createComposerDrafts.adoptPending(draftKey);
-  }, [draftKey]);
   const activeRef = useRef(active);
   activeRef.current = active;
   const draftChangedRef = useRef<(editing?: boolean) => void>(() => {});
