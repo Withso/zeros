@@ -17,9 +17,12 @@ import {
 import {
   DESIGN_CANVAS_DEFAULT_TEXT_COLOR,
   DesignInlineTextEditor,
+  inlineTextLetters,
+  measureDesignInlineText,
   type ExistingInlineTextEdit,
   type InlineTextEdit,
   type InlineTextWords,
+  type NewInlineTextEdit,
 } from "./design-inline-text-editor";
 import { DESIGN_MARKED_TEXT_MAX_LENGTH, designMarkedTextAround, designMarkedTextHtml, designMarkedTextLetters } from "./design-marked-text";
 import {
@@ -274,6 +277,7 @@ import { designTextKeysHeld, holdDesignTextKeys } from "./design-text-keys";
 import { guardDesignTyping } from "./design-typing-guard";
 import { DesignThemeEditor } from "./design-theme-editor";
 import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
+import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { copyToClipboard } from "../../shared/lib/clipboard";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
@@ -369,6 +373,7 @@ import {
   retireHiddenDesignFrames,
   holdDesignHistory,
 } from "./state/design-workspace-cache";
+import { readDesignNewText } from "./state/design-new-text";
 import { useDesignWordsStore } from "./state/design-words";
 import {
   designWorkspaceView,
@@ -586,6 +591,12 @@ function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
 const DESIGN_SURFACE_SELECTOR = "[data-design-workspace-surface]";
 const DESIGN_FOCUS_OWNER_SELECTOR =
   `${DESIGN_SURFACE_SELECTOR}, [data-design-popover]`;
+
+/** Words that no field holds any more can still be copied, until the message
+ * is closed. */
+function handOutText(title: string, edit: InlineTextEdit, draft: string, description?: string): void {
+  toast.error(title, { description, duration: Infinity, action: { label: "Copy your words", onClick: () => copyToClipboard(inlineTextLetters(edit, draft)) } });
+}
 
 export const DesignCanvas = React.memo(function DesignCanvas({
   workspaceId,
@@ -2198,14 +2209,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [renameDraft, workspaceId],
   );
 
-  const commitInlineText = useCallback(
+  /** Answers whether the words are saved. A `quiet` one says nothing when not. */
+  const saveInlineText = useCallback(
     async (
       edit: InlineTextEdit,
       measured: { width: number; height: number },
-    ) => {
-      if (canvasPageOwner && !isCurrentDesignPageOwner(canvasPageOwner)) return;
+      quiet: boolean,
+    ): Promise<boolean> => {
       const key = edit.id;
-      if (!beginInlineTextCommit(textCommitGuardRef.current, edit, key)) return;
       const marked = edit.kind === "existing" && !!edit.marked;
       const draft = marked ? inlineTextDraftRef.current : inlineTextDraftRef.current.slice(0, 10_000);
       const words = marked ? inlineTextWordsRef.current : null;
@@ -2214,7 +2225,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!workspaceId) {
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
-        return;
+        return true;
       }
       if (edit.kind === "new" && draft.trim().length === 0) {
         if (edit.previousFrame) {
@@ -2230,7 +2241,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
-        return;
+        return true;
       }
       if (edit.kind === "existing" && !textChanged && !Object.keys(layerStyles).length) {
         if (edit.marked) showDesignMarkedText(edit);
@@ -2245,7 +2256,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
-        return;
+        return true;
       }
       inlineTextHistoryRef.current = designHistoryPresses(workspaceId);
       setInlineTextEdit((current) =>
@@ -2317,10 +2328,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   ...edit,
                   sourceVersion: nextFrame.sourceVersion,
                   status: "settling",
+                  unsaved: false,
                 }
               : current,
           );
         } else {
+          // The save that was refused may have arrived, and only its answer was lost.
+          const before = edit.unsaved ? await readDesignNewText(workspaceId, edit) : null;
+          let there = before?.words == null ? null : before.frame;
+          if (there && before?.words !== draft) {
+            const { file } = there;
+            const result = await applyDesignEditCached(workspaceId, there, {
+              schemaVersion: 1,
+              transactionId: `desktop:${crypto.randomUUID()}`,
+              actor: { kind: "human", id: "desktop" },
+              intent: `Edit text in ${edit.nodeId}`,
+              createdAt: Date.now(),
+              operations: [{ operationId: `text:${crypto.randomUUID()}`, type: "node.set-text", nodeId: edit.nodeId, text: draft }],
+            });
+            there = result.snapshot?.frames.find((frame) => frame.file === file) ?? null;
+            if (!there) throw new Error("The created text frame is no longer available.");
+          }
           if (edit.owner === "canvas" && !edit.frame) {
             const width = Math.min(
               16_384,
@@ -2330,7 +2358,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               16_384,
               Math.max(1, Math.ceil(edit.height ?? measured.height)),
             );
-            const result = await createDesignFrameAndRefresh(
+            const result = there ? null : await createDesignFrameAndRefresh(
               workspaceId,
               draft.trim().split(/\r?\n/, 1)[0]?.slice(0, 48) || "Text",
               {
@@ -2355,7 +2383,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               },
               canvasPageOwner?.pageId,
             );
-            const created = result.snapshot.frames.find(
+            const created = there ?? result?.snapshot.frames.find(
               (frame) => frame.file === result.frame.file,
             );
             if (!created) {
@@ -2375,12 +2403,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                     width,
                     height,
                     status: "settling",
+                    unsaved: false,
                   }
                 : current,
             );
-            return;
+            return true;
           }
-          if (!edit.frame || !edit.sourceVersion || !edit.parentNodeId) {
+          const sourceVersion = before ? before.frame?.sourceVersion : edit.sourceVersion;
+          if (!edit.frame || !sourceVersion || !edit.parentNodeId) {
             throw new Error("The text insertion owner is no longer available.");
           }
           const html = createDesignTextMarkup({
@@ -2394,12 +2424,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               ? {}
               : { width: edit.insertionWidth, height: edit.insertionHeight }),
           });
-          const result = edit.parentNeedsPosition
+          const result = there ? null : edit.parentNeedsPosition
             ? await (async () => {
                 const key = designFoundationKey(
                   workspaceId,
                   edit.frame!,
-                  edit.sourceVersion!,
+                  sourceVersion,
                 );
                 const foundation = await designFoundationCache.load(
                   key,
@@ -2437,10 +2467,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             : await appendDesignNodeHtmlCached(workspaceId, {
                 frame: edit.frame,
                 nodeId: edit.parentNodeId,
-                sourceVersion: edit.sourceVersion,
+                sourceVersion,
                 html,
-              });
-          const nextFrame = result.snapshot?.frames.find(
+              }, { onlyThisVersion: Boolean(before) });
+          const nextFrame = there ?? result?.snapshot?.frames.find(
             (frame) => frame.file === edit.frame,
           );
           if (!nextFrame) {
@@ -2463,33 +2493,64 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   ...edit,
                   sourceVersion: nextFrame.sourceVersion,
                   status: "settling",
+                  unsaved: false,
                 }
               : null;
           });
         }
+        return true;
       } catch (textError) {
-        // The text in the frame stays hidden: the field goes on painting the words.
+        const shown = inlineTextEditRef.current?.id === edit.id;
         // An agent took the text away meanwhile. No save can bring the words
         // into the frame, so the field ends and hands them out.
         const left = edit.kind === "existing" ? designRuntimeFrameState(workspaceId, edit.frame)?.snapshot?.tree : undefined;
         if (left && !designLayerPathIds(left, edit.nodeId).length) {
           setInlineTextEdit((current) => current?.id === edit.id ? null : current);
-          toast.error("This text is no longer in the frame", { action: { label: "Copy your words", onClick: () => copyToClipboard(
-            edit.kind === "existing" && edit.marked && !edit.marked.plain ? new DOMParser().parseFromString(draft.replace(/<br\b[^>]*>/gi, "\n"), "text/html").body.textContent ?? "" : draft) } });
-          return;
+          handOutText("This text is no longer in the frame", edit, draft);
+        } else if (!shown) {
+          // Another text or page has taken the place of the field.
+          handOutText("Couldn’t save your words", edit, draft, errorMessage(textError));
+        } else {
+          // The text in the frame stays hidden: the field goes on painting the words.
+          setInlineTextEdit((current) =>
+            current?.id === edit.id ? { ...edit, status: "editing", unsaved: true } : current,
+          );
+          if (!quiet) toast.error("Couldn’t save your words", { id: `design-words:${workspaceId}`, description: errorMessage(textError) });
         }
-        setInlineTextEdit((current) =>
-          current?.id === edit.id ? { ...edit, status: "editing" } : current,
-        );
-        toast.error("Couldn’t edit the design text", {
-          description: errorMessage(textError),
-        });
+        return false;
       } finally {
         finishInlineTextCommit(textCommitGuardRef.current, key);
       }
     },
     [frameViews, workspaceId, canvasPageOwner],
   );
+
+  const inlineTextSaveRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const commitInlineText = useCallback((edit: InlineTextEdit, measured: { width: number; height: number }, quiet = false) => {
+    if (canvasPageOwner && !isCurrentDesignPageOwner(canvasPageOwner)) return;
+    if (!beginInlineTextCommit(textCommitGuardRef.current, edit, edit.id)) return;
+    inlineTextSaveRef.current = saveInlineText(edit, measured, quiet);
+    if (edit.unsaved) void inlineTextSaveRef.current.then((saved) => { if (saved) toast.dismiss(`design-words:${workspaceId}`); });
+  }, [canvasPageOwner, saveInlineText, workspaceId]);
+
+  const inlineTextField = () => viewportRef.current?.querySelector<HTMLElement>("[data-design-inline-text-editor]");
+  /** Words of a refused save are tried once more before their field makes room
+   * for another text. Answers whether it may. */
+  const saveUnsavedText = useLatestCallback(async (quiet?: boolean): Promise<boolean> => {
+    const edit = inlineTextEditRef.current, field = inlineTextField();
+    if (!edit?.unsaved) return true;
+    if (edit.status === "editing" && field) commitInlineText(edit, measureDesignInlineText(field), quiet);
+    return inlineTextSaveRef.current;
+  });
+  /** The field that already holds this text with unsaved words. */
+  const returnToUnsavedText = useLatestCallback((frame: string, nodeId: string): boolean => {
+    const edit = inlineTextEditRef.current, field = inlineTextField();
+    if (!field || !edit?.unsaved || edit.status !== "editing" || edit.frame !== frame || edit.nodeId !== nodeId) return false;
+    field.focus({ preventScroll: true });
+    window.getSelection()?.selectAllChildren(field);
+    window.getSelection()?.collapseToEnd();
+    return true;
+  });
 
   const editTextOnceReadRef = useRef<(frame: DesignCanvasFrameWire, nodeId: string) => void>(() => {});
   /** Text targeting is one-shot. Once an editable leaf is found, return to
@@ -2505,6 +2566,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       const before = inlineTextEditRef.current;
+      if (!read && before?.unsaved) {
+        if (!returnToUnsavedText(frame.file, details.oid)) editTextOnceReadRef.current(frame, details.oid);
+        return;
+      }
       const typed = before?.kind === "existing" && before.status !== "editing" && before.frame === frame.file && before.nodeId === details.oid;
       if (!read && workspaceId) {
         // The last words typed in it may still be on their way into the frame,
@@ -2539,17 +2604,29 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ...(marked ? { marked } : {}),
       });
     },
-    [activateTool, newDesignTab, workspaceId],
+    [activateTool, newDesignTab, returnToUnsavedText, workspaceId],
   );
 
   /** Undo and redo pressed while a text is on its way come after its words. */
   const openText = (workspaceId: string, opening: () => Promise<boolean>) => {
-    const opened = holdDesignTextKeys(viewportRef.current, opening);
+    const opened = holdDesignTextKeys(viewportRef.current, inlineTextEditRef.current?.unsaved
+      ? async () => await saveUnsavedText() && opening() : opening);
     holdDesignHistory(workspaceId, opened);
     opened.catch((textError) => {
       toast.error("Couldn’t start text editing", { description: errorMessage(textError) });
     });
   };
+
+  /** A new text comes once the words of a refused save have left the field. */
+  const startNewText = useLatestCallback((edit: NewInlineTextEdit) => {
+    const open = async () => {
+      inlineTextDraftRef.current = "";
+      setInlineTextEdit(edit);
+      return true;
+    };
+    if (workspaceId && inlineTextEditRef.current?.unsaved) openText(workspaceId, open);
+    else void open();
+  });
 
   /** Opens a text whose words carry styles of their own, as `around` holds it. */
   const openMarkedText = async (
@@ -2586,6 +2663,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (!around || (around !== nodeId && !whole) || isDesignComponentPartNodeId(around)) return false;
     const runtime = designFrameRuntime(workspaceId, frame.file);
     if (!runtime) return false;
+    if (returnToUnsavedText(frame.file, around)) return true;
     const target = { nodeId, tool: activeToolRef.current, whole: whole === true };
     const undoing = designHistoryRunning(workspaceId);
     openText(workspaceId, async () => {
@@ -2602,7 +2680,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   /** Starts typing once the layer is read. After a save the frame reads it
    * anew, and the letters pressed meanwhile would be commands. */
   const editTextOnceRead = useLatestCallback((frame: DesignCanvasFrameWire, nodeId: string) => {
-    if (!workspaceId) return;
+    if (!workspaceId || returnToUnsavedText(frame.file, nodeId)) return;
     const tool = activeToolRef.current, undoing = designHistoryRunning(workspaceId);
     openText(workspaceId, async () => {
       // An undo is drawn long before it is saved.
@@ -2660,6 +2738,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [workspaceId],
   );
 
+  /** The field stands where the frame has the text now. */
+  const followInlineText = useCallback((edit: ExistingInlineTextEdit, details: DesignRuntimeNodeDetails | null) => {
+    if (details) setInlineTextEdit((current) =>
+      current?.id === edit.id && current.kind === "existing" && !designGestureRectUnchanged(current.initialDetails.rect, details.rect)
+        ? { ...current, initialDetails: details } : current);
+  }, []);
+
   const previewInlineTextDraft = useCallback(
     (edit: InlineTextEdit, text: string, words?: InlineTextWords) => {
       const draft = edit.kind === "existing" && edit.marked ? text : text.slice(0, 10_000);
@@ -2681,17 +2766,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           queue.pending = null;
           if (inlineTextEditRef.current?.id !== pending.edit.id) continue;
           const { marked } = pending.edit;
-          /** The field stands where the frame has the text now. */
-          const follow = (details: DesignRuntimeNodeDetails | null) => details && setInlineTextEdit((current) =>
-            current?.id === pending.edit.id && current.kind === "existing" && !designGestureRectUnchanged(current.initialDetails.rect, details.rect)
-              ? { ...current, initialDetails: details } : current);
           if (marked && pending.words) {
             if (marked.plain && queue.styled !== pending.edit.id) {
               await clearDesignNodeTextPreviewTransient({ ...pending.edit, workspaceId }).catch(() => {});
               hideDesignMarkedText(pending.edit);
             }
             queue.styled = pending.edit.id;
-            follow(await resizeDesignMarkedText(pending.edit, pending.words));
+            followInlineText(pending.edit, await resizeDesignMarkedText(pending.edit, pending.words));
             continue;
           }
           const details = await previewDesignNodeTextTransient({
@@ -2706,19 +2787,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             // preview. The uncontrolled editor still owns the visible draft.
             return null;
           });
-          if (marked) follow(details);
+          if (marked) followInlineText(pending.edit, details);
         }
       })().finally(() => {
         if (queue.active === request) queue.active = null;
       });
       queue.active = request;
     },
-    [workspaceId],
+    [followInlineText, workspaceId],
   );
 
   // The save of a text typed in before, or an agent, can load the frame anew
   // while somebody types. The field stays, and the new document hides its
-  // letters too.
+  // letters too. The text can have another place in it.
   useEffect(() => {
     const edit = inlineTextEdit;
     if (!workspaceId || edit?.kind !== "existing" || edit.status !== "editing") return;
@@ -2728,6 +2809,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!runtime || controller.signal.aborted || (runtime === edit.runtime && sourceVersion === edit.sourceVersion)) return;
       const next = { ...edit, runtime, sourceVersion };
       setInlineTextEdit((current) => current === edit ? next : current);
+      void runtime.getNodeDetails(edit.nodeId).then((details) => followInlineText(edit, details), () => {});
       if (runtime === edit.runtime) return;
       const words = inlineTextWordsRef.current;
       inlineTextPreviewRef.current.styled = null;
@@ -2735,13 +2817,37 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (words) previewInlineTextDraft(next, inlineTextDraftRef.current, words);
     });
     return () => controller.abort();
-  }, [frameViews, inlineTextEdit, previewInlineTextDraft, suppressInlineTextGlyphs, workspaceId]);
+  }, [followInlineText, frameViews, inlineTextEdit, previewInlineTextDraft, suppressInlineTextGlyphs, workspaceId]);
+
+  // Words can't be saved any more once their frame is deleted, nor unsaved
+  // ones once their text is.
+  const typedIn = inlineTextEdit?.status === "editing" ? inlineTextEdit.frame : null;
+  const unsavedTree = useDesignRuntimeStore((state) => workspaceId && typedIn && inlineTextEdit?.unsaved ? state.byWorkspace[workspaceId]?.frames[typedIn]?.snapshot?.tree : undefined);
+  useEffect(() => {
+    const edit = inlineTextEditRef.current;
+    if (!typedIn || !edit) return;
+    const there = frameViews.some((frame) => frame.file === typedIn);
+    if (there && (edit.kind === "new" || !unsavedTree || designLayerPathIds(unsavedTree, edit.nodeId).length)) return;
+    if (!beginInlineTextCommit(textCommitGuardRef.current, edit, edit.id)) return;
+    const draft = inlineTextDraftRef.current;
+    setInlineTextEdit(null);
+    if (edit.unsaved || draft !== edit.initialText) handOutText(there ? "This text is no longer in the frame" : "This frame is no longer on the page", edit, draft);
+  }, [frameViews, typedIn, unsavedTree]);
+
+  // Words typed without a connection are saved once there is one again.
+  const connected = useBridgeStatus(folder) === "connected";
+  useEffect(() => {
+    const save = () => { if (document.activeElement !== inlineTextField()) void saveUnsavedText(true); };
+    if (connected) save();
+    window.addEventListener("online", save);
+    return () => window.removeEventListener("online", save);
+  }, [connected, saveUnsavedText]);
 
   const finishInlineTextEditing = useCallback(
     (edit: InlineTextEdit, measured: { width: number; height: number }) => {
       // Escape keeps what was typed: it ends the edit through the same commit
       // as blur and Cmd/Ctrl+Enter, then the canvas takes the next shortcut.
-      void commitInlineText(edit, measured);
+      commitInlineText(edit, measured);
       activateTool("select");
       // Before the field stops taking keys: it would leave them to nobody.
       viewportRef.current?.focus({ preventScroll: true });
@@ -7934,6 +8040,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   useLayoutEffect(() => () => {
       const edit = inlineTextEditRef.current;
       if (edit) {
+        if (edit.unsaved && edit.status === "editing") handOutText("Your words weren’t saved", edit, inlineTextDraftRef.current);
         cancelInlineTextCommit(textCommitGuardRef.current, edit);
         if (edit.kind === "existing" && edit.marked) showDesignMarkedText(edit);
         if (edit.kind === "existing" && !(edit.marked && !edit.marked.plain) && workspaceId) {
@@ -8815,11 +8922,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           : { x: Math.round(start.x), y: Math.round(start.y), width: undefined, height: undefined };
         const previousSelection = designWorkspaceView(workspaceId);
         const nodeId = createDesignTextNodeId();
-        inlineTextDraftRef.current = "";
         // Loose text starts in the last typography styled here, as in a frame.
         const recent = recentType.current?.owner === canvasDocumentOwnerRef.current ? recentType.current.styles : undefined;
         const typography = recent && Object.keys(recent).length ? recent : undefined;
-        setInlineTextEdit({
+        startNewText({
           id: crypto.randomUUID(),
           kind: "new",
           owner: "canvas",
@@ -8878,6 +8984,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       paintCreationDraft,
       view,
       workspaceId,
+      startNewText,
     ],
   );
 
@@ -8997,7 +9104,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const nodeId = createDesignTextNodeId();
         const placement = designTextInsertionPlacement(parentDetails);
         const parentNeedsPosition = designTextParentNeedsPosition(parentDetails, placement);
-        inlineTextDraftRef.current = "";
         const previousSelection = designWorkspaceView(workspaceId);
         const newTypography = designNewTextTypography(
           parentDetails?.styles,
@@ -9070,7 +9176,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         useDesignWorkspaceUiStore
           .getState()
           .setSelection(workspaceId, frame.file, null, undefined, { owner: canvasPageOwner });
-        setInlineTextEdit({
+        startNewText({
           id: crypto.randomUUID(),
           kind: "new",
           owner: "frame",
@@ -9194,6 +9300,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       canvasPageOwner,
       view.zoom,
       workspaceId,
+      startNewText,
     ],
   );
 
