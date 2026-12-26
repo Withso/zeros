@@ -1,0 +1,149 @@
+import SwiftUI
+import ZerosCore
+
+/// One line per file with what comes and goes, and under the opened one its lines. One is open at a time.
+struct SessionChangeFiles: View {
+    let preview: SessionChangePreview
+    /// The file you opened; before that, the first one that has lines.
+    @State private var picked: Int?
+
+    private struct Drawn: Identifiable {
+        let file: SessionChangePreview.File
+        let lines: SessionFileLines?
+        var id: Int { file.id }
+    }
+
+    var body: some View {
+        let files = preview.files.map { Drawn(file: $0, lines: SessionFileLines($0.source)) }
+        let open = picked ?? files.first { $0.lines != nil }?.id
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(files) { drawn in
+                SessionFileRow(file: drawn.file, lines: drawn.lines, open: drawn.id == open) { picked = drawn.id }
+                if drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines) }
+            }
+        }
+    }
+}
+
+/// A file's name and its counts. A closed file that has lines opens on tap.
+private struct SessionFileRow: View {
+    let file: SessionChangePreview.File
+    let lines: SessionFileLines?
+    let open: Bool
+    let show: () -> Void
+
+    var body: some View {
+        if lines == nil || open {
+            words
+        } else {
+            Button(action: show) { words }.buttonStyle(.plain).accessibilityHint("Shows the lines")
+        }
+    }
+
+    private var words: some View {
+        HStack(spacing: 8) {
+            FileTag(name: file.label)
+            Spacer(minLength: 4)
+            if let lines { counts(lines) }
+            if lines != nil, !open { RowChevron() }
+        }
+        .frame(minHeight: 44)
+        .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: file.path))
+        .accessibilityValue(lines.map { Text("\($0.added) lines added, \($0.removed) removed") } ?? Text(verbatim: ""))
+    }
+
+    private func counts(_ lines: SessionFileLines) -> some View {
+        HStack(spacing: 6) {
+            if lines.added > 0 { Text(verbatim: "+\(lines.added)").foregroundStyle(ZerosColor.additionText) }
+            if lines.removed > 0 { Text(verbatim: "−\(lines.removed)").foregroundStyle(ZerosColor.deletionText) }
+        }
+        .boardFont(13, design: .monospaced, relativeTo: .footnote)
+        .fixedSize()
+    }
+}
+
+/// The lines themselves, red for what goes and green for what comes. Long lines move sideways, all together.
+private struct SessionLinesBox: View {
+    let lines: SessionFileLines
+
+    var body: some View {
+        let numbered = lines.lines.contains { $0.number != nil }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView(.horizontal) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lines.lines.enumerated()), id: \.offset) { _, line in
+                            SessionLineRow(line: line, numbered: numbered)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                if lines.more > 0 {
+                    Text("… ^[\(lines.more) more line](inflect: true)").foregroundStyle(ZerosColor.secondary)
+                        .padding(.horizontal, 12).padding(.top, 4)
+                }
+            }
+            .boardFont(13, design: .monospaced, relativeTo: .footnote)
+            .padding(.top, 6).padding(.bottom, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+        .background(Color.black.opacity(0.3))
+        .clipShape(.rect(cornerRadius: SessionCardMetrics.codeRadius))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ask-lines")
+    }
+}
+
+private struct SessionLineRow: View {
+    let line: ToolDiff.Line
+    let numbered: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if numbered {
+                Text(verbatim: line.number.map(String.init) ?? "").foregroundStyle(ZerosColor.secondary)
+                    .frame(minWidth: 30, alignment: .trailing).padding(.trailing, 8)
+            }
+            Text(verbatim: mark).foregroundStyle(tone).frame(width: 12, alignment: .leading).padding(.leading, numbered ? 0 : 12)
+            Text(verbatim: line.text.isEmpty ? " " : line.text)
+                .foregroundStyle(line.change == .context ? ZerosColor.secondary : ZerosColor.ink)
+                .fixedSize().padding(.trailing, 12)
+        }
+        .padding(.vertical, 1.5)
+        // The colour runs on past the line's end to the edge of the box, which cuts it.
+        .background(alignment: .leading) { changed.frame(width: 4000) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken))
+    }
+
+    private var mark: String {
+        switch line.change {
+        case .removed: "-"
+        case .added: "+"
+        case .gap: "⋯"
+        case .context: ""
+        }
+    }
+
+    private var tone: Color {
+        switch line.change {
+        case .removed: ZerosColor.deletionText
+        case .added: ZerosColor.additionText
+        case .context, .gap: ZerosColor.secondary
+        }
+    }
+
+    private var changed: Color { line.change == .context || line.change == .gap ? .clear : tone.opacity(0.13) }
+
+    private var spoken: String {
+        switch line.change {
+        case .removed: String(localized: "Removed: \(line.text)")
+        case .added: String(localized: "Added: \(line.text)")
+        case .context: line.text
+        case .gap: String(localized: "Lines not shown")
+        }
+    }
+}

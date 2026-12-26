@@ -2,7 +2,14 @@ package build.zeros.core
 
 import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.HttpException
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.ChatList
+import build.zeros.core.chat.HistoryReply
+import build.zeros.core.chat.HistoryRequest
+import build.zeros.core.chat.MessageChanges
+import build.zeros.core.chat.MessagePage
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.KSerializer
 import java.io.IOException
 import java.net.URLEncoder
 
@@ -62,14 +69,51 @@ public class CloudClient(
             .icons
             .associate { it.repository.lowercase() to it.icon }
 
+    public suspend fun chats(workspace: WorkspaceAddress): ChatList =
+        history(workspace, HistoryRequest.chats, ChatList.serializer())
+
+    internal suspend fun messages(
+        chat: ChatAddress,
+        indices: IntRange,
+    ): MessagePage = history(chat.workspace, HistoryRequest.page(chat.chatId, indices), MessagePage.serializer())
+
+    internal suspend fun changes(
+        chat: ChatAddress,
+        revision: Long,
+    ): MessageChanges =
+        history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer())
+
+    private suspend fun <T> history(
+        workspace: WorkspaceAddress,
+        request: HistoryRequest,
+        result: KSerializer<T>,
+    ): T {
+        val url = "$workspaces/${encoded(workspace.workspaceId)}/history"
+        val body = WireJson.encodeToString(request).encodeToByteArray()
+        val headers = HEADERS + ("Content-Type" to "application/json")
+        val reply = ask(HttpRequest("POST", url, headers, body), HistoryReply.serializer(result))
+        val owner = reply.workspace ?: return reply.result
+        if (owner.organizationId != workspace.organizationId ||
+            !owner.id.equals(workspace.workspaceId, ignoreCase = true)
+        ) {
+            throw CloudFailure(CloudFailure.Reason.Unreadable)
+        }
+        return reply.result
+    }
+
     private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private suspend fun <T> get(
         url: String,
         reply: DeserializationStrategy<T>,
+    ): T = ask(HttpRequest("GET", url, HEADERS), reply)
+
+    private suspend fun <T> ask(
+        request: HttpRequest,
+        reply: DeserializationStrategy<T>,
     ): T =
         try {
-            WireJson.decodeFromString(reply, send(HttpRequest("GET", url, HEADERS)).body.decodeToString())
+            WireJson.decodeFromString(reply, send(request).body.decodeToString())
         } catch (failure: AuthFailure) {
             val unreachable = failure.reason == AuthFailure.Reason.Unavailable
             throw CloudFailure(if (unreachable) CloudFailure.Reason.Unreachable else CloudFailure.Reason.SignIn)

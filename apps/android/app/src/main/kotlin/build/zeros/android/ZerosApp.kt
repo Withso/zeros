@@ -73,6 +73,7 @@ class ZerosApp : Application() {
         streams = transport,
         accountPictures = pictures,
         saved = accounts,
+        savedChats = accounts,
         isOnline = isOnline(this),
         scope = scope,
     )

@@ -18,7 +18,11 @@ const s = vi.hoisted(() => ({
   menu: null as null | { onSelect(id: string): void; onNewProject?(): void },
   created: null as null | ((project: object) => void),
   chosen: null as string | null,
-  picker: null as never as { value: { agentId: string; model: string | null } | null; effort: string; speed: string; onChange(next: object): void; onConfigure(next: object): void },
+  cloudFailed: false,
+  noCloud: false,
+  retryCloud: vi.fn(),
+  loadAgents: vi.fn(async () => []),
+  picker: null as never as { agents: object[] | null; agentsFailed?: boolean; onOpen?(): void; value: { agentId: string; model: string | null } | null; effort: string; speed: string; onChange(next: object): void; onConfigure(next: object): void },
   unread: false,
   /** The last read of the list failed, or it is an older copy. */
   stale: false,
@@ -56,8 +60,8 @@ vi.mock("../../../features/team/team-store", async original => {
     getActiveOrganizationSnapshot: () => organization, useActiveOrganization: () => organization };
 });
 vi.mock("../../../state/store", async original => ({ ...(await original<object>()), useWorkspaceDispatch: () => s.dispatch, useChats: () => [], useActiveChatId: () => null }));
-vi.mock("../../../features/agent/agents-cache", async original => ({ ...(await original<object>()), useAgentsSnapshot: () => s.agents, loadAgents: async () => [] }));
-vi.mock("../cloud-create-agents", async original => ({ ...(await original<object>()), useCloudCreateAgents: () => s.cloudAgents }));
+vi.mock("../../../features/agent/agents-cache", async original => ({ ...(await original<object>()), useAgentsSnapshot: () => s.agents, loadAgents: s.loadAgents }));
+vi.mock("../cloud-create-agents", async original => ({ ...(await original<object>()), useCloudCreateAgents: () => ({ agents: s.cloudAgents, failed: s.cloudFailed, retry: s.retryCloud }) }));
 vi.mock("../../../features/agent/sessions-hooks", () => ({ useAgentSessions: () => ({ listAgents: vi.fn() }) }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridgeStatus: () => "disconnected" }));
 vi.mock("../../../platform/runtime", async original => ({ ...(await original<object>()), useNativeRuntime: () => ({ ready: false, expectedElectron: false }) }));
@@ -68,7 +72,7 @@ vi.mock("../cloud-create", () => ({
     const project = s.projects ? s.projects.find(({ id }) => id === s.chosen) ?? s.projects[0]! : s.project;
     const computerMode = placement === "cloud", row = project ? { id: project.repositories[0]!.repository, owner: "acme", name: "web", defaultBranch: "main" } : s.repositories?.find(({ id }) => id === s.chosen) ?? s.repositories?.[0] ?? null;
     const list = s.projects && !s.unread ? { projects: s.projects, limits: {}, canCreateOrganization: true } : undefined, choose = (id: string) => { s.chosen = id; };
-    return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: JSON.stringify(["member", s.organization]),
+    return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: s.noCloud ? null : JSON.stringify(["member", s.organization]),
       repository: computerMode && row ? { owner: row.owner, repo: row.name } : null, baseBranch: null, computerRepository: computerMode ? row : null, rememberedRepositoryId: null,
       computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: choose, selectProject: choose, projects: computerMode ? list ?? null : null, project: computerMode ? project : null, projectBases: {},
       githubLevels: { key: "levels", connections: s.unread ? undefined : list ? {} : null, projects: list, refresh: () => {} }, sourceOwner: computerMode && row ? "owner" : null, computerBase: null, defaultBranch: "main",
@@ -116,7 +120,7 @@ beforeEach(async () => {
   localStorage.clear();
   s.settings.clear();
   s.settings.set("create:placement:v1", "local");
-  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, projects: null, menu: null, created: null, chosen: null, unread: false, stale: false, organization: ORG });
+  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, projects: null, menu: null, created: null, chosen: null, unread: false, stale: false, organization: ORG, cloudFailed: false, noCloud: false });
   s.createCloud.mockReset();
   s.createLocal.mockClear();
   container = document.body.appendChild(document.createElement("div"));
@@ -480,4 +484,36 @@ it("moves no words while their workspace is being created, and none that were se
   await act(async () => done({ id: "33333333-3333-4333-8333-333333333333", organizationId: ORG }));
   await show(null);
   expect(texts()).toEqual([]);
+});
+
+it("reads this Mac's agents again when the model menu is opened after they couldn't be read", async () => {
+  s.agents = [];
+  await show();
+  s.loadAgents.mockClear();
+  act(() => s.picker.onOpen?.());
+  expect(s.loadAgents).toHaveBeenCalledOnce();
+  expect(s.retryCloud).not.toHaveBeenCalled();
+});
+
+it("reads the cloud's agents again when the model menu is opened after they couldn't be read", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  s.cloudAgents = null;
+  s.retryCloud.mockClear();
+  await show(null);
+  expect([s.picker.agents, s.picker.agentsFailed]).toEqual([null, false]);
+  act(() => s.picker.onOpen?.());
+  expect(s.retryCloud).not.toHaveBeenCalled();
+  leave();
+  s.cloudFailed = true;
+  await show(null);
+  expect(s.picker.agentsFailed).toBe(true);
+  act(() => s.picker.onOpen?.());
+  expect(s.retryCloud).toHaveBeenCalledOnce();
+});
+
+it("waits for no agents where there is no cloud to have them", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { cloudAgents: null, noCloud: true });
+  await show(null);
+  expect(s.picker.agents).toEqual([]);
 });

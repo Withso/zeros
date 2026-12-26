@@ -3,6 +3,7 @@
 // the comparison, so the runtime reads each side by id; a working-tree side Git
 // has not stored is the file on disk.
 import { readWorkspaceBlobImage, readWorkspaceFile, type ReadFileResult } from "@/renderer/platform/files";
+import { fileReadErrorText } from "@/renderer/shared/lib/file-read-error";
 import { bytesToBase64 } from "../../workspace-media-bytes";
 import type { WorkspaceFileDiffQuery } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
@@ -43,7 +44,7 @@ export function newSideIsWorktree(query: WorkspaceFileDiffQuery): boolean {
 function side(result: ReadFileResult | null): ChangesImageSide {
   if (result?.kind === "image" && result.dataUrl) return { src: result.dataUrl, bytes: result.bytes };
   if (result?.kind === "too-large") return { unavailable: "This image is too large to show." };
-  return { unavailable: result?.error ?? "This image couldn't be read." };
+  return { unavailable: fileReadErrorText(result?.error) ?? "This image couldn't be read." };
 }
 
 /** A blob read from a runtime that understood it: an older one ignores the id and reads the current file. */

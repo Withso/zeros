@@ -7,6 +7,7 @@ import {
 } from "@pierre/diffs";
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { KeyedAsyncCache } from "@/renderer/shared/lib/keyed-async-cache";
+import { fileReadErrorText } from "@/renderer/shared/lib/file-read-error";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 import {
   loadWorkspaceFileDiff,
@@ -404,7 +405,7 @@ export function loadChangesDiffData(
             };
           }
           if (result.kind === "error")
-            throw new Error(result.error ?? "Unable to read this file");
+            throw new Error(fileReadErrorText(result.error) ?? "Unable to read this file");
           if (result.kind === "too-large")
             return { message: "This file is too large to display." };
           return { message: "Binary file changed" };

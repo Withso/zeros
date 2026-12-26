@@ -6,6 +6,7 @@ import build.zeros.core.OrganizationWorkspaceCapabilities
 import build.zeros.core.auth.AuthSession
 import build.zeros.core.auth.FakeServer
 import build.zeros.core.auth.Phone
+import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.live.FakeStreams
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -42,7 +43,7 @@ class AccountHomeTest {
         fun start() {
             scope.cancel()
             scope = test.backgroundScope + SupervisorJob()
-            home = AccountHome(phone.account, API, session, streams, { null }, saved, isOnline, scope)
+            home = AccountHome(phone.account, API, session, streams, { null }, saved, FakeSavedChats(), isOnline, scope)
             test.runCurrent()
         }
 
