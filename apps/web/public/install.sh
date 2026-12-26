@@ -6,9 +6,9 @@ zeros_install() {
   set -eu
   umask 077
   from=https://zeros.build/packages
-  key= # gitleaks:allow
+  key=AAAAC3NzaC1lZDI1NTE5AAAAIBg6Pm/eoViSL51BiXYlhwjlKgpsxctubn5RjL7mT7Os # gitleaks:allow
   # A second one that counts as well, for the day when the first one has to go.
-  spare=
+  spare=AAAAC3NzaC1lZDI1NTE5AAAAIGWu6f82ZNAaArDBVl4Q+/zAwtb0h3THIa/0HEzCdwam
   fail() { printf '%s\n' "Zeros wasn't installed. $1" >&2; exit 1; }
   [ -n "$key" ] || fail 'There is no package yet.'
   case $(uname -s) in
