@@ -8,23 +8,25 @@ import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { PanelHeader, PanelHeaderTitle, PopoverPages } from "../../shared/ui/primitives";
 import { observeDesignCanvasPaint } from "./design-canvas-camera";
 import { designFullPanelOf } from "./design-canvas-insets";
-import type { DesignViewport } from "./design-canvas-math";
 import {
-  DESIGN_CARD_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, designSurfaceAround, hideDesignCard, showDesignCard, type DesignCardSurface,
+  DESIGN_CARD_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, designSurfaceAround, hideDesignCard, markDesignCardMoved, moveDesignCardAlong, observeDesignPan,
+  passDesignCanvasWheel, showDesignCard, standDesignCard, type DesignCardSurface,
 } from "./design-card-frame";
+import { moveDesignCardByHead } from "./design-card-move";
 import { DesignColorField, readDesignColor } from "./design-color-picker";
 import { formatDesignColor } from "./design-color-values";
 import { DesignFieldOriginsContext } from "./design-field-origins";
 import { InspectorEditField } from "./design-inspector";
 import { DesignCardContext, DesignCardPagesContext, DesignCardRow, InspectorSelect } from "./design-inspector-kit";
 import type { DesignMarkedWords } from "./design-marked-text-field";
-import { designRoomForCards, placeDesignStyleCard } from "./design-selection-placement";
+import { designRoomForCards, DesignStyleCardStand, placeMovedDesignCard } from "./design-selection-placement";
 import { DesignFieldOverlays } from "./design-style-card";
 import { DESIGN_MIXED_VALUE, designMixedSelect } from "./design-style-mixed";
 import { designTokenFieldTypes } from "./design-token-catalog";
 import { DesignTokenCatalogContext, useDesignFrameTokenCatalog } from "./design-token-context";
 import { DESIGN_FONT_WEIGHTS, FontFamilyField } from "./design-typography-editor";
 import { designTokenOf, type DesignWordChange, type DesignWordProperty } from "./design-word-styles";
+import { designCardSpot, shownDesignCard } from "./state/design-cards";
 import { useDesignWordsStore, type DesignWordsCardKeys, type DesignWordsEdit } from "./state/design-words";
 import { useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
@@ -132,12 +134,22 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
         Object.assign(element.style, { width: "", height: "" });
       };
     }
-    const place = () => {
-      const text = measure.inCanvas(field.element), rect = measure.frame(frame) ?? text, room = measure.area();
+    // They take the place of the style card, which waits below them. Where a
+    // person moves one, the other goes too.
+    const card = shownDesignCard(workspaceId, "style") ?? edit, style = surface?.querySelector('[data-design-card="style"]');
+    style?.setAttribute("data-covered", "");
+    const atFrame = new DesignStyleCardStand();
+    const place = (softly = false) => {
+      const spot = designCardSpot(card), text = measure.inCanvas(field.element), rect = measure.frame(frame) ?? text, room = spot ? measure.whole() : measure.area();
+      const glides = markDesignCardMoved(element, spot !== null) || softly;
       element.style.setProperty("--design-card-room", `${Math.max(0, room.bottom - room.top)}px`);
       const size = { width: element.offsetWidth, height: element.offsetHeight };
-      const { x, y } = placeDesignStyleCard(rect, text, size, room);
-      element.style.transform = `translate(${x}px, ${y}px)`;
+      if (spot) {
+        standDesignCard(element, placeMovedDesignCard(spot, size, room), !element.hasAttribute("data-dragging"), size);
+        return { rect, text, room, covers: false };
+      }
+      const to = atFrame.place(rect, text, size, room), { x, y } = to;
+      standDesignCard(element, to, glides, size);
       return { rect, text, room, covers: x < text.x + text.width && x + size.width > text.x && y < text.y + text.height && y + size.height > text.y };
     };
     const { rect, text, room, covers } = place();
@@ -146,25 +158,40 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
     if (missing) zoomActionsRef.current?.makeRoom?.("words", missing, designCardMovesAtOnce());
     else showDesignCard(element);
     const inUse = () => at.current.within || at.current.holding || element.matches(":hover");
-    let timer = missing ? window.setTimeout(() => { place(); showDesignCard(element); }, REST_MS) : 0, still: DesignViewport | null = null;
-    const stopCamera = observeDesignCanvasPaint(world, (camera) => {
-      const before = still;
-      still = { ...camera };
-      // A longer text paints the canvas too, but doesn't move it.
-      if (!before || before.zoom === camera.zoom && before.panX === camera.panX && before.panY === camera.panY) return;
-      hideDesignCard(element);
+    const settle = () => { if (!hasOpenPart()) place(true); showDesignCard(element); };
+    let timer = missing ? window.setTimeout(settle, REST_MS) : 0, zoom: number | null = null;
+    const settleSoon = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => { place(); showDesignCard(element); }, REST_MS);
+      timer = window.setTimeout(settle, REST_MS);
+    };
+    const stopPan = observeDesignPan(canvas, (by) => {
+      const to = atFrame.move(by);
+      if (!to || designCardSpot(card)) return;
+      settleSoon();
+      if (!element.hasAttribute("data-aside") && !hasOpenPart()) moveDesignCardAlong(element, to);
     });
+    const stopZoom = observeDesignCanvasPaint(world, (camera) => {
+      const before = zoom;
+      zoom = camera.zoom;
+      if (before === null || before === zoom || designCardSpot(card)) return;
+      hideDesignCard(element);
+      settleSoon();
+    });
+    const stopWheel = passDesignCanvasWheel(element, canvas);
     // The text grows with its words; under the hand the card stands still.
     const sizes = new ResizeObserver(() => { if (!inUse() && !element.hasAttribute("data-aside")) place(); });
     for (const target of [element, field.element, canvas]) sizes.observe(target);
+    const stopMoving = moveDesignCardByHead({ element, card, canvas, area: measure.whole, place });
     return () => {
+      stopMoving();
+      style?.removeAttribute("data-covered");
       window.clearTimeout(timer);
-      stopCamera();
+      stopPan();
+      stopZoom();
+      stopWheel();
       sizes.disconnect();
     };
-  }, [active, field, frame, frameBounds, inPanel, workspaceId, zoomActionsRef]);
+  }, [active, edit, field, frame, frameBounds, inPanel, workspaceId, zoomActionsRef]);
 
   const change = (property: DesignWordProperty, value: string): DesignWordChange => {
     const token = designTokenOf(value);
@@ -236,7 +263,7 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
               <PopoverPages ref={setPages} />
               {/* One part, which a page such as the colors takes the place of. */}
               <div className="flex min-h-0 flex-col">
-                <PanelHeader size="panel" divider={false}>
+                <PanelHeader size="panel" divider={false} data-design-card-head="">
                   <PanelHeaderTitle data-design-inspector-title="">{words.words.replace(/\s+/g, " ").trim()}</PanelHeaderTitle>
                   <span className="text-fg3 shrink-0 text-xs">in the text</span>
                 </PanelHeader>
