@@ -105,7 +105,7 @@ describe("Mark as unread in a workspace's menu", () => {
     const chats = [chat("terminal", "/w", { kind: "terminal", updatedAt: 9 }), chat("side", "/w", { kind: "side", updatedAt: 8 }),
       chat("closed", "/w", { archived: true, updatedAt: 7 })];
     useWorkspaceStore.setState({ chats, activeChatByFolder: last });
-    expect(open(row("/w"))).toEqual(["Set status", "Copy link", "Pin"]);
+    expect(open(row("/w"))).toEqual(["Set status", "Copy link", "Pin", "Move to section"]);
     useWorkspaceStore.setState({ chats: [...chats, chat("older", "/w"), chat("newest", "/w", { updatedAt: 3 })], activeChatByFolder: last });
     mark(row("/w"));
     expect(chatUnread("newest")).toBe(true);

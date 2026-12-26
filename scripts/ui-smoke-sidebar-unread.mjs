@@ -27,7 +27,7 @@ export async function runSidebarMarkUnread({ page, check, harnessBase }) {
   await row("ws-atlanta").click();
   await row("ws-seville").click({ button: "right" });
   expect(await page.getByRole("menuitem").allTextContents()).toEqual(
-    ["Open in new tab", "Rename…", "Set status", "Mark as unread", "Continue on new branch", "Copy link", "Repository settings", "Pin", "Archive"]);
+    ["Open in new tab", "Rename…", "Set status", "Mark as unread", "Continue on new branch", "Copy link", "Repository settings", "Pin", "Move to section", "Archive"]);
   await item.click();
   await expect(status("ws-seville")).toHaveText("Done");
   expect(await folder()).toBe("/fixture-workspaces/zeros/atlanta");
