@@ -38,7 +38,7 @@ struct LiveAskTests {
         let automatic = permission.replacingOccurrences(of: #""options":"#, with: #""autoResolution":"allow_once","options":"#)
         #expect(try frame(automatic) == .ignored)
         #expect(try frame(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"question","outcome":"answered"}"#)
-            == .settled(chatId: "chat", askID: "q:question"))
+            == .settled(chatId: "chat", askID: "q:question", outcome: .answered))
         #expect(try frame(#"{"type":"WORKSPACE_RESPONSE","requestId":"r","op":"AGENT_QUESTION_RESPONSE","result":{"accepted":true}}"#)
             == .accepted(requestId: "r"))
         #expect(try frame(#"{"type":"SOMETHING_NEW"}"#) == .ignored)
@@ -68,15 +68,16 @@ struct LiveAskTests {
         #expect(approval.detail == #"tool 'a b' 'it'\''s' ''"#)
     }
 
-    @Test func leavesANonBlockingQuestionToTheMac() throws {
+    @Test func answersAQuestionTheAgentDidNotWaitOnAndWordsTheNextMessage() throws {
         var session = LiveAskSession(chatId: "chat", agentId: "codex")
         _ = session.receive(.ready(capabilities: []))
         let later = question.replacingOccurrences(of: #""blocking":true"#, with: #""blocking":false"#)
         guard case .ask(let ask) = try frame(later), case .question(let asked) = ask else { Issue.record("no ask"); return }
         _ = session.receive(.ask(ask))
         #expect(session.asks.count == 1)
-        #expect(session.send(.answer(asked, [LiveAnswer(questionId: "route", selectedOptionIds: ["A"])]), requestId: "r") == nil)
-        #expect(session.send(.decline(asked), requestId: "r") == nil)
+        let answers = [LiveAnswer(questionId: "route", selectedOptionIds: ["B"], freeText: "but not on Friday")]
+        #expect(session.send(.answer(asked, answers), requestId: "r") == .answer(asked, answers))
+        #expect(asked.followUp(answers) == "Answering your question(s):\n- Choose a route → B, but not on Friday")
     }
 
     @Test func connectsLoadsAnswersOnceAndClearsWhenSettled() throws {

@@ -19,7 +19,8 @@ import {
   usePendingWorkspacesStore,
 } from "../pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../store";
-import { peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { commitWorkspaceDeleted, peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePinned } from "../pinned-workspaces";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
@@ -272,6 +273,36 @@ describe("sidebar archive presentation", () => {
       useComposerDraftPresence.setState(new Set(), true);
       useWorkspaceStore.setState({ chats: [] });
     }
+  });
+
+  const pinLocally = (...ids: string[]) => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value), removeItem: (key: string) => void values.delete(key) });
+    for (const id of ids) setLocalWorkspacePinned(id, true);
+  };
+
+  // Pinned paints above the list, so the row above the first unpinned one is the last pin.
+  it("repoints across the Pinned section in the order the sidebar paints", async () => {
+    setSidebarWorkspaceSort("created");
+    pinLocally(right.id);
+    vi.mocked(workspaceArchive).mockResolvedValue(result(left));
+    dispatch({ type: "OPEN_WORKSPACE", folder: left.path, repoRoot: left.repoRoot, chatId: null });
+    try {
+      await archiveWorkspaceWithFeedback(left, dispatch);
+      // Created paints Pinned: right; then left, target.
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
+    } finally { resetPinnedWorkspacesForTests(); }
+  });
+
+  it("keeps an archived workspace's pin for its restore, and drops a deleted one's", async () => {
+    pinLocally(target.id, right.id);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      expect([...pinnedWorkspaceIds()]).toEqual([target.id, right.id]);
+      commitWorkspaceDeleted(target);
+      expect([...pinnedWorkspaceIds()]).toEqual([right.id]);
+    } finally { resetPinnedWorkspacesForTests(); }
   });
 
   // Every grouping's hidden groups count, not only repositories': under

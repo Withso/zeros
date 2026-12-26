@@ -279,11 +279,12 @@ import {
 import { resolveModelConfiguration } from "./model-preferences";
 import { ProjectContextChip } from "./project-context-chip";
 import {
+  hasConfirmedAgents,
   invalidateAgentsCache,
   loadAgents,
   refreshAgents,
 } from "./agents-cache";
-import { invalidateCloudAgentRegistry, useWorkspaceAgents } from "./workspace-agent-registry";
+import { invalidateCloudAgentRegistry, useWorkspaceAgentsRead } from "./workspace-agent-registry";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
@@ -1109,7 +1110,7 @@ function AgentChatBody({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const organizationLocal = useSyncExternalStore(subscribeProjectCatalogChanges,
     () => !!localWorkspaceOrganizationId(chatThread?.folder ?? null));
-  const agentsList = useWorkspaceAgents(chatThread?.folder, interactive);
+  const { agents: agentsList, waking: agentsWaking, failed: agentsFailed, retry: retryAgents } = useWorkspaceAgentsRead(chatThread?.folder, interactive);
   const agentSessions = useAgentSessions();
   const cloudComputerV2 = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(chatThread?.folder)?.organizationId);
   const cloudChatTarget = cloudComputerV2 ? parseCloudWorkspaceKey(chatThread?.folder) : null;
@@ -1756,11 +1757,20 @@ function AgentChatBody({
         <ModelPill
           onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
-          agentsPending={cloudChat && agentsList === null}
+          agentsPending={agentsWaking}
+          agentsFailed={agentsFailed}
+          place={JSON.stringify([chatId, chatThread.folder])}
           organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
           onRefreshModels={isCloudWorkspace(chatThread.folder) ? session.refreshModelCatalog : undefined}
+          onReadAgents={() => {
+            if (isCloudWorkspace(chatThread.folder)) {
+              if (agentsFailed) retryAgents();
+            } else if (!hasConfirmedAgents()) {
+              void loadAgents((force) => agentSessions.listAgents(force)).catch(() => {});
+            }
+          }}
           value={stagedPick ? stagedPick.model : chatThread.model}
           liveModel={stagedPick ? undefined : modelOption}
           disabled={!!liveOptions && sessionOptionsDisabled}
@@ -1865,6 +1875,9 @@ function AgentChatBody({
     switchAgentModel,
     conversationStarted,
     agentsList,
+    agentsWaking,
+    agentsFailed,
+    retryAgents,
     organizationLocal,
     cloudChat,
     agentSessions,

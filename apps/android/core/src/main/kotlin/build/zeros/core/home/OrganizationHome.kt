@@ -5,6 +5,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.OrderedSaves
 import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
+import build.zeros.core.StreamTransport
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceList
@@ -13,6 +14,7 @@ import build.zeros.core.WorkspaceListsState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
+import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,7 @@ public class OrganizationHome internal constructor(
     private val account: AccountKey,
     public val organizationId: String,
     client: CloudClient,
+    streams: StreamTransport,
     accountPictures: AccountPictures,
     private val preferences: HomePreferences,
     private val saved: SavedReads,
@@ -82,6 +85,8 @@ public class OrganizationHome internal constructor(
         RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)
 
     public val chats: Chats = Chats(organizationId, client, keptChats, scope, clock)
+
+    public val links: WorkspaceLinks = WorkspaceLinks(client, streams, scope, clock)
 
     public val state: StateFlow<HomeState> =
         combine(lists.state, preferences.view, agents, unread, ::home)
@@ -134,6 +139,7 @@ public class OrganizationHome internal constructor(
         scope.launch {
             launch { icons.catchUp() }
             chats.askAgain()
+            links.retry()
             if (state.value.isMissed) lists.refresh()
         }
     }
@@ -178,6 +184,7 @@ public class OrganizationHome internal constructor(
                 lists.remove(id)
                 agents.value -= id
                 chats.remove(id)
+                links.remove(id)
                 note(unread.value.forget(id))
             }
         }

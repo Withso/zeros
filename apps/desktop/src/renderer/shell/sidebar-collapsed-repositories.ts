@@ -63,9 +63,16 @@ export function setRepositoryCollapsed(
   write(next);
 }
 
+/** Pinned keeps a collapse of its own: folding a repository away in My
+ * workspaces must not hide the workspace pinned from it. */
+export function repositoryCollapseKey(section: string | null, projectId: string): string {
+  return section === "pinned" ? `pinned:${projectId}` : projectId;
+}
+
 /** Owner removal: drop the repository's remembered collapse. */
 export function forgetRepositoryCollapsed(projectId: string): void {
   setRepositoryCollapsed(projectId, false);
+  setRepositoryCollapsed(repositoryCollapseKey("pinned", projectId), false);
 }
 
 /** Referentially stable until a write changes the set. */

@@ -170,6 +170,8 @@ let deferDashboardArchives = params.has("defer-dashboard-archives");
 const archiveFlow = params.has("archive-flow");
 const pendingArchives = new Map<string, (refusal?: Record<string, unknown>) => void>();
 let failDashboardArchives = false;
+let holdStatuses = false;
+const heldStatuses: ((refusal?: string) => void)[] = [];
 const pendingDashboardArchives: { resolve: () => void; reject: (error: Error) => void }[] = [];
 const resourceTotals = params.has("resource-pressure")
   ? {
@@ -439,6 +441,10 @@ const fixtureBridge = {
       return { type: "WORKSPACE_RESPONSE", result: message.op === "workspace.restore"
         ? { workspace: rows[index], restoredAt: Date.now(), path: rows[index].path, branch: rows[index].branch, conflicts: [], adaptations: [] }
         : { workspace: rows[index], archivedAt: rows[index].archivedAt, stashRef: null } };
+    }
+    if (message.op === "workspace.setStatus" && holdStatuses) {
+      const refusal = await new Promise<string | undefined>((resolve) => heldStatuses.push(resolve));
+      if (refusal) return { type: "WORKSPACE_ERROR", op: message.op, code: "CLOUD_V2_UNSUPPORTED", message: refusal };
     }
     if (params.has("dashboard") && ["workspace.archive", "workspace.restore", "workspace.setStatus"].includes(message.op)) {
       const index = rows.findIndex(row => row.id === message.params?.workspaceId);
@@ -773,6 +779,8 @@ Object.assign(window, {
   },
   dashboardPendingArchiveReads: () => pendingDashboardArchives.length,
   dashboardFailArchives: (fail: boolean) => { failDashboardArchives = fail; },
+  dashboardHoldStatuses: () => { holdStatuses = true; },
+  dashboardAnswerStatus: (refusal?: string) => heldStatuses.shift()!(refusal),
   dashboardAddPending: async () => {
     const { beginPendingCreate } = await import("../state/pending-workspaces");
     return beginPendingCreate({ repoRoot: projects[0].repoRoot, repoSlug: projects[0].repoSlug, label: "Prepare integration tests" });

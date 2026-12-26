@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   forgetRepositoryCollapsed,
+  repositoryCollapseKey,
   repositoryCollapsed,
   resetCollapsedRepositoriesForTests,
   setRepositoryCollapsed,
@@ -46,6 +47,18 @@ describe("sidebar repository collapse", () => {
     resetCollapsedRepositoriesForTests();
 
     expect(repositoryCollapsed("project-b")).toBe(true);
+  });
+
+  it("collapses a repository in Pinned apart from the rest of the list, and forgets both with it", () => {
+    const pinned = repositoryCollapseKey("pinned", "project-a");
+    for (const section of [null, "mine", "following"]) expect(repositoryCollapseKey(section, "project-a")).toBe("project-a");
+
+    setRepositoryCollapsed("project-a", true);
+    expect(repositoryCollapsed(pinned)).toBe(false);
+
+    setRepositoryCollapsed(pinned, true);
+    forgetRepositoryCollapsed("project-a");
+    expect(stored()).toEqual([]);
   });
 
   it("expands and forgets a removed repository", () => {

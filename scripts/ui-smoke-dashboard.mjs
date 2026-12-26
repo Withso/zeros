@@ -282,6 +282,126 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await expect(row("ws-atlanta")).toContainText("Archived");
     check("Enter on a board action archives exactly that workspace instead of activating the containing card", true);
 
+    await page.goto(url, { waitUntil: "networkidle" });
+    await goHome();
+    await choose("Archive visibility", "Hiding archived");
+    const columnOf = status => root().locator(`[data-dashboard-column="${status}"]`);
+    // Each column as it is drawn: its count, then its cards from the top.
+    const board = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-dashboard-column]")].map(column => [
+      column.dataset.dashboardColumn, [column.firstElementChild.lastElementChild.textContent,
+        ...[...column.querySelectorAll("[data-dashboard-workspace], [data-dashboard-slot]")].map(node => node.dataset.dashboardWorkspace ?? "slot")].join(" "),
+    ])));
+    const middle = async (node, down = 60) => {
+      const box = await node.boundingBox();
+      return [box.x + box.width / 2, box.y + down];
+    };
+    const drag = async (id, status, down) => {
+      await page.mouse.move(...await middle(row(id)));
+      await page.mouse.down();
+      await page.mouse.move(...await middle(columnOf(status), down), { steps: 8 });
+    };
+    const lifted = page.locator("[data-dashboard-lifted]");
+    const savedStatuses = () => page.evaluate(() => window.appSidebarRequests.filter(request => request.op === "workspace.setStatus")
+      .map(({ params }) => `${params.workspaceId} ${params.status}`));
+    expect(await board()).toEqual({ backlog: "2 ws-atlanta ws-missing", "in-progress": "1 ws-boston", "in-review": "1 ws-seville",
+      done: "1 ws-paris-mumbai-city-docs", cancelled: "1 ws-new-york" });
+    await drag("ws-atlanta", "in-review", 420);
+    await expect(lifted).toHaveCount(1);
+    await expect.poll(async () => (await board())["in-review"]).toBe("1 slot ws-seville");
+    await capture("dashboard-drag-dark");
+    await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+    await capture("dashboard-drag-light");
+    await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+    await page.keyboard.press("Escape");
+    await expect(lifted).toHaveCount(0);
+    await page.mouse.move(...await middle(row("ws-atlanta")));
+    await page.mouse.up();
+    // A release on the card after Esc, a drop on its own column and one outside the board are no click and no change.
+    await drag("ws-atlanta", "backlog", 500);
+    await page.mouse.up();
+    await drag("ws-atlanta", "done");
+    await page.mouse.move(...await middle(search(), 10), { steps: 4 });
+    await expect(root().locator("[data-dashboard-slot]")).toHaveCount(0);
+    await page.mouse.up();
+    // A missing folder has no Set status.
+    await drag("ws-missing", "done");
+    await expect(lifted).toHaveCount(0);
+    await page.mouse.move(...await middle(search(), 10), { steps: 4 });
+    await page.mouse.up();
+    await expect(root()).toBeVisible();
+    expect([(await board()).backlog, await savedStatuses()]).toEqual(["2 ws-atlanta ws-missing", []]);
+    check("A dragged card shows its place by the sort; Esc, its own column and a drop outside put it back without opening it", true);
+
+    // Every column the card is drawn in, frame by frame, while older lists arrive.
+    await page.evaluate(() => {
+      window.dashboardHoldStatuses();
+      window.dashboardSeen = [];
+      const look = () => {
+        const columns = [...document.querySelectorAll('[data-dashboard-workspace="ws-atlanta"]')]
+          .map(card => card.closest("[data-dashboard-column]").dataset.dashboardColumn).join();
+        if (window.dashboardSeen.at(-1) !== columns) window.dashboardSeen.push(columns);
+        window.dashboardLook = requestAnimationFrame(look);
+      };
+      look();
+    });
+    const refreshLists = () => page.evaluate(async () => {
+      const { notifyWorkspacesChanged, reloadWorkspacesFor } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+      notifyWorkspacesChanged("*");
+      await reloadWorkspacesFor("zeros");
+    });
+    await drag("ws-atlanta", "in-review");
+    await page.mouse.up();
+    await expect.poll(board).toMatchObject({ backlog: "1 ws-missing", "in-review": "2 ws-atlanta ws-seville" });
+    await refreshLists();
+    await drag("ws-atlanta", "done");
+    await page.mouse.up();
+    await expect.poll(board).toMatchObject({ "in-review": "1 ws-seville", done: "2 ws-atlanta ws-paris-mumbai-city-docs" });
+    expect(await savedStatuses()).toEqual(["ws-atlanta in-review"]);
+    await page.evaluate(() => window.dashboardAnswerStatus());
+    await expect.poll(savedStatuses).toEqual(["ws-atlanta in-review", "ws-atlanta done"]);
+    await refreshLists();
+    await page.evaluate(() => window.dashboardAnswerStatus());
+    await refreshLists();
+    expect(await board()).toMatchObject({ "in-review": "1 ws-seville", done: "2 ws-atlanta ws-paris-mumbai-city-docs" });
+    expect(await page.evaluate(() => window.dashboardSeen)).toEqual(["backlog", "in-review", "done"]);
+    await drag("ws-atlanta", "cancelled");
+    await page.mouse.up();
+    await expect.poll(board).toMatchObject({ cancelled: "2 ws-atlanta ws-new-york" });
+    await page.evaluate(() => window.dashboardAnswerStatus("The database is locked"));
+    await expect(page.getByText("The database is locked", { exact: true })).toBeVisible();
+    await expect.poll(board).toMatchObject({ done: "2 ws-atlanta ws-paris-mumbai-city-docs", cancelled: "1 ws-new-york" });
+    check("A drop moves the card at once, two quick ones save in order, no older list moves it back, and a refusal does and says why", true);
+
+    await page.setViewportSize({ width: 900, height: 700 });
+    await page.mouse.move(...await middle(row("ws-boston")));
+    await page.mouse.down();
+    await page.mouse.move(890, 400, { steps: 8 });
+    await expect.poll(async () => (await board()).cancelled).toBe("1 slot ws-new-york");
+    await page.mouse.move(70, 400, { steps: 8 });
+    await expect.poll(async () => (await board()).backlog).toBe("1 slot ws-missing");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await row("ws-boston").click();
+    await expect(page.locator('main[data-harness-page="workspace"]')).toBeVisible();
+    await goHome();
+    check("The edges of a narrow board scroll it under a held card, and a click still opens the card", true);
+
+    const sleeping = await page.evaluate(() => window.appSidebarSeedCloud());
+    const cloudKey = `cloud://${sleeping.organizationId}/22222222-2222-4222-8222-222222222222`;
+    const asked = [];
+    const listen = request => { if (request.url().startsWith("https://api.example.test/")) asked.push(request.url()); };
+    page.on("request", listen);
+    await drag(cloudKey, "done");
+    await expect.poll(async () => (await board()).done).toBe("0 slot");
+    await page.mouse.up();
+    await expect(page.getByText("The cloud workspace is stopped", { exact: true })).toBeVisible();
+    expect(await board()).toMatchObject({ done: "0", "in-progress": expect.stringContaining(cloudKey) });
+    await expect(root().getByRole("img", { name: "Cloud · stopped", exact: true })).toHaveCount(2);
+    page.off("request", listen);
+    expect(asked).toEqual([]);
+    check("A sleeping cloud card goes back with its message, and nobody asks for its machine", true);
+
     await page.goto(`${url}&large-dashboard`, { waitUntil: "networkidle" });
     await goHome();
     await view("List");

@@ -8,6 +8,7 @@ import build.zeros.core.chat.HistoryReply
 import build.zeros.core.chat.HistoryRequest
 import build.zeros.core.chat.MessageChanges
 import build.zeros.core.chat.MessagePage
+import build.zeros.core.link.LinkTicket
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import java.io.IOException
@@ -19,6 +20,8 @@ public class CloudFailure internal constructor(
     /** What the server answered, with [Reason.Refused]. */
     public val status: Int? = null,
     public val code: String? = null,
+    /** The same in words for the person, from a workspace. It can name what is theirs, so it is no part of [message]. */
+    public val explanation: String? = null,
 ) : Exception(listOfNotNull(reason.name, status, code).joinToString(" ")) {
     public enum class Reason {
         /** No answer, or one that only says "not now". It proves nothing, so what was read before stays. */
@@ -83,6 +86,14 @@ public class CloudClient(
     ): MessageChanges =
         history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer())
 
+    /** A ticket for one connection to a workspace that runs. One that doesn't is refused, and not started. */
+    internal suspend fun connect(workspaceId: String): LinkTicket {
+        val url = "$workspaces/${encoded(workspaceId)}/connect?wakePolicy=explicit"
+        val headers = HEADERS + SEVERAL_REPOSITORIES + ("Content-Type" to "application/json")
+        val body = """{"wake":false}""".encodeToByteArray()
+        return ask(HttpRequest("POST", url, headers, body), LinkTicket.serializer())
+    }
+
     private suspend fun <T> history(
         workspace: WorkspaceAddress,
         request: HistoryRequest,
@@ -138,5 +149,9 @@ public class CloudClient(
                 "X-Zeros-Team-Sharing" to "1",
                 "X-Zeros-Client-Features" to "workspace-title-code-points",
             )
+
+        /** Without it, a workspace of several repositories refuses the connection. */
+        val SEVERAL_REPOSITORIES =
+            mapOf("X-Zeros-Client-Features" to "workspace-title-code-points, workspace-repositories-v1")
     }
 }

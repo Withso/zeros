@@ -76,6 +76,7 @@ import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
 import type { AddProjectOptions } from "../add-project-provider";
 import {
+  hasConfirmedAgents,
   loadAgents,
   useAgentsSnapshot,
 } from "../../features/agent/agents-cache";
@@ -381,7 +382,7 @@ function ActiveDispatcherPage({
   }, [placement, cloud.sourceOwner, base]);
   const computerIdentity = cloud.computerOwner ? JSON.parse(cloud.computerOwner) as [string, string] : null;
   // The Cloud side offers what the organization's cloud runs (its connected cloud logins), never this Mac's logins.
-  const cloudAgents = useCloudCreateAgents(computerIdentity?.[0] ?? null, computerIdentity?.[1] ?? null, active && placement === "cloud", agents);
+  const { agents: cloudAgents, failed: cloudAgentsFailed, retry: retryCloudAgents } = useCloudCreateAgents(computerIdentity?.[0] ?? null, computerIdentity?.[1] ?? null, active && placement === "cloud", agents);
   const missingAgent = placement === "cloud" ? missingCloudAgent(cloudAgents, composerConfiguration?.selection.agentId) : null;
   // An owner with no cloud of its own (the device entry, or a default organization
   // without cloud) keeps a device draft on its cloud side so the prompt survives a flip.
@@ -1126,6 +1127,12 @@ function ActiveDispatcherPage({
               onOpenAttachment={preview.open}
               onAttachmentsChange={preview.changed}
               agents={placement === "cloud" ? cloudAgents : agents}
+              agentsFailed={placement === "cloud" && cloudAgentsFailed}
+              agentsAbsent={placement === "cloud" && !computerIdentity && !cloud.checking}
+              onModelMenuOpen={() => {
+                if (placement === "cloud") { if (cloudAgentsFailed) retryCloudAgents(); }
+                else if (!hasConfirmedAgents()) void loadAgents((force) => sessions.listAgents(force)).catch(() => {});
+              }}
               cwd={cloud.computerMode ? null : selectedProject?.repoRoot ?? null}
               localModelDiscovery={placement === "local"}
               originUrl={cloud.computerRepository ? `https://github.com/${cloud.computerRepository.owner}/${cloud.computerRepository.name}.git` : selectedProject?.originUrl ?? null}
