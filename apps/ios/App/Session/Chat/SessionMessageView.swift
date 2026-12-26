@@ -73,7 +73,7 @@ struct SessionMessageMenu: View {
         // A teammate's words are theirs.
         if message.canEdit, model.canWrite, model.chat.senders[message.id] == nil {
             Section {
-                Button { model.edit(.sent(id: message.id), text: message.text) } label: {
+                Button { model.change(message) } label: {
                     Label("Edit and send again", image: "lucide-pencil")
                 }
             }

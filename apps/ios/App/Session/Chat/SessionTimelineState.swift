@@ -62,7 +62,8 @@ extension SessionTimelineState {
         facts.isCreated = store.created
         facts.items = model.chat.page?.items.count
         facts.isRead = store.transcript.value != nil
-        facts.outgoing = SessionOutgoing.messages(model).count
+        // The first message, while it is changed, leaves a moment before the new one comes.
+        facts.outgoing = SessionOutgoing.messages(model).count + (model.changesSent ? 1 : 0)
         // A chat made here is read only once the workspace lists it.
         facts.missed = facts.isListed ? store.transcript.missed : sessions?.missed == true
         facts.online = store.sender.pathOnline

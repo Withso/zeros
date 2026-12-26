@@ -10,6 +10,7 @@ extension SessionSample {
         case "loading-2": SessionSample(messages: finished, slow: [.messages])
         case "failed-4": SessionSample(messages: finished, failing: [.messages])
         case "offline-5": SessionSample(messages: finished, online: false, failing: [.messages])
+        case "change-27": SessionSample(messages: finished, answers: ["turns.reset": ["applied": [], "conflicts": [], "skipped": []]])
         case "gone-6": SessionSample(messages: finished, failing: [.messages], isDeleted: true)
         case "new-7": SessionSample(title: "New chat")
         // Longer than the screen: a chat that fits begins with your words.

@@ -147,6 +147,7 @@ struct SessionComposer: View {
                     field.words = CGRect(x: place.minX, y: place.minY, width: field.frame.width, height: place.height)
                 }
                 .padding(.top, composer.items.isEmpty ? 14 : 0)
+            if model.changesSent { SessionFilesSwitch(model: model).padding(.top, SessionField.barGap).padding(.horizontal, 16) }
             buttons.padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
         }
         .frame(height: field.isFull ? max(200, field.frame.maxY - field.top - 4) : nil)
@@ -179,7 +180,7 @@ struct SessionComposer: View {
     private var head: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Text("Editing queued message").boardFont(14).foregroundStyle(ZerosColor.secondary)
+                Text(model.changesSent ? "Editing your message" : "Editing queued message").boardFont(14).foregroundStyle(ZerosColor.secondary)
                 Spacer(minLength: 0)
                 ComposerRoundButton(image: "lucide-x", label: "Stop editing", side: 28) { model.stopEditing() }
                     .accessibilityIdentifier("composer-stop-editing")

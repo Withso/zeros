@@ -99,6 +99,13 @@ public extension TranscriptSnapshot {
                                   turnOpenings: openings)
     }
 
+    /// The chat without a message and what came after it.
+    func ending(before id: String) -> TranscriptSnapshot {
+        guard let end = rows.first(where: { $0.value.msgId == id })?.key else { return self }
+        return TranscriptSnapshot(revision: revision, messageCount: end, rows: rows.filter { $0.key < end }, historyState: historyState,
+                                  turnOpenings: turnOpenings.filter { $0.key < end })
+    }
+
     /// The history has all of the window, and nothing shorter.
     func covers(_ live: TranscriptLiveWindow) -> Bool {
         let held = Dictionary(rows.values.map { ($0.msgId, $0.payload.utf8.count) }) { first, _ in first }

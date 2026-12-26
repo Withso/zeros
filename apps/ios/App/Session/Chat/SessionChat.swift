@@ -19,6 +19,8 @@ final class SessionChat {
     var newest = SessionNewestRows()
     /// Who wrote a message that isn't yours, by the message's id.
     var senders: [String: String] = [:]
+    /// How a message is changed that the agent has already.
+    var change = SessionChange()
 
     @ObservationIgnored private let maker = SessionPageMaker()
     @ObservationIgnored private var senderBook: SessionSenderBook?
@@ -55,7 +57,9 @@ final class SessionChat {
     func follow(_ source: @escaping @MainActor () -> SessionPageSource?) async {
         await Self.each(source) { [maker] source in
             let next = await maker.make(source.snapshot, source.inputs)
-            if !Task.isCancelled, self.page != next { self.page = next }
+            guard !Task.isCancelled else { return }
+            if self.page != next { self.page = next }
+            if let cut = self.change.cut, source.cut != cut { self.change.cut = nil }
         }
     }
 
@@ -90,6 +94,8 @@ final class SessionChat {
 nonisolated struct SessionPageSource: Equatable, Sendable {
     let snapshot: TranscriptSnapshot
     let inputs: SessionPageInputs
+    /// The changed message that the rows still had, with what followed it.
+    var cut: String?
 }
 
 extension SessionPageSource {
@@ -102,7 +108,17 @@ extension SessionPageSource {
             showsNotes: chat.showsNotes, tasks: chat.tasks, waitsForTasks: chat.waitsForTasks,
             waitsForYou: sender.shownLive == .waiting)
         guard let snapshot = model.store.transcript.value?.read.snapshot else { return nil }
-        self.init(snapshot: chat.newest.over(snapshot), inputs: inputs)
+        self.init(history: snapshot, newest: chat.newest, cut: chat.change.cut, inputs: inputs)
+    }
+
+    /// `cut`: the message the chat begins again from. The history and the workspace's own rows lose it at different times.
+    init(history: TranscriptSnapshot, newest: SessionNewestRows, cut: String?, inputs: SessionPageInputs) {
+        guard let cut else {
+            self.init(snapshot: newest.over(history), inputs: inputs)
+            return
+        }
+        let before = history.ending(before: cut), whole = newest.over(before), rows = whole.ending(before: cut)
+        self.init(snapshot: rows, inputs: inputs, cut: before != history || rows != whole ? cut : nil)
     }
 }
 

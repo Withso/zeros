@@ -200,6 +200,28 @@ final class SessionTimelineTests: SessionCase {
 
     // MARK: Answers
 
+    @MainActor func testASentMessageIsChangedAndTheChatStartsAgainFromThere() {
+        let app = launch("change-27")
+        let message = text(app, "how does the run stream loader")
+        wait(message, "The chat didn’t show")
+        message.press(forDuration: 1)
+        wait(app.buttons["Edit and send again"], "The menu didn’t open")
+        app.buttons["Edit and send again"].tap()
+        wait(app.staticTexts["Editing your message"], "The field doesn’t say what you change")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText(XCUIKeyboardKey.delete.rawValue + " and on Android?")
+        let files = app.switches["files-back"]
+        XCTAssertEqual(files.value as? String, "1", "The files go back unless you say no")
+        shoot(app, "session-27-changing", settled: files)
+        files.tap()
+        XCTAssertEqual(files.value as? String, "0")
+        app.buttons["composer-send"].tap()
+        wait(text(app, "work on iOS and on Android?"), "The changed message isn’t in the chat")
+        XCTAssertTrue(text(app, "Run stream on iOS").waitForNonExistence(timeout: 5), "What followed the message is still there")
+        XCTAssertFalse(app.staticTexts["Editing your message"].exists)
+        shoot(app, "session-27-sent-again")
+    }
+
     @MainActor func testAnAnswerIsCopiedAndItsButtonsAreLargeEnough() {
         let app = launch("answer-24")
         let copy = app.buttons["copy-answer"], share = app.buttons["share-answer"]

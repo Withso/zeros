@@ -56,6 +56,32 @@ struct SessionNewestRowsTests {
         return await holds()
     }
 
+    /// A message was changed: it leaves with what followed it, whichever of the two lists lost it first.
+    @Test func aChangedMessageLeavesWithWhatFollowed() throws {
+        let inputs = SessionPageInputs(), old = try history(["go", "done", "and now", "that too"])
+        func window(_ rows: [(String, String)]) throws -> SessionNewestRows {
+            let feed: CloudJSONValue = ["epoch": "run", "sequence": 1]
+            return SessionNewestRows(window: try #require(TranscriptLiveWindow(
+                .object(["messages": .array(rows.map { Self.row($0.0, $0.1) }), "messageFeed": feed]))), isHeard: true)
+        }
+        func shown(_ history: TranscriptSnapshot, _ newest: SessionNewestRows, cut: String?) -> SessionPageSource {
+            SessionPageSource(history: history, newest: newest, cut: cut, inputs: inputs)
+        }
+        let before = shown(old, SessionNewestRows(), cut: "m2")
+        #expect(texts(before.snapshot) == ["go", "done"] && before.snapshot.messageCount == 2 && before.cut == "m2")
+        // The workspace has the new message already, and the history still the old one.
+        let ahead = shown(old, try window([("m0", "go"), ("m1", "done"), ("n2", "or this")]), cut: "m2")
+        #expect(texts(ahead.snapshot) == ["go", "done", "or this"] && ahead.cut == "m2")
+        // The other way round.
+        let behind = shown(try history(["go", "done"]), try window([("m0", "go"), ("m1", "done"), ("m2", "and now")]), cut: "m2")
+        #expect(texts(behind.snapshot) == ["go", "done"] && behind.cut == "m2")
+        // The first one of the chat.
+        #expect(texts(shown(old, try window([("n0", "stop")]), cut: "m0").snapshot) == ["stop"])
+        // Once both have lost it, nothing is held back any more.
+        #expect(shown(try history(["go", "done"]), SessionNewestRows(), cut: "m2").cut == nil)
+        #expect(shown(old, SessionNewestRows(), cut: nil).snapshot == old)
+    }
+
     @Test func wordsAppearAsTheyAreWritten() async throws {
         let workspace = Workspace(), chat = SessionChat(), before = try history(["go"])
         await workspace.say(["go", "I look"])

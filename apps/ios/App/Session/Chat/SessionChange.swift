@@ -1,0 +1,111 @@
+import SwiftUI
+import UIKit
+import ZerosCore
+
+/// Changing a message that the agent has already: the chat starts again from there, and what followed goes away.
+struct SessionChange: Equatable {
+    /// The files go back to how they were before the message.
+    var putsFilesBack = true
+    /// The message the workspace took away, until every row that is read has lost it.
+    var cut: String?
+    /// The same for as long as the chat is open: sending once more doesn't take it away again.
+    var begun: String?
+    /// The workspace gave no answer, so it may have taken it away.
+    var unsure: String?
+}
+
+extension SessionModel {
+    var changesSent: Bool { if case .sent = editing?.message { true } else { false } }
+
+    /// Puts a sent message back into the field, with the files that the workspace still has.
+    func change(_ message: SessionMessage) {
+        chat.change.putsFilesBack = true
+        edit(.sent(id: message.id), text: message.text)
+        composer.restore("", message.attachments.compactMap(PromptAttachment.init))
+    }
+
+    /// Takes the message and what followed it out of the chat, right before the changed one is sent.
+    func startAgain(from id: String) async throws {
+        guard chat.change.begun != id else { return }
+        let filesToo = chat.change.putsFilesBack
+        do {
+            if isAsleep { guard try await workspaces.start(workspace) else { throw WorkspaceRequestFailure.asleep } }
+            let answer = try await requests.request("turns.reset", [
+                "chatId": .string(key.chatID), "turnId": .string(id), "mode": filesToo ? "filesAndTranscript" : "transcriptOnly",
+            ], timeout: .seconds(120))
+            tellOfFilesLeft(answer)
+        } catch WorkspaceRequestFailure.refused where chat.change.unsure == id {
+            // It isn't there any more: the workspace had done it when its answer got lost.
+        } catch {
+            if case WorkspaceRequestFailure.noAnswer(mayHaveRun: true) = error { chat.change.unsure = id }
+            composer.note = .words(String(localized: "Couldn’t change this message. Try again."))
+            throw SendError.inProgress
+        }
+        chat.change.begun = id
+        chat.change.cut = id
+    }
+
+    /// A file that was changed by hand meanwhile stays as it is.
+    private func tellOfFilesLeft(_ answer: CloudJSONValue) {
+        let fields = answer.objectValue ?? [:]
+        let left = (fields["conflicts"]?.arrayValue?.count ?? 0) + (fields["skipped"]?.arrayValue?.count ?? 0)
+        guard left > 0 else { return }
+        say(SessionNotice(id: "files-left", words: left == 1 ? String(localized: "1 file stayed as it is")
+                              : String(localized: "\(left) files stayed as they are")))
+    }
+}
+
+private nonisolated extension PromptAttachment {
+    /// Nil for a picture that was only in the message itself.
+    init?(_ attachment: SessionAttachment) {
+        guard let path = attachment.path else { return nil }
+        let type = attachment.mimeType ?? "application/octet-stream"
+        self.init(id: attachment.id, name: attachment.name, content: .reference(
+            path: path, absolutePath: path, mimeType: type, size: attachment.bytes ?? 0,
+            kind: attachment.isImage ? .image : type.hasPrefix("text/") ? .text : .file))
+    }
+}
+
+/// "Put the files back too", between the words and the buttons.
+struct SessionFilesSwitch: View {
+    let model: SessionModel
+
+    var body: some View {
+        @Bindable var chat = model.chat
+        HStack(spacing: 8) {
+            Text("Put the files back too").boardFont(15, relativeTo: .subheadline).foregroundStyle(ZerosColor.secondary)
+                .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            SessionSwitch(label: String(localized: "Put the files back too"), isOn: $chat.change.putsFilesBack)
+                .accessibilityIdentifier("files-back")
+        }
+    }
+}
+
+/// Apple's switch in the app's own white, whose knob then is dark. SwiftUI's can't have another knob.
+private struct SessionSwitch: UIViewRepresentable {
+    let label: String
+    @Binding var isOn: Bool
+
+    func makeUIView(context: Context) -> UISwitch {
+        let view = UISwitch()
+        view.onTintColor = UIColor(ZerosColor.ink)
+        view.addAction(UIAction { [weak view] _ in
+            guard let view else { return }
+            context.coordinator.changed?(view.isOn)
+        }, for: .valueChanged)
+        view.setContentHuggingPriority(.required, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ view: UISwitch, context: Context) {
+        context.coordinator.changed = { isOn = $0 }
+        view.accessibilityLabel = label
+        if view.isOn != isOn { view.setOn(isOn, animated: true) }
+        view.thumbTintColor = isOn ? UIColor(ZerosColor.canvas) : nil
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor final class Coordinator { var changed: ((Bool) -> Void)? }
+}
