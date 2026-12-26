@@ -808,3 +808,41 @@ it("does not replay a buffered Local start after the catch-up has already confir
   h.frame();
   expect(rows()).toEqual([earlier, last]);
 });
+
+for (const status of ["completed", "failed"]) {
+  it.each([true, false])(`keeps a ${status} notification on a confirmed start when recovery fails (large %s)`, async large => {
+    const { h, finish, emit, rows } = streamingLoad();
+    h.readLocalTool.mockRejectedValue(new Error("offline"));
+    const text = large ? "This result is too large." : "Saved";
+    const content = [{ type: "content", content: { type: "text", text } }];
+    emit({ sessionUpdate: "tool_call_update", status, content, rawOutput: "x".repeat(100_000) }, large);
+    finish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.readLocalTool).toHaveBeenCalledTimes(2);
+    expect(rows()[1]).toMatchObject({ status, content });
+    expect(rows()[1]).toMatchObject({ rawOutput: undefined });
+  });
+}
+
+it.each([true, false])("a completion during a held read of a known start survives failed recovery (large %s)", async large => {
+  const { h, finish, begin, settle, rows } = streamingLoad();
+  h.readLocalTool.mockRejectedValue(new Error("offline"));
+  begin();
+  finish(true);
+  expect(h.readLocalTool).toHaveBeenCalledOnce();
+  settle(large);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(rows()[1]).toMatchObject({ status: "completed", rawOutput: large ? "fallback" : "full" });
+  expect(h.readLocalTool).toHaveBeenCalledTimes(large ? 3 : 1);
+});
+
+it("uses only the terminal status when the ordinary completion has a large body", async () => {
+  const { h, finish, emit, rows } = streamingLoad();
+  h.readLocalTool.mockRejectedValue(new Error("offline"));
+  const body = "x".repeat(100_000);
+  emit({ sessionUpdate: "tool_call_update", status: "completed", rawOutput: body,
+    content: [{ type: "content", content: { type: "text", text: body } }] });
+  finish(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(rows()[1]).toMatchObject({ status: "completed", content: undefined, rawOutput: undefined });
+});

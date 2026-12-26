@@ -159,3 +159,22 @@ it("does not publish a fallback over a small result arriving during the second r
   expect(messages()[0]).toMatchObject({ status: "completed", rawOutput: "small" });
   expect(read).toHaveBeenCalledTimes(2);
 });
+
+it.each(["eviction", "replacement", "close"])("releases a hidden resident notice and its subscription on %s", reason => {
+  const read = vi.fn();
+  const off = vi.fn();
+  const subscribe = vi.fn((listener: () => void) => {
+    const unsubscribe = useSessionsStore.subscribe(listener);
+    return () => { off(); unsubscribe(); };
+  });
+  const results = new LocalToolResults(store, () => false, read, subscribe);
+  notice(results);
+  if (reason === "eviction") store().evictTranscript("chat");
+  if (reason === "replacement") store().patchSession("chat", { executionId: "next" });
+  if (reason === "close") store().removeSession("chat");
+  expect(results["pending"].size).toBe(0);
+  expect(subscribe).toHaveBeenCalledOnce();
+  expect(off).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+  results.stop();
+});

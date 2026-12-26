@@ -2,9 +2,24 @@ import type { AgentToolMessage } from "@zeros/protocol/agent-messages";
 import type { AgentSessionUpdateMessage } from "@zeros/protocol/messages";
 import type { SessionsStoreState } from "./sessions-store";
 
-type Notice = { chatId: string; execution: string; id: string; tool: string; fallback?: AgentSessionUpdateMessage["notification"] };
+type Notification = AgentSessionUpdateMessage["notification"];
+type Notice = { chatId: string; execution: string; id: string; tool: string; fallback?: Notification };
 type Pending = Notice & ({ before: AgentToolMessage; cursor?: never } | { before?: never; cursor: { after?: string } });
-type Load = { execution: string; tools: Map<string, boolean> };
+type Load = { execution: string; tools: Map<string, { started: boolean; fallback?: Notification }> };
+
+// Never retain a provider payload while waiting for history. Keep the terminal
+// state and at most one short line, including the compact size explanation.
+function terminalFallback({ sessionId, executionId, turnId, update }: Notification): Notification | undefined {
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return;
+  const { status, toolCallId, content } = update;
+  if (status !== "completed" && status !== "failed") return;
+  const part = content?.length === 1 ? content[0] : undefined;
+  const text = part?.type === "content" && part.content.type === "text" ? part.content.text : undefined;
+  return { sessionId, executionId, turnId, update: {
+    sessionUpdate: "tool_call_update", toolCallId, status,
+    content: text && text.length <= 4096 ? [{ type: "content", content: { type: "text", text } }] : undefined,
+  } };
+}
 
 // A late parent or title changes the row object without replacing the result.
 // Compare against delivery, even if this read starts much later.
@@ -41,7 +56,7 @@ export class LocalToolResults {
   // The engine can append new tools while an earlier row is still arriving
   // in pieces. Only a start seen during this load proves a missing row belongs
   // here. An update alone might refer to a tool far above this window.
-  duringLoad(chatId: string, execution: string, tool: string, started: boolean) {
+  duringLoad(chatId: string, execution: string, tool: string, notification: Notification) {
     const slot = this.store().sessions[chatId];
     if (slot?.transcriptState !== "loading" || (slot.executionId ?? slot.sessionId) !== execution) return;
     let load = this.loading.get(chatId);
@@ -50,7 +65,11 @@ export class LocalToolResults {
       this.loading.set(chatId, load);
       this.unsubscribe ??= this.subscribe(this.checkLoads);
     }
-    load.tools.set(tool, started || !!load.tools.get(tool));
+    const previous = load.tools.get(tool);
+    load.tools.set(tool, {
+      started: notification.update.sessionUpdate === "tool_call" || !!previous?.started,
+      fallback: terminalFallback(notification) ?? previous?.fallback,
+    });
   }
 
   // A result can arrive after hydration but before its missing start
@@ -68,6 +87,8 @@ export class LocalToolResults {
       const key = JSON.stringify([chatId, "tool-" + tool]);
       if (this.pending.get(key)?.execution === execution) this.cancel(key);
     }
+    if (load && !load.tools.size) this.loading.delete(chatId);
+    this.shown();
   }
 
   private checkLoads = () => {
@@ -84,14 +105,14 @@ export class LocalToolResults {
       if (!same || slot.transcriptState !== "resident" || slot.status !== "streaming") continue;
       // Serial reads advance one cursor. Text arriving after this snapshot stays after the tools.
       const cursor = { after: slot.messages.at(-1)?.id };
-      for (const [tool, started] of tools) {
+      for (const [tool, { started, fallback }] of tools) {
         const id = "tool-" + tool;
         const row = slot.messages.find(m => m.id === id);
         const notice = { chatId, execution, id, tool };
         const key = JSON.stringify([chatId, id]);
         if (!row && started) this.pending.set(key, { ...notice, cursor });
         if (row?.kind === "tool" && !row.resultRetracted && row.status !== "completed" && row.status !== "failed")
-          this.pending.set(key, { ...notice, before: row });
+          this.pending.set(key, { ...notice, before: row, fallback });
       }
     }
     this.shown();
@@ -111,24 +132,25 @@ export class LocalToolResults {
     if (before?.kind !== "tool") return;
     this.cancel(key);
     this.pending.set(key, { ...notice, before });
+    this.unsubscribe ??= this.subscribe(this.checkLoads);
     this.shown();
   }
 
   shown = () => {
     if (this.active) {
       if (!this.visible(this.active.notice.chatId)) this.active.controller.abort();
-      return;
-    }
-    for (const [key, notice] of this.pending) {
-      if (!this.visible(notice.chatId)) continue;
-      if (!this.current(notice)) { this.pending.delete(key); continue; }
-      const controller = new AbortController();
-      this.active = { notice, controller };
-      void this.recover(key, notice, controller.signal).finally(() => {
-        this.active = undefined;
-        this.shown();
-      });
-      break;
+    } else {
+      for (const [key, notice] of this.pending) {
+        if (!this.visible(notice.chatId)) continue;
+        if (!this.current(notice)) { this.pending.delete(key); continue; }
+        const controller = new AbortController();
+        this.active = { notice, controller };
+        void this.recover(key, notice, controller.signal).finally(() => {
+          this.active = undefined;
+          this.shown();
+        });
+        break;
+      }
     }
     if (!this.loading.size && !this.pending.size) {
       this.unsubscribe?.();

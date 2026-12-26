@@ -1127,7 +1127,7 @@ export function AgentSessionsProvider({
         const compact = msg.localToolResult === `tool-${update.toolCallId}`;
         if ((compact || loading) && !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd ?? "") &&
             !isRemoteSession(chatId, sourceExecution, ...slotIdentities(slot))) {
-          if (loading) localTools.duringLoad(chatId, sourceExecution, update.toolCallId, start);
+          if (loading) localTools.duringLoad(chatId, sourceExecution, update.toolCallId, msg.notification);
           // Mark a cold/loading transcript dirty before hydration can finish.
           // A resident start must likewise precede its saved result.
           const resident = slot?.transcriptState === "resident";
