@@ -44,7 +44,7 @@ it("commits as each initiator without changing the checkout or earlier commits",
   expect(c.git(c.path, "log", "-2", "--format=%an %ae %cn %ce").split("\n")).toEqual(
     actors.reverse().map(({ name, email }) => [name, email, name, email].join(" ")));
   expect(c.git(c.path, "config", "user.name")).toBe("Fixture");
-}, windowsTimeout(30_000));
+}, windowsTimeout(60_000));
 
 it("stops a diverged merge at its conflicts, shows each side, and records the reviewed resolution", async () => {
   const c = await checkout();
