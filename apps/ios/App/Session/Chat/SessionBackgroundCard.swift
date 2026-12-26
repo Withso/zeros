@@ -62,7 +62,6 @@ struct SessionBackgroundCardBody: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: min(row * 4.5, 340)).fixedSize(horizontal: false, vertical: true)
-                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius))
                 .padding(.top, -2)
                 .transition(.opacity)
             }
