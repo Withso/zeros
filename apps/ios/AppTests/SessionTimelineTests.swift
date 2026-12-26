@@ -131,4 +131,36 @@ struct SessionTimelineTests {
         #expect(!end(1_400, content: 2_010).wasPushedAway(from: before))
         #expect(!end(1_000, content: 1_900).wasPushedAway(from: before))
     }
+
+    /// Goes through places of the end as the chat does. `F`: it follows its end, which the next place shows. `E`: at its
+    /// end, `-`: not there, and the arrow back stands over the field.
+    private func walk(_ ends: [SessionTimelineEnd], byHand: Bool = false) -> String {
+        var atEnd = true, said = ""
+        for (place, end) in ends.enumerated() {
+            switch end.step(from: place == 0 ? nil : ends[place - 1], wasAtEnd: atEnd, isHeld: !byHand) {
+            case .follow: said += "F"
+            case .at(let now):
+                atEnd = now
+                said += now ? "E" : "-"
+            }
+        }
+        return said
+    }
+
+    @Test func theArrowBackComesAndGoesWithTheEnd() {
+        // Two screens long: up, back down, and a jump to the end.
+        #expect(walk([end(600, content: 1_200), end(500, content: 1_200), end(200, content: 1_200), end(590, content: 1_200)], byHand: true) == "E--E")
+        // Shorter than the screen, also while it is pulled down, and when it comes back from a helper's page.
+        #expect(walk([end(0, content: 300), end(-80, content: 300), end(0, content: 300)], byHand: true) == "EEE")
+        // The card over the field is folded: more room, and the end is in sight as before.
+        #expect(walk([end(700, content: 1_100, field: 300), end(500, content: 1_100, field: 100)]) == "EE")
+    }
+
+    @Test func theChatGoesAlongWithItsEnd() {
+        // The keyboard comes, and the chat follows. Your own new message does the same.
+        #expect(walk([end(1_400, content: 2_000), end(1_400, content: 2_000, field: 440), end(1_740, content: 2_000, field: 440)]) == "EFE")
+        #expect(walk([end(1_400, content: 2_000), end(1_400, content: 2_080), end(1_480, content: 2_080)]) == "EFE")
+        // Under your finger it stays where you hold it.
+        #expect(walk([end(1_400, content: 2_000), end(1_400, content: 2_080), end(1_300, content: 2_080)], byHand: true) == "E--")
+    }
 }

@@ -61,7 +61,7 @@ struct SessionBackgroundCardBody: View {
                     .padding(.bottom, 6)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(row * 4.5, 340)).fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: min(row * 4.5 + (rows.agents.isEmpty || rows.tasks.isEmpty ? 0 : 36), 340)).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, -2)
                 .transition(.opacity)
             }

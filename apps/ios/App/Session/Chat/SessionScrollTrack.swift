@@ -18,6 +18,10 @@ import SwiftUI
     var nearTop = false
     /// The last try to read earlier ones failed. Your next scroll tries again.
     var earlierFailed = false
+    /// The newest place of the chat's end. Whether the chat is there is always read from this one.
+    var end: SessionTimelineEnd?
+    /// Looks once more whether the chat followed its end.
+    var following: Task<Void, Never>?
     /// The repeated jumps that bring the chat to where it opens, while rows settle. A jump you ask for ends them.
     var settling: Task<Void, Never>?
 
@@ -44,7 +48,8 @@ nonisolated struct SessionTimelineEnd: Equatable {
 
     /// `seen`: how far down the content is in sight.
     init(seen: CGFloat, content: CGFloat, room: CGFloat) {
-        isNear = seen >= content - 16
+        // A chat shorter than its room has nothing below it, wherever you pull it.
+        isNear = seen >= content - 16 || content <= room
         self.content = content
         self.room = room
     }
@@ -54,4 +59,13 @@ nonisolated struct SessionTimelineEnd: Equatable {
     func wasPushedAway(from old: SessionTimelineEnd) -> Bool { !isNear && (content > old.content || room < old.room) }
 
     var needsScroll: Bool { content > room }
+
+    enum Step: Equatable { case follow, at(Bool) }
+
+    /// What a chat does that comes from `old` to this: it follows its end, or it says whether it is there. `wasAtEnd`: it
+    /// stood at its end. `isHeld`: nothing else decides where it stands, such as your finger or a message you change.
+    func step(from old: SessionTimelineEnd?, wasAtEnd: Bool, isHeld: Bool) -> Step {
+        if let old, wasAtEnd, isHeld, wasPushedAway(from: old) { return .follow }
+        return .at(isNear)
+    }
 }
