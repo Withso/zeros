@@ -38,12 +38,12 @@ export function buildWriteSetupPrompt({ cloud }: { cloud: boolean }): string {
       : "3. Files to copy. By default, Zeros copies the ignored `.env*` files from the main checkout into each new workspace. Check whether the app needs other ignored files too. This workspace may lack them, so look in the main checkout (the first entry of `git worktree list`), without changing anything there. Pick only files the app can't run without and the setup script doesn't create. Go by their names and the code that reads them: don't open files that may hold secrets.",
     "Never put a secret in the script, in a command or in your answer. If something needs a password, an account or a service you don't have, say what is missing. Don't guess.",
     [
-      "End with one list for me to save in this project's settings in Zeros. I may have saved some of it already, so I'll compare first.",
+      "End with one list for me to save in this project's settings in Zeros. I may have saved some of it already, so remind me to keep what I still need.",
       "- Setup: one command, for example `bash scripts/setup.sh`",
       "- Run actions: a name and a command for each",
       cloud
         ? null
-        : "- Files to copy: one path per line, starting with `/` for the top of the repository, or \"nothing to add\" if the `.env*` files are enough. A list replaces that default, so name the `.env` files in it too. If the repository has a `.worktreeinclude`, that file decides instead: give me the lines to add to it",
+        : "- Files to copy: one path per line, starting with `/` for the top of the repository. A list replaces the default and anything saved before, so name the `.env` files in it too. If the `.env*` files are enough, leave this line out and say so. If the repository has a `.worktreeinclude`, that file decides instead: give me the lines to add to it",
     ].filter(Boolean).join("\n"),
     cloud
       ? "If this workspace holds several repositories, do this for each one, keep its script inside it, and say which repository each line is for."
