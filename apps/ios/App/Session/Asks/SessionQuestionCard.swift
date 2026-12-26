@@ -195,17 +195,20 @@ struct SessionQuestionSmall: View {
 
     var body: some View {
         let page = SessionQuestionWords.page(draft, of: question)
-        SessionCard(spacing: 3, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
-            // Longer words would leave no room for yours.
-            SessionCardTitle(Text(verbatim: SessionQuestionWords.title(of: question, on: page))).lineLimit(3)
-            if let line = SessionQuestionWords.small(question, on: page, written: words) {
-                Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
-                    .lineLimit(1).padding(.horizontal, 2)
+        Button(action: open) {
+            SessionCard(spacing: 3, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                // Longer words would leave no room for yours.
+                SessionCardTitle(Text(verbatim: SessionQuestionWords.title(of: question, on: page))).lineLimit(3)
+                if let line = SessionQuestionWords.small(question, on: page, written: words) {
+                    Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                        .lineLimit(1).padding(.horizontal, 2)
+                }
             }
+            .contentShape(.rect(cornerRadius: SessionCardMetrics.radius))
         }
-        .contentShape(.rect(cornerRadius: SessionCardMetrics.radius))
-        .onTapGesture(perform: open)
-        .accessibilityAction(named: Text("Show the answers"), open)
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows the answers")
         .accessibilityIdentifier("ask-question-small")
     }
 }
