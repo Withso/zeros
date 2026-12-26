@@ -64,10 +64,20 @@ internal class FeedReader(
     private fun add(row: Row) {
         when (val entry = row.entry) {
             is Entry.Person -> {
-                if (entry.isReadable) {
-                    put(Asked(row.id, entry.text, entry.at, entry.attachments, page.state.authors[row.id]))
-                } else {
-                    grow { Run.Unreadables() }.ids += row.id
+                when {
+                    entry.isNote -> {
+                        grow { Run.Steps() }.steps += row.noteStep(entry)
+                    }
+
+                    entry.isReadable -> {
+                        put(
+                            Asked(row.id, entry.text, entry.at, entry.attachments, page.state.authors[row.id]),
+                        )
+                    }
+
+                    else -> {
+                        grow { Run.Unreadables() }.ids += row.id
+                    }
                 }
             }
 

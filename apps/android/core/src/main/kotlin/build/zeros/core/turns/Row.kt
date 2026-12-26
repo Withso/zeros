@@ -44,6 +44,10 @@ internal class Row(
         GroupStep(id, step, emptyList())
     }
 
+    /** News from another chat, which the agent got as if a person had written it. */
+    fun noteStep(note: Entry.Person): GroupStep =
+        GroupStep(id, Step(id, Step.Kind.Said, subject = note.text.oneLine(), startedAt = note.at), emptyList())
+
     private fun stepsOf(isRunning: Boolean): List<GroupStep> =
         when (entry) {
             is Entry.Call -> entry.toSteps(isRunning)

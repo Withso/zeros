@@ -26,7 +26,7 @@ internal val Row.mayFollowAnswer: Boolean
 
             is Entry.Call -> {
                 entry.kind == BACKGROUND_TASK || entry.kind == HARNESS_SWITCH || entry.isCompactionByPerson ||
-                    (entry.kind == COMPACTION && entry.status == Status.Completed) ||
+                    (entry.kind == COMPACTION && entry.status == Status.Completed) || entry.kind == "budget_stop" ||
                     (!entry.isHelper && steps(isRunning = false).isEmpty())
             }
 
@@ -43,7 +43,7 @@ internal val Row.mayFollowAnswer: Boolean
             }
 
             is Entry.Person -> {
-                false
+                entry.isNote
             }
         }
 
@@ -66,8 +66,10 @@ internal val Entry.Words.isDeclaredAnswer: Boolean get() = phase == "final_answe
 internal val Entry.Words.isNote: Boolean
     get() =
         listOfNotNull(id, messageId).any {
-            it.startsWith("claude-feedback-") || it.startsWith("model-fallback-") || verification.containsMatchIn(it)
+            besideAnswer.any(it::startsWith) || verification.containsMatchIn(it)
         }
+
+private val besideAnswer = listOf("claude-feedback-", "model-fallback-", "wakeup-")
 
 private val verification = Regex("(^|-)unsupported-verification:")
 

@@ -51,8 +51,12 @@ internal class TaskList {
 }
 
 /** The list of an agent that always says the whole of it. Null if a call has none. */
-internal fun Entry.Call.tasks(): List<Task>? =
-    input["todos"].elements?.take(MOST_TASKS)?.mapNotNull { it.fields?.toTask() }
+internal fun Entry.Call.tasks(): List<Task>? {
+    val asked = input["todos"].elements ?: return null
+    // Cursor may ask for a change of only some tasks, and answers with all of them.
+    val all = rawOutput.resultValue()?.get("todos").elements ?: asked
+    return all.take(MOST_TASKS).mapNotNull { it.fields?.toTask() }
+}
 
 internal fun Step.withTasks(tasks: List<Task>): Step =
     if (tasks.isEmpty()) {

@@ -58,6 +58,14 @@ class EntryReaderTest {
     }
 
     @Test
+    fun `a message that Zeros wrote for the agent says so`() {
+        val note =
+            """{"chatId":"c","title":"Tests","agentId":"claude","link":"zeros://chat/c","event":"done"}"""
+        assertTrue(person(""""text":"Done.","localNote":$note""").isNote)
+        assertEquals(false, person(""""text":"Done."""").isNote)
+    }
+
+    @Test
     fun `an older message has its files beside its text`() {
         val asked =
             person(

@@ -323,6 +323,14 @@ class StepReaderTest {
     }
 
     @Test
+    fun `two tools of Cursor are known by their name alone`() {
+        val gone = step("other", "delete", """{"rawInput":{"path":"/repo/src/Old.kt"}}""")
+        assertEquals(Kind.Delete to "Old.kt", gone.kind to gone.subject)
+        val folder = step("other", "ls", """{"rawInput":{"path":"/repo/src"}}""")
+        assertEquals(Kind.List to "/repo/src", folder.kind to folder.subject)
+    }
+
+    @Test
     fun `a file that is gone is named too`() {
         val step = step("delete", "Deleting src/Old.kt", """{"rawInput":{"path":"src/Old.kt"}}""")
 

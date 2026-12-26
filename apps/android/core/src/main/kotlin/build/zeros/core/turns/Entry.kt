@@ -21,6 +21,8 @@ internal sealed interface Entry {
         val joins: String?,
         /** False if this version can't read the message. It begins a turn all the same. */
         val isReadable: Boolean = true,
+        /** Zeros wrote it, to tell the agent what happened in another chat. */
+        val isNote: Boolean = false,
     ) : Entry {
         override val parent: String? get() = null
     }

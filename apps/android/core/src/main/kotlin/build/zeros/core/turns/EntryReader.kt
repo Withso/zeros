@@ -189,6 +189,7 @@ private fun JsonObject.toPerson(
                 .mapNotNull { it.fields?.toAttachment() },
         summary = this["turnSummary"].fields?.toSummary(),
         joins = this["steeredTurnId"].string,
+        isNote = this["localNote"].fields != null,
     )
 }
 
@@ -252,7 +253,10 @@ private fun JsonObject.toCall(
     callId = this["toolCallId"].string.orEmpty(),
     nativeId = this["nativeToolCallId"].string,
     title = this["title"].string.orEmpty(),
-    kind = this["toolKind"].string,
+    kind =
+        this["toolKind"].string.let { kind ->
+            kindOfCursor[this["title"].string]?.takeIf { kind == "other" } ?: kind
+        },
     status =
         when (this["status"].string) {
             "completed" -> Entry.Call.Status.Completed
@@ -329,3 +333,6 @@ private fun answered(answers: List<JsonObject>): JsonObject =
             },
         )
     }
+
+/** The server has no kind for these two tools of Cursor, and their name is all that it says. */
+private val kindOfCursor = mapOf("ls" to "list", "delete" to "delete")

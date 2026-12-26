@@ -100,4 +100,14 @@ class TaskListTest {
 
         assertEquals(read.toSteps(isTurnRunning = true), list.toSteps(read, isTurnRunning = true))
     }
+
+    @Test
+    fun `a change of a few tasks shows all of them`() {
+        val audit = """{"id":"1","content":"Audit","status":"completed"}"""
+        val all = """[$audit,{"id":"2","content":"Repair","status":"pending"}]"""
+        val fields = """{"rawInput":{"todos":[$audit]},"rawOutput":{"status":"success","value":{"todos":$all}}}"""
+        val step = steps(call("other", "Updating todos", fields)).single()
+        assertEquals(Progress(1, 2), step?.result)
+        assertEquals(listOf("Audit", "Repair"), step.tasks()?.map { it.text })
+    }
 }

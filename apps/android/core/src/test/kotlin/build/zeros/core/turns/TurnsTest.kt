@@ -158,6 +158,36 @@ class TurnsTest {
     }
 
     @Test
+    fun `a turn that ends at the spending limit or with a wake-up keeps its answer`() {
+        for (end in listOf<Story.() -> Unit>(
+            { calls("budget_stop", "stop") },
+            { says("Continuing after a scheduled wake-up.", id = "wakeup-1", phase = "commentary") },
+        )) {
+            val story =
+                Story().apply {
+                    asks("go")
+                    says("Done.")
+                    end()
+                }
+            assertEquals(listOf("> go", "answer: Done.", "end"), story.sketch().filterNot { it.startsWith("[") })
+        }
+    }
+
+    @Test
+    fun `news from another chat is no message of the person`() {
+        val story =
+            Story().apply {
+                asks("go")
+                says("I wait for the tests.")
+                asks("Chat “Tests” finished its turn", id = "note")
+                change<Entry.Person>("note") { it.copy(isNote = true) }
+                says("They pass.")
+            }
+        val before = listOf("> go", "answer: I wait for the tests.", "end")
+        assertEquals(before + listOf("[Said 1]", "answer: They pass.", "end"), story.sketch())
+    }
+
+    @Test
     fun `after a warning the last words are not known to be the answer`() {
         val story =
             Story().apply {
