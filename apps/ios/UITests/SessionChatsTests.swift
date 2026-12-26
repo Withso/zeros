@@ -27,12 +27,14 @@ final class SessionChatsTests: SessionCase {
         appears(app.navigationBars["Chats"].firstMatch, "The list of chats")
     }
 
-    /// Apple's contrast audit of what stands in the sheet with this bar. The chat behind it is darkened on purpose.
+    /// Apple's contrast audit of what stands in the sheet below this bar. The chat behind the sheet is darkened on
+    /// purpose, and what scrolls under the bar is blurred. A sheet that isn't full is glass, where the audit names white
+    /// words too, so those are measured.
     @MainActor private func auditSheet(_ app: XCUIApplication, _ bar: String) throws {
-        let top = app.navigationBars[bar].firstMatch.frame.minY
+        let edge = app.navigationBars[bar].firstMatch.frame.maxY
         try app.performAccessibilityAudit(for: .contrast) { issue in
-            if let element = issue.element, element.frame.minY < top { return true }
-            return issue.readsWellOnGlass
+            guard let element = issue.element else { return false }
+            return element.frame.minY < edge || element.readsWellOnGlass
         }
     }
 
@@ -49,7 +51,10 @@ final class SessionChatsTests: SessionCase {
         title(app).tap()
         for (chat, state) in [("Working rows", "Working"), ("Bottom bar", "Needs you"), ("Search field", "Done"), ("Release notes", "Yesterday")] {
             appears(item(app, chat), chat)
-            XCTAssertTrue(app.staticTexts[state].firstMatch.exists || item(app, chat).label.contains(state), state)
+            // Before iOS 27 a menu tells a test only an item's first line; the picture shows the second.
+            if #available(iOS 27, *) {
+                XCTAssertTrue(app.staticTexts[state].firstMatch.exists || item(app, chat).label.contains(state), state)
+            }
         }
         XCTAssertTrue(app.buttons["New chat"].firstMatch.exists && app.buttons["All chats"].firstMatch.exists)
         shoot(app, "session-137-title-menu")
