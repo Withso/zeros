@@ -215,25 +215,31 @@ const splitPath = (path: string) => {
   return { folder: path.slice(0, nameStart), name: path.slice(nameStart) };
 };
 
-function FilePath({ folder, name }: { folder: string; name?: string }) {
+const MOVED_TO = <span className="shrink-0 px-1.5">→</span>;
+
+/** `from` is the folder a moved file came from; both folders give way alike. */
+function FilePath({ path, from }: { path: string; from?: string }) {
+  const { folder, name } = splitPath(path);
   return (
-    <span className="flex min-w-0">
+    <span className="flex min-w-0 overflow-hidden">
+      {from && <TruncateStart>{from}</TruncateStart>}
+      {from && MOVED_TO}
       {folder && <TruncateStart>{folder}</TruncateStart>}
-      {name && <span data-file-name="" className="text-fg1 max-w-full shrink-0 truncate">{name}</span>}
+      <span data-file-name="" className="text-fg1 max-w-full shrink-0 truncate">{name}</span>
     </span>
   );
 }
 
 /** A file's path, its folder in the row's color and its name in fg1. The folder gives way first, from its start. A moved file shows where it was, too; its name only once unless that changed. */
 export function FilePathLabel({ path, oldPath }: { path: string; oldPath?: string | null }) {
-  const current = splitPath(path);
-  if (!oldPath || oldPath === path) return <FilePath {...current} />;
+  if (!oldPath || oldPath === path) return <FilePath path={path} />;
   const old = splitPath(oldPath);
+  if (old.folder && old.name === splitPath(path).name) return <FilePath path={path} from={old.folder} />;
   return (
     <span className="flex min-w-0">
-      <FilePath folder={old.folder} name={old.folder && old.name === current.name ? undefined : old.name} />
-      <span className="shrink-0 px-1.5">→</span>
-      <FilePath {...current} />
+      <FilePath path={oldPath} />
+      {MOVED_TO}
+      <FilePath path={path} />
     </span>
   );
 }
