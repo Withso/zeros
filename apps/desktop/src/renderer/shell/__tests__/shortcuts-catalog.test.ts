@@ -82,16 +82,17 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],
       ["scroll-agent-panel-bottom", ["⇧⌘↓"]],
+      ["scroll-agent-panel-page", ["Page Up", "Page Down"]],
       ["copy-chat", ["⌥⌘C"]],
       ["fork-chat", ["⌥⌘↵"]],
       ["copy-link", ["⌃⌘C"]],
       ["git-show-uncommitted", ["⇧⌘C"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     for (const id of ["previous-message", "next-message"]) {
-      expect(shortcuts.get(id)?.label).toContain("user message");
+      expect(shortcuts.get(id)?.label).toContain("user message (when the message box is empty)");
     }
-    expect(shortcuts.get("scroll-agent-panel-top")?.label).toBe("Scroll agent panel to top");
-    expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom");
+    expect(shortcuts.get("scroll-agent-panel-top")?.label).toBe("Scroll agent panel to top (when the message box is empty)");
+    expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom (when the message box is empty)");
     expect(shortcuts.has("first-message")).toBe(false);
     expect(shortcuts.has("last-message")).toBe(false);
     // Workspace tabs (decision 7): ⌘1–⌘8 by position, ⌘9 the last tab.
@@ -144,7 +145,8 @@ describe("SHORTCUT_CATEGORIES", () => {
     }
     const shared = Object.fromEntries([...owners].filter(([, ids]) => ids.length > 1));
     // Each pair is told apart by where the keyboard is: a terminal takes ⌘T and
-    // ⌘W, the composer takes the arrows. Add a pair only with such a place.
+    // ⌘W, the composer takes the arrows, an open find bar takes ⇧⌘G. Add a pair
+    // only with such a place.
     expect(shared).toEqual({
       "⌘T": ["new-chat", "new-terminal"],
       "⌘W": ["close-tab", "close-terminal"],
@@ -152,6 +154,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       "⌘→": ["next-chat", "composer-line-boundary"],
       "⌘↑": ["previous-message", "composer-document-boundary"],
       "⌘↓": ["next-message", "composer-document-boundary"],
+      "⇧⌘G": ["find-step", "git-open-on-github"],
     });
   });
 

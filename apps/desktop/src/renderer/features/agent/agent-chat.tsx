@@ -23,7 +23,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // AgentChat keeps no message state of its own: everything it renders comes
 // from useAgentSession.
 
-import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
+import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatByPage, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { chatOwnsKey } from "./chat-key-owner";
 import { ChatFindBar } from "./find/chat-find-bar";
 import { createFindFolds, FindFoldsContext } from "./find/find-folds";
@@ -3337,7 +3337,7 @@ function AgentChatBody({
     const handler = (e: KeyboardEvent) => {
       if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
       const shortcut = resolveNavigationShortcut(e);
-      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll") return;
+      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll" && shortcut?.kind !== "agent-panel-page") return;
       if (chatId) {
         const workspaceState = useWorkspaceStore.getState();
         if (
@@ -3351,11 +3351,12 @@ function AgentChatBody({
       if (!el) return;
       const owner = el.closest("[data-pane-root]") ?? el.closest(".zeros-agent-surface");
       if (!(e.target instanceof Node) || !owner?.contains(e.target)) return;
-      if (shortcut.kind === "agent-panel-scroll") {
+      if (shortcut.kind !== "message") {
         e.preventDefault();
         e.stopPropagation();
         pendingHydrateRestoreRef.current = null;
-        scrollChatToBoundary(el, shortcut.direction);
+        if (shortcut.kind === "agent-panel-page") scrollChatByPage(el, shortcut.direction);
+        else scrollChatToBoundary(el, shortcut.direction);
         return;
       }
       if (checkpointNavigateRef.current?.(shortcut.direction)) {
