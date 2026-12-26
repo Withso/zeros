@@ -16,6 +16,7 @@ export type RuntimeReleaseDependencies = {
   qualify(manifest: RuntimeManifest): Promise<RuntimeRelease>;
   qualification(manifest: RuntimeManifest, origin: { runId: string; runAttempt: number }, pinnedPrevious?: RuntimeRelease): Promise<RuntimeRelease>;
   retain(current: RuntimePin): Promise<void>;
+  beforeDrain(target: RuntimePin): Promise<void>;
   beginDrain(): Promise<RuntimeDrainStatus>;
   inspectDrain(lease: RuntimeDrainLease): Promise<RuntimeDrainStatus>;
   endDrain(lease: RuntimeDrainLease): Promise<RuntimeDrainEnd>;
@@ -61,6 +62,8 @@ export async function releaseRuntime(config: RuntimeReleaseConfig, deps: Runtime
     await deps.source();
     assertRuntimeLive(config, await deps.current());
     stage = "build drain";
+    // A failure here must never enter the lost-acknowledgement retry for beginDrain.
+    await deps.beforeDrain(target);
     let beginning: RuntimeDrainStatus;
     try { beginning = await deps.beginDrain(); }
     catch (error) {

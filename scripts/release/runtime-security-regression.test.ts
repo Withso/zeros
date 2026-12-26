@@ -49,6 +49,7 @@ function releaseFixture(action: "publish" | "promote" | "rollback" = "publish") 
   const events: string[] = [];
   const record = <T>(name: string, value: T) => vi.fn(async () => { events.push(name); return value; });
   const deps: RuntimeReleaseDependencies = {
+    beforeDrain: async () => {},
     current: record("current", live), source: record("source", undefined),
     prepare: record("prepare", manifest), qualify: record("qualify_deleted", release),
     qualification: record("qualification", release), retain: record("retain", undefined),

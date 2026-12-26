@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HostedReceipt, requireCheck, SHA } from "./contracts";
 import { command } from "./io";
 import { readRuntimeJson } from "./runtime-artifacts";
-import { RuntimeBuildSchema, RuntimePublication, RuntimeReleaseReceiptSchema } from "./runtime-contracts";
+import { RuntimeBuildSchema, RuntimePublication, RuntimeReleaseReceiptSchema, type RuntimePin } from "./runtime-contracts";
 import { assertRuntimePublication, Jobs, runtimeJson, runtimeJsonSha256, runtimePublicationAttempt, WorkflowRun } from "./runtime-proof";
 
 const missing = "No verified Alpha receipt from the last 90 days for this commit. Release a commit that Alpha served successfully.";
@@ -134,4 +134,11 @@ export async function readAlphaReceipt(options: Options) {
 export function requireCheckedReceipt(expected: string | undefined, digest: string, result: Awaited<ReturnType<typeof readAlphaReceipt>>) {
   requireCheck(expected === result.fingerprint && digest === result.release.sha256,
     "The Alpha release evidence changed after the initial check. Reconcile this release before retrying.");
+}
+
+/** Once the drain starts, the verified archive and qualification are already in destination storage. */
+export function requireReceiptPin(release: RuntimePublication["release"], pin: RuntimePin) {
+  const producer = pin.release?.qualification;
+  requireCheck(pin.sha256 === release.sha256 && producer?.runId === release.qualification.runId &&
+    producer.runAttempt === release.qualification.runAttempt, "The runtime pin differs from the checked Alpha publication");
 }

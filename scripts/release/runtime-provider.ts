@@ -10,7 +10,6 @@ import { assertEmptyRuntimeDrain, type RuntimeDrainLease, type RuntimeDrainStatu
 import { assertRuntimeDrainBudget, assertRuntimeDrainRecovery, boundRuntimeDrainLease, RUNTIME_STAGE_BUDGET_MS, RUNTIME_READINESS_BUDGET_MS, RUNTIME_CLEANUP_BUDGET_MS } from "./runtime-drain";
 import { runtimeJson } from "./runtime-proof";
 import { RuntimeProviderIntentSchema, type RuntimeProviderIntent, type RuntimeProviderRecovery } from "./runtime-journal";
-import { requireCurrentAlphaRuntime } from "./runtime-alpha";
 import { identityPin } from "./runtime-identity";
 
 const deploymentSchema = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/), status: z.string(),
@@ -40,6 +39,7 @@ function variablePin(variables: Record<string, unknown>, previous = false): Runt
 export function runtimeProvider(config: RuntimeReleaseConfig, env: NodeJS.ProcessEnv, storage: CloudV2RuntimeStore, options: {
   fetch?: typeof fetch; cleanupFetch?: typeof fetch; pause?: typeof sleep; signal?: AbortSignal;
   recovery?: RuntimeProviderRecovery;
+  checkPromotion(pin: RuntimePin): Promise<void>;
   inspectDrain(lease: RuntimeDrainLease): Promise<RuntimeDrainStatus>;
   record(intent: RuntimeProviderIntent): Promise<void>;
 }) {
@@ -189,7 +189,7 @@ export function runtimeProvider(config: RuntimeReleaseConfig, env: NodeJS.Proces
       // The empty lease fences new work while serving ownership is refreshed after the drain wait.
       const drain = await options.inspectDrain(lease);
       assertEmptyRuntimeDrain(config, lease, drain);
-      if (config.action === "promote") await requireCurrentAlphaRuntime(next.sha256, boundedFetch);
+      if (config.action === "promote") await options.checkPromotion(next);
       requireCheck(runtimeJson((await current()).current) === runtimeJson(previous), "Previous runtime changed before staging");
       assertRuntimeDrainBudget(config, lease, drain, RUNTIME_STAGE_BUDGET_MS);
       requireCheck(!options.signal?.aborted, "Runtime staging was cancelled");
@@ -211,7 +211,7 @@ export function runtimeProvider(config: RuntimeReleaseConfig, env: NodeJS.Proces
       await options.record({ kind: "deploy", phase: "requested", cpSha, next: stagedTarget, lease, deploymentId: null });
       const drain = await options.inspectDrain(lease);
       assertEmptyRuntimeDrain(config, lease, drain);
-      if (config.action === "promote") await requireCurrentAlphaRuntime(stagedTarget.sha256, boundedFetch);
+      if (config.action === "promote") await options.checkPromotion(stagedTarget);
       await current(stagedTarget);
       assertRuntimeDrainBudget(config, lease, drain, RUNTIME_READINESS_BUDGET_MS + RUNTIME_CLEANUP_BUDGET_MS);
       requireCheck(!options.signal?.aborted, "Runtime deployment was cancelled");

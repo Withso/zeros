@@ -32,6 +32,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("runtime controller with the act
         runtimeCanaryAdmission: 1 as const, runtimeBuildDrainVersion: 1 as const } };
     let lease: RuntimeDrainLease | undefined;
     const deps: RuntimeReleaseDependencies = {
+      beforeDrain: async () => {},
       source: vi.fn(async () => {}), current: vi.fn(async () => live), prepare: vi.fn(async () => manifest),
       qualify: vi.fn(async () => release), qualification: vi.fn(async () => release), retain: vi.fn(async () => {}),
       beginDrain: vi.fn(async () => { const result = await drain.beginDrain(); lease = result.lease; return result; }),

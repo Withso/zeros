@@ -22,6 +22,7 @@ function fixture(action: "publish" | "promote" | "rollback" = "publish") {
   const events: string[] = [];
   const record = <T>(name: string, value: T) => vi.fn(async () => { events.push(name); return value; });
   const deps: RuntimeReleaseDependencies = {
+    beforeDrain: record("final check", undefined),
     current: record("current", live), source: record("source", undefined),
     prepare: record("prepare", manifest), qualify: record("publication-intent", release),
     qualification: record("qualification", release), retain: record("retain", undefined),
@@ -36,7 +37,7 @@ function fixture(action: "publish" | "promote" | "rollback" = "publish") {
 describe("runtime-only release transaction", () => {
   it("binds the Alpha publication intent before draining, staging, or redeploying the unchanged CP", async () => {
     const f = fixture(), receipt = await f.run();
-    expect(f.events).toEqual(["source", "current", "prepare", "publication-intent", "retain", "source", "current", "begin", "source", "current", "inspect", "stage", "current", "inspect", "deploy", "wait", "end", "record"]);
+    expect(f.events).toEqual(["source", "current", "prepare", "publication-intent", "retain", "source", "current", "final check", "begin", "source", "current", "inspect", "stage", "current", "inspect", "deploy", "wait", "end", "record"]);
     expect(f.deps.deploy).toHaveBeenCalledExactlyOnceWith(f.config.expectedCpSha, f.lease);
     expect(f.deps.stage).toHaveBeenCalledExactlyOnceWith({ sha256: f.release.sha256, release: f.release }, f.live.current, f.lease);
     expect(receipt).toMatchObject({ status: "success", action: "publish", cpSourceSha: f.config.expectedCpSha, previousRuntimeSha256: f.config.expectedRuntimeSha256, runtime: f.release });

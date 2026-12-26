@@ -47,17 +47,21 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
       } finally { await file.close(); }
     } finally { await rm(directory, { recursive: true, force: true }); }
   }
+  async function checkedAlphaRelease(sha256: string) {
+    const expected = env.RUNTIME_ALPHA_RECEIPT;
+    requireCheck(expected && DIGEST.test(expected), "Automatic promotion requires the checked Alpha receipt");
+    const result = await readAlphaReceipt({ repository: config.repository, sourceSha: config.expectedCpSha, read, token: env.GH_TOKEN! });
+    requireCheckedReceipt(expected, sha256, result);
+    const { qualification } = result.release;
+    requireCheck(qualification.runId === config.alphaRunId && qualification.runAttempt === config.alphaRunAttempt,
+      "The selected worker differs from the checked Alpha publication attempt");
+    return result.release;
+  }
   return {
-    read, mainSource,
+    read, mainSource, checkedAlphaRelease,
     async alphaCurrent(sha256: string) {
       if (config.workflowFile !== "release.yml") return requireCurrentAlphaRuntime(sha256, options.fetch);
-      const expected = env.RUNTIME_ALPHA_RECEIPT;
-      requireCheck(expected && DIGEST.test(expected), "Automatic promotion requires the checked Alpha receipt");
-      const result = await readAlphaReceipt({ repository: config.repository, sourceSha: config.expectedCpSha, read, token: env.GH_TOKEN! });
-      requireCheckedReceipt(expected, sha256, result);
-      const { qualification } = result.release;
-      requireCheck(qualification.runId === config.alphaRunId && qualification.runAttempt === config.alphaRunAttempt,
-        "The selected worker differs from the checked Alpha publication attempt");
+      await checkedAlphaRelease(sha256);
     },
     async source() {
       requireCheck((await execute("git", ["rev-parse", "HEAD"])).trim() === config.workflowSha &&

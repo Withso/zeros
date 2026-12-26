@@ -65,6 +65,9 @@ describe("runtime release source and workflow provenance", () => {
       expect(reader).toHaveBeenCalledWith(expect.objectContaining({ sourceSha: config.expectedCpSha }));
       expect(fetch).not.toHaveBeenCalled();
       await expect(check("e".repeat(64))).rejects.toThrow(/changed/);
+      evidence.release.qualification.runId = "124";
+      await expect(check(digest)).rejects.toThrow(/attempt/);
+      evidence.release.qualification.runId = "123";
       evidence.release.qualification.runAttempt++;
       await expect(check(digest)).rejects.toThrow(/attempt/);
       await expect(runtimeGithub(config, {}, { fetch }).alphaCurrent(digest)).rejects.toThrow(/receipt/);
