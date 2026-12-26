@@ -12,6 +12,7 @@ import type {
 } from "../agents/session-tools";
 import { getWorkspaceById, type Workspace } from "../git";
 import { opSettingsResolve } from "../settings/ops";
+import type { DesignAgentService } from "./agent-service";
 import type { DesignCodeToolTarget } from "./code-tools";
 import { ConversationDesignTools, designPromptContext, localDesignContext } from "./conversation-tools";
 import type { ConversationModePort } from "./conversation-mode";
@@ -144,6 +145,8 @@ export class DesignCodeToolAdmissions {
       onChanged?: (workspaceId: string) => void;
       workspaceTools?: (input: AgentSessionToolInput) => Promise<AgentWorkspaceTools | null> | AgentWorkspaceTools | null;
       mode?: (input: AgentSessionToolInput) => ConversationModePort;
+      /** Offers the four short design tools instead of the long list. */
+      agents?: DesignAgentService;
       resolveTarget?: (
         input: AgentSessionToolInput,
       ) => Promise<DesignCodeToolTarget | null>;
@@ -247,6 +250,12 @@ export class DesignCodeToolAdmissions {
         renderer: createDesignCaptureRenderer(workspacePath),
         onChanged: () => this.options.onChanged?.(workspaceId),
         workspaceTools,
+        ...(this.options.agents ? { agents: { service: this.options.agents, caller: {
+          conversation: input.conversationId ?? input.executionId,
+          // Below the path as it is registered, which can go through a link.
+          workingFolder: path.join(workspacePath, path.relative(root, cwd)),
+          workspaceId,
+        } } } : {}),
       });
       server = new DesignAgentMcpServer({ handler, token: handler.token });
       try {

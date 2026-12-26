@@ -14,7 +14,8 @@ const KEPT_CONVERSATIONS = 64;
 
 /** What the tools need from the engine that they run in. */
 export interface DesignAgentServiceHost extends Pick<DesignAgentConversation, "record" | "changed"> {
-  checkouts(): readonly { id: string; path: string; repoRoot: string }[];
+  /** The checkouts that this agent may reach. */
+  checkouts(caller: DesignAgentCaller): readonly { id: string; path: string; repoRoot: string }[];
   /** Starts the browser where nothing else did. */
   prepareBrowser?(): Promise<unknown> | undefined;
 }
@@ -24,6 +25,8 @@ export interface DesignAgentCaller {
   /** What it saw and changed is remembered for this conversation. */
   conversation: string;
   workingFolder: string;
+  /** The workspace that the conversation belongs to, where one engine has several. */
+  workspaceId?: string;
 }
 
 /** The design tools for the agents of one engine, Local or Cloud. */
@@ -58,10 +61,10 @@ export class DesignAgentService {
     for (const memory of this.memories.values()) memory.renamed(root, from, to);
   }
 
-  private async place({ conversation, workingFolder }: DesignAgentCaller): Promise<DesignAgentPlace> {
+  private async place(caller: DesignAgentCaller): Promise<DesignAgentPlace> {
     // Each tool says itself what it could not do without a browser.
     await this.host.prepareBrowser?.()?.catch(() => {});
-    return designAgentPlace(workingFolder, this.host.checkouts(), this.memory(conversation));
+    return designAgentPlace(caller.workingFolder, this.host.checkouts(caller), this.memory(caller.conversation));
   }
 
   /** One that is forgotten has to look again before it changes something. */
