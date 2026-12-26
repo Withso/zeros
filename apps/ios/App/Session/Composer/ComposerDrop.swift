@@ -9,6 +9,15 @@ struct ComposerHover: Equatable {
     var refusal: String?
 }
 
+/// Marks a tile that you move, so the chat doesn't take it for something new.
+struct ComposerTileDrag {
+    let id: String
+
+    static func isIn(_ session: any UIDropSession) -> Bool {
+        session.items.contains { $0.localObject is ComposerTileDrag }
+    }
+}
+
 /// Takes what you drop anywhere on the chat: out of the photos panel, a fresh screenshot, Photos, Files, Safari, Mail.
 /// The lifting, the picture under your finger, the green plus with its count and the way back are Apple's; this says
 /// where it may land, and where each picture flies to.

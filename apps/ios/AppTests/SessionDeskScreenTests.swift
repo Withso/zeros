@@ -121,6 +121,19 @@ import ZerosCore
         await screen.close()
     }
 
+    @Test(.timeLimit(.minutes(1))) func sendingClosesThePhotosAndTakesTheUndoAway() async throws {
+        let screen = try await SessionTestPhone("91"), model = screen.model
+        try await sessionWait { model.desk.messages.count == 3 }
+        await model.composer.load()
+        model.composer.text = ComposerText("and this")
+        model.field.showsPhotos = true
+        model.say(SessionNotice(id: "removed-picture", words: "Removed"))
+        model.send()
+        #expect(!model.field.showsPhotos && model.said == nil)
+        try await sessionWait { model.desk.messages.count == 4 }
+        await screen.close()
+    }
+
     // MARK: What the buttons do
 
     @Test(.timeLimit(.minutes(1))) func aPlanGoesToANewChatAndTheScreenFollows() async throws {

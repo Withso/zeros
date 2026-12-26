@@ -28,6 +28,7 @@ struct ComposerAddMenu: View {
         }
         // Apple turns a menu around when it opens upwards.
         .menuOrder(.fixed)
+        .composerTouch(side)
         .accessibilityLabel("Add")
         .accessibilityIdentifier("composer-add")
     }

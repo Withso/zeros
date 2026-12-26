@@ -29,8 +29,7 @@ final class ComposerAddTests: XCTestCase {
         var app = launch("add-15")
         let add = app.buttons["composer-add"]
         XCTAssertTrue(add.waitForExistence(timeout: 20))
-        // As large as drawn. The whole field is 60 high.
-        XCTAssertGreaterThanOrEqual(add.frame.height, 40)
+        XCTAssertGreaterThanOrEqual(add.frame.height, 44)
         let rows = [("Photos", "photos"), ("Camera", "camera"), ("Files", "files"), ("Another chat", "chat"),
                     ("File from the repository", "repository"), ("Pull request", "pull request"),
                     ("Commands and skills", "commands")]

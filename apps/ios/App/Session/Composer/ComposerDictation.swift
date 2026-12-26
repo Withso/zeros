@@ -50,6 +50,7 @@ struct ComposerDictationBar: View {
             }
         }
         .buttonStyle(.plain)
+        .composerTouch(ComposerSize.closedButton)
         .accessibilityLabel("Done")
         .accessibilityIdentifier("dictation-done")
     }
@@ -59,6 +60,7 @@ struct ComposerDictationBar: View {
             // The loader is grey, and here it is as light as the ×.
             ZerosColor.ink.frame(width: 16, height: 16).mask { RunStream(phase: 0, since: waitingSince, side: 16) }
         }
+        .composerTouch(ComposerSize.closedButton)
         .accessibilityElement()
         .accessibilityLabel(phase == .finishing ? "Finishing" : "Getting ready…")
         .accessibilityIdentifier("dictation-loader")
@@ -70,7 +72,6 @@ struct ComposerDictationBar: View {
             .background(fill, in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape(.circle)
-            .padding((ComposerSize.closedButton - ComposerSize.touch) / 2)
     }
 }
 
