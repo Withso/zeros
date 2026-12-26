@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { isMacPlatform } from "../platform/external-links";
 import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
+import { clearsFocusedTerminal } from "./terminal/terminal-hotkeys";
 
 type PaletteHotkeyEvent = Pick<
   KeyboardEvent,
@@ -48,6 +49,7 @@ export function useCommandPaletteHotkey(
 ): void {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (clearsFocusedTerminal(event)) return;
       const action =
         toggleFiles && matchesFileSearchHotkey(event)
           ? toggleFiles

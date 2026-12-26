@@ -825,6 +825,14 @@ export class RunManager {
     }
   }
 
+  /** The person cleared this run's terminal. The line it is still printing stays. */
+  clearData(sessionId: string): void {
+    const entry = this.entries.get(sessionId);
+    if (!entry) return;
+    entry.log = entry.log.slice(entry.log.lastIndexOf("\n") + 1);
+    entry.truncated = false;
+  }
+
   /** The buffered output of the run under `sessionId` — the terminal replays
    *  this when it mounts too late to attach to a fast-exiting run PTY. Empty
    *  when no run is tracked (unknown id, or the buffer dropped by a restart). */

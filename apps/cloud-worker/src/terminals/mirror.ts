@@ -7,6 +7,7 @@ import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { clearTerminal } from "@zeros/protocol/terminal-clear";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import {
   terminalScrollbackBytes,
@@ -60,6 +61,10 @@ export class TerminalMirror {
   /** Keep live writes asynchronous; snapshot drains them before reading the grid. */
   write(data: string): void {
     this.term.write(data);
+  }
+
+  clear(): void {
+    clearTerminal(this.term);
   }
 
   /** Resolve once every queued write has been parsed into the grid. */

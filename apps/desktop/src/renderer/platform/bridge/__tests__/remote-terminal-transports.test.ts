@@ -4,7 +4,7 @@ import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host"
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
 import { cloudOutgoing, REMOTE_UNAVAILABLE_MESSAGE } from "../cloud-runtime-wire";
 import { directPtySend, resetDirectTerminalsForTests } from "../direct-terminals";
-import { bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
+import { bridgePtyClear, bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
 import type { RuntimeClient } from "../ws-client";
 
 const ORG = "11111111-1111-4111-8111-111111111111", WS = "22222222-2222-4222-8222-222222222222";
@@ -58,6 +58,7 @@ describe("a terminal naming a remote host", () => {
     const client = bridge();
     const asClient = client as unknown as RuntimeClient;
     expect(() => bridgePtyWrite(asClient, { sessionId: remoteSession, data: "ls\r" })).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+    expect(() => bridgePtyClear(asClient, { sessionId: remoteSession })).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
     expect(() => bridgePtyResize(asClient, { sessionId: remoteSession, cols: 100, rows: 30 })).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
     expect(() => bridgePtyKill(asClient, { sessionId: remoteSession })).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
     expect(directPtySend({ type: "PTY_WRITE", sessionId: remoteSession, data: "x" })).toBe(false);

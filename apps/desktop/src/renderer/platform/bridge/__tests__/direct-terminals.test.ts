@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TERMINAL_FRAME_EVENT, CLOUD_TERMINAL_RECONNECTED_EVENT } from "../../../../../shared/cloud-terminal";
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
 import { isDirectPty, onDirectPtyReconnected, resetDirectTerminalsForTests, watchCloudTerminalView } from "../direct-terminals";
-import { bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
+import { bridgePtyClear, bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
 import { onPtyData, onPtyExit } from "../../pty";
 import type { RuntimeClient } from "../ws-client";
 
@@ -82,6 +82,28 @@ describe("a cloud terminal's transport", () => {
     bridgePtyWrite(client as unknown as RuntimeClient, { sessionId: session("t1"), data: "x" });
     expect(client.send).toHaveBeenCalledWith(expect.objectContaining({ type: "PTY_WRITE", sessionId: session("t1") }));
     expect(calls("cloud_terminal_send")).toEqual([]);
+  });
+
+  it("clears with an empty write on the direct socket, the relay and the Local engine, and hears a clear back", async () => {
+    const client = bridge(), asClient = client as unknown as RuntimeClient, seen: unknown[] = [];
+    const off = await onPtyData(event => seen.push(event));
+    await create(client, "t1");
+    openReply = { direct: false, reason: "rate_limited" };
+    await create(client, "t2");
+    bridgePtyClear(asClient, { sessionId: session("t1") });
+    expect(client.send).not.toHaveBeenCalled();
+    bridgePtyClear(asClient, { sessionId: session("t2") });
+    bridgePtyClear(asClient, { sessionId: "local-1" });
+    const direct = (calls("cloud_terminal_send").at(-1)!.frame as Record<string, unknown>);
+    // No inputSource: the relay joins writes that share one, and would drop the clear.
+    for (const [frame, sessionId] of [[direct, "t1"], [client.send.mock.calls[0]![0], session("t2")], [client.send.mock.calls[1]![0], "local-1"]] as const) {
+      expect(frame).toMatchObject({ type: "PTY_WRITE", sessionId, data: "", clear: true });
+      expect(frame).not.toHaveProperty("inputSource");
+    }
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "", clear: true, outputOffset: 7 } });
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "x", clear: "no", outputOffset: 8 } });
+    expect(seen).toEqual([{ sessionId: session("t1"), data: "", clear: true, outputOffset: 7 }, { sessionId: session("t1"), data: "x", outputOffset: 8 }]);
+    off();
   });
 
   it("sends the scrollback size on the direct socket, the relay and the Local engine", async () => {

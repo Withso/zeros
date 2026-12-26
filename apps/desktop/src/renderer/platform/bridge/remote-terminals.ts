@@ -40,7 +40,7 @@ interface Session {
   closed: boolean;
   opening?: Promise<RemoteWireRecord>;
   /** Sent one at a time: two writes in flight could arrive the other way round. */
-  waiting: ({ data: string } | { size: Size })[];
+  waiting: ({ data: string } | { size: Size } | { clear: number })[];
   sending: boolean;
   reading: boolean;
   delay: number;
@@ -150,6 +150,14 @@ export class RemoteTerminals implements RemoteTerminalPort {
     void this.send(session);
   }
 
+  /** The view was cleared: the host forgets what it had shown, so opening it again doesn't bring that back. */
+  clear(sessionId: string): void {
+    const session = this.live(sessionId);
+    if (session.signsIn || session.opening) return;
+    session.waiting.push({ clear: session.next });
+    void this.send(session);
+  }
+
   resize(sessionId: string, size: Size): void {
     const session = this.live(sessionId);
     if ("size" in (session.waiting.at(-1) ?? {})) session.waiting.pop();
@@ -255,7 +263,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const { hostAgents } = this.host;
     switch (operation) {
       case "PTY_CREATE": return hostAgents.openTerminal(hostId, provider, params);
-      case "PTY_WRITE": return hostAgents.write(hostId, params.terminalId, params.data);
+      case "PTY_WRITE": return "data" in params ? hostAgents.write(hostId, params.terminalId, params.data) : Promise.resolve();
       case "PTY_RESIZE": return hostAgents.resize(hostId, params.terminalId, params);
       case "PTY_KILL": return hostAgents.cancel(hostId, params);
     }
@@ -275,6 +283,12 @@ export class RemoteTerminals implements RemoteTerminalPort {
         if ("size" in next) {
           session.waiting.shift();
           await this.change(session, { operation: "PTY_RESIZE", params: { terminalId, ...next.size } });
+          continue;
+        }
+        if ("clear" in next) {
+          session.waiting.shift();
+          // An older host refuses this and keeps its copy. What was typed after it still goes.
+          await this.change(session, { operation: "PTY_WRITE", params: { terminalId, clear: next.clear } }).catch(() => {});
           continue;
         }
         const data = firstPart(next.data);
