@@ -44,6 +44,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   Tooltip,
+  TruncateStart,
 } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { openTurnChanges, warmTurnChanges } from "@/renderer/shell/workbench/open-turn-changes";
@@ -368,6 +369,7 @@ export const TurnFileRow = memo(function TurnFileRow({
     if (previewable && previewEnabled) prefetchWorkspaceFileDiff(diffQuery);
   }, [diffQuery, previewable, previewEnabled]);
 
+  const folder = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")));
   const row = (
     <Button
       type="button"
@@ -377,10 +379,14 @@ export const TurnFileRow = memo(function TurnFileRow({
       variant="ghost"
       aria-label={`${file.path}, +${file.additions} −${file.deletions}`}
       data-turn-file={file.path}
-      className="text-fg2 hover:bg-bg1-hover hover:text-fg1 flex h-7 w-full min-w-0 justify-start gap-2 rounded-sm px-2 py-1 text-left font-normal"
+      className="group/turn-file text-fg2 hover:bg-bg1-hover hover:text-fg1 flex h-7 w-full min-w-0 justify-start gap-2 rounded-sm px-2 py-1 text-left font-normal"
     >
       <FileTypeIcon name={file.path} size={13} className="shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{baseName(file.path)}</span>
+      {/* The name, then its folder, which gives way first and keeps its deepest part. */}
+      <span className="flex min-w-0 flex-1 gap-2">
+        <span className="max-w-full shrink-0 truncate">{baseName(file.path)}</span>
+        {folder && <TruncateStart className="text-fg3 group-hover/turn-file:text-fg2">{folder}</TruncateStart>}
+      </span>
       {/* Both halves render whenever the file changed at all — "+5 −0",
           not a lone "+5" — mirroring the edit rows' badge exactly. */}
       {previewable && (
