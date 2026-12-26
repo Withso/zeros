@@ -41,6 +41,13 @@ public sealed interface LiveNotice {
         val workspaceId: String,
     ) : LiveNotice
 
+    /** How far the history of some of its sessions is. */
+    public data class ChatsChanged(
+        val workspaceId: String,
+        /** Null when there are more than the server names, so any can have changed. */
+        val revisions: Map<String, Long>?,
+    ) : LiveNotice
+
     /** It was deleted, or this account can't see it any more. */
     public data class WorkspaceRemoved(
         val workspaceId: String,
@@ -277,7 +284,11 @@ public class LiveConnection(
                         }
 
                         is StreamFrame.Subscribed -> {
-                            workspaces.answer(frame)
+                            workspaces.answer(frame).forEach(notice)
+                        }
+
+                        is StreamFrame.Messages -> {
+                            notice(LiveNotice.ChatsChanged(frame.workspaceId, mapOf(frame.chatId to frame.revision)))
                         }
 
                         is StreamFrame.Live -> {

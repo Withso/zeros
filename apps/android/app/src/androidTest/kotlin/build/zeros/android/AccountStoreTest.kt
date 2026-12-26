@@ -132,23 +132,24 @@ class AccountStoreTest {
         owner: SavedReadOwner,
         name: String = "list",
     ) = SavedReadChange(owner, name, value = name)
-
-    private fun me(
-        account: AccountKey,
-        vararg organizations: String,
-    ) = MeResponse(
-        user = AccountUser(account.accountId, "${account.accountId}@example.com", displayName = null, avatarUrl = null),
-        organizations =
-            organizations.map {
-                Organization(
-                    id = it,
-                    name = it,
-                    logo = null,
-                    role = "member",
-                    isPersonal = false,
-                    workspaceCapabilities = OrganizationWorkspaceCapabilities(local = false, cloud = true),
-                    seat = null,
-                )
-            },
-    )
 }
+
+/** What the server says about an account in these organizations. */
+internal fun me(
+    account: AccountKey,
+    vararg organizations: String,
+) = MeResponse(
+    user = AccountUser(account.accountId, "${account.accountId}@example.com", displayName = null, avatarUrl = null),
+    organizations =
+        organizations.map {
+            Organization(
+                id = it,
+                name = it,
+                logo = null,
+                role = "member",
+                isPersonal = false,
+                workspaceCapabilities = OrganizationWorkspaceCapabilities(local = false, cloud = true),
+                seat = null,
+            )
+        },
+)
