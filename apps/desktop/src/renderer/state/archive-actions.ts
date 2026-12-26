@@ -805,7 +805,7 @@ function askAboutSubmodules(workspace: Workspace, first: string, more: number, y
     workspace,
     "submodules",
     `Archive workspace with unsaved work in ${first}${more ? ` and ${more} more` : ""}?`,
-    "An archive can't keep files or commits that exist only in a submodule.",
+    `An archive of "${workspaceDisplayLabel(workspace)}" can't keep files or commits that exist only in a submodule.`,
     (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"),
   );
 }
@@ -815,7 +815,7 @@ function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedback
     workspace,
     "branch",
     "Archive workspace with unpushed commits?",
-    `This branch has unpushed commits. ${kept}`,
+    `"${workspaceDisplayLabel(workspace)}" has unpushed commits. ${kept}`,
     (again) => createElement(Fragment, null,
       createElement(Button, { variant: "secondary", onClick: () => again({ ...yes, keepBranch: true }) }, "Archive and keep branch"),
       createElement(Button, { variant: "primary", onClick: () => again({ ...yes, keepBranch: false }) }, "Archive and delete branch")),
