@@ -1,3 +1,5 @@
+import { isMacPlatform } from "../platform/external-links";
+
 // ──────────────────────────────────────────────────────────
 // Editable-target predicate for global keyboard shortcuts
 // ──────────────────────────────────────────────────────────
@@ -31,4 +33,13 @@ export function isEditableHotkeyTarget(target: EventTarget | null): boolean {
   if (target.closest(".xterm")) return false;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+}
+
+/** On a Mac, Control with a letter moves the cursor, selects or deletes in every
+ * text field, so an app key that also listens to Control stands down there.
+ * Terminals don't count as text, as above. */
+export function isMacCursorKey(event: KeyboardEvent): boolean {
+  return event.ctrlKey && !event.metaKey && isMacPlatform() &&
+    // The window sees only the host of an editor in a shadow root.
+    isEditableHotkeyTarget(event.composedPath()[0] ?? event.target);
 }

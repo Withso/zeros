@@ -3,6 +3,7 @@ import { workspacePreviewAvailable } from "../platform/cloud-workspace-access";
 import { handleShortcut } from "../state/shortcuts";
 import { useWorkspaceStore, workbenchScopeKey } from "../state/workspace-store";
 
+import { isMacCursorKey } from "./editable-target";
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 
 /** Cloud workspaces have no Browser, so its key stands down there and
@@ -22,7 +23,7 @@ export function useOpenBrowserHotkey(
     if (!available) return;
     const controller = new AbortController();
     const handler = (event: KeyboardEvent) => {
-      handleShortcut(event, "open-browser", openBrowser, controller.signal);
+      if (!isMacCursorKey(event)) handleShortcut(event, "open-browser", openBrowser, controller.signal);
     };
     window.addEventListener("keydown", handler);
     return () => {

@@ -33,6 +33,7 @@ import { handleShortcut } from "../state/shortcuts";
 import { cn } from "../shared/ui/cn";
 import { useAppSidebarMinPx, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
+import { isMacCursorKey } from "./editable-target";
 import { sidebarCollapseAnimates, useSidebarCollapsed } from "./sidebar-collapsed";
 import {
   closeSidebarPeek,
@@ -174,7 +175,7 @@ export function ShellFrame({
   useEffect(() => {
     const controller = new AbortController();
     const handler = (e: KeyboardEvent) => {
-      handleShortcut(e, "toggle-sidebar", toggleSidebar, controller.signal);
+      if (!isMacCursorKey(e)) handleShortcut(e, "toggle-sidebar", toggleSidebar, controller.signal);
     };
     window.addEventListener("keydown", handler);
     return () => {
