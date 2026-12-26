@@ -93,7 +93,7 @@ struct AppDependencies {
            let group = bundle.object(forInfoDictionaryKey: "ZerosAuthAccessGroup") as? String,
            group.hasSuffix("." + channel.rawValue + ".shared") {
             let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
-            let cache = GRDBChatCache()
+            let cache = GRDBChatCache(shared: SharedInbox(channel: channel))
             let native = NativeAccount(config: config, liveReads: true) { signedOut in
                 AuthSession(config: config, accessGroup: group, cache: cache,
                             savedIdentity: { account in await SavedIdentity.read(cache, account) }, signedOut: signedOut)
@@ -376,10 +376,12 @@ final class OrganizationStores {
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
     let icons: RepositoryIcons
-    /// What the cards above a chat's message field ask of the server beside sending a message.
-    let recovery: any SessionTroubleRequests
+    /// What you shared into this organization's chats; nil in a build without the share extension.
+    let shared: SharedMessages?
     /// The organization as the account was last read: its name in links, and what it and you may do.
     var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
+    /// What the cards above a chat's message field ask of the server beside sending a message.
+    let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
@@ -403,6 +405,10 @@ final class OrganizationStores {
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) },
                              drafts: drafts)
+        let chats = chats
+        shared = cache.shared.map {
+            SharedMessages(owner: key, inbox: $0, files: cache.attachments, workspaces: workspaces, chats: chats)
+        }
         let bridges = chats.bridges
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
@@ -440,6 +446,7 @@ final class OrganizationStores {
         workspaces.invalidate()
         chats.invalidate()
         icons.invalidate()
+        shared?.invalidate()
         newWorkspace.invalidate()
     }
 
@@ -461,6 +468,7 @@ final class OrganizationStores {
             let workspace = key.workspace(workspaces.workspaceID(matching: workspaceID) ?? workspaceID)
             workspaces.revoke(workspace.workspaceID)
             chats.invalidate(workspace: workspace)
+            shared?.forget(workspace)
             changeAccess { try await $0.purge(workspace) }
         case .resynced:
             // A turn may have ended while the stream was away; without a read its message would hold the queue.
