@@ -24,6 +24,7 @@ import { PatchDiff } from "@pierre/diffs/react";
 
 import { zerosDiffOptions } from "@/renderer/shared/theme/diff-theme";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
+import { WholeNamePath } from "./whole-name-path";
 import {
   HoverCard,
   HoverCardContent,
@@ -285,8 +286,9 @@ export const DiffHoverPreview = memo(function DiffHoverPreview({
     >
       {showPath && (
         <div className="border-border2 bg-bg1 text-fg2 shrink-0 border-b px-3 py-2 font-mono text-xs wrap-anywhere">
-          {/* A long path wraps between its folders, or anywhere if one alone is too long. */}
-          {path.split("/").map((part, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{part}</Fragment>)}
+          {/* On hover it shows whole and wraps between its folders, or anywhere if one alone is too long. */}
+          {embedded ? <WholeNamePath path={path} />
+            : path.split("/").map((part, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{part}</Fragment>)}
         </div>
       )}
       {/* @pierre owns visual-line measurement in overflow:"wrap" mode. This
