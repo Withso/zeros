@@ -25,8 +25,8 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("saved-3")
         wait(element(app, "answer"), "The chat didn’t show")
         app.navigationBars.buttons.firstMatch.tap()
-        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'iOS native redesign'")).firstMatch
-        wait(row, "Home has no row for the workspace")
+        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
+        wait(row, "The workspace doesn’t list the chat")
         row.tap()
         wait(element(app, "news-loader"), "Nothing says that the news are read")
         XCTAssertTrue(element(app, "answer").exists, "The saved chat didn’t show")
@@ -141,8 +141,8 @@ final class SessionTimelineTests: SessionCase {
         app.swipeDown()
         wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
         app.navigationBars.buttons.firstMatch.tap()
-        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'iOS native redesign'")).firstMatch
-        wait(row, "Home has no row for the workspace")
+        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
+        wait(row, "The workspace doesn’t list the chat")
         row.tap()
         wait(app.buttons["jump-latest"], "The chat opened at its end, not where you left it")
     }
