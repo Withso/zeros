@@ -45,11 +45,11 @@ struct SessionNoticePill: View {
 
     var body: some View {
         if let action = notice.action, action.title == nil {
-            Button { action.run() } label: { pill(.regular.interactive()) }
+            Button { action.run() } label: { pill(.board.interactive()) }
                 .buttonStyle(.plain)
                 .accessibilityHint("Tries again")
         } else {
-            pill(.regular)
+            pill(.board)
         }
     }
 

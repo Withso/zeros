@@ -123,7 +123,7 @@ private struct SessionFieldPlace: View {
         }
         .padding(.horizontal, 10)
         .frame(minHeight: ComposerSize.closedHeight)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.board, in: .capsule)
         .accessibilityHidden(true)
     }
 }
