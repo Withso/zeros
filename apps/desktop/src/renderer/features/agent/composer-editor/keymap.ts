@@ -3,7 +3,8 @@
 // ──────────────────────────────────────────────────────────
 //
 // priority:1000 so Enter beats the paragraph default. Enter (and ⌘/Ctrl+
-// Enter) submit; Shift+Enter splits to a new line. IME composition is
+// Enter) submit; Shift+Enter splits to a new line. With "Send messages with"
+// set to ⌘Enter, Enter splits to a new line too. IME composition is
 // respected by ProseMirror's keymap plumbing, so Enter while composing a
 // CJK candidate commits the candidate instead of submitting.
 //
@@ -16,10 +17,14 @@
 // ──────────────────────────────────────────────────────────
 
 import { Extension } from "@tiptap/core";
+import { getSendKey } from "../../settings/send-key";
 
 export interface ComposerKeymapOptions {
   /** Plain Enter / ⌘Enter → submit the composer. */
   onSubmit: () => void;
+  /** Enter while ⌘Enter sends, tried before a line is added (e.g. open the
+   *  selected queued row). While Enter sends, onSubmit does this itself. */
+  onOpenRow?: () => boolean;
   /** Escape → caller handler (e.g. cancel edit-in-place, drop the queue
    *  selection). Only fires when a suggestion picker did NOT already consume
    *  Escape (the Suggestion plugins run at higher priority, so an open menu
@@ -52,6 +57,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
   addOptions() {
     return {
       onSubmit: () => {},
+      onOpenRow: undefined,
       onEscape: undefined,
       onModEnter: undefined,
       onAltEnter: undefined,
@@ -68,6 +74,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
   addKeyboardShortcuts() {
     return {
       Enter: () => {
+        if (getSendKey() === "mod-enter") return this.options.onOpenRow?.() || this.editor.commands.splitBlock();
         this.options.onSubmit();
         return true;
       },

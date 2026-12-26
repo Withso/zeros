@@ -18,6 +18,7 @@ declare global {
     mount(active: boolean, ownsKeyboard?: boolean, deferredSelection?: boolean, backwardDeferred?: boolean): void;
     deferSend?: boolean;
     addResult?: boolean;
+    setSendKey(value: "enter" | "mod-enter"): void;
     focusComposerOnActivate?: boolean;
     settle(): Promise<void>;
   }
@@ -35,6 +36,8 @@ beforeAll(async () => {
         import { createRoot } from "react-dom/client";
         import { ChatSelectionPopup } from "./chat-selection-popup";
         import { TurnContainer } from "./turn-container";
+        import { setSendKey } from "../settings/send-key";
+        window.setSendKey = setSendKey;
         function DeferredTestContent() {
           const [settled, setSettled] = useState(false);
           useEffect(() => {
@@ -543,6 +546,25 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       expect(await calls(page)).toEqual([["reply", "Main component inspector: it gets two tabs.", "Great\nthanks"]]);
       await expect.poll(() => replyBox(page).count()).toBe(0);
       expect(await page.evaluate(() => CSS.highlights.has("zeros-chat-reply"))).toBe(false);
+    } finally { await page.close(); }
+  });
+
+  it("adds a line with ↵ while ⌘↵ is the send key, sends with ⌘↵, and adds to the chat with its button", async () => {
+    const page = await open();
+    try {
+      await page.evaluate(() => { window.setSendKey("mod-enter"); window.sendResult = false; });
+      await select(page, "#li2", "#li2");
+      await page.getByRole("button", { name: "Reply" }).click();
+      const field = page.getByRole("textbox", { name: "Reply" });
+      expect(await field.getAttribute("aria-keyshortcuts")).toBe("Meta+Enter Control+Enter");
+      await field.fill("Great");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("thanks");
+      expect([await field.inputValue(), await calls(page)]).toEqual(["Great\nthanks", []]);
+      await page.keyboard.press("ControlOrMeta+Enter");
+      expect(await calls(page)).toEqual([["send", "Main component inspector: it gets two tabs.", "Great\nthanks"]]);
+      await page.getByRole("button", { name: "Add to chat" }).click();
+      expect((await calls(page)).at(-1)).toEqual(["reply", "Main component inspector: it gets two tabs.", "Great\nthanks"]);
     } finally { await page.close(); }
   });
 

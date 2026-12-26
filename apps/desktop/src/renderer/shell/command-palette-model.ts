@@ -578,8 +578,10 @@ const SETTINGS = [
       "accessibility",
       "screen recording",
       "privacy",
+      "send messages with",
+      "enter key",
     ],
-    unifiedKeywords: ["startup", "updates", "notifications", "privacy", "usage data", "keep awake"],
+    unifiedKeywords: ["startup", "updates", "notifications", "privacy", "usage data", "keep awake", "send messages with", "enter key"],
   },
   {
     id: "appearance",

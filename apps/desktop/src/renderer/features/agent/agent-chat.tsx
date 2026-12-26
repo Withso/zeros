@@ -286,6 +286,7 @@ import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/
 import { canSwitchPristineChat } from "./pristine-chat";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRunnableAgent } from "./agent-runnable";
+import { useSendKeyNames } from "../settings/send-key";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
 import { isSubscriptionProvider } from "../settings/subscription-connection";
 import { latestAuthenticationRecoveryTurn } from "./auth-prompt-recovery";
@@ -2206,6 +2207,7 @@ function AgentChatBody({
     availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
+    onOpenRow: () => queueKeysRef.current.openRow(),
     onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
     onModEnter: () => queueKeysRef.current.modEnter(),
     onArrowUp: () => queueKeysRef.current.arrowUp(),
@@ -2364,6 +2366,7 @@ function AgentChatBody({
   // The visible half of sendInFlightRef: a send parked on a cold read or rebuild
   // can take tens of seconds, so the submit button shows its spinner meanwhile.
   const [sendPreparing, setSendPreparing] = useState(false);
+  const sendKey = useSendKeyNames();
 
   // Derived from the composer document, never a second list, so removing a chip
   // un-adds its pill with one direction of data flow.
@@ -5389,6 +5392,7 @@ function AgentChatBody({
             canSend,
             canSave: queuedEditHasContent,
           })}
+          sendKey={sendKey}
           place={{
             // MCP toasts float above the dock, centred in the chat column
             // (B17); clear of Jump to latest while it shows.

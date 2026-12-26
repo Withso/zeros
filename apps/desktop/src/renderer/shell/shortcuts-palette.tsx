@@ -39,7 +39,8 @@ import {
 import { Kbd } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 
-import { SHORTCUT_CATEGORIES, shortcutSearchValue } from "./shortcuts-catalog";
+import { SHORTCUT_CATEGORIES, shortcutCategories, shortcutSearchValue } from "./shortcuts-catalog";
+import { useSendKey } from "../features/settings/send-key";
 import {
   isShortcutChordQuery,
   matchesShortcutChord,
@@ -77,14 +78,14 @@ export function ShortcutsPalette({
     }
   }, [open]);
 
+  const categories = shortcutCategories(useSendKey());
   const activeCategory =
-    SHORTCUT_CATEGORIES.find((c) => c.id === activeCategoryId) ??
-    SHORTCUT_CATEGORIES[0];
+    categories.find((c) => c.id === activeCategoryId) ?? categories[0];
 
   // Browse (no query): the active tab's shortcuts, no category tag. Searching:
   // every shortcut, flat, each carrying its category tag (cmdk filters them).
   const rows = searching
-    ? SHORTCUT_CATEGORIES.flatMap((category) =>
+    ? categories.flatMap((category) =>
         category.shortcuts
           .filter(
             (shortcut) =>
@@ -121,7 +122,7 @@ export function ShortcutsPalette({
                   category and carry their own tag instead). */}
         {!searching && (
           <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-2">
-            {SHORTCUT_CATEGORIES.map((category) => {
+            {categories.map((category) => {
               const active = category.id === activeCategoryId;
               return (
                 <PaletteCategoryButton

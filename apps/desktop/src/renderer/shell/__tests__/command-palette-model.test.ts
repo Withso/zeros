@@ -411,6 +411,9 @@ describe("supported command availability", () => {
       "settings:general",
     );
     expect(ids({ computerUseSectionActive: false })).toContain("settings:general");
+    for (const unified of [false, true])
+      for (const query of ["send messages with", "send key", "enter"])
+        expect(selectPaletteEntries(settingsPaletteEntries({ ...context, unified }), "settings", query)[0]?.id).toBe("settings:general");
     // Local Storage describes this Mac for every owner, and only in the Mac app.
     expect(localIds).toContain("settings:local-storage");
     expect(cloudIds).toContain("settings:local-storage");

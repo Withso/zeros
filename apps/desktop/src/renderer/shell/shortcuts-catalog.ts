@@ -17,6 +17,8 @@
 //   ← → ↑ ↓ arrows
 // ──────────────────────────────────────────────────────────
 
+import { sendKeyNames, type SendKey } from "../features/settings/send-key";
+
 export interface ShortcutDef {
   /** Stable, unique, kebab-case id. */
   id: string;
@@ -535,6 +537,22 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     ],
   },
 ];
+
+/** The list for the chosen "Send messages with". Only the message box's own
+ *  rows differ. */
+export function shortcutCategories(sendKey: SendKey): ShortcutCategory[] {
+  if (sendKey === "enter") return SHORTCUT_CATEGORIES;
+  const { glyph } = sendKeyNames(sendKey);
+  const changed: Record<string, Partial<ShortcutDef>> = {
+    "send-message": { keys: [glyph] },
+    "send-now": { label: "Send now (on a selected queued message)", keys: [glyph] },
+    "insert-line-break": { keys: ["↵", "⇧↵"] },
+  };
+  return SHORTCUT_CATEGORIES.map((category) => ({
+    ...category,
+    shortcuts: category.shortcuts.map((shortcut) => ({ ...shortcut, ...changed[shortcut.id] })),
+  }));
+}
 
 /** The cmdk `value` a row filters on: label + chords + keywords + category
  *  + id, joined into one blob (cmdk lowercases and subsequence-matches).

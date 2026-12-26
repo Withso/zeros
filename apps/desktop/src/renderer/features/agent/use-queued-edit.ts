@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { ComposerEditorApi, ComposerInitialContent, ComposerSerialized } from "./composer-editor";
 import { isSubmittedComposerDocument } from "./composer-submission";
+import { getSendKey } from "../settings/send-key";
 import type { AgentTextMessage } from "./use-agent-session";
 
 /** What a chat's place does with the messages that wait there. */
@@ -60,6 +61,7 @@ export function useQueueRows() {
     move: (_direction: -1 | 1): boolean => false,
     copy: (): boolean => false,
     modEnter: (): boolean => false,
+    openRow: (): boolean => false,
     escape: (): boolean => false,
   });
   return { collapsed, setCollapsed, selectedId, setSelectedId, editingId, setEditingId, copiedId, setCopiedId, selectedRef, editingRef, keysRef };
@@ -83,7 +85,7 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
   onDraft: () => void;
   /** The chat leaves the screen. */
   onLeave: () => void;
-  /** ⌘↵ with no row chosen: the other way to send. */
+  /** ⌘↵ with no row chosen, while ↵ sends: the other way to send. */
   onOtherSend: () => void;
 }) {
   const { selectedRef, editingRef, keysRef, editingId, selectedId, setSelectedId, setEditingId, setCollapsed, setCopiedId } = state;
@@ -231,6 +233,14 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     if (selectedRef.current === id) setSelectedId(null);
   };
 
+  /** Opens the chosen row. False: there is none, or a message is already in the box. */
+  const openRow = () => {
+    const selected = selectedRef.current;
+    if (editingRef.current || !selected) return false;
+    startQueuedEdit(selected);
+    return true;
+  };
+
   // ↑/↓/⌫/⌘↵/Esc from inside the editor — the queued card's virtual
   // selection. Reassigned every render so the once-built keymap always sees
   // fresh state through keysRef.
@@ -297,9 +307,11 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
       if (editingRef.current) return false;
       const selected = selectedRef.current;
       if (selected != null) void sendNowQueued(selected);
+      else if (getSendKey() === "mod-enter") return false;
       else onOtherSend();
       return true;
     },
+    openRow,
     escape: () => {
       if (editingRef.current) {
         exitQueuedEdit();
@@ -362,15 +374,13 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
     };
   }, []);
 
-  /** Enter with a message being changed saves it, and with a row chosen opens it. False: Enter sends the draft. */
+  /** The send key with a message being changed saves it, and with a row chosen opens it. False: it sends the draft. */
   const enter = (): boolean => {
     if (editingRef.current) {
       void saveQueuedEdit();
       return true;
     }
-    const selected = selectedRef.current;
-    if (selected) startQueuedEdit(selected);
-    return !!selected;
+    return openRow();
   };
 
   return { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter };

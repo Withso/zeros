@@ -22,6 +22,7 @@ import { blobBase64 } from "../../../shared/lib/blob-base64";
 import { newRemoteChat } from "../../../state/remote-new-chats";
 import { resetFileAttachmentTransfersForTests } from "../../agent/file-attachment-transfer";
 import { retainedAttachmentSourceIds } from "../../agent/attachment-source-retention";
+import { setSendKey } from "../../settings/send-key";
 import { RemoteChatDock } from "../remote-chat-dock";
 import { createDrafts } from "../remote-create-drafts";
 import { storeBytes } from "./stored-bytes";
@@ -101,6 +102,21 @@ async function show(w: World, drafts: RemoteChatDrafts, chat: object) {
 }
 const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], models: [{ id: "opus", name: "Claude Opus 5.6" }] }], checkedAt: 1 };
 const file = (name: string, type: string, bytes = "abc") => new File([bytes], name, { type });
+
+it("follows the send key of this Mac: Enter adds a line and ⌘Enter sends", async () => {
+  setSendKey("mod-enter");
+  onTestFinished(() => setSendKey("enter"));
+  const w = world(), at = await open(w);
+  const press = (init: KeyboardEventInit = {}) => act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })); });
+  await at.type("Look");
+  await press();
+  await at.type("again");
+  await at.settle();
+  expect([w.acted, at.named("Send message")!.getAttribute("aria-keyshortcuts")]).toEqual([[], "Control+Enter"]);
+  await press({ ctrlKey: true });
+  await at.settle();
+  expect(w.acted).toMatchObject([{ do: "save", text: "Look\nagain" }]);
+});
 
 it("keeps a file in the box through one more letter and the app's end, and sends it with the message", async () => {
   const w = world(), before = await open(w);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   SHORTCUT_CATEGORIES,
+  shortcutCategories,
   shortcutSearchValue,
 } from "../shortcuts-catalog";
 import { PALETTE_ACTION_SHORTCUTS } from "../command-palette-model";
@@ -24,6 +25,16 @@ describe("SHORTCUT_CATEGORIES", () => {
       c.shortcuts.map((s) => s.id),
     );
     expect(new Set(shortcutIds).size).toBe(shortcutIds.length);
+  });
+
+  it("lists the message box's keys as they are for the chosen send key", () => {
+    const keys = (sendKey: "enter" | "mod-enter") => Object.fromEntries(shortcutCategories(sendKey).flatMap((c) => c.shortcuts).map((s) => [s.id, s.keys]));
+    const enter = keys("enter"), mod = keys("mod-enter");
+    expect([enter["send-message"], enter["send-now"], enter["insert-line-break"]]).toEqual([["↵"], ["⌘↵"], ["⇧↵"]]);
+    expect([mod["send-message"], mod["send-now"], mod["insert-line-break"]]).toEqual([["Ctrl ↵"], ["Ctrl ↵"], ["↵", "⇧↵"]]);
+    const own = new Set(["send-message", "send-now", "insert-line-break"]);
+    const others = (all: typeof enter) => Object.entries(all).filter(([id]) => !own.has(id));
+    expect(others(mod)).toEqual(others(enter));
   });
 
   it("shows Command+Option+/ as the shortcut for opening the panel", () => {

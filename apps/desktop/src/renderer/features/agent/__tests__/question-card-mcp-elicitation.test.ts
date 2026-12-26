@@ -5,11 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { answerMcpElicitation, buildMcpElicitationQuestion, MCP_OPTIONAL_OMIT_ID, mcpServerHost } from "@zeros/protocol/mcp-elicitation";
 
 import type { QuestionRequest, QuestionResponse } from "../../../platform/bridge/agent-events";
+import { setSendKey } from "../../settings/send-key";
 import { mcpFieldAnswer, mcpFieldChoices, QuestionCard } from "../question-card";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
+afterEach(() => { vi.useRealTimers(); setSendKey("enter"); document.body.innerHTML = ""; });
 
 const ask = (toolCallId: string): QuestionRequest => ({
   sessionId: "session-a" as never, questionId: "q", nativeRequestId: "n", toolCallId, source: "native_rpc", blocking: true, allowDecline: true,
@@ -183,6 +184,21 @@ it("keeps a string field's lines, and Shift+Enter is not Send", () => {
   field.focus();
   act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })); });
   expect(responses).toEqual([]);
+  act(() => root.unmount());
+});
+
+it("adds a line on Enter and sends on ⌘Enter while ⌘Enter is the send key", () => {
+  vi.useFakeTimers();
+  setSendKey("mod-enter");
+  const { host, root, responses } = mount(form({ note: { type: "string", title: "Note", default: "a" } }, ["note"]));
+  act(() => { vi.advanceTimersByTime(300); });
+  const field = host.querySelector<HTMLTextAreaElement>("[data-question-mcp-field] textarea")!;
+  field.focus();
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  act(() => { field.dispatchEvent(enter); });
+  expect([enter.defaultPrevented, responses.length]).toEqual([false, 0]);
+  act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); });
+  expect(responses).toHaveLength(1);
   act(() => root.unmount());
 });
 

@@ -59,6 +59,7 @@ import type { Turn } from "./turn-grouping";
 import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "./chat-selection";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
+import { useSendKeyNames } from "../settings/send-key";
 import { PILL_GROUND } from "./composer-editor/pill-views";
 
 export {
@@ -676,6 +677,7 @@ function TurnPromptEditor({
   submitRef.current = submitEdit;
 
   const sendDisabled = composerEmpty || submitting;
+  const sendKey = useSendKeyNames();
 
   return (
     <div
@@ -731,7 +733,7 @@ function TurnPromptEditor({
               />
               {editToolbarPills}
             </PromptInputTools>
-            <Tooltip label="Resend" shortcut="↵">
+            <Tooltip label="Resend" shortcut={sendKey.glyph}>
               <PromptInputSubmit
                 data-composer-toolbar-actions=""
                 disabled={sendDisabled}

@@ -112,6 +112,8 @@ export const personalPreferencesSchema = z
     experimental: z.record(z.string(), z.boolean()),
     show_hidden_workspaces: z.boolean(),
     follow_up_behavior: z.enum(["queue", "steer"]),
+    // Older documents omit it and read as Enter. "mod-enter" is ⌘Enter, or Ctrl+Enter off a Mac.
+    send_key: z.enum(["enter", "mod-enter"]),
     restart_automatically_on_update: z.boolean(),
     // Older documents omit it and read as on.
     show_in_between_messages: z.boolean(),
@@ -161,6 +163,7 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   experimental: "zeros.experimentalFeatures",
   show_hidden_workspaces: "zeros:dashboard-show-hidden:v1",
   follow_up_behavior: "zeros.followUpBehavior",
+  send_key: "zeros.sendKey",
   restart_automatically_on_update: "zeros.restartAutomaticallyOnUpdate",
   show_in_between_messages: "zeros.showInBetweenMessages",
   show_all_steps: "zeros.showAllSteps",

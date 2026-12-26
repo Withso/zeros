@@ -15,6 +15,7 @@ import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { AttachmentValidation } from "./agent-attachments";
 import { CHAT_SCROLL_NAVIGATION_EVENT } from "./chat-scroll-navigation";
+import { enterSends, useSendKey } from "../settings/send-key";
 import {
   CHAT_REPLY_SOURCE,
   CHAT_SELECTION_SOURCE,
@@ -446,7 +447,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
   }, [active, root, shown, reply, addSelection, anchorRect]);
 
   const fieldKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing || !enterSends(event)) return;
     event.preventDefault();
     void submitReply(event.metaKey || event.ctrlKey);
   };
@@ -457,6 +458,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     if (reply) closeReply();
   };
   const empty = !draft.trim();
+  const sendKey = useSendKey();
 
   return (
     <Popover open={!!shown} onOpenChange={(open) => { if (!open) close(); }}>
@@ -507,7 +509,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
                 readOnly={sending}
                 placeholder="Reply…"
                 aria-label="Reply"
-                aria-keyshortcuts="Enter Meta+Enter Control+Enter"
+                aria-keyshortcuts={sendKey === "enter" ? "Enter Meta+Enter Control+Enter" : "Meta+Enter Control+Enter"}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={fieldKeyDown}
                 onFocus={() => { fieldOwnsFocus.current = true; }}
