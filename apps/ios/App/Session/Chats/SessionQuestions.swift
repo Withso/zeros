@@ -188,6 +188,7 @@ private struct SessionOnScreen: ViewModifier {
                     if case .merge = question { await model.work.pull?.read() }
                     model.work.question = question
                 }
+                if let file = sample.file { model.showChanges(file: file) }
                 // What is new doesn't come: the chat was read, and is read again in vain.
                 guard sample.failing.contains(.news) else { return }
                 while model.page == nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }

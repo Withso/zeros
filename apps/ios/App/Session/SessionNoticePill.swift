@@ -28,7 +28,7 @@ struct SessionNoticeBar: View {
         VStack(spacing: 0) {
             if let notice {
                 SessionNoticePill(notice: notice)
-                    .padding(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
+                    .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity)
                     .id(notice.id)
                     .transition(.opacity.combined(with: .move(edge: .top)))

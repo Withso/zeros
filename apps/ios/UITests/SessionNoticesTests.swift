@@ -13,7 +13,8 @@ final class SessionNoticesTests: SessionCase {
     /// The notice stands on one line under the title, over the chat, and reads well there.
     @MainActor private func check(_ app: XCUIApplication, _ words: String, _ name: String) throws {
         let pill = notice(app, words)
-        XCTAssertLessThan(pill.frame.height, 44, "“\(words)” takes more than one line")
+        // One line and its touch target; a second line would need more.
+        XCTAssertLessThan(pill.frame.height, 50, "“\(words)” takes more than one line")
         XCTAssertGreaterThan(pill.frame.minY, app.buttons["session-title"].firstMatch.frame.maxY - 1)
         XCTAssertEqual(pill.frame.midX, app.frame.midX, accuracy: 2)
         shoot(app, name, settled: pill)

@@ -24,9 +24,9 @@ nonisolated struct SessionPullRequestFace: Equatable {
         let open = "lucide-git-pull-request"
         let words = words(for: stage, base: base)
         return switch stage {
-        case .merged: Self(icon: "z-pr-merged", tone: .merged, words: words, number: number, step: .archive)
-        case .closed: Self(icon: "z-pr-closed", words: words, number: number, step: .archive)
-        case .draft: Self(icon: "z-pr-draft", words: words, number: number)
+        case .merged: Self(icon: "lucide-git-merge", tone: .merged, words: words, number: number, step: .archive)
+        case .closed: Self(icon: "lucide-git-pull-request-closed", words: words, number: number, step: .archive)
+        case .draft: Self(icon: "lucide-git-pull-request-draft", words: words, number: number)
         case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil)
         // The number makes room for the button.
         case .failed: Self(icon: open, tone: .bad, words: words, step: .fix)

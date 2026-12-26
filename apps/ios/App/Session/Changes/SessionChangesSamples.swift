@@ -21,12 +21,14 @@ nonisolated extension SessionSample {
         ])
         case "pull-merged": pulling(pull("merged", mergeable: "unknown", ["mergedAt": .integer(Int64(time(ago: 60)))]), state: "merged")
         case "asleep-files": asleep()
+        case "asleep-file": asleep(file: "apps/ios/App/Design/ActivityLead.swift")
         default: nil
         }
     }
 
-    private static func asleep() -> SessionSample {
+    private static func asleep(file: String? = nil) -> SessionSample {
         var sample = listing(SampleChange.turn)
+        sample.file = file
         sample.workspace["state"] = "stopped"
         return sample
     }

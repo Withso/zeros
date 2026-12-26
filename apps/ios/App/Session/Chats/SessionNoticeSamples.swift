@@ -21,6 +21,8 @@ nonisolated extension SessionSample {
                                 "exitCode": 1, "reason": "exited"])
         default: return nil
         }
+        // The example workspace has a pull request, which would stand above the field.
+        sample.workspace["github"] = .null
         return sample
     }
 
