@@ -20,6 +20,8 @@ extension SessionSample {
         chat = ["permissionMode": .string(frame.mode)]
         if frame.agent.isEmpty { chat.merge(["agentId": nil, "agentName": nil, "model": nil]) { $1 } }
         workspace["state"] = .string(frame.workspace.rawValue)
+        // The frames have no pull request.
+        workspace["github"] = .null
         if !frame.isYours { workspace.merge(["creatorUserId": "99999999-9999-4999-8999-999999999999", "canExecute": true]) { $1 } }
         if frame.lostWork { workspace["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"] }
         if !frame.asks.isEmpty {

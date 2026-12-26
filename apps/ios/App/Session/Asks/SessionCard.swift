@@ -81,6 +81,8 @@ struct SessionCardNote: View {
 extension ZerosColor {
     /// The tint of a card's quiet buttons. Apple's bordered style thins it once more, so full ink comes out too light.
     static let quietButton = ink.opacity(0.45)
+    /// Quiet words in a card's rows. iOS 27's glass is lighter, and grey words on the rows' own ground are too faint there.
+    static let quietInRows: Color = if #available(iOS 27, *) { ink.opacity(0.64) } else { secondary }
 }
 
 /// Apple's button in a card, 44 high: the bright one for the answer you most likely want, the quiet one for the others.
