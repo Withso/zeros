@@ -448,4 +448,51 @@ class UploadsTest {
             phone.assertAsked("page 0+3", "page?", "page 0+3", "page?", "page 0+3")
             phone.assertArrived(page)
         }
+
+    @Test
+    fun `an upload that was stopped waits for the person`() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 12)
+            phone.hold()
+            phone.keep(film)
+            repeat(2) { phone.answer() }
+            phone.uploads.stop("film")
+            phone.workspace.answers.complete(Unit)
+            phone.workspace.asked.clear()
+            advanceTimeBy(1.minutes)
+            assertEquals(TileState.Failed, phone.state("film"))
+            phone.assertAsked()
+
+            phone.uploads.retry("film")
+            advanceTimeBy(1.minutes)
+            phone.assertArrived(film)
+            phone.uploads.stop("film")
+            phone.assertArrived(film)
+        }
+
+    @Test
+    fun `one that has begun goes before one that hasn't`() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 12)
+            val late = List(2) { phone.files.tile("late$it", size = 12) }
+            phone.hold()
+            phone.keep(film)
+            repeat(2) { phone.answer() }
+            phone.go(LinkState.Opening)
+            phone.workspace.answers.complete(Unit)
+            phone.keep(late[0], late[1], film)
+            phone.workspace.asked.clear()
+            phone.hold()
+            phone.go(LinkState.Open)
+            phone.assertAsked("film?", "late0?")
+        }
+
+    @Test
+    fun `an answer that doesn't say where the file is counts as none`() =
+        phone { phone ->
+            phone.workspace.saysWhere = false
+            phone.keep(phone.files.tile("page", size = 3))
+            advanceTimeBy(1.minutes)
+            assertEquals(TileState.Failed, phone.state("page"))
+        }
 }

@@ -112,8 +112,10 @@ public data class AgentChoice(
     public val isPlan: Boolean
         get() = permissionMode == PLAN
 
-    internal companion object {
-        const val PLAN = "plan"
+    public companion object {
+        /** The agent does everything without asking first. */
+        public const val FULL: String = "bypass"
+        internal const val PLAN = "plan"
     }
 }
 

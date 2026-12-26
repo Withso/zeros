@@ -42,7 +42,7 @@ public sealed interface SuggestionList {
 
 /** The lists of one message field. Everything here runs on the one thread of [scope]. */
 public class Suggestions(
-    private val place: SuggestionPlace,
+    place: SuggestionPlace,
     private val source: SuggestionSource,
     private val scope: CoroutineScope,
     clock: Clock,
@@ -51,6 +51,18 @@ public class Suggestions(
 
     /** Null while no list is open. */
     public val menu: StateFlow<SuggestionMenu?> = mutableMenu.asStateFlow()
+
+    /** More can be known about it later. Then the lists are asked for again. */
+    public var place: SuggestionPlace = place
+        set(value) {
+            if (field == value) return
+            field = value
+            known.clear()
+            files.forget()
+            skills.forget()
+            pullRequests.forget()
+            ask()
+        }
 
     /** The agent of this chat, whose commands and skills are listed. */
     public var agent: String = ""
@@ -77,8 +89,10 @@ public class Suggestions(
 
     private val files =
         Answers<String, List<PathEntry>>(scope, clock, Duration.ofSeconds(2), { show() }) { query ->
-            place.files(source, query).let { paths ->
-                paths.entries().also { learn(query, it, isWhole = paths.size < SuggestionPlace.MOST_PATHS) }
+            val asked = place
+            asked.files(source, query).let { paths ->
+                val isWhole = paths.size < SuggestionPlace.MOST_PATHS
+                paths.entries().also { if (asked == place) learn(query, it, isWhole) }
             }
         }
     private val skills =

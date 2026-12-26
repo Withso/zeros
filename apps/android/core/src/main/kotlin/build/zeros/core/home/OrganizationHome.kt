@@ -17,6 +17,7 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
+import build.zeros.core.composer.ComposerLink
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
 import build.zeros.core.live.LiveNotice
@@ -48,7 +49,7 @@ import java.time.format.DateTimeParseException
 public class OrganizationHome internal constructor(
     private val account: AccountKey,
     public val organizationId: String,
-    client: CloudClient,
+    private val client: CloudClient,
     streams: StreamTransport,
     accountPictures: AccountPictures,
     private val preferences: HomePreferences,
@@ -103,6 +104,12 @@ public class OrganizationHome internal constructor(
 
     public val rooms: Rooms =
         Rooms(account, organizationId, client, saved, ::workspace, ::agents, scope, clock)
+
+    /** For the message field. */
+    public fun composerLink(workspaceId: String): ComposerLink {
+        val link = links.open(workspaceId)
+        return ComposerLink(workspaceId, link, client, link::stayOpen)
+    }
 
     public val senders: ChatSenders =
         ChatSenders(

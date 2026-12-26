@@ -284,6 +284,9 @@ public class AccountStore(
                 .build()
         }
 
+    /** For copies of what a person attaches. They go with everything else of the account. */
+    public fun files(account: AccountKey): File = folder.resolve(account.folderName).resolve("files")
+
     private suspend fun <T> inTurn(work: suspend () -> T): T = withContext(io) { lane.withLock { work() } }
 
     private inline fun <T> ignoringFailure(work: () -> T): T? =
