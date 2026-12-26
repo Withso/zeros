@@ -33,10 +33,14 @@ class FixtureBridge extends WorkspaceRuntimeClient {
   override statusForWorkspace() { return "connected" as const; }
   override onWorkspaceStatusChange(_f: string, cb: () => void) { cb(); return () => {}; }
   override async request<T extends BridgeMessage = BridgeMessage>(message: Partial<BridgeMessage> & { type: string }): Promise<T> {
-    const request = message as { op?: string; params?: { path?: string } };
+    const request = message as { op?: string; params?: { path?: string; filePath?: string; fullContext?: boolean } };
     const svg = request.params?.path === "assets/broken.svg" ? "<svg" : badge(reads.fill);
     if (request.op === "file.read" && reads.held) await new Promise<void>((resolve) => reads.waiting.push(resolve));
     if (request.op === "file.read" && reads.failing) throw new Error("The workspace is asleep.");
+    if (request.params?.filePath === "assets/logo.svg") {
+      if (request.params.fullContext && reads.failing) throw new Error("The workspace is asleep.");
+      return { type: "WORKSPACE_RESPONSE", result: { patch: logoPatch(request.params.fullContext ? 1000 : 3) } } as unknown as T;
+    }
     const result = request.op === "codeReview.list" ? { workspaceId: rootPath, threads: [], partial: false }
       // The engine reads an SVG as an image.
       : request.op === "file.read" ? { kind: "image", path: request.params?.path, bytes: svg.length, dataUrl: `data:image/svg+xml;base64,${btoa(svg)}` } : {};
@@ -53,6 +57,7 @@ const git = (path: string, a: string, b: string, context = 3) => {
   const body = createTwoFilesPatch(a ? `a/${path}` : "/dev/null", `b/${path}`, a, b, undefined, undefined, { context }).split("\n").slice(2).join("\n");
   return `diff --git a/${path} b/${path}\n${a ? "" : "new file mode 100644\n"}${body}`;
 };
+const logoPatch = (context: number) => git("assets/logo.svg", badge("tomato"), badge("goldenrod"), context);
 const files: ChangedFile[] = [
   { path: "apps/web/src/lib/currency.ts", status: "modified", additions: 1, deletions: 1, binary: false, patch: git("apps/web/src/lib/currency.ts", before, after) },
   { path: "docs/guides/payments.md", status: "added", additions: 16, deletions: 0, binary: false, isNewFile: true, patch: git("docs/guides/payments.md", "", doc) },
@@ -60,6 +65,8 @@ const files: ChangedFile[] = [
   { path: "assets/badge.svg", status: "untracked", additions: 3, deletions: 0, binary: false, isNewFile: true, hash: "badge-seagreen", patch: "" },
   { path: "assets/broken.svg", status: "untracked", additions: 1, deletions: 0, binary: false, isNewFile: true, hash: "broken", patch: "" },
   { path: "assets/mark.svg", status: "modified", additions: 1, deletions: 1, binary: false, patch: git("assets/mark.svg", badge("tomato"), badge("royalblue")) },
+  // Its patch isn't in the list: the diff is one read and the picture's source another.
+  { path: "assets/logo.svg", status: "modified", additions: 1, deletions: 1, binary: false, hash: "logo", patch: "" },
 ];
 const queryForFile = (file: ChangedFile): WorkspaceFileDiffQuery => ({ workspaceId: rootPath, path: file.path, diffScope: "uncommitted" });
 primeWorkspaceFileDiff({ ...queryForFile(files[2]), fullContext: true }, git("README.md", oldReadme, newReadme, 1000));
@@ -70,6 +77,8 @@ function Fixture() {
     changesFixture: {
       waiting: () => reads.waiting.length,
       release: () => { reads.held = false; for (const resume of reads.waiting.splice(0)) resume(); },
+      /** Reads answer again, as when the workspace is back. */
+      answer: () => { reads.failing = false; },
       /** The next list of Changes, as after an agent's edit; its reads wait for `release`. */
       refresh: (next: { failing?: boolean; fill?: string } = {}) => {
         reads.held = true;

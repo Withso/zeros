@@ -126,6 +126,20 @@ it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, whil
   };
   await expect.poll(() => page.getByText("This image couldn't be shown.").count(), { timeout: 30_000 }).toBe(1);
   const before = await settled();
+  // Every frame until the last step: a card that moves or a picture that goes, even once, is kept.
+  await page.evaluate(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seenFrames: seen });
+    const look = () => {
+      seen.add(JSON.stringify([
+        document.querySelectorAll("[data-testid='changes-image-diff'] img").length > 0,
+        Array.from(document.querySelectorAll("[data-testid='changes-diff-header']"), header => header.getBoundingClientRect().top),
+      ]));
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const seenFrames = () => page.evaluate(() => [...(window as unknown as { seenFrames: Set<string> }).seenFrames]);
 
   // Unchanged: nothing moves while the read is open, or after it.
   await fixture("refresh()");
@@ -142,7 +156,7 @@ it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, whil
   await fixture("release()");
   await expect.poll(() => page.getByRole("button", { name: "Retry assets/badge.svg" }).count(), { timeout: 10_000 }).toBe(1);
   expect(await source()).toContain("seagreen");
-  expect((await settled()).map(header => header.top)).toEqual(before.map(header => header.top));
+  await settled();
 
   // A changed file shows its last picture until the new one is there.
   await fixture("refresh({ fill: 'orchid' })");
@@ -151,11 +165,36 @@ it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, whil
   await fixture("release()");
   await expect.poll(source, { timeout: 10_000 }).toContain("orchid");
   expect(await settled()).toEqual(before);
+  expect(await seenFrames()).toEqual([JSON.stringify([true, before.map(header => header.top)])]);
 
   // One that changed and can't be read must not show the old picture as new.
   await fixture("refresh({ fill: 'tomato', failing: true })");
   await expect.poll(() => fixture("waiting()"), { timeout: 10_000 }).toBeGreaterThan(0);
   await fixture("release()");
-  await expect.poll(() => page.getByRole("img", { name: "Added: badge.svg", exact: true }).count(), { timeout: 10_000 }).toBe(0);
+  const badge = page.getByRole("img", { name: "Added: badge.svg", exact: true });
+  await expect.poll(() => badge.count(), { timeout: 10_000 }).toBe(0);
+  await fixture("answer()");
+  await page.getByRole("button", { name: "Retry assets/badge.svg" }).click();
+  await expect.poll(() => badge.count(), { timeout: 10_000 }).toBe(1);
+  expect(await source()).toContain("tomato");
+  expect(await page.getByRole("button", { name: "Show diff of assets/badge.svg" }).count()).toBe(1);
+  await page.close();
+}, 90_000);
+
+it("offers Retry for a picture whose source can't be read although its diff can", async () => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 2200 } });
+  await page.route("https://**", route => route.abort());
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html`);
+  await expect.poll(() => page.getByText("goldenrod").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+  const retry = page.getByRole("button", { name: "Retry assets/logo.svg" });
+  expect(await retry.count()).toBe(0);
+  await page.evaluate("window.changesFixture.refresh({ failing: true }); window.changesFixture.release()");
+  await page.getByRole("button", { name: "Show preview of assets/logo.svg" }).click();
+  await expect.poll(() => retry.count(), { timeout: 10_000 }).toBe(1);
+  await expect.poll(() => page.getByText("goldenrod").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.evaluate("window.changesFixture.answer()");
+  await retry.click();
+  await expect.poll(() => page.getByRole("img", { name: "After: logo.svg", exact: true }).count(), { timeout: 10_000 }).toBe(1);
+  expect(await retry.count()).toBe(0);
   await page.close();
 }, 90_000);

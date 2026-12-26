@@ -484,6 +484,17 @@ function initial(file: ChangedFile) {
   return data;
 }
 
+/** React runs an updater again in every render that leaves an earlier, less
+ *  urgent update waiting. A new Map each time is new data to every card, and
+ *  drawing the cards asks for the next render, up to React's update limit. */
+function replayable<T>(update: (old: T) => T): (old: T) => T {
+  let last: { old: T; next: T } | undefined;
+  return (old) => {
+    if (last?.old !== old) last = { old, next: update(old) };
+    return last.next;
+  };
+}
+
 function previewVersion(file: ChangedFile): string {
   return `${file.hash ?? hashString(file.patch)}:${file.status}`;
 }
@@ -555,7 +566,7 @@ export function ChangesDiffViewer({
   );
   const publishPreviewText = useCallback(
     (file: ChangedFile, read: { text: string | null } | "failed") =>
-      setPreviewTexts((old) => {
+      setPreviewTexts(replayable((old) => {
         const version = previewVersion(file);
         const stored = old.get(file.path);
         // Like its diff, an unchanged file stays when a new read of it fails.
@@ -566,7 +577,7 @@ export function ChangesDiffViewer({
         next.set(file.path, { version, refreshKey, text });
         while (next.size > 64) next.delete(next.keys().next().value!);
         return next;
-      }),
+      })),
     [refreshKey],
   );
   /** The new version's text: a new file's from its list patch, else what
@@ -988,7 +999,7 @@ export function ChangesDiffViewer({
   }, [byPath]);
   const publish = useCallback(
     (file: ChangedFile, key: string, value: ChangesDiffData) => {
-      setData((old) => {
+      setData(replayable((old) => {
         if (
           old.get(file.path)?.key === key &&
           old.get(file.path)?.value === value
@@ -1018,7 +1029,7 @@ export function ChangesDiffViewer({
           next.delete(oldest);
         }
         return next;
-      });
+      }));
     },
     [],
   );
@@ -1694,9 +1705,10 @@ export function ChangesDiffViewer({
           onComment={review.fileCommentsAvailable ? commentOnFile : undefined}
           onWarmEdit={warmFile}
           preview={
-            // A file whose new version can't be read keeps only its diff.
-            canPreviewChange(file) && page.text !== null
+            canPreviewChange(file)
               ? {
+                  // A file whose new version can't be read keeps only its diff.
+                  available: page.text !== null,
                   shown: previewShown(file),
                   needsText: previewShown(file) && !page.current,
                   onToggle: () => togglePreview(file),
@@ -1941,8 +1953,9 @@ function ChangesDiffHeader({
     onStep: (direction: 1 | -1) => void;
   } | null;
   /** A Markdown or SVG card's Preview/Diff switch. `needsText` asks the card to
-   *  read its new version, which arrives through `onText`. */
+   *  read its new version, which arrives through `onRead`. */
   preview?: {
+    available: boolean;
     shown: boolean;
     needsText: boolean;
     onToggle: () => void;
@@ -1970,12 +1983,13 @@ function ChangesDiffHeader({
       error,
       pending,
       retry: async () => {
-        await load().catch(() => {});
+        await retry().catch(() => {});
       },
     },
     key,
   );
   const latest = useRef({
+    key,
     file,
     query,
     cwd,
@@ -1985,6 +1999,7 @@ function ChangesDiffHeader({
     onConflictReadFailed,
   });
   latest.current = {
+    key,
     file,
     query,
     cwd,
@@ -1993,7 +2008,7 @@ function ChangesDiffHeader({
     onConflictReadResolved,
     onConflictReadFailed,
   };
-  const load = useCallback(async () => {
+  const load = useCallback(async (retry = false) => {
     setPendingKey(key);
     const args = latest.current;
     const cached = peekChangesDiffData(key);
@@ -2005,7 +2020,7 @@ function ChangesDiffHeader({
     try {
       const value =
         cached ??
-        (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth));
+        (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth, retry));
       if (trackConflictRead) args.onConflictReadResolved(args.file.path);
       args.onData(args.file, key, value);
       setError(null);
@@ -2018,14 +2033,14 @@ function ChangesDiffHeader({
       setPendingKey((current) => (current === key ? null : current));
     }
   }, [key, depth, setError]);
-  const loadCopyText = useCallback(async () => {
-    const value = await load();
+  const loadCopyText = useCallback(async (retry = false) => {
+    const value = await load(retry);
     if (value.copyText !== undefined || depth === "full") return value.copyText;
     const args = latest.current;
     const fullKey = changesDiffDataKey(args.query, args.file, refreshKey);
     const full =
       peekChangesDiffData(fullKey) ??
-      (await loadChangesDiffData(fullKey, args.query, args.file, args.cwd));
+      (await loadChangesDiffData(fullKey, args.query, args.file, args.cwd, undefined, retry));
     return full.copyText;
   }, [load, depth, refreshKey]);
   useEffect(() => {
@@ -2042,18 +2057,31 @@ function ChangesDiffHeader({
   }, [active, collapsed, hydrateOnMount, load, setError]);
   const previewRef = useRef(preview);
   previewRef.current = preview;
+  const readPreview = useCallback(async (isCurrent: () => boolean, retry = false) => {
+    try {
+      const text = await loadCopyText(retry);
+      if (isCurrent()) previewRef.current?.onRead({ text: text ?? null });
+    } catch (failure) {
+      if (!isCurrent()) return;
+      // The compact diff can be there while the full read behind the page failed.
+      setError(failure instanceof Error ? failure.message : String(failure));
+      previewRef.current?.onRead("failed");
+    }
+  }, [loadCopyText, setError]);
   const needsPreviewText = preview?.needsText === true;
   useEffect(() => {
     if (!active || collapsed || !needsPreviewText) return;
     let cancelled = false;
-    void loadCopyText().then(
-      (text) => { if (!cancelled) previewRef.current?.onRead({ text: text ?? null }); },
-      () => { if (!cancelled) previewRef.current?.onRead("failed"); },
-    );
+    void readPreview(() => !cancelled);
     return () => {
       cancelled = true;
     };
-  }, [active, collapsed, needsPreviewText, loadCopyText]);
+  }, [active, collapsed, needsPreviewText, readPreview]);
+  const retry = async () => {
+    setError(null);
+    if (preview?.shown) await readPreview(() => latest.current.key === key, true);
+    else await load(true);
+  };
   useEffect(() => {
     if (!copied) return;
     const id = setTimeout(() => setCopied(false), 1500);
@@ -2107,7 +2135,7 @@ function ChangesDiffHeader({
           <span className="text-red-text">−{file.deletions}</span>
         </span>
       )}
-      {preview && (
+      {preview?.available && (
         <Tooltip label={preview.shown ? "Show diff" : "Show preview"}>
           <IconButton
             size="standard"
@@ -2137,8 +2165,7 @@ function ChangesDiffHeader({
             className="shrink-0"
             aria-label={`Retry ${file.path}`}
             onClick={() => {
-              setError(null);
-              void load().catch((error) => setError(String(error)));
+              void retry().catch(() => {});
             }}
           >
             Retry diff
