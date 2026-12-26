@@ -33,7 +33,8 @@ nonisolated struct SessionSample: Sendable {
     /// Frames the workspace sends once the chat listens: questions, approvals, background tasks.
     var frames: [[String: CloudJSONValue]] = []
     /// Answers to requests over the live connection, by the request's name, or by name and path such as
-    /// `file.read App/Row.swift`.
+    /// `file.read App/Row.swift`. A frame that isn't an operation goes by its type, such as `AGENT_LOAD_SESSION`, and by
+    /// type and task, such as `AGENT_BACKGROUND_TASK_OUTPUT task-tests`. Without an answer it gets none.
     var answers: [String: CloudJSONValue] = [:]
     /// What each send in turn ends in; one past the last is accepted.
     var sends: [CloudSendOutcome] = []
@@ -318,7 +319,15 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
         let id = frame["id"] ?? ""
         switch type {
         case "AGENT_LOAD_SESSION":
+            if case .object(let answer)? = sample.answers[type] {
+                push(["type": "AGENT_SESSION_LOADED", "requestId": id].merging(answer) { $1 })
+            }
             for frame in sample.frames { push(frame) }
+        case "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_STOP_BACKGROUND_TASK":
+            guard case .string(let task)? = frame["taskId"],
+                  let result = sample.answers[type + " " + task] ?? sample.answers[type] else { return }
+            push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(type), "result": result])
+            if type == "AGENT_STOP_BACKGROUND_TASK" { leave(task) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE", name = question ? "questionId" : "permissionId"
             push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(type), "result": ["accepted": true]])
@@ -336,6 +345,16 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             }
         default: break
         }
+    }
+
+    /// A stopped task leaves the list, as the workspace then says.
+    private func leave(_ task: String) {
+        guard case .object(let loaded)? = sample.answers["AGENT_LOAD_SESSION"], case .object(let response)? = loaded["response"],
+              case .object(var update)? = response["backgroundTasks"], case .array(let tasks)? = update["tasks"] else { return }
+        update["sessionUpdate"] = "background_tasks_update"
+        update["tasks"] = .array(tasks.filter { if case .object(let fields) = $0 { fields["taskId"] != .string(task) } else { true } })
+        push(["type": "AGENT_SESSION_UPDATE", "chatId": .string(SessionSample.chatID),
+              "notification": ["sessionId": "run", "update": .object(update)]])
     }
 
     func close() { feed.finish() }
