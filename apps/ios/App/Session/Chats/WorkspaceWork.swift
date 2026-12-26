@@ -27,7 +27,7 @@ final class WorkspaceWork {
     var starting = false
 
     init(workspace: ChatCacheKey.Workspace, transport: any ShellTransport, now: @escaping () -> Date,
-         document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping WorkspaceAsk) {
+         document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspace = workspace
         let all = document()?.repositories ?? []
         let names: [String?] = all.count > 1 ? all.map(\.repository) : [nil]

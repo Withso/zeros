@@ -190,7 +190,7 @@ extension AgentTask {
     }
 
     private static func log(_ details: String?, _ pull: Int) -> String {
-        if let details, let job = details.wholeMatch(of: /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[?#].*)?/) {
+        if let details, let job = details.wholeMatch(of: #/https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[?#].*)?/#) {
             return "Read the failed job’s log with `gh api repos/\(job.1)/\(job.2)/actions/jobs/\(job.3)/logs`. This works while other jobs are still running."
         }
         return "Open the failing check’s own log from its details page. Run `gh pr checks \(pull)` to find the check if needed."
@@ -210,7 +210,7 @@ extension AgentTask {
     }
 
     private static func fence(_ text: String) -> String {
-        let longest = text.matches(of: /`+/).map(\.output.count).max() ?? 0
+        let longest = text.matches(of: #/`+/#).map(\.output.count).max() ?? 0
         let ticks = String(repeating: "`", count: max(2, longest) + 1)
         return "\(ticks)\n\(text)\n\(ticks)"
     }
@@ -220,7 +220,7 @@ extension AgentTask {
 public enum SetupLog {
     public static let tailLines = 200
     /// Colours, and what moves the cursor or names the window.
-    private static var escapes: some RegexComponent { /\u{1B}(?:\[[0-?]*[ -\/]*[@-~]|\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\))/ }
+    private static var escapes: some RegexComponent { #/\u{1B}(?:\[[0-?]*[ -\/]*[@-~]|\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\))/# }
 
     public static func plain(_ log: String) -> String {
         var text = log.replacing(escapes, with: "")

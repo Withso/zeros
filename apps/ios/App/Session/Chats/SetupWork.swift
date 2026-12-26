@@ -9,7 +9,7 @@ final class SetupWork {
     enum Stage: Equatable { case running(since: Date), failed }
 
     @ObservationIgnored private let workspaceID: String
-    @ObservationIgnored private let ask: WorkspaceAsk
+    @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
     private(set) var info: SetupInfo?
     /// What it printed, line by line, without a terminal's colours.
@@ -23,7 +23,7 @@ final class SetupWork {
     private var told: Int?
     private var handed: Int?
 
-    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping WorkspaceAsk) {
+    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspaceID = workspaceID
         self.document = document
         self.ask = ask

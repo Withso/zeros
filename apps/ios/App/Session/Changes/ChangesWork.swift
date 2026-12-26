@@ -2,14 +2,12 @@ import Foundation
 import Observation
 import ZerosCore
 
-/// A request to the open workspace itself: the operation, what it needs, and its answer. It never starts the computer.
-typealias WorkspaceAsk = @MainActor (_ op: String, _ params: [String: CloudJSONValue]) async throws -> CloudJSONValue
-
 /// The files a workspace changed, and the lines of each. They come from its computer, so it has to run.
 @MainActor @Observable
 final class ChangesWork {
     @ObservationIgnored private let workspaceID: String
-    @ObservationIgnored private let ask: WorkspaceAsk
+    /// A request to the open workspace itself: the operation, what it needs, and its answer. It never starts the computer.
+    @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
     let list = Resource<WorkspaceChanges>()
     /// What each file's page shows, by path.
@@ -22,7 +20,7 @@ final class ChangesWork {
     /// The last request found the workspace asleep.
     private(set) var asleep = false
 
-    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping WorkspaceAsk) {
+    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspaceID = workspaceID
         self.document = document
         self.ask = ask
