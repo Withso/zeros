@@ -388,6 +388,16 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   if (!await card.count()) await page.keyboard.press("s");
   await expect.poll(async () => (await names()).join()).toContain("Width,Height,Color,Background,Radius");
   check("a button shows its height, its background and its corners, and plain words don't", !["Background", "Radius", "Height"].some((name) => text.includes(name)), JSON.stringify(text));
+  // Leaving by a workspace tab turns the fields off; the typed value is kept.
+  const corner = field("Radius");
+  await corner.click();
+  await page.keyboard.type("41");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(false));
+  await expect(corner).toBeDisabled();
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(true));
+  await expect.poll(() => page.frameLocator(displayed).locator('[data-oid="home-action"]').evaluate((element) => getComputedStyle(element).borderRadius)).toBe("41px");
+  await expect(corner).toHaveValue("41");
+  check("a value typed right before the tab is left is saved", true);
 
   // A component's controls are rows of the card like every other value.
   await open("newDesignTab&panelClosed&styleOrigins&componentOptions");
