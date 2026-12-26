@@ -1,5 +1,5 @@
 import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -206,6 +206,25 @@ it("refuses in the contract's words", async () => {
   const empty = path.join(folder, "empty");
   await mkdir(empty);
   await expect(look(designAgentPlace(empty, [{ id: "one", path: empty }]))).rejects.toMatchObject({ code: "no_design_folder" });
+});
+
+it("names a Design folder whose canvas cannot be read, and why", async () => {
+  const place = await alone({ ...CANVAS, pages: [...CANVAS.pages, { id: "p3", title: "Out", folder: "out", frames: [] }] });
+  await mkdir(path.join(folder, "elsewhere"));
+  await symlink(path.join(folder, "elsewhere"), path.join(place.workingFolder, "Design/out"));
+  const reason = "Design storage must use real directories and unlinked regular files.";
+  for (const target of ["Design/", "Design/landing/", "Design/landing/home.html", "Design/landing/#note-1"])
+    await expect(look(place, { target })).rejects.toMatchObject({ code: "unavailable", target: "Design/", message: reason });
+  expect(await look(place)).toEqual([`Design/ ${JSON.stringify(`${reason.slice(0, 59)}…`)}`]);
+});
+
+it("takes a whole path by the folder's real name too, when the workspace goes through a link", async () => {
+  const real = await realpath(await checkout("web")), link = path.join(folder, "link");
+  await symlink(real, link);
+  const place = designAgentPlace(link, [{ id: "one", path: link }]);
+  const home = await look(place, { target: "Design/landing/home.html" });
+  for (const root of [link, real]) expect(await look(place, { target: `${root}/Design/landing/home.html` })).toEqual(home);
+  await expect(look(place, { target: `${path.dirname(real)}/other/Design/landing/home.html` })).rejects.toMatchObject({ code: "invalid" });
 });
 
 it("leaves out a Design folder that is hidden, though Git still has it", async () => {

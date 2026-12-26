@@ -9,7 +9,7 @@ import { DESIGN_TOOL_ERRORS, DESIGN_TOOL_LIMITS, formatDesignAddress, type desig
 import type { z } from "zod";
 import { showDesignAgentChange } from "./agent-answer";
 import { changeDesignAgentFrame, changeDesignAgentItem, createDesignAgentFrame, designAgentItem, type DesignAgentOrigin, type DesignAgentWork } from "./agent-canvas";
-import { designAgentFrameRow, designAgentItemRow, drawDesignAgentFrame, inDesignAgentFolder, readDesignAgentFrame } from "./agent-frame";
+import { designAgentFrameRow, designAgentItemRow, drawDesignAgentFrame, inDesignAgentFolder, readableDesignAgentCanvas, readDesignAgentFrame } from "./agent-frame";
 import { lookAtDesign, lookAtDesignFrames } from "./agent-look";
 import { DesignAgentMemory, designLineValues, type DesignAgentDone } from "./agent-memory";
 import { changedSince, designAgentAnswer, rememberDesignAgentChange, saveDesignAgentChange, SHOWN_CONFLICTS, type DesignAgentAnswer, type DesignAgentChange, type DesignAgentConversation } from "./agent-save";
@@ -19,7 +19,7 @@ import { assertDesignCheckoutReadable } from "./checkout-status";
 import { designComponentRegistry } from "./component-registry";
 import { withDesignDirectoryNameLease } from "./directory-registry";
 import type { CanvasDocument } from "./document-model";
-import { readCanvas } from "./document-storage";
+import { readCanvas, readSharedCanvasContext } from "./document-storage";
 import { initializeDesignDocumentUnlocked } from "./document-transactions";
 import { withDesignDocumentWrite } from "./document-write-lock";
 import { designComponentPlacements } from "./frame-lifecycle";
@@ -131,6 +131,7 @@ async function land(input: Change, place: DesignAgentPlace, conversation: Design
     return withDesignDirectoryNameLease(root, directory, () => withDesignWriteAuthority(assertCurrent, async () =>
       withDesignDocumentWrite(root, async () => {
         await assertDesignCheckoutReadable(root).catch(() => { throw new DesignAgentToolError("git_conflict", address); });
+        await readableDesignAgentCanvas(address, readSharedCanvasContext(root));
         return run();
       }, { anyDirectory: true })));
   }
