@@ -89,6 +89,23 @@ import ZerosCore
         run.cancel()
     }
 
+    /// Your No that never arrived is not turned into a yes by what you allowed before.
+    @Test(.timeLimit(.minutes(1))) func aCallYouRefusedYourselfIsNotAllowedQuietlyAfterAReconnect() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let first = try await approval(connection, .approval("a"))
+        let second = try await approval(connection, .approval("b"))
+        connection.allowForChat(first)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("a")
+        try await sessionWait { connection.waiting.map(\.id) == ["p:b"] }
+        connection.answer(.approve(second, optionId: "no"))
+        try await sessionWait { worker.answers.count == 2 }
+        try await reconnect(connection)
+        await sessionSettle()
+        #expect(!worker.answers.contains { $0.ask == "b" && $0.option == "always" })
+        run.cancel()
+    }
+
     @Test(.timeLimit(.minutes(1))) func anotherToolAPlanAndACallAskedEveryTimeStillShowTheirCard() async throws {
         let connection = connection(), run = try await listen(connection)
         connection.allowForChat(try await approval(connection, .approval("a")))

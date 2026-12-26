@@ -159,6 +159,8 @@ final class ChatSender {
     }
     /// Words that wait until the message before them is saved.
     @ObservationIgnored private var inLine: [CheckedContinuation<Void, Never>] = []
+    /// How many messages were saved in this launch.
+    private(set) var sends = 0
     /// The newest message the server took in this launch.
     private(set) var newest: String?
     private let transport: any ShellTransport
@@ -178,6 +180,8 @@ final class ChatSender {
     private var lastSave: Task<Void, any Error>?
     private var valid = true
     private let settleDelay: Duration
+    /// Whether the chat, as last read, shows this message; nil when it hasn't been read.
+    @ObservationIgnored var inChat: @MainActor (String) -> Bool? = { _ in true }
     /// Called when the server accepts one of this chat's messages.
     @ObservationIgnored var accepted: @MainActor () -> Void = {}
     /// Whether the account stream proves this chat's live state now. While it is away an idle chat and one at work
@@ -223,7 +227,8 @@ final class ChatSender {
     }
 
     func card(inChat: Bool) -> SendCardStatus? {
-        SendCardStatus(queue, online: pathOnline && !unreachable, live: live, inChat: inChat, held: held,
+        // That card has no words for an update of the server: it waits as it does without a connection.
+        SendCardStatus(queue, online: pathOnline && !unreachable && !maintenance, live: live, inChat: inChat, held: held,
                        confirming: confirming)
     }
 
@@ -273,10 +278,10 @@ final class ChatSender {
     }
 
     /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
-    /// `joins`: it goes to the agent at work, as Send now does. Returns the message's id.
+    /// `joins`: it goes to the agent at work, as Send now does. `first`: before what waits. Returns the message's id.
     @discardableResult
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
-              waits: Bool = false) async throws -> String {
+              first: Bool = false, waits: Bool = false) async throws -> String {
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
@@ -298,7 +303,8 @@ final class ChatSender {
         do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
-        queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time))
+        queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time),
+                      first: first)
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -310,6 +316,7 @@ final class ChatSender {
             posting = Task { await drain() }
             return id
         }
+        sends += 1
         // Saved: the composer can clear now, while posting goes on without it.
         posting = Task {
             if joins, canSteer { await sendNow(id) } else { await drain() }
@@ -405,13 +412,15 @@ final class ChatSender {
         guard valid, !checking, let entry = queue.entries.first(where: { $0.state == .unconfirmed }) else { return }
         checking = true
         defer { checking = false }
+        // For one that was changed the words tell which of the two arrived.
+        let payload: CloudPromptListQuery.PayloadFlag = entry.mayHaveEarlierWords ? .included : .omitted
         var after = "0"
         for _ in 0..<100 {
             guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
-                                                                             includePayload: .omitted)), valid else { return }
+                                                                             includePayload: payload)), valid else { return }
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
-                queue.confirm(entry.id, receipt: found.receipt, at: now())
-                queue.observe(found, at: now(), pausing: pausesAfterError)
+                queue.confirm(entry.id, receipt: found.receipt, held: found.payload, at: now())
+                queue.observe(found, at: now(), pausing: pausesAfterError, inChat: inChat(entry.id))
                 newest = entry.id
                 accepted()
                 break
@@ -426,19 +435,38 @@ final class ChatSender {
         await drain()
     }
 
-    /// Reads whether the turn this phone started has ended. Only asked while one is outstanding.
+    /// Reads what became of the messages the server took. Only asked while one is outstanding.
     func refreshDelivered() async {
-        guard valid, !refreshing, let delivered = queue.delivered ?? queue.ending else { return }
+        let asked = queue.unsettled
+        guard valid, !refreshing, let first = asked.first else { return }
         refreshing = true
         defer { refreshing = false }
-        let after = String(max(0, (Int64(delivered.sequence) ?? 1) - 1))
-        guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after, limit: 1,
-                                                                         includePayload: .omitted)), valid else { return }
-        if let status = page.items.first { queue.observe(status, at: now(), pausing: pausesAfterError) }
-        queue.observe(epoch: page.epoch)
+        var after = String(max(0, first.place - 1)), left = Set(asked.map(\.id)), epoch: String?
+        // They went close behind each other, so one page has them all; more is read only for a chat that others wrote in.
+        for _ in 0..<5 where !left.isEmpty {
+            guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
+                                                                             limit: asked.count == 1 ? 1 : 100,
+                                                                             includePayload: .omitted)), valid else { break }
+            for status in page.items where left.remove(status.receipt.userMessageId) != nil {
+                queue.observe(status, at: now(), pausing: pausesAfterError, inChat: inChat(status.receipt.userMessageId))
+            }
+            epoch = page.epoch
+            guard let next = page.nextAfter else { break }
+            after = next
+        }
+        guard valid, let epoch else { return }
+        queue.observe(epoch: epoch)
         if queue.delivered == nil { lastLive = live }
         try? await persist()
         await drain()
+    }
+
+    /// The chat was read again. It may show a message that came back after a Stop, or be the first to say that one never
+    /// reached the agent.
+    func chatRead() async {
+        guard loaded, valid else { return }
+        if queue.dropStopped(shown: { inChat($0) == true }) { try? await persist() }
+        if queue.stopping != nil { await refreshDelivered() }
     }
 
     /// Ends the running turn at once. Queued messages stay, paused until Resume.
@@ -502,6 +530,8 @@ final class ChatSender {
             return
         }
         await sendStop(through: epoch)
+        // Stopped before the agent had it: then its words are only here.
+        if queue.stopping != nil { await refreshDelivered() }
         // A message sent while the Stop was out means "go on": nothing else may say the turn is over, so it goes now.
         await drain()
     }
@@ -555,6 +585,9 @@ final class ChatSender {
     }
 
     func resume() async {
+        // What you stopped before it began goes too, unless the chat has it after all.
+        queue.dropStopped { inChat($0) == true }
+        for entry in queue.entries where entry.wasStopped { _ = renewed(entry.id) }
         queue.resume()
         try? await persist()
         await drain()
@@ -665,7 +698,7 @@ final class ChatSender {
         let goesOn = continuing || content.text.hasPrefix(Self.continuation)
         do {
             try await send(goesOn ? content.continued(Self.continuation, shown: String(localized: "Continue")) : content,
-                           options: options, at: time)
+                           options: options, at: time, first: true)
         } catch {
             if let end { queue.bringBack(end) }
             throw error
@@ -757,6 +790,7 @@ final class ChatSender {
     }
 
     private func liveChanged(from old: AccountStreamLiveState?) {
+        if live == .working || live == .waiting { queue.agentBegan() }
         if live == .stopping { turnSinceStop = false }
         // A note about the last Stop lasts until the chat moves on: a new turn, or the newer turn ending.
         if busy, live != .stopping, !Self.running(old), stopNote == .alreadyFinished { stopNote = nil }

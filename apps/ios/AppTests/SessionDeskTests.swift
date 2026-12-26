@@ -957,6 +957,32 @@ import ZerosCore
         #expect(tries == 1 && screen.desk.trouble == nil)
     }
 
+    /// The words are still in the field, and Send there sends them: the card has nothing left to say.
+    @Test(.timeLimit(.minutes(1))) func theCardGoesOnceTheFieldsWordsWentAnotherWay() async throws {
+        let screen = try await screen()
+        var tries = 0
+        screen.desk.couldNotSave { tries += 1 }
+        #expect(try trouble(screen).kind == .notSaved)
+        try await screen.sender.send("Fix the login page", options: SendOptions())
+        #expect(screen.desk.trouble == nil && tries == 0)
+    }
+
+    /// The first Try again waits for the connection. A second one would run the message twice.
+    @Test(.timeLimit(.minutes(1))) func tryAgainWithoutAConnectionIsOneMessage() async throws {
+        let screen = try await screen([.failed("Fix the login page")])
+        await server.goAway(true)
+        let card = try trouble(screen)
+        screen.desk.act(.tryAgain, on: card)
+        try await sessionWait { !screen.desk.acting && screen.sender.unreachable && screen.sender.queue.entries.count == 1 }
+        #expect(screen.desk.trouble == nil && screen.cards == [.queue])
+        screen.desk.act(.tryAgain, on: card)
+        await sessionSettle()
+        #expect(screen.sender.queue.entries.count == 1)
+        await server.goAway(false)
+        await screen.sender.connectivityReturned()
+        try await sessionWait { await server.accepted.map(\.said) == ["Fix the login page"] }
+    }
+
     // MARK: Which cards
 
     @Test(.timeLimit(.minutes(1))) func atMostTwoCardsStandInTheirOrder() async throws {
@@ -1273,6 +1299,7 @@ actor SessionTestServer {
     private var document = "{}"
     private var turns: [Turn] = []
     private var refusals: [CloudSendOutcome] = []
+    private var gone = false
     private var refusal: CloudRefusal?
     private var losesAnswer = false, losesStop = false, readsFail = false
     /// What was asked for, in order.
@@ -1295,6 +1322,8 @@ actor SessionTestServer {
     func append(_ row: SessionTestRow) { rows.append(row) }
     func refuseNext(_ status: Int, _ code: String) { refusals.append(CloudSendOutcome(status: status, code: code)) }
     func refuseRequests(_ with: CloudRefusal?) { refusal = with }
+    /// Nothing reaches the server.
+    func goAway(_ on: Bool) { gone = on }
     /// The server saves the message, and its answer doesn't arrive.
     func loseNextAnswer() { losesAnswer = true }
     /// The Stop doesn't reach the server.
@@ -1316,6 +1345,7 @@ actor SessionTestServer {
     // MARK: Messages
 
     func send(_ key: ChatCacheKey, body: Data) -> CloudSendOutcome {
+        if gone { return .neverLeft }
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid_request") }
         log.append("post " + (request.prompt.lazy.compactMap { if case .text(let text, _) = $0 { text } else { nil } }.first ?? ""))
         if !refusals.isEmpty { return refusals.removeFirst() }

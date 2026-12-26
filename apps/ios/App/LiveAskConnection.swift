@@ -249,7 +249,8 @@ final class LiveAskConnection {
 
     private func allowQuietly(_ approval: LiveApproval) {
         let ask = LiveAsk.approval(approval)
-        guard session?.asks.contains(where: { $0.id == ask.id }) == true,
+        // One you answered yourself keeps your answer, also when it didn't arrive: a No is never turned into a yes.
+        guard session?.asks.contains(where: { $0.id == ask.id }) == true, last[ask.id] == nil || quiet.contains(ask.id),
               let option = allowances.lazy.compactMap({ $0.option(for: approval) }).first else { return }
         quiet.insert(ask.id)
         post(.approve(approval, optionId: option.id))

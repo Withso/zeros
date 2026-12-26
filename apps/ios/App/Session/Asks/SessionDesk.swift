@@ -34,7 +34,7 @@ final class SessionDesk {
     /// The waiting message whose retry first starts the workspace again.
     private(set) var starting: String?
     /// The message you could not send because the iPhone couldn't keep it; the closure sends it again.
-    private var unsaved: (@MainActor () -> Void)?
+    private var unsaved: Unsaved?
     /// Words that go to the agent once it has your answer to the plan before them, by the plan's ask.
     @ObservationIgnored private var notes: [String: String] = [:]
     /// Asks whose note is being saved and that have not ended meanwhile.
@@ -398,7 +398,9 @@ final class SessionDesk {
         let options = options ?? SendOptions(continuing: store.metadata)
         Task {
             // The card keeps them until they are sent.
-            do { try await sender.send(files, options: options, joins: true, waits: true) } catch { couldNotSave { [weak self] in self?.follow(files) } }
+            do { try await sender.send(files, options: options, joins: true, waits: true) } catch {
+                couldNotSave(inField: false) { [weak self] in self?.follow(files) }
+            }
         }
     }
 
@@ -421,10 +423,13 @@ final class SessionDesk {
     // MARK: What went wrong
 
     var trouble: SessionTrouble? {
-        if unsaved != nil { return SessionTrouble(id: "not-saved", kind: .notSaved) }
+        if let unsaved, unsaved.sends == nil || unsaved.sends == sender.sends { return SessionTrouble(id: "not-saved", kind: .notSaved) }
         let busy = sender.atWork || sender.submitting || !outgoing.isEmpty || (isBehind && sender.queue.lastEnd == nil)
             || SendQueueFace.waitingForWorkspace(sender.queue, surroundings) != nil
-        let movedOn = sender.queue.entries.contains { $0.state != .waiting || $0.notBefore != nil }
+        // What waited behind the turn is no way on; whatever you sent since is, also while it can't leave.
+        let queue = sender.queue
+        let movedOn = !queue.entries.isEmpty
+            && (queue.pause != .error || queue.entries.contains { $0.state != .waiting || $0.notBefore != nil })
         guard canAct else { return nil }
         let asked = Seen.Asked(lastEnd: sender.queue.lastEnd, busy: busy, movedOn: movedOn, closed: closed,
                                agent: agentName(store.savedAgent), model: options?.model, offers: agentOptions,
@@ -486,7 +491,16 @@ final class SessionDesk {
     }
 
     /// The iPhone couldn't keep your message: it stays in the field, and `retry` sends it again.
-    func couldNotSave(_ retry: @escaping @MainActor () -> Void) { unsaved = retry }
+    /// `inField` is false for what stands nowhere else: that card stays until it is sent.
+    func couldNotSave(inField: Bool = true, _ retry: @escaping @MainActor () -> Void) {
+        unsaved = Unsaved(retry: retry, sends: inField ? sender.sends : nil)
+    }
+
+    private struct Unsaved {
+        let retry: @MainActor () -> Void
+        /// How many messages had been sent then: once another one goes, the field's words went with it.
+        let sends: Int?
+    }
 
     /// A hint can be put away; what stopped the work stays until you go on.
     func canClose(_ trouble: SessionTrouble) -> Bool { trouble.isHint }
@@ -496,7 +510,7 @@ final class SessionDesk {
     func act(_ action: SessionTrouble.Action, on trouble: SessionTrouble) {
         guard !acting, self.trouble == trouble else { return }
         if trouble.kind == .notSaved {
-            let retry = unsaved
+            let retry = unsaved?.retry
             unsaved = nil
             retry?()
             return

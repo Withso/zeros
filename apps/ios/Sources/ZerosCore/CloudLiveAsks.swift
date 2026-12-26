@@ -594,6 +594,7 @@ public enum BridgeClientFrame: Sendable, Equatable {
         case .connected:
             frame["type"] = "CONNECTED"
             frame["protocolVersion"] = CloudBridge.protocolVersion
+            frame["capabilities"] = [String]()
         case let .load(agentId, chatId):
             frame["type"] = "AGENT_LOAD_SESSION"
             frame["agentId"] = agentId
