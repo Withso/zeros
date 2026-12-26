@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { claudeRouteFlag } from "@zeros/protocol/claude-route";
-import { VERTEX_DEFAULT_REGION, VERTEX_PROJECT_PATTERN, VERTEX_REGION_PATTERN } from "@zeros/protocol/claude-vertex";
+import { VERTEX_DEFAULT_REGION, VERTEX_PROJECT_PATTERN, VERTEX_REGION_PATTERN, VERTEX_UNSET_REGION } from "@zeros/protocol/claude-vertex";
+import { loginShellEnv } from "../env/login-shell-env";
 import { clearAnthropicCredentials, fileSignal, type ClaudeUserSettings } from "./bedrock-env";
 
 /** Project only the non-secret route inputs from Claude's own user settings. */
@@ -17,18 +18,21 @@ export function claudeUserVertexSettings(settings?: ClaudeUserSettings) {
   };
 }
 
-/** Where Google's client libraries look for this computer's sign-in: a named
- * file first, then the one `gcloud auth application-default login` writes. */
-function credentialFiles(settings?: ClaudeUserSettings): string[] {
-  const named = settings?.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  if (typeof named === "string" && named) return [named];
-  return [process.env.CLOUDSDK_CONFIG, path.join(homedir(), ".config", "gcloud")]
-    .flatMap(folder => folder ? [path.join(folder, "application_default_credentials.json")] : []);
+/** The computer's own value: its environment, then the person's login shell, where a key file is often named. */
+function trusted(key: string): string | undefined {
+  return process.env[key] ?? loginShellEnv()[key];
+}
+
+/** Where Claude looks for this computer's Google sign-in: a named key file, or
+ * else the file that `gcloud auth application-default login` writes. */
+function credentialFile(settings?: ClaudeUserSettings): string {
+  const named = settings?.env.GOOGLE_APPLICATION_CREDENTIALS || trusted("GOOGLE_APPLICATION_CREDENTIALS");
+  return typeof named === "string" && named ? named : path.join(homedir(), ".config", "gcloud", "application_default_credentials.json");
 }
 
 /** Metadata only. Detect replacements, deletions and refreshes in place. */
 export function vertexCredentialFileSignal(settings?: ClaudeUserSettings): string {
-  return JSON.stringify(credentialFiles(settings).map(fileSignal));
+  return JSON.stringify(fileSignal(credentialFile(settings)));
 }
 
 /** True only when nothing on this Mac can sign in to Google. Claude's own status
@@ -36,43 +40,56 @@ export function vertexCredentialFileSignal(settings?: ClaudeUserSettings): strin
  * supply the sign-in, so the first request decides. */
 export function vertexSignInMissing(settings?: ClaudeUserSettings, platform = process.platform): boolean {
   if (platform !== "darwin" || settings?.gcpAuthRefresh) return false;
-  const value = (key: string) => settings?.env[key] ?? process.env[key];
+  const value = (key: string) => settings?.env[key] ?? trusted(key);
   if (claudeRouteFlag(value("CLAUDE_CODE_SKIP_VERTEX_AUTH")) || value("GCE_METADATA_HOST") || value("GCE_METADATA_IP")) return false;
-  return credentialFiles(settings).every(file => fileSignal(file) === null);
+  return fileSignal(credentialFile(settings)) === null;
 }
 
+/** `picked`: the person chose Google Cloud in Zeros. A setup made by hand
+ * outside Zeros keeps the region and other choices it already runs with. */
 export function applyVertexEnv(
   env: Record<string, string>,
   enabled: boolean,
-  project?: string,
-  region?: string,
+  { picked = false, project, region }: { picked?: boolean; project?: string; region?: string } = {},
 ): void {
   if (!enabled) {
     if (claudeRouteFlag(env.CLAUDE_CODE_USE_VERTEX) || claudeRouteFlag(process.env.CLAUDE_CODE_USE_VERTEX))
       env.CLAUDE_CODE_USE_VERTEX = "0";
     return;
   }
-  // Only the ambient environment supplies Google variables here, as for AWS.
+  // Only this computer supplies Google variables here, never the checkout. Claude
+  // still reads its own settings, which can select Vertex even in a checkout.
   for (const key of Object.keys(env)) {
     if (!isVertexEnvKey(key)) continue;
-    const trusted = process.env[key];
-    if (trusted === undefined) delete env[key];
-    else env[key] = trusted;
+    const value = trusted(key);
+    if (value === undefined || (picked && (OTHER_ROUTES.includes(key) || (region && key.startsWith("VERTEX_REGION_"))))) delete env[key];
+    else env[key] = value;
   }
   env.CLAUDE_CODE_USE_VERTEX = "1";
   if (project) env.ANTHROPIC_VERTEX_PROJECT_ID = project;
-  env.CLOUD_ML_REGION = resolveVertexRegion(region);
+  const selected = [region, trusted("CLOUD_ML_REGION")].find(value => value && VERTEX_REGION_PATTERN.test(value)) ??
+    (picked ? VERTEX_DEFAULT_REGION : undefined);
+  if (selected) env.CLOUD_ML_REGION = selected;
   clearAnthropicCredentials(env);
 }
 
-/** Names that choose the Google project, region, endpoint or sign-in. An app's
- * own Google settings, such as an OAuth client, are not among them. */
+/** Claude prefers some of these to Vertex. */
+const OTHER_ROUTES = ["CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE"];
+const VERTEX_ENV_NAMES = new Set([
+  ...OTHER_ROUTES, "CLOUD_ML_REGION", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+  "GOOGLE_APPLICATION_CREDENTIALS", "google_application_credentials", "GOOGLE_API_CERTIFICATE_CONFIG",
+  "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+]);
+
+/** Names that choose Claude's Google project, region, endpoint or sign-in. An
+ * app's own Google settings, such as a storage bucket, are not among them. */
 export function isVertexEnvKey(key: string): boolean {
-  return /^(?:ANTHROPIC_VERTEX_|VERTEX_REGION_|CLOUDSDK_|GCE_METADATA_|GOOGLE_CLOUD_|GOOGLE_EXTERNAL_ACCOUNT_)/.test(key) ||
-    ["CLOUD_ML_REGION", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "GCLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS"].includes(key);
+  return VERTEX_ENV_NAMES.has(key) ||
+    /^(?:ANTHROPIC_VERTEX_|ANTHROPIC_GOOGLE_CLOUD_|VERTEX_REGION_|GCE_METADATA_|GOOGLE_EXTERNAL_ACCOUNT_)/.test(key);
 }
 
-export function resolveVertexRegion(region?: string): string {
-  return [region, process.env.CLOUD_ML_REGION]
-    .find(value => value && VERTEX_REGION_PATTERN.test(value)) || VERTEX_DEFAULT_REGION;
+/** The region Claude uses under this environment. */
+export function vertexRegion(env: Record<string, string> | undefined): string {
+  const region = env?.CLOUD_ML_REGION;
+  return region && VERTEX_REGION_PATTERN.test(region) ? region : VERTEX_UNSET_REGION;
 }

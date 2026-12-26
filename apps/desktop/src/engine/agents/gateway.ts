@@ -84,7 +84,7 @@ import { maxChatMessageOrd } from "../db/messages";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
 import { bedrockCredentialFileSignal, isBedrockEnvKey, readClaudeUserSettings, resolveBedrockRegion } from "../settings/bedrock-env";
-import { isVertexEnvKey, resolveVertexRegion, vertexCredentialFileSignal, vertexSignInMissing } from "../settings/vertex-env";
+import { isVertexEnvKey, vertexCredentialFileSignal, vertexRegion, vertexSignInMissing } from "../settings/vertex-env";
 import { claudeRoute, type ClaudeRoute } from "@zeros/protocol/claude-route";
 import { AGENT_PROVIDERS, agentProviderHas, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import {
@@ -480,12 +480,13 @@ type ClaudeCloud = { route: ClaudeRoute; region: string };
 
 function claudeCloudFor(route: string | undefined, env: Record<string, string> | undefined): ClaudeCloud | undefined {
   if (route === "bedrock") return { route, region: resolveBedrockRegion(env?.AWS_REGION, env?.AWS_PROFILE) };
-  if (route === "vertex") return { route, region: resolveVertexRegion(env?.CLOUD_ML_REGION) };
+  if (route === "vertex") return { route, region: vertexRegion(env) };
 }
 
 /** A change here means the person refreshed the company cloud's sign-in. */
 function claudeRouteFileSignal(route: ClaudeRoute): string {
-  return route === "bedrock" ? bedrockCredentialFileSignal() : vertexCredentialFileSignal(readClaudeUserSettings());
+  return route === "bedrock" ? bedrockCredentialFileSignal()
+    : vertexCredentialFileSignal(readClaudeUserSettings(providerAccountProfile("claude")?.configDir ?? undefined));
 }
 
 export function agentTerritoryAuthorityIdentity(
@@ -4904,7 +4905,9 @@ export class AgentGateway {
                 }
                 const useNativeAuth = claudeCloud !== undefined || (!profile && !usesKey);
                 confirmed = !invalidated && (useNativeAuth
-                  ? status.authenticated && !(claudeCloud?.route === "vertex" && vertexSignInMissing(readClaudeUserSettings(claudeEnv?.CLAUDE_CONFIG_DIR)))
+                  // A route from managed or project settings may bring its own sign-in.
+                  ? status.authenticated && !(claudeRoute(claudeEnv) === "vertex" &&
+                    vertexSignInMissing(readClaudeUserSettings(claudeEnv?.CLAUDE_CONFIG_DIR)))
                   : profile ? profile.state === "connected" : Boolean(effectiveKey));
               } else if (!invalidated) {
                 confirmed = profile ? profile.state === "connected" :

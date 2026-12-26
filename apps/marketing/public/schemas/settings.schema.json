@@ -1376,7 +1376,7 @@
           },
           "vertex_project": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{4,61}[a-z0-9]$"
+            "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
           },
           "vertex_region": {
             "type": "string",

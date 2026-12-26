@@ -188,7 +188,7 @@ export async function runSubscriptionSmoke({ page, check }) {
       await project.fill("fixture-project");
       await expect(saveGoogle).toBeEnabled();
       await location.fill("US East");
-      await expect(google.getByText("Enter a region such as global or us-east5.", { exact: true })).toBeVisible();
+      await expect(google.getByText("Enter a region such as global, us or eu.", { exact: true })).toBeVisible();
       await expect(saveGoogle).toBeDisabled();
       await location.fill("");
       await saveGoogle.click();

@@ -161,9 +161,9 @@ describe("registry API key source", () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(directory, "claude-config"));
     vi.stubEnv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", undefined);
-    vi.stubEnv("CLOUDSDK_CONFIG", directory);
     vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", undefined);
-    const file = path.join(directory, "application_default_credentials.json");
+    mkdirSync(path.join(directory, ".config", "gcloud"), { recursive: true });
+    const file = path.join(directory, ".config", "gcloud", "application_default_credentials.json");
     writeFileSync(file, "{}");
     const binary = resolveBundledClaudeCli();
     writeFileSync(path.join(directory, "settings.toml"), [
@@ -183,6 +183,21 @@ describe("registry API key source", () => {
     expect(await agent("claude")).toMatchObject({ authenticated: false, vertexRegion: "eu" });
     writeFileSync(file, '{ "refreshed": true }');
     expect(await agent("claude")).toMatchObject({ authenticated: true, vertexRegion: "eu" });
+  });
+  it.each([true, false])("on a Mac, a missing Google sign-in counts only for a connection Zeros can see (picked in Zeros: %s)", async picked => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(directory, "claude-config"));
+    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", undefined);
+    vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", undefined);
+    writeFileSync(path.join(directory, "settings.toml"), `[providers.claude]\nauth = "cli"\n${picked ? 'vertex = true\nvertex_project = "fixture-project"\n' : ""}`);
+    // Managed settings, for example, turn Google Cloud on inside Claude and may bring a sign-in.
+    vi.mocked(probes.evaluateAuthProbe).mockImplementation(async (probe, runner) => {
+      if (probe.kind !== "command" || probe.binary !== "claude") return false;
+      await runner?.run("/usr/bin/printf", ['{"loggedIn":true,"apiProvider":"vertex"}'], { timeoutMs: 5_000 });
+      return true;
+    });
+    expect(await agent("claude")).toMatchObject({ authenticated: !picked, vertexRegion: picked ? "global" : "us-east5" });
   });
   it("uses the native provider verdict when it disagrees with the projected Bedrock route", async () => {
     vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");

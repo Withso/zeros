@@ -169,7 +169,11 @@ export function applyUserProviderConfig(
     const vertex = !bedrock && (google?.enabled ?? (allowed && (choice("vertex") ??
       (choice("bedrock") !== true && claudeRouteFlag(process.env.CLAUDE_CODE_USE_VERTEX)))));
     applyBedrockEnv(env, bedrock, aws?.region ?? value("aws_region"), aws?.profile ?? value("aws_profile"));
-    applyVertexEnv(env, vertex, google?.project ?? value("vertex_project"), google?.region ?? value("vertex_region"));
+    applyVertexEnv(env, vertex, {
+      picked: choice("vertex") === true,
+      project: google?.project ?? value("vertex_project"),
+      region: google?.region ?? value("vertex_region"),
+    });
   }
   const gatewayVar = GATEWAY_ENV_VAR[agentId];
   const baseUrl = cfg.base_url;

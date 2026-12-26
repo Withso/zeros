@@ -22,15 +22,17 @@ export function VertexConnectionFields({ project, region, needsAttention, onSave
   const projectError = nextProject && !VERTEX_PROJECT_PATTERN.test(nextProject)
     ? "Enter a project ID such as my-project-123." : undefined;
   const regionError = nextRegion && !VERTEX_REGION_PATTERN.test(nextRegion)
-    ? "Enter a region such as global or us-east5." : undefined;
-  const incomplete = !nextProject || !!projectError || !!regionError;
+    ? "Enter a region such as global, us or eu." : undefined;
+  // A connection set up by hand outside Zeros may already name its project.
+  const projectOptional = !adding && !project;
+  const incomplete = (!nextProject && !projectOptional) || !!projectError || !!regionError;
   return (
     <form className="flex min-h-0 flex-1 flex-col" onSubmit={async event => {
       event.preventDefault();
       if (saving || incomplete) return;
       setSaving(true);
       try {
-        await onSave(nextProject, nextRegion || undefined);
+        await onSave(nextProject || undefined, nextRegion || undefined);
         toast.success("Provider settings saved");
         onSaved();
       } catch { toast.error("Could not save Google Cloud settings."); }
@@ -40,8 +42,8 @@ export function VertexConnectionFields({ project, region, needsAttention, onSave
         <p className="text-fg2 text-xs">Uses Google Cloud credentials from this computer. To sign in, run this in a terminal:</p>
         <CopyableCode value="gcloud auth application-default login" label="Copy command" />
         {needsAttention && <p role="status" className="text-red-text text-xs">Your Google Cloud sign-in is missing or has expired.</p>}
-        <Field label="Project ID" error={projectError} className="w-full">
-          <Input value={projectDraft} placeholder="my-project-123" maxLength={63}
+        <Field label="Project ID" optional={projectOptional} error={projectError} className="w-full">
+          <Input value={projectDraft} placeholder="my-project-123" maxLength={30}
             autoComplete="off" spellCheck={false} onChange={event => setProject(event.target.value)} />
         </Field>
         <Field label="Region" optional error={regionError} hint="Newer models need global, us or eu." className="w-full">
