@@ -90,3 +90,12 @@ describe("the sidebar beside an archived Bot", () => {
     expect(slot.textContent).not.toContain("No active Bots");
   });
 });
+
+describe("the top of the page", () => {
+  it("leaves no empty strip above the Bot, and frames its settings button", async () => {
+    await open([bot(SCOUT, "Scout")]);
+    const page = host.querySelector("[data-bots-page]")!;
+    expect(page.firstElementChild?.contains(page.querySelector("[data-bot-view]"))).toBe(true);
+    expect(page.querySelector("[data-bot-gear]")?.classList.contains("border-transparent")).toBe(false);
+  });
+});

@@ -380,9 +380,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const firstLoad = history.data === undefined;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-bot-view={id} data-bot-lifecycle={lifecycle}>
-      <div className="absolute top-2 right-2 z-1">
+      <div className="absolute top-2.5 right-2.5 z-1">
         <Tooltip label="Settings" side="bottom">
-          <IconButton type="button" size="standard" label="Settings" onClick={onOpenGeneral} data-bot-gear="">
+          <IconButton type="button" size="standard" label="Settings" onClick={onOpenGeneral} className="border-border2" data-bot-gear="">
             <Settings strokeWidth={1.5} />
           </IconButton>
         </Tooltip>
@@ -541,7 +541,7 @@ function FileDialog({ file, onClose }: { file: { name: string; markdown: string 
         <DialogHeader>
           <DialogTitle>{file?.name ?? ""}</DialogTitle>
         </DialogHeader>
-        <DialogBody className="max-h-120 overflow-y-auto">
+        <DialogBody className="max-h-120 overflow-y-auto" data-zeros-root="">
           <LocalLinkHtml className="zeros-agent-md text-reading" html={html} />
         </DialogBody>
       </DialogContent>

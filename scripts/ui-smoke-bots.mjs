@@ -71,6 +71,13 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-bot-activity-label]")).toHaveText("Working");
     await expect(queue).toContainText(pending.text);
     check("The Cloud owner sees one live activity line and a queued follow-up", writes.length === 0);
+    const tab = page.locator("[data-shell-tab-id]").filter({ has: page.getByRole("button", { name: /^Close (Scout|Bots)$/ }) });
+    await expect(tab).toHaveText(bot.name);
+    await expect(tab.locator("[data-slot='bot-avatar']")).toBeVisible();
+    const paint = selector => page.locator(selector).first().evaluate(el => { const { backgroundColor, color } = getComputedStyle(el); return { backgroundColor, color }; });
+    const bubble = await paint("[data-bot-user-message] > div"), composer = await paint("[data-bot-input]");
+    check("The tab carries the open Bot's face and name, and the owner's message its colour",
+      /^oklch\(/.test(bubble.backgroundColor) && bubble.color !== composer.color);
 
     await page.locator("[data-bot-stop]").click();
     await expect(page.locator('[data-bot-pending-action="send"]')).toBeVisible();
@@ -82,6 +89,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
 
     await page.locator("[data-bots-all-toggle]").click();
     await expect(page.locator("[data-bot-tile-open]")).toHaveAccessibleName("Open " + bot.name);
+    await expect(tab).toHaveText("Bots");
     await page.locator('[data-all-tab="archived"]').click();
     await expect(page.locator("[data-all-empty]")).toHaveText("No archived Bots");
     await page.keyboard.press("Escape");

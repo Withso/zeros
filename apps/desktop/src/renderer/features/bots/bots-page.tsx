@@ -21,7 +21,7 @@ import { BotView } from "./bot-view";
 import { BotRetryLine } from "./bot-retry-line";
 import { BotsDirectory } from "./bots-directory";
 import { BotsEmpty } from "./bots-empty";
-import { botSessions, errorText, isAccessLost, sidebarBots, type BotSessionRef } from "./bots-model";
+import { botSessions, errorText, isAccessLost, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
 import {
   clearBotsScope,
   forgetBot,
@@ -117,11 +117,7 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
   const bots = list.data ?? undefined;
   const listed = useMemo(() => (bots ? sidebarBots(bots) : undefined), [bots]);
 
-  // A remembered or chosen Bot that is still listed; else the first active Bot.
-  const selected: BotSummary | null = useMemo(() => {
-    if (!bots) return null;
-    return bots.find((bot) => bot.id === nav.selected) ?? listed?.[0] ?? null;
-  }, [bots, listed, nav.selected]);
+  const selected = useMemo(() => selectedBot(bots, nav.selected), [bots, nav.selected]);
   const allOpen = nav.view === "all" || (!!bots && bots.length > 0 && !selected);
 
   // Prune a selection the list no longer has.
@@ -268,7 +264,6 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden" data-bots-page="">
       {active && sidebarSlot && createPortal(sidebar, sidebarSlot)}
-      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       <BotCreator
         scope={scope}
