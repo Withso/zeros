@@ -33,6 +33,10 @@ const LONG_HOLD_MS = 30 * 60_000;
 /** Passing failures (401, 429, 5xx, a failed dial) back off from this, doubling, to MAX_HOLD_MS. */
 const FIRST_HOLD_MS = 60_000;
 const MAX_HOLD_MS = 15 * 60_000;
+/** Reads go over the relay meanwhile. Design has no other way, so after a line that broke it dials again this soon,
+ * doubling until the VM answers: to OFFLINE_MAX_HOLD_MS while the control plane isn't reached at all, else to
+ * DESIGN_MAX_HOLD_MS, since a device gets 12 grants a minute. */
+const DESIGN_FIRST_HOLD_MS = 500, OFFLINE_MAX_HOLD_MS = 4_000, DESIGN_MAX_HOLD_MS = 8_000;
 const CENSUS_MS = 60_000;
 const MAX_FRAME_CHARS = 1024 * 1024;
 /** Codes the census and hold log may carry; anything else is its HTTP status. */
@@ -104,7 +108,7 @@ interface Link {
   retired?: boolean;
   ended: boolean;
 }
-interface Hold { until: number; revision?: string; untilChanged: boolean; failures: number }
+interface Hold { until: number; revision?: string; untilChanged: boolean; failures: number; lost: boolean }
 
 /** Electron main's direct read sockets: at most one per cloud workspace, dialled for the selected visible workspace and
  * left to close at its deadline once reads stop. The renderer sees replies and closures, never a grant, port token or URL. */
@@ -140,7 +144,7 @@ export class DirectReads {
     const link = this.links.get(workspaceId);
     if (link?.socket && link.instanceId) return Promise.resolve({ open: true, instanceId: link.instanceId, ...(link.engine ? { engine: link.engine } : {}) });
     if (link?.connecting) return link.connecting;
-    if (this.held(workspaceId, revision)) return Promise.resolve({ open: false });
+    if (this.held(workspaceId, revision)) return Promise.resolve(this.refused(workspaceId));
     const next: Link = { workspaceId, ...(revision !== undefined ? { revision } : {}), pending: new Map(), sentAt: new Map(), grantedAt: 0, deadlineAt: 0,
       requested: false, renewing: false, renewNextAt: 0, renewFailures: 0, renewGaveUp: false, lastPong: 0, ended: false };
     this.links.set(workspaceId, next);
@@ -299,6 +303,11 @@ export class DirectReads {
     return true;
   }
 
+  private refused(workspaceId: string): CloudReadDialReply {
+    const hold = this.holds.get(workspaceId);
+    return { open: false, ...(hold?.lost ? { again: Math.max(0, hold.until - this.now()) } : {}) };
+  }
+
   private hold(workspaceId: string, reason: string, revision: string | undefined, status?: number): void {
     const now = this.now();
     if (status === 404 && !this.granted) {
@@ -312,9 +321,12 @@ export class DirectReads {
     const previous = this.holds.get(workspaceId);
     const untilChanged = reason === "direct_reads_unavailable" || reason === "worker_update_required" || reason === "cloud_workspace_not_running";
     const failures = (previous?.failures ?? 0) + 1;
-    const ms = status === 404 || untilChanged || reason === "protocol" ? LONG_HOLD_MS
+    const long = status === 404 || untilChanged || reason === "protocol";
+    const lost = !!this.deps.design && !long && (status === undefined || status >= 500);
+    const ms = long ? LONG_HOLD_MS
+      : lost ? Math.min(reason === "error" ? OFFLINE_MAX_HOLD_MS : DESIGN_MAX_HOLD_MS, DESIGN_FIRST_HOLD_MS * 2 ** (failures - 1))
       : Math.min(MAX_HOLD_MS, FIRST_HOLD_MS * 2 ** (failures - 1));
-    this.holds.set(workspaceId, { until: now + ms, revision, untilChanged, failures });
+    this.holds.set(workspaceId, { until: now + ms, revision, untilChanged, failures, lost });
     this.deps.log(`hold ws=${workspaceId.slice(0, 8)} reason=${reason} ms=${ms}`);
   }
 
@@ -355,9 +367,11 @@ export class DirectReads {
         if (failed.reason !== "ended") this.hold(link.workspaceId, failed.reason, link.revision, "status" in failed ? failed.status : undefined);
       }
       link.ended = true;
-      return { open: false };
+      return this.refused(link.workspaceId);
     }
-    this.holds.delete(link.workspaceId);
+    // A Design socket that breaks before the VM answered anything goes on counting.
+    const hold = this.deps.design && this.holds.get(link.workspaceId);
+    if (hold) this.holds.set(link.workspaceId, { ...hold, until: 0 }); else this.holds.delete(link.workspaceId);
     this.attach(link, socket!);
     return { open: true, instanceId: result.instanceId, ...(link.engine ? { engine: link.engine } : {}) };
   }
@@ -396,6 +410,7 @@ export class DirectReads {
         !(link.engine && (frame.type === "DESIGN_ENGINE_RESPONSE" || frame.type === "DESIGN_ENGINE_ERROR"))) return;
     const id = frame.requestId;
     if (typeof id !== "string" || !link.pending.has(id)) return;
+    if (this.holds.get(link.workspaceId)?.until === 0) this.holds.delete(link.workspaceId);
     this.bump();
     if (frame.type === "WORKSPACE_ERROR" && frame.code === DIRECT_READ_REFUSED_CODE) { this.census.refused++; this.settle(link, id, { relay: "refused" }); }
     else { this.census.direct++; this.settle(link, id, { frame }); }
