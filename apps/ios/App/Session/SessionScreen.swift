@@ -6,7 +6,7 @@ import ZerosCore
 struct SessionScreen: View {
     @State private var model: SessionModel
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
-    @State private var safeBottom: CGFloat = 0
+    @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.scenePhase) private var scenePhase
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,

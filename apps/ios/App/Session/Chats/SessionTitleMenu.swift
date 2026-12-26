@@ -74,12 +74,10 @@ struct SessionTitleLabel: View {
                 Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary)
             }
             HStack(spacing: 5) {
-                if !repository.isEmpty {
-                    Text(verbatim: repository)
-                    // Drawn, not written: the contrast audit judges a written dot.
-                    Circle().frame(width: 2.5, height: 2.5)
-                }
-                Text(verbatim: detail)
+                if !repository.isEmpty { Text(verbatim: repository) }
+                // Drawn, not written: the contrast audit judges a written dot.
+                if !repository.isEmpty, !detail.isEmpty { Circle().frame(width: 2.5, height: 2.5) }
+                if !detail.isEmpty { Text(verbatim: detail) }
             }
             .font(.footnote).foregroundStyle(ZerosColor.secondary)
         }
