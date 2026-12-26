@@ -150,3 +150,13 @@ export function toggleDesignFullPanel(workspaceId: string): void {
   const back = bringDesignPanelsBack(workspaceId);
   useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: back || !designWorkspaceView(workspaceId).propertiesOpen });
 }
+
+/** Reads which panels are open, and gives back what opens and closes them so again. */
+export function rememberDesignPanels(workspaceId: string): () => void {
+  const cards = useDesignCardStore.getState(), { propertiesOpen } = designWorkspaceView(workspaceId);
+  return () => {
+    useDesignCardStore.setState(cards);
+    if (designWorkspaceView(workspaceId).propertiesOpen !== propertiesOpen)
+      useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen });
+  };
+}

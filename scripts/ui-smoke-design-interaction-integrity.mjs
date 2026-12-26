@@ -416,6 +416,34 @@ export async function runDesignDragAfterTypingSmoke({ page, check }) {
   check("so does its frame", true);
 }
 
+/** With slow saves, as in the cloud, an undo is on its way for a while. */
+export async function runDesignDragAfterUndoSmoke({ page, check }) {
+  const ID = "ws_design_harness";
+  const layer = (name) => page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').contentFrame().locator(`[data-oid="home-${name}"]`);
+  const left = () => page.evaluate(() => new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html").querySelector('[data-oid="home-action"]').style.left);
+  // The undo before the change is saved, and while it lands.
+  for (const [key, delay, ...gaps] of [["ArrowDown", 300, 0, 60], ["ControlOrMeta+d", 80, 200, 215]]) for (const gap of gaps) {
+    await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&layoutGestures&measureManipulation&newDesignTab&panelClosed&engineDelayMs=${delay}`, { waitUntil: "networkidle" });
+    const box = await layer("action").boundingBox();
+    const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 }, before = await left();
+    await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setSelection(id, "home.html", "home-heading"), ID);
+    await page.locator('[data-design-element-overlay="home-heading"]').waitFor();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press(key);
+    await page.waitForTimeout(60);
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.waitForTimeout(gap);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 16, from.y + 20, { steps: 3 });
+    await page.mouse.up();
+    await expect.poll(left).not.toBe(before);
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+    await expect.poll(() => page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeId, ID)).toBe("home-action");
+  }
+  check("a layer dragged right after an undo goes along, however slow the saves are", true);
+}
+
 /** A second text is typed in, or the same one again, while the words of the
  * first are being saved and the frame loads anew. */
 export async function runDesignTypingOnSmoke({ page, check }) {
@@ -473,6 +501,38 @@ export async function runDesignTypingOnSmoke({ page, check }) {
     await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
   }
   check("an undo right after typing takes the words off the canvas too", true);
+  // Not one key waits for the canvas here, on a computer and in the cloud.
+  const saved = () => page.evaluate(async () => {
+    const cache = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return !cache.hasPendingDesignEdits("ws_design_harness") && !cache.designHistoryRunning("ws_design_harness");
+  });
+  const quick = async (words) => {
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(words);
+    await page.keyboard.press("Escape");
+  };
+  for (const query of ["&engineDelayMs=80", "&newDesignTab&panelClosed&engineDelayMs=300"]) {
+    await open(query);
+    await select("action");
+    await type(" one");
+    await page.keyboard.press("Escape");
+    await expect.poll(saved).toBe(true);
+    await page.keyboard.press("ControlOrMeta+z");
+    await quick(" two");
+    await expect.poll(saved).toBe(true);
+    await expect(layer("action")).toHaveText("Action two");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(saved).toBe(true);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await quick(" three");
+    await quick(" 4");
+    await quick(" 5");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(saved).toBe(true);
+    await expect(layer("action")).toHaveText("Action two three 4");
+    await expect(editor).toHaveCount(0);
+  }
+  check("no word is lost or comes back when typing follows undo, redo or Escape at once", true);
   await open("&newDesignTab&panelClosed&engineDelayMs=300");
   await select("action");
   await type(" new");
@@ -566,6 +626,35 @@ export async function runDesignTypingOnSmoke({ page, check }) {
   check("words of a refused save are shown once, and can be saved again", true);
 }
 
+// A click that misses the text leaves it. The words typed then are meant for it.
+export async function runDesignWordsWithoutTextSmoke({ page, check }) {
+  for (const tab of ["", "&newDesignTab&panelClosed"]) {
+    await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&layoutGestures&measureManipulation${tab}`, { waitUntil: "networkidle" });
+    const canvas = page.locator("[data-design-canvas-viewport]");
+    const shown = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]').contentFrame();
+    const text = await shown.locator('[data-oid="home-action"]').boundingBox();
+    await expect(async () => {
+      await page.mouse.dblclick(text.x + text.width / 2, text.y + text.height / 2);
+      await expect(page.locator("[data-design-inline-text-editor]")).toBeFocused({ timeout: 700 });
+    }).toPass();
+    await page.mouse.click(text.x + text.width / 2, text.y + text.height + 14);
+    await expect(page.locator("[data-design-inline-text-editor]")).toHaveCount(0);
+    await page.waitForTimeout(400);
+    const before = await shown.locator("body").innerHTML();
+    await page.keyboard.type("After this, start.", { delay: 60 });
+    await page.keyboard.press("Backspace");
+    await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
+    await expect(page.locator("[data-design-card]")).toHaveCount(0);
+    await page.waitForTimeout(500);
+    expect(await shown.locator("body").innerHTML()).toBe(before);
+    await page.waitForTimeout(600);
+    await page.keyboard.press("r");
+    await expect(canvas).toHaveAttribute("data-design-active-tool", "rectangle");
+    await page.keyboard.press("Escape");
+  }
+  check("words typed beside a text neither change the design nor take a tool, and a single letter still does", true);
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
@@ -574,5 +663,7 @@ export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignFrameFieldUndoSmoke(context);
   await runDesignFieldEscapeSmoke(context);
   await runDesignDragAfterTypingSmoke(context);
+  await runDesignDragAfterUndoSmoke(context);
   await runDesignTypingOnSmoke(context);
+  await runDesignWordsWithoutTextSmoke(context);
 }

@@ -11,8 +11,11 @@ import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
 import {
   applyDesignEditCached,
   designWorkspaceSnapshotCache,
+  designHistoryRunning,
+  hasPendingDesignEdits,
   holdDesignHistory,
   prepareDesignMovementFrame,
+  settledDesignRuntime,
   transferDesignNodeCached,
 } from "./state/design-workspace-cache";
 import { clearDesignNodeStylePreviewTransient } from "./state/design-selection";
@@ -103,6 +106,9 @@ export function startDesignLayoutDrag(input: {
   let runtime = initialRuntime;
   /** What the press saw. After typing, the frame can be newer than its document. */
   const pressedVersion = initialRuntime.sourceVersion;
+  // What was on its way at the press may still change what the frame shows.
+  const undoing = designHistoryRunning(workspaceId);
+  const unsettled = !!undoing || hasPendingDesignEdits(workspaceId);
   const duplicateNodeId = event.altKey ? `copy-${crypto.randomUUID()}` : undefined;
   const transactionId = `desktop:${crypto.randomUUID()}`;
   if (duplicateNodeId && (!runtime.previewStructure || !runtime.supports("previewStructure") || !runtime.supports("commitStructure"))) {
@@ -455,44 +461,53 @@ export function startDesignLayoutDrag(input: {
     (ready ??= (async () => {
       await previousSave;
       await input.previous;
-      frame = await prepareDesignMovementFrame(workspaceId, frame);
-      const currentRuntime = designFrameRuntime(workspaceId, frame.file);
-      if (!currentRuntime || (!accepted && !ownsPointer()) || cancelled)
-        throw new Error("The layer move no longer owns its editing context.");
-      const currentRevision =
-        useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[
-          frame.file
-        ]?.snapshot?.revision;
-      if (
-        frame.sourceVersion === input.frame.sourceVersion &&
-        frame.sourceVersion === pressedVersion &&
-        (currentRuntime !== initialRuntime || currentRevision !== revision)
-      )
-        throw new Error(
-          "The layer runtime changed before movement could be measured.",
-        );
-      runtime = currentRuntime;
-      sourceVersion = frame.sourceVersion;
-      geometry = {
-        x: frame.x,
-        y: frame.y,
-        w: frame.width,
-        h: frame.height,
-        z: frame.z,
+      const measure = async () => {
+        frame = await prepareDesignMovementFrame(workspaceId, frame, undoing);
+        const currentRuntime = unsettled ? await settledDesignRuntime(workspaceId, frame) : designFrameRuntime(workspaceId, frame.file);
+        if (!currentRuntime || (!accepted && !ownsPointer()) || cancelled)
+          throw new Error("The layer move no longer owns its editing context.");
+        const currentRevision =
+          useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[
+            frame.file
+          ]?.snapshot?.revision;
+        if (
+          !unsettled &&
+          frame.sourceVersion === input.frame.sourceVersion &&
+          frame.sourceVersion === pressedVersion &&
+          (currentRuntime !== initialRuntime || currentRevision !== revision)
+        )
+          throw new Error(
+            "The layer runtime changed before movement could be measured.",
+          );
+        runtime = currentRuntime;
+        sourceVersion = frame.sourceVersion;
+        geometry = {
+          x: frame.x,
+          y: frame.y,
+          w: frame.width,
+          h: frame.height,
+          z: frame.z,
+        };
+        revision = currentRevision;
+        assertCurrent();
+        const read = await Promise.all([
+          runtime.getLayoutTargets(undefined, details.oid),
+          positioned
+            ? runtime.getNodeDetails(details.oid, undefined, { relocation: true })
+            // A flowing label reads its text sizing so a new parent keeps its
+            // hug; it still moves as a flow layer, never as a relocation.
+            : details.textEditable || details.textSizing
+              ? runtime.getNodeDetails(details.oid)
+              : Promise.resolve(null),
+        ]);
+        assertCurrent();
+        return read;
       };
-      revision = currentRevision;
-      assertCurrent();
-      const [result, measured] = await Promise.all([
-        runtime.getLayoutTargets(undefined, details.oid),
-        positioned
-          ? runtime.getNodeDetails(details.oid, undefined, { relocation: true })
-          // A flowing label reads its text sizing so a new parent keeps its
-          // hug; it still moves as a flow layer, never as a relocation.
-          : details.textEditable || details.textSizing
-            ? runtime.getNodeDetails(details.oid)
-            : Promise.resolve(null),
-      ]);
-      assertCurrent();
+      const [result, measured] = await measure().catch((error: unknown) => {
+        // The frame reads itself anew a moment after an undo or a save.
+        if (!unsettled || cancelled || (!accepted && !ownsPointer())) throw error;
+        return measure();
+      });
       targets = result;
       // The last drag can already be visible while its inspector snapshot is
       // settling. Use the same current DOM snapshot for the moving node and its
