@@ -19,11 +19,12 @@ final class SessionStepsTests: SessionCase {
         return close
     }
 
-    /// Pulls the half high sheet up by its title.
-    @MainActor private func pullUp(_ app: XCUIApplication) {
-        let bar = app.navigationBars.element(boundBy: app.navigationBars.count - 1)
-        let start = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)))
+    /// Pulls the half high sheet up by its title, which stands beside the close button.
+    @MainActor private func pullUp(_ app: XCUIApplication, by close: XCUIElement) {
+        let corner = app.coordinate(withNormalizedOffset: .zero)
+        let middle = app.frame.width / 2
+        corner.withOffset(CGVector(dx: middle, dy: close.frame.midY))
+            .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: middle, dy: 40)))
     }
 
     @MainActor func testThinkingIsOneLiveLine() {
@@ -48,7 +49,7 @@ final class SessionStepsTests: SessionCase {
         let close = open(line(app, "edited 2 files, ran 2 commands"), in: app)
         XCTAssertTrue(step(app, "Thought for 8s").exists)
         shoot(app, "session-32-steps", settled: close)
-        pullUp(app)
+        pullUp(app, by: close)
         shoot(app, "session-32-steps-up", settled: close)
         XCTAssertLessThan(close.frame.minY, app.frame.height * 0.2, "The sheet didn’t go up")
         close.tap()
@@ -58,7 +59,7 @@ final class SessionStepsTests: SessionCase {
     @MainActor func testAChangeUnfoldsInItsPlaceAndFoldsAgain() {
         let app = launch("change-33")
         let close = open(line(app, "edited 2 files, ran 2 commands"), in: app)
-        pullUp(app)
+        pullUp(app, by: close)
         let edit = step(app, "Edited ActivityLead.swift")
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         XCTAssertEqual(edit.value as? String, "Closed")
@@ -79,7 +80,7 @@ final class SessionStepsTests: SessionCase {
         let app = launch("command-34")
         let live = app.buttons["session-live"].firstMatch
         let close = open(live, in: app)
-        pullUp(app)
+        pullUp(app, by: close)
         step(app, "Running the iPhone tests").tap()
         XCTAssertTrue(app.buttons["copy-Command"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["copy-Output"].firstMatch.exists)
@@ -92,7 +93,7 @@ final class SessionStepsTests: SessionCase {
     @MainActor func testAFailedStepSaysSoAndShowsItsError() {
         let app = launch("failed-35")
         let close = open(line(app, "(1 failed)"), in: app)
-        pullUp(app)
+        pullUp(app, by: close)
         let lint = step(app, "Checked the code style")
         XCTAssertTrue(lint.label.contains("Failed"), lint.label)
         lint.tap()
@@ -104,7 +105,7 @@ final class SessionStepsTests: SessionCase {
         let app = launch("every-36")
         let any = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch
         let close = open(any, in: app)
-        pullUp(app)
+        pullUp(app, by: close)
         XCTAssertTrue(step(app, "Deleted OldLoader.swift").exists)
         shoot(app, "session-36-every-step", settled: close)
         app.swipeUp()
@@ -116,7 +117,7 @@ final class SessionStepsTests: SessionCase {
         let app = launch("folded-152", ["-session-notes", "NO"])
         let close = open(app.buttons["session-live"].firstMatch, in: app)
         shoot(app, "session-152-folded", settled: close)
-        pullUp(app)
+        pullUp(app, by: close)
         shoot(app, "session-152-folded-up", settled: close)
         let said = step(app, "Two places draw the mark")
         XCTAssertTrue(said.exists, "What the agent said has no row")
