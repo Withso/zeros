@@ -90,6 +90,7 @@ export function BotsPage({ active }: { active: boolean }) {
       key={scopeKey(scope)}
       scope={scope}
       organizationName={organization?.name ?? "this organization"}
+      personal={!!organization?.isPersonal}
       active={active}
       sidebarSlot={sidebarSlot}
       onReconnect={onReconnect}
@@ -100,6 +101,8 @@ export function BotsPage({ active }: { active: boolean }) {
 export interface BotsPageContentProps {
   scope: BotsScope;
   organizationName: string;
+  /** Personal's own Cloud, which New Bot doesn't name. */
+  personal?: boolean;
   /** Only the active page follows its Bot, portals its sidebar and handles keys. */
   active: boolean;
   sidebarSlot: HTMLElement | null;
@@ -107,7 +110,7 @@ export interface BotsPageContentProps {
   onReconnect: () => void;
 }
 
-export function BotsPageContent({ scope, organizationName, active, sidebarSlot, onReconnect }: BotsPageContentProps) {
+export function BotsPageContent({ scope, organizationName, personal = false, active, sidebarSlot, onReconnect }: BotsPageContentProps) {
   const key = scopeKey(scope);
   const list = useBotsList(scope);
   const nav = useBotsNav(key);
@@ -272,6 +275,7 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       <BotCreator
         scope={scope}
+        organizationName={personal ? null : organizationName}
         open={active && nav.creator}
         onOpenChange={(open) => updateBotsNav(key, { creator: open })}
         onCreated={onCreated}
