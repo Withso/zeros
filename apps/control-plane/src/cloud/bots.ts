@@ -151,6 +151,10 @@ export class CloudBots {
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, true);
       if (settings.projectId !== project?.id) throw invalid();
+      // A legacy project binding cannot separate private replies from ordinary
+      // history after Pro ends. Personal Bots always record reads per turn.
+      if (project && (await tx.query("SELECT 1 FROM organizations WHERE id=$1 AND is_personal", [organizationId])).rowCount)
+        throw invalid();
       const repositories = project ? await approvedScope(tx, organizationId, userId, project.id, project) : [];
       const hash = createHash("sha256").update(JSON.stringify({ settings, repositories })).digest("hex");
       const scope = [organizationId, userId, requestId];

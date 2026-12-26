@@ -137,6 +137,25 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       await tx.query("UPDATE cloud_v2_bots SET name='Changed' WHERE id=$1", [path.split("/").at(-1)]);
     })).rejects.toMatchObject({ code: "42501" });
   });
+  it("only sends a waiting message once the owner explicitly sends after renewal", async () => {
+    const path = await make();
+    const { id, answer, finish } = await running(path);
+    const { queued } = await (await post(path + "/messages", { text: "Continue" })).json();
+    expect((await answer()).status).toBe(200);
+    await expire();
+    expect((await finish()).status).toBe(200);
+    await renew();
+    expect((await finish()).status).toBe(200);
+    const sent = async () => (await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2",
+      [id, queued.id])).rowCount;
+    expect(await sent()).toBe(0);
+    const submit = () => post(path + "/queue/" + queued.id + "/send", { expectedRevision: queued.revision });
+    expect((await submit()).status).toBe(200);
+    expect((await submit()).status).toBe(200);
+    expect(await sent()).toBe(1);
+    expect((await history(path)).queue).toEqual([]);
+  });
+
   it("shows a refused late answer as failed and never auto-sends on replay after renewal", async () => {
     const path = await make();
     const { answer, finish } = await running(path);

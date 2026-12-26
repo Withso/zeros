@@ -151,6 +151,11 @@ database("private Cloud Bot identity", () => {
     await pool.query("INSERT INTO organization_members (org_id,user_id,role) VALUES ($1,$2,'owner')", [personal, member]);
     configureCloudPersonal(pool, true);
     try {
+      await new CloudRepositoryLevels(pool).connect(personal, member, { installationId: 801, accountLogin: "example", level: "organization" });
+      const scoped = await projects.create(personal, member, { level: "organization", name: "Web",
+        repositories: [{ repository: "example/web", repositoryId: "151" }] });
+      await expect(bots.create(personal, member, key, { ...input, projectId: scoped.id }, scoped))
+        .rejects.toMatchObject({ status: 422, code: "invalid_request" });
       expect(await bots.list(personal, member)).toEqual([]);
       await expect(bots.list(personal, admin)).rejects.toMatchObject(hidden);
       configureCloudPersonal(pool, false);
