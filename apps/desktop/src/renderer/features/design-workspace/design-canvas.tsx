@@ -7522,7 +7522,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const nodes = await Promise.all(ids.map(id => runtime.getNodeDetails(id)));
           if (nodes.some(node => !node)) throw new Error("Select layers inside a container.");
           let operations;
-          let selectId: string | null = null;
+          let selectIds: string[];
           if (kind === "ungroup") {
             if (nodes.length !== 1) throw new Error("Select one group to ungroup.");
             const group = nodes[0]!;
@@ -7536,7 +7536,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             if (children.some(node => node?.visible === false))
               throw new Error("Show the group's hidden layers before ungrouping it.");
             operations = designUngroupOperations(parent, group, children as DesignRuntimeNodeDetails[]);
-            selectId = children[0]?.oid ?? null;
+            selectIds = childIds;
           } else {
             const parentId = nodes[0]?.layout?.parentId;
             const parent = parentId ? await runtime.getNodeDetails(parentId) : null;
@@ -7549,19 +7549,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               (first, second) => (siblingOrder.get(first.oid) ?? 0) - (siblingOrder.get(second.oid) ?? 0),
             );
             operations = designWrapSelectionOperations(parent, orderedNodes, wrapperId!, kind);
-            selectId = wrapperId;
+            selectIds = [wrapperId!];
           }
           if (!current()) return;
           const result = await applyDesignEditCached(workspaceId, measuredFrame, { schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`,
             actor: { kind: "human", id: "desktop" }, intent: kind === "ungroup" ? "Ungroup selection" : kind === "frame" ? "Frame selection" : "Group selection", createdAt: Date.now(), operations },
             { isCurrent: current, movementGuard: { sourceVersion: measuredFrame.sourceVersion, geometry: frameGeometry(measuredFrame) } });
           const frame = result.snapshot?.frames.find(f => f.file === measuredFrame.file);
-          if (frame && selectId && command.follows()) {
-            void selectDesignNode({ workspaceId, folder, frame, nodeId: selectId, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
+          if (frame && command.follows()) {
+            const selecting = { workspaceId, folder, frame, owner, ...designSelectsWhatItMade(workspaceId) };
+            void (wrapperId ? selectDesignNode({ ...selecting, nodeId: wrapperId }) : selectDesignNodes({ ...selecting, nodeIds: selectIds })).catch(() => {});
             const view = designWorkspaceView(workspaceId);
             if (view.selectedNodeId === wrapperId && view.selectedFrame === frame.file) grouped = { frame, view };
           }
-          return selectId;
+          return selectIds;
         });
         handleShortcutLetter(event, "g", () => {
           if (event.repeat || !current()) return;
@@ -7608,7 +7609,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           // The saved wrapper reaches the runtime with the next source; its
           // identity is selected now and its details follow.
           if (frame && wrapping.follows()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner, ...designSelectsWhatItMade(workspaceId) }).catch(() => {});
-          return id;
+          return [id];
         });
         followCopies(wrapping.selects);
         savedEditingSession?.retain(wrapping.done);

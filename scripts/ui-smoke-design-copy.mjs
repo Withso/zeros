@@ -512,7 +512,26 @@ async function runDesignCopyChecks({ page, check }) {
 }
 
 async function runDesignGroupClipboardChecks(page, check) {
-  let frame = await load(page);
+  let frame = await load(page, "home-heading", "autoLayout&layoutGestures");
+  // Ungroup leaves every layer of the group selected, as before Group.
+  const nodes = () => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeIds.toSorted().join(), workspaceId);
+  const second = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-copy"]'));
+  await page.keyboard.down("Shift");
+  await page.mouse.click(second.x + 8, second.y + 8);
+  await page.keyboard.up("Shift");
+  await expect.poll(nodes).toBe("home-copy,home-heading");
+  await settled(page);
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("ControlOrMeta+g");
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(1);
+  await expect.poll(nodes).toMatch(/^selection-group-[^,]+$/);
+  await settled(page);
+  await page.keyboard.press("ControlOrMeta+Shift+g");
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(0);
+  await expect.poll(nodes).toBe("home-copy,home-heading");
+  check("Ungroup selects all the layers that were in the group", true);
+
+  frame = await load(page);
   const copyAndPasteGroup = async (nativeKeyboard) => {
     await hold(page);
     await page.locator("[data-design-canvas-viewport]").focus();
