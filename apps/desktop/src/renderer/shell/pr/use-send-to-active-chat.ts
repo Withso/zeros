@@ -40,6 +40,7 @@ import {
   useActiveChatId,
   useWorkspaceStore,
 } from "../../state/store";
+import { aboutRepository, chatFolderFor, repositoryFolderOf } from "../../state/workspace-repositories";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -86,19 +87,22 @@ export function useSendToChat(
   const maybeSessions = useOptionalAgentSessions();
   const bridge = useBridge();
   const cloudComputerV2 = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(workspacePath)?.organizationId);
+  const chatFolder = chatFolderFor(workspacePath);
 
   return useCallback(
     (
       activeChatId: string | null,
       {
-        text,
-        displayText,
+        text: request,
+        displayText: label,
         bubbleAttachments,
         segments,
         autoAction,
         onSettled,
       }: SendToActiveChatArgs,
     ) => {
+      const repository = repositoryFolderOf(workspacePath), text = aboutRepository(workspacePath, request);
+      const displayText = repository && label ? `${label} in ${repository}` : label;
       const targetChat = (preparing = false) => {
         const chat = useWorkspaceStore
           .getState()
@@ -106,7 +110,7 @@ export function useSendToChat(
         if (
           !chat ||
           chat.archived ||
-          !folderIsWithinRoot(chat.folder, workspacePath)
+          !folderIsWithinRoot(chat.folder, chatFolder)
         ) {
           throw new Error("Open or start a chat in this workspace first.");
         }
@@ -151,7 +155,7 @@ export function useSendToChat(
         reportError(error);
         return false;
       }
-      recordWorkspaceActivity(workspacePath);
+      recordWorkspaceActivity(chatFolder);
       void (async () => {
         let chat = targetChat(true);
         const wakeIntent = cloudComputerV2 && isCloudWorkspace(chat.folder) ? { id: crypto.randomUUID() } : undefined;
@@ -283,6 +287,6 @@ export function useSendToChat(
         .finally(() => onSettled?.());
       return true;
     },
-    [maybeSessions, bridge, workspacePath, cloudComputerV2],
+    [maybeSessions, bridge, workspacePath, chatFolder, cloudComputerV2],
   );
 }
