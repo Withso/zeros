@@ -51,6 +51,7 @@ import { useOrganizationCloudPaused } from "../../features/team/cloud-workspace-
 import { cloneErrorGuidance, sameRepository } from "./clone-error-guidance";
 import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { LocalGithubRepositories } from "./local-github-repositories";
+import { rememberParentFolder, useParentFolder } from "./project-parent-folder";
 
 interface OpenGithubProjectDialogProps {
   open: boolean;
@@ -60,12 +61,6 @@ interface OpenGithubProjectDialogProps {
   local?: boolean;
   /** A project's "Clone to this Mac" names its repository. */
   initialUrl?: string;
-}
-
-// Same renderer-side constraint as quick-start.tsx — node:os isn't
-// available, so default to empty + Browse.
-function defaultParentFolder(): string {
-  return "";
 }
 
 const URL_HINT_RE = /^(?:[A-Za-z0-9_-]+@|https?:\/\/)\S+/;
@@ -125,11 +120,11 @@ function ScopedOpenGithubProjectDialog({
   const { me } = useTeams();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const [parentFolder, setParentFolder] = useState(defaultParentFolder());
   const [busy, setBusy] = useState(false);
   const organization = useActiveOrganization();
   // An organization, or the Personal entry with its account's Personal cloud.
   const cloud = Boolean(cloudOrganizationFor(organization)) && !local;
+  const [parentFolder, setParentFolder] = useParentFolder(open && !cloud);
   const source = useMemo(() => parseRemote(url.trim()), [url]);
   const availability = useCloudCreateAvailability(open && cloud);
   const computer = useCloudComputerV2CreateGate(open && cloud);
@@ -157,7 +152,6 @@ function ScopedOpenGithubProjectDialog({
     setUrl(initialUrl);
     setRepositories([]);
     setFixtureOnly(false);
-    setParentFolder(defaultParentFolder());
     setBusy(false);
   }, [open, initialUrl]);
 
@@ -248,6 +242,7 @@ function ScopedOpenGithubProjectDialog({
         });
         return;
       }
+      rememberParentFolder(parentFolder.trim());
       upsertProject({
         repoRoot: result.repoRoot,
         originUrl: url.trim(),

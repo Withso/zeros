@@ -15,6 +15,7 @@ import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { cn } from "../../shared/ui/cn";
 import { readWorkspaceFile, readWorkspaceImageThumbnail, type ReadFileResult, type ReadImageThumbnailResult } from "../../platform/files";
+import { fileReadErrorText } from "../../shared/lib/file-read-error";
 import { designSystemFileSize } from "./design-system-files-view";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
@@ -75,7 +76,7 @@ function svgText(dataUrl: string): string | null {
 export function designSystemAssetRead(path: string, result: ReadFileResult | ReadImageThumbnailResult | null): AssetRead {
   const svg = /\.svg$/i.test(path);
   if (!result) return { src: null, bytes: null, error: "Couldn’t read this file." };
-  if (result.kind === "error") return { src: null, bytes: null, error: result.error || "Couldn’t read this file." };
+  if (result.kind === "error") return { src: null, bytes: null, error: fileReadErrorText(result.error) || "Couldn’t read this file." };
   const bytes = result.bytes ?? null;
   if (result.kind === "image" && result.dataUrl) {
     const thumbnail = result as ReadImageThumbnailResult;

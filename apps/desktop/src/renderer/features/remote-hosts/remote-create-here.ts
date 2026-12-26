@@ -87,10 +87,12 @@ export interface CreatePicks {
 }
 const picks = new Map<string, CreatePicks & { hostId: string }>();
 export const createPicks = (pairing: string): CreatePicks => picks.get(pairing) ?? {};
-/** Its source belongs to the workspace that was made, as on This Mac and in Cloud: the next one doesn't go on with the same pull request. */
+/** Its source and its model belong to the workspace that was made, as on This Mac and in Cloud: the next one doesn't go on with the same pull request, and starts with the default model. */
 function begun({ hostId, repositoryId }: CreateScope): void {
   for (const pick of picks.values()) {
     if (pick.hostId !== hostId) continue;
+    pick.agent = undefined;
+    pick.choices = undefined;
     if (pick.base?.repositoryId === repositoryId) pick.base = null;
     if (pick.target?.repositoryId === repositoryId) pick.target = null;
   }

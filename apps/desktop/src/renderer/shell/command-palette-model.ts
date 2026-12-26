@@ -95,6 +95,7 @@ export interface PaletteCapabilities {
   workspace: boolean;
   codeWorkspace: boolean;
   chatSteps: boolean;
+  sidebar: boolean;
   terminalAgent: boolean;
   browser: boolean;
   review: boolean;
@@ -135,6 +136,8 @@ export function paletteCapabilities(input: {
   activeChat: boolean;
   feedback: boolean;
   chatSteps: boolean;
+  /** The page has a sidebar; absent counts as yes. */
+  sidebar?: boolean;
   /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
   gitShortcuts?: ReadonlySet<GitShortcut>;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
@@ -173,6 +176,7 @@ export function paletteCapabilities(input: {
     workspace,
     codeWorkspace,
     chatSteps: input.onWorkspacePage && input.chatSteps,
+    sidebar: input.sidebar !== false,
     terminalAgent: codeWorkspace && input.terminalAgents,
     browser: workspace && !cloud && !remote,
     review: workspace && !!input.workspace?.prNumber,
@@ -525,6 +529,7 @@ const ACTIONS = [
     group: "View",
     icon: "sidebar",
     shortcut: "⌘B",
+    when: "sidebar",
   },
   {
     id: "toggle-workbench",

@@ -19,11 +19,22 @@ export const terminalQuery = z.union([
   z.strictObject({}),
   selected.extend({ after: z.int().nonnegative().optional() }),
 ]);
+/** Revision one lists at most four shells per workspace on the opening device. */
+export const WORKSPACE_TERMINALS = 4;
 export const terminalView = z.union([
-  z.strictObject({ terminals: z.array(selected).max(4) }),
+  z.strictObject({ terminals: z.array(selected).max(WORKSPACE_TERMINALS) }),
   selected.extend({ output: z.string().max(32_768), next: z.int().nonnegative(), gap: z.boolean() }),
 ]);
 export type TerminalQuery = z.infer<typeof terminalQuery>;
 export type TerminalChange = {
   [K in keyof typeof terminalChanges]: { operation: K; params: z.infer<typeof terminalChanges[K]> }
 }[keyof typeof terminalChanges];
+
+/** Only the code travels into the app's copy. It knows the computer by its own name. */
+export class TerminalLimitError extends Error {
+  constructor(readonly code: "workspace-terminal-limit" | "host-terminal-limit", computer = "this computer") {
+    super(code === "workspace-terminal-limit"
+      ? "Four terminals are open in this workspace. Close one and try again."
+      : `Too many terminals are open on ${computer}. Close one and try again.`);
+  }
+}

@@ -30,7 +30,7 @@ import { executeWorkspaceTool, workspaceToolReply } from "@zeros/protocol/worksp
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HANDED_WORK_READS, HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
 import { handoverDigest, handoverEnd, handoverLevel, handoverMode, sendingLevel, type AgentHandoverResult, type HandoverCutOff, type HandoverGoal, type HandoverStanding, type HostHandovers } from "./handovers";
-import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
+import { TerminalLimitError, terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostModeChoice, HostPromptChoice, HostSessionProvider, HostSessionStart, HostSteerOutcome } from "./agent-sessions";
 import { askedSettings, type HostModelAsk } from "./model-settings";
 import type { RemoteRewindRequest, RemoteRewound, RemoteRewoundEventSchema, RemoteRewoundRange } from "@zeros/protocol/remote-rewinds";
@@ -212,6 +212,7 @@ export interface HostEnginePort {
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
+  terminalConnection?(controllerId: string, connected: boolean): void;
   recheckTerminals?(): void;
   recheckAgents?(): void;
   readonly signInEnabled?: boolean;
@@ -620,6 +621,7 @@ class AccessChanged extends HostFailure {
 const unnamed = (error: unknown): "no-space" | "host-operation-failed" => noSpaceLeft(error) ? "no-space" : "host-operation-failed";
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
+  if (error instanceof TerminalLimitError) return { error: { code: error.code, message: error.message } };
   const code: FailureCode = error instanceof HostFailure ? error.failure 
     : error instanceof ScriptFailure || error instanceof ArchiveFailure || error instanceof CheckoutRefused || error instanceof AttachmentRefused || error instanceof RepositoryPrepareRefused ? error.code : unnamed(error);
   return { error: { code, message: FAILURES[code] } };

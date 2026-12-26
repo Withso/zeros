@@ -46,6 +46,7 @@ describe("useCommandPaletteHotkey", () => {
   afterEach(() => {
     act(() => root?.unmount());
     root = undefined;
+    vi.restoreAllMocks();
     document.body.innerHTML = "";
   });
 
@@ -91,6 +92,19 @@ describe("useCommandPaletteHotkey", () => {
     expect(toggle).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
     expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Control+K to terminals and text fields on a Mac", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const toggle = vi.fn();
+    mount(toggle);
+    const { event, inner } = press({ key: "k", code: "KeyK", ctrlKey: true });
+    expect(toggle).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+    expect(inner).toHaveBeenCalledTimes(1);
+
+    press({ key: "k", code: "KeyK", metaKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
   });
 
   it("leaves Control+P to terminals and text fields", () => {

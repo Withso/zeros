@@ -11,6 +11,8 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.AuthSession
 import build.zeros.core.auth.HttpException
 import build.zeros.core.auth.SignInState
+import build.zeros.core.chat.KeptChats
+import build.zeros.core.chat.SavedChats
 import build.zeros.core.live.LiveConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -65,6 +67,7 @@ public class AccountHome(
     streams: StreamTransport,
     private val accountPictures: AccountPictures,
     private val saved: SavedReads,
+    savedChats: SavedChats,
     isOnline: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
@@ -74,6 +77,7 @@ public class AccountHome(
 
     private val client = CloudClient(api) { session.send(it, account) }
     private val saves = OrderedSaves(account, saved, scope, clock)
+    private val keptChats = KeptChats(account, savedChats, scope)
     private val preferences = HomePreferences(account, saved, saves, scope)
     private val live = LiveConnection(session, account, api, streams)
 
@@ -164,6 +168,7 @@ public class AccountHome(
                 accountPictures = accountPictures,
                 preferences = preferences,
                 saved = saved,
+                keptChats = keptChats,
                 saves = saves,
                 scope = inside,
                 clock = clock,

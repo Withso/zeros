@@ -514,6 +514,55 @@ it("keeps the repository, model and mode picked when the person comes back to it
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
 });
 
+const withCodex = () => {
+  onTestFinished(() => { createDrafts.clear(); localStorage.clear(); });
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "bypass", name: "Bypass" }] }));
+};
+const pickDeep = async () => {
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await click("Model: Codex, Deep High");
+  await act(async () => document.querySelector<HTMLElement>("[data-model-fast-switch]")!.click());
+};
+/** The app starts again: what was picked is gone, and what is on the disk is left. */
+const appEnds = () => { createDrafts.flush(); retainCreates(new Set()); };
+
+it("keeps the model picked with a text after the app's end, without its mode, until the workspace is made", async () => {
+  withCodex();
+  const leave = await show();
+  await pickDeep();
+  await write("Plan it");
+  await click([...document.querySelectorAll("button")].find(element => /auto/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!);
+  leave();
+  appEnds();
+  expect(localStorage.getItem("zeros:remote-create-drafts:v1")).not.toContain("bypass");
+  expect(new RemoteCreateDrafts(localStorage).all()).toEqual([{ text: "Plan it", choice: { agent: "codex", modelId: "deep", effort: "high", speed: "fast" } }]);
+  const again = await show();
+  expect(button("Model: Codex, Deep High Fast")).toBeDefined();
+  await click("Create");
+  expect(c.saved).toMatchObject([{ text: "Plan it", modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).not.toMatchObject([{ modeId: "bypass" }]);
+  again();
+  await show();
+  expect([!!button("Model: OpenCode, Default model"), prompt().value]).toEqual([true, ""]);
+});
+
+it("goes to the default when the agent of a kept text can't start any more, or its model is gone", async () => {
+  withCodex();
+  const leave = await show();
+  await pickDeep();
+  await write("Plan it");
+  leave();
+  appEnds();
+  const codex = c.agents.at(-1)!;
+  for (const now of [{ ...codex, signIn: "signed-out" }, { ...codex, models: [{ id: "new", name: "New" }] }]) {
+    c.agents[c.agents.length - 1] = now;
+    const away = await show();
+    expect([!!button("Model: OpenCode, Default model"), prompt().value]).toEqual([true, "Plan it"]);
+    away();
+  }
+});
+
 it("creates with a model's effort and Fast as they are on the button", async () => {
   c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }] }));
   const leave = await show();
@@ -732,6 +781,75 @@ it("takes what is typed along to another repository, unless something waits ther
   expect(prompt().value).toBe("Sharpen them");
   await go("Website");
   expect(prompt().value).toBe("Fix the menu");
+});
+
+const at = (repositoryId: string | null) => createDrafts.get({ account: "me", hostId: HOST, repositoryId })?.text;
+/** The computer's owner takes a project away while its words stand in the box. */
+async function chooseProject(name: string) {
+  const item = (await menu("Choose project")).find(row => nameOf(row) === name)!;
+  await act(async () => item.click());
+  await closed("Choose project");
+}
+async function onTools(...left: string[]) {
+  createDrafts.clear();
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING, ...(left.includes("api") && { api: EVERYTHING }) };
+  const page = await show();
+  await chooseProject("tools");
+  await write("Plan it");
+  c.host.grant.repositories = Object.fromEntries(left.map(id => [id, EVERYTHING]));
+  return page;
+}
+
+it("takes the words along when their project is taken away, after a text that waits in the next one", async () => {
+  const leave = await onTools("web");
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+  leave();
+  await onTools("web");
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "web" }, { text: "Fix the menu" });
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Fix the menu\n\nPlan it", "Fix the menu\n\nPlan it", undefined]);
+});
+
+it("keeps the words on screen until another project is chosen where several are left", async () => {
+  await onTools("web", "api");
+  await c.connect(true);
+  expect([prompt().value, at("tools")]).toEqual(["Plan it", undefined]);
+  await chooseProject("api");
+  expect([prompt().value, at("api"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it("puts words that were written before a project was known after a text that waits in it", async () => {
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Plan it" });
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
+  await show();
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them\n\nPlan it", "Sharpen them\n\nPlan it", undefined]);
+});
+
+it("takes the words along when their project was taken away while Create was closed", async () => {
+  const leave = await onTools("web");
+  leave();
+  await show();
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it("moves no words of a message that is on its way", async () => {
+  await onTools("web");
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING };
+  c.answers["workspace.create"] = () => new Promise(() => {}) as never;
+  await click("Create");
+  expect(c.sent()).toContain("workspace.create");
+  c.host.grant.repositories = { web: EVERYTHING };
+  await c.connect(true);
+  expect([at("web"), at("tools")]).toEqual([undefined, "Plan it"]);
+});
+
+it("moves no words while the computer is offline", async () => {
+  await onTools("web");
+  await c.connect(false);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", undefined, "Plan it"]);
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
 });
 
 it("creates only when somebody presses Create or Enter, not when another button of the box sends the form", async () => {

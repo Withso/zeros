@@ -22,8 +22,8 @@ export interface MenuAppCommandHandlers {
   toggleRightPanel: () => void;
 }
 
-/** Settings opens from anywhere, like any Mac app. The panel toggles keep the
- *  window's own rule for their keys: a key press from a text field is typing. */
+/** Settings opens and the sidebar toggles from anywhere. The right panel's key keeps
+ *  the window's own rule: pressed in a text field, it is typing. */
 export function runMenuAppCommand(
   payload: unknown,
   handlers: MenuAppCommandHandlers,
@@ -32,8 +32,8 @@ export function runMenuAppCommand(
   const request = parseMenuAppCommand(payload);
   if (!request) return;
   if (request.command === "settings") return handlers.openSettings();
-  if (request.fromKey && isEditableHotkeyTarget(focused)) return;
   if (request.command === "toggle-sidebar") return handlers.toggleSidebar();
+  if (request.fromKey && isEditableHotkeyTarget(focused)) return;
   handlers.toggleRightPanel();
 }
 
