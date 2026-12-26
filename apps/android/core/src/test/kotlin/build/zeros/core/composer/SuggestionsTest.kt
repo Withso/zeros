@@ -140,7 +140,7 @@ class SuggestionsTest {
             )
             phone.answer(
                 filesAnswer(
-                    "apps/desktop/loading/run-stream.tsx",
+                    "desktop/loading/run-stream.tsx",
                     "docs/run-order.md",
                     "docs/pictures/run-stream/one.png",
                 ),

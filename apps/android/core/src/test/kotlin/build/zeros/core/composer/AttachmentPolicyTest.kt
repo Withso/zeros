@@ -1,6 +1,5 @@
 package build.zeros.core.composer
 
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -9,8 +8,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AttachmentPolicyTest {
-    private val rules = System.getProperty("zeros.attachmentRules").split(File.pathSeparator).map(::File)
-    private val source = rule("attachment-policy.ts")
+    private val source = SharedRules.read("attachment-policy.ts")
 
     @Test
     fun `the limits are those of the workspace and the Mac`() {
@@ -18,9 +16,9 @@ class AttachmentPolicyTest {
         assertEquals(AttachmentPolicy.CHUNK_BYTES.toLong(), number(source, "ATTACHMENT_CHUNK_BYTES"))
 
         val count = "attachments: z.array(attachment).max(${AttachmentPolicy.MAX_COUNT})"
-        assertContains(rule("cloud-v2-prompts.ts"), count)
+        assertContains(SharedRules.read("cloud-v2-prompts.ts"), count)
 
-        val limit = number(rule("long-paste.ts"), "LONG_PASTE_CHARACTER_LIMIT")
+        val limit = number(SharedRules.read("long-paste.ts"), "LONG_PASTE_CHARACTER_LIMIT")
         assertEquals(AttachmentPolicy.MAX_PASTED_CHARACTERS.toLong(), limit)
     }
 
@@ -117,8 +115,6 @@ class AttachmentPolicyTest {
         assertContains(source, "`Attached file: \${JSON.stringify(input.name)} (\${input.mimeType})`")
         assertContains(source, "`Path: \${JSON.stringify(input.path)}`")
     }
-
-    private fun rule(name: String) = rules.single { it.name == name }.readText()
 
     private fun number(
         text: String,

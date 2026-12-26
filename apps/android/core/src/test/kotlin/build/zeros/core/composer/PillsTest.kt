@@ -6,7 +6,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 
 class PillsTest {
-    private val file = Pill.File("apps/desktop/run-stream.tsx")
+    private val file = Pill.File("desktop/run-stream.tsx")
     private val skill = Pill.Skill("zeros-ui", "Zeros UI", ".claude/skills/zeros-ui/SKILL.md")
 
     /** Words with a `|` at the cursor, or one at each end of what is selected. */
@@ -56,7 +56,7 @@ class PillsTest {
                 mapOf(
                     '\uE000' to skill,
                     '\uE001' to file,
-                    '\uE002' to Pill.Folder("apps/desktop/loading"),
+                    '\uE002' to Pill.Folder("desktop/loading"),
                     '\uE003' to
                         Pill.PullRequest(1598, "Loader for working rows", "https://github.com/withso/zeros/pull/1598"),
                     '\uE004' to Pill.Command("review"),
@@ -64,7 +64,7 @@ class PillsTest {
             )
 
         assertEquals(
-            "/zeros-ui change `apps/desktop/run-stream.tsx` and all of `apps/desktop/loading/` as in #1598, then run /review",
+            "/zeros-ui change `desktop/run-stream.tsx` and all of `desktop/loading/` as in #1598, then run /review",
             words.written,
         )
         assertEquals(
@@ -78,7 +78,7 @@ class PillsTest {
         val pull = Pill.PullRequest(1598, "Loader for working rows", "https://github.com/withso/zeros/pull/1598")
 
         assertEquals(
-            listOf("apps/desktop/run-stream.tsx", "docs/", null, skill.path, pull.url),
+            listOf("desktop/run-stream.tsx", "docs/", null, skill.path, pull.url),
             listOf(file, Pill.Folder("docs"), Pill.Command("review"), skill, pull).map { it.place },
         )
     }
@@ -125,7 +125,7 @@ class PillsTest {
     fun `in another repository the names are plain words`() {
         val copied = CopiedWords("withso/zeros", Words("as in \uE000", mapOf('\uE000' to file)))
 
-        assertEquals(Words("as in `apps/desktop/run-stream.tsx`"), copied.at("withso/other"))
+        assertEquals(Words("as in `desktop/run-stream.tsx`"), copied.at("withso/other"))
     }
 
     @Test

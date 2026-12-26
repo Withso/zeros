@@ -63,8 +63,8 @@ class OutgoingTest {
                     "\uE000 change \uE001 and \uE002 as in \uE003",
                     mapOf(
                         '\uE000' to Pill.Skill("zeros-ui", "zeros-ui", null),
-                        '\uE001' to Pill.File("apps/desktop/run-stream.tsx"),
-                        '\uE002' to Pill.Folder("apps/desktop/loading"),
+                        '\uE001' to Pill.File("desktop/run-stream.tsx"),
+                        '\uE002' to Pill.Folder("desktop/loading"),
                         '\uE003' to
                             Pill.PullRequest(
                                 1598,
@@ -74,16 +74,16 @@ class OutgoingTest {
                     ),
                 )
             val sent = outgoing(words)
-            val text = "/zeros-ui change `apps/desktop/run-stream.tsx` and `apps/desktop/loading/` as in #1598"
+            val text = "/zeros-ui change `desktop/run-stream.tsx` and `desktop/loading/` as in #1598"
 
             assertEquals(listOf(PromptPart.Text(text)), sent.prompt)
             assertEquals(
                 json(
                     """{"retryText":"$text","displayText":"$text","segments":[
                         {"type":"text","text":"/zeros-ui change "},
-                        {"type":"mention","label":"run-stream.tsx","path":"apps/desktop/run-stream.tsx","kind":"file"},
+                        {"type":"mention","label":"run-stream.tsx","path":"desktop/run-stream.tsx","kind":"file"},
                         {"type":"text","text":" and "},
-                        {"type":"mention","label":"loading/","path":"apps/desktop/loading","kind":"folder"},
+                        {"type":"mention","label":"loading/","path":"desktop/loading","kind":"folder"},
                         {"type":"text","text":" as in #1598"}]}""",
                 ),
                 WireJson.encodeToJsonElement(sent.bubble),

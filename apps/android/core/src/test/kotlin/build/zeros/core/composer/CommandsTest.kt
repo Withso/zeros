@@ -2,7 +2,6 @@ package build.zeros.core.composer
 
 import build.zeros.core.WireJson
 import kotlinx.serialization.json.jsonObject
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -35,7 +34,7 @@ class CommandsTest {
 
     @Test
     fun `the lists are the ones of the Mac without what the phone leaves out`() {
-        val source = File("../../../packages/protocol/src/builtin-commands.ts").readText()
+        val source = SharedRules.read("builtin-commands.ts")
         val leftOut =
             mapOf(
                 "claude" to setOf("agents", "memory", "add-dir"),
