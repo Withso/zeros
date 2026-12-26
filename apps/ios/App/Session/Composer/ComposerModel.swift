@@ -35,7 +35,7 @@ final class ComposerModel {
     /// Dropped and still in the air.
     private(set) var flying: Set<String> = []
     /// You tapped Send, and the message goes once its files are in the workspace.
-    private(set) var isLeaving = false
+    private(set) var isLeaving = false { didSet { if oldValue, !isLeaving { stayed() } } }
     var note: Note?
     /// The ones of Apple's picker, by their tile.
     var picked: [String: PhotosPickerItem] = [:]
@@ -45,6 +45,8 @@ final class ComposerModel {
     /// Starts the sleeping workspace. Adding a file never does; sending one does.
     @ObservationIgnored var wake: () async throws -> Void = {}
     @ObservationIgnored var isAsleep: () -> Bool = { false }
+    /// It isn't on its way any more: it was sent, or something kept it here.
+    @ObservationIgnored var stayed: () -> Void = {}
 
     @ObservationIgnored private let bridge: WorkspaceBridge?
     @ObservationIgnored private let now: () -> Date
@@ -387,6 +389,16 @@ final class ComposerModel {
             items.append(item)
         }
         await uploads.add(brought.isEmpty ? [] : items, fromDraft: true)
+    }
+
+    /// Another message for this chat, with a field of its own that nobody sees and nothing saves.
+    func beside(_ draft: ComposerDraft) -> ComposerModel {
+        let other = ComposerModel(key: key, files: files, bridge: bridge, now: now, pause: pause)
+        other.wake = wake
+        other.set(draft.text)
+        other.items = draft.items
+        Task { await other.uploads.add(draft.items, fromDraft: true) }
+        return other
     }
 
     // MARK: Changing a waiting message

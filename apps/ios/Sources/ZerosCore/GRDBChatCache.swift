@@ -6,6 +6,8 @@ internal import GRDB
 public actor GRDBChatCache: ChatCache, AttachmentJournal {
     /// What you bring with messages that aren't sent. Every purge here is one there too.
     public nonisolated let attachments: AttachmentFiles
+    /// And what you shared from other apps, which is purged here as well.
+    public nonisolated let shared: SharedInbox?
     private let directory: URL?
     private let afterWritingRows: @Sendable (Int) throws -> Void
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
@@ -14,22 +16,25 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
     /// Each account's complete membership list from its last `purgeOrganizations`, in lowercase.
     private var members: [ChatCacheKey.Account: Set<String>] = [:]
 
-    public init() {
-        self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
+    public init(shared: SharedInbox? = nil) {
+        self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory),
+                  shared: shared)
     }
 
-    public static func inMemory() -> GRDBChatCache {
-        GRDBChatCache(inMemoryAfterWritingRows: { _ in })
+    public static func inMemory(shared: SharedInbox? = nil) -> GRDBChatCache {
+        GRDBChatCache(shared: shared, inMemoryAfterWritingRows: { _ in })
     }
 
-    init(directory: URL) {
+    init(directory: URL, shared: SharedInbox? = nil) {
         self.directory = directory
+        self.shared = shared
         attachments = AttachmentFiles(directory: directory.appending(path: "Composer", directoryHint: .isDirectory))
         afterWritingRows = { _ in }
     }
 
-    init(inMemoryAfterWritingRows: @escaping @Sendable (Int) throws -> Void = { _ in }) {
+    init(shared: SharedInbox? = nil, inMemoryAfterWritingRows: @escaping @Sendable (Int) throws -> Void = { _ in }) {
         directory = nil
+        self.shared = shared
         attachments = AttachmentFiles(directory: URL.temporaryDirectory
             .appending(path: "Composer-" + UUID().uuidString, directoryHint: .isDirectory))
         afterWritingRows = inMemoryAfterWritingRows
@@ -85,7 +90,9 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
     /// names workspaces in lowercase while reads keep the server's spelling.
     public func purge(_ scope: ChatCacheKey.Workspace) async throws {
         let rows = Result { try eraseRows(of: scope) }
-        try await attachments.purge(scope)
+        async let files: Void = attachments.purge(scope)
+        async let share: Void? = shared?.purge(scope)
+        _ = try await (files, share)
         try rows.get()
     }
 
@@ -103,6 +110,7 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
     public func activate(_ scope: ChatCacheKey.Workspace) async throws {
         purgedWorkspaces.remove(Fence(scope))
         await attachments.activate(scope)
+        await shared?.activate(scope)
     }
 
     /// Erases every organization the account no longer belongs to, by the server's complete membership list. Until a
@@ -110,7 +118,9 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
     /// access ended can't put its queue back.
     public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws {
         let rows = Result { try eraseRows(of: account, keeping: organizationIDs) }
-        try await attachments.purgeOrganizations(of: account, keeping: organizationIDs)
+        async let files: Void = attachments.purgeOrganizations(of: account, keeping: organizationIDs)
+        async let share: Void? = shared?.purgeOrganizations(of: account, keeping: organizationIDs)
+        _ = try await (files, share)
         try rows.get()
     }
 
@@ -132,7 +142,9 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
         purgedWorkspaces = purgedWorkspaces.filter { $0.account != scope }
         members[scope] = nil
         let database = Result { try removeDatabase(for: scope) }
-        try await attachments.purge(scope)
+        async let files: Void = attachments.purge(scope)
+        async let share: Void? = shared?.purge(scope)
+        _ = try await (files, share)
         try database.get()
     }
 
@@ -168,6 +180,7 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
 
     public func activate(_ account: ChatCacheKey.Account) async throws {
         try await attachments.activate(account)
+        await shared?.activate(account)
         guard purgedAccounts.contains(account) else { return }
         // A failed sign-out cleanup must finish before an old database can be opened again.
         try removeDatabase(for: account)

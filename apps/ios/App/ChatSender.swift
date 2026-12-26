@@ -262,14 +262,16 @@ final class ChatSender {
     }
 
     /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
-    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil) async throws {
+    /// `id`: one that has its id already. It never stands in the queue twice, and the server takes it once.
+    func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, id known: String? = nil) async throws {
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
         submitting = true
         defer { submitting = false }
         if !loaded { await load() }
         guard loaded, valid else { throw SendError.notSaved }
-        let id = uuid().uuidString.lowercased()
+        let id = known ?? uuid().uuidString.lowercased()
+        guard !queue.entries.contains(where: { $0.id == id }) else { return }
         let created = now()
         // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,

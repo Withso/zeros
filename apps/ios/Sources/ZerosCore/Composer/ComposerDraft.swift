@@ -89,6 +89,13 @@ public protocol ComposerDraftJournal: Sendable {
 /// Holds the composer's files next to what it saves itself. Whatever ends access to one ends it to the other.
 public protocol AttachmentJournal: Sendable {
     nonisolated var attachments: AttachmentFiles { get }
+    /// What you shared from other apps; nil in a build without the share extension.
+    nonisolated var shared: SharedInbox? { get }
+}
+
+/// Only the app itself has a folder in common with its extension.
+extension AttachmentJournal {
+    public nonisolated var shared: SharedInbox? { nil }
 }
 
 /// One small file for each chat, beside the files its message brings, so both go together when access ends.
