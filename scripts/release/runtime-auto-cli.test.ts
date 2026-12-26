@@ -102,7 +102,7 @@ describe("runtime resolver workflow entry", () => {
         ? Response.json(String(input).includes("alpha") ? alpha : production) : answer(input));
       return { ...f, env, alpha, production };
     }
-    async function offline() {
+    async function offline(reply = () => new Response(null, { status: 503 })) {
       const f = await ahead("desktop"), pin = f.alpha.worker!;
       const publication = { manifest: { sha256: pin.sha256 } };
       const selected = { release: { version: 1, ...pin }, publication, fingerprint: "c".repeat(64) };
@@ -113,11 +113,43 @@ describe("runtime resolver workflow entry", () => {
       const client = io.jsonClient;
       vi.spyOn(io, "jsonClient").mockImplementation(fetch => client(fetch, async () => {}));
       const warn = vi.spyOn(console, "log").mockImplementation(() => {});
-      for (let i = 0; i < 3; i++) f.options.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      const answer = f.options.fetch.getMockImplementation()!;
+      for (let i = 0; i < 3; i++) f.options.fetch.mockImplementationOnce(async input =>
+        String(input).endsWith("/v1/release-identity") ? reply() : answer(input));
       return { ...f, reader, selected, archive, warn };
     }
     describe("when Production cannot answer", () => {
       afterEach(() => { vi.restoreAllMocks(); });
+      it.each([
+        ["Railway 404", () => Response.json({ status: "error", code: 404, message: "Application not found" }, { status: 404 })],
+        ["HTTP 403", () => new Response(null, { status: 403 })],
+        ["non-JSON 200", () => new Response("<html>Unavailable</html>")],
+        ["unknown identity", () => Response.json({ version: 2, channel: "production" })],
+      ] as const)("binds a verified receipt for %s before hosted changes", async (_, reply) => {
+        const f = await offline(reply);
+        await runtimeAutoMain(["--check"], f.env, f.options);
+        expect(f.reader).toHaveBeenCalledWith(expect.objectContaining({ sourceSha: f.source, verifyBuild: true }));
+        expect(f.archive).toHaveBeenCalledOnce();
+        expect(f.warn).toHaveBeenCalledWith(expect.stringMatching(/::warning::Production did not answer/));
+        expect(await readFile(f.env.GITHUB_OUTPUT!, "utf8")).toMatch(/^choice=receipt-[a-f0-9]{64}\n$/);
+      });
+      it.each(["disabled Cloud", "another channel"])("stops on a known identity with %s even with a good receipt", async problem => {
+        const f = await offline();
+        const response = problem === "another channel" ? f.alpha : {
+          ...f.production, cloud: { enabled: false, ready: true, state: "disabled" },
+          worker: null, workerQualified: false, runtimeBuildDrainVersion: null,
+        };
+        f.options.fetch.mockReset().mockResolvedValue(Response.json(response));
+        await expect(runtimeAutoMain(["--check"], f.env, f.options)).rejects.toThrow(problem === "another channel"
+          ? /destination differs/ : /Production's Cloud is switched off.*switch it on before the release/i);
+        expect(f.reader).not.toHaveBeenCalled();
+        await expect(readFile(f.env.GITHUB_OUTPUT!)).rejects.toMatchObject({ code: "ENOENT" });
+      });
+      it("still requires a live destination after hosted changes", async () => {
+        const f = await offline(() => new Response(null, { status: 404 }));
+        await expect(runtimeAutoMain(["--resolve"], f.env, f.options)).rejects.toThrow(/Provider request failed/);
+        expect(f.reader).not.toHaveBeenCalled();
+      });
       it.each(["current", "promote"])("doesn't hold back a repair with verified evidence, then decides %s", async decision => {
         const f = await offline();
         await runtimeAutoMain(["--check"], f.env, f.options);
@@ -197,9 +229,11 @@ describe("runtime resolver workflow entry", () => {
       await expect(runtimeAutoMain(["--resolve"], { ...f.env, RUNTIME_CHECKED_CHOICE: "0".repeat(64) }, f.options)).rejects.toThrow(/changed/);
       expect(await runtimeAutoMain(["--resolve"], { ...f.env, RUNTIME_CHECKED_CHOICE: choice }, f.options)).toMatchObject({ reason: "current" });
     });
-    it("does not downgrade unreadable Production evidence to a warning", async () => {
+    it("requires an Alpha receipt if Production returns an unready identity", async () => {
       const f = await ahead("cp"); f.production.ready = false;
-      await expect(runtimeAutoMain(["--check"], f.env, f.options)).rejects.toThrow();
+      f.options.fetch.mockResolvedValueOnce(Response.json(f.production))
+        .mockResolvedValueOnce(Response.json({ total_count: 0, workflow_runs: [] }));
+      await expect(runtimeAutoMain(["--check"], f.env, f.options)).rejects.toThrow(/roll back at Railway.*main and Alpha/i);
     });
   });
   it("cannot be invoked by a direct call to the reusable workflow", async () => {

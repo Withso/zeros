@@ -2,9 +2,9 @@ import { appendFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloudWorkspaceChannelEnabled } from "../../apps/control-plane/src/cloud/channel-policy";
-import { PromotionError, releaseSource, requireCheck } from "./contracts";
-import { command, jsonClient, ProviderUnavailableError, type Command } from "./io";
-import { runtimeBuildConfig, runtimeOrigin } from "./runtime-contracts";
+import { PromotionError, ReleaseIdentity, releaseSource, requireCheck } from "./contracts";
+import { command, jsonClient, type Command } from "./io";
+import { runtimeBuildConfig, RuntimeLiveIdentity, runtimeOrigin } from "./runtime-contracts";
 import { runtimeCaller } from "./runtime-caller";
 import { runtimeGithub } from "./runtime-github";
 import { resolveRuntimeRelease, verifiedAlphaRuntime, waitForRuntimeCI, type RuntimeAutoDependencies } from "./runtime-auto";
@@ -58,17 +58,26 @@ export async function runtimeAutoMain(args = process.argv.slice(2), env = proces
     },
   };
   const repairChoice = (fingerprint: string) => `receipt-${runtimeJsonSha256({ sourceSha: source.sourceSha, fingerprint })}`;
+  const preflight = ahead && source.channel === "production";
   let destination: unknown;
   if (cloudEnabled) {
-    try { destination = await deps.identity(source.channel); }
-    catch (error) {
-      // Only the destination read can be deferred. The receipt, GitHub and storage must all answer.
-      if (!ahead || source.channel !== "production" || !(error instanceof ProviderUnavailableError)) throw error;
+    // Only the old server's identity read can be deferred. GitHub and storage must answer.
+    destination = await deps.identity(source.channel).catch(error => {
+      if (!preflight || !(error instanceof PromotionError)) throw error;
+      return undefined;
+    });
+    if (preflight && !RuntimeLiveIdentity.safeParse(destination).success) {
+      // A ready server with Cloud disabled has no runtime pin or drain version.
+      const status = ReleaseIdentity.pick({ channel: true, ready: true, cloud: true }).safeParse(destination);
+      if (status.success) {
+        requireCheck(status.data.channel === "production", "Hosted destination differs from this release; runtime resolution refused");
+        requireCheck(status.data.cloud.enabled, "Production's Cloud is switched off, so switch it on before the release.");
+      }
       const verified = await verifiedAlphaRuntime(source.sourceSha, deps).catch(failure => {
         if (!(failure instanceof PromotionError)) throw failure;
-        throw new PromotionError(`Production did not answer. ${failure.message} If this repair has no Alpha receipt, roll back at Railway first or bring the repair through main and Alpha.`);
+        throw new PromotionError(`Production did not answer with a usable release identity. ${failure.message} If this repair has no Alpha receipt, roll back at Railway first or bring the repair through main and Alpha.`);
       });
-      const message = "Production did not answer. The Alpha receipt and archive are verified. The new server will decide which worker to use.";
+      const message = "Production did not answer with a usable release identity. The Alpha receipt and archive are verified. The new server will decide which worker to use.";
       console.log(`::warning::${message}`);
       await appendFile(env.GITHUB_STEP_SUMMARY, `${message}\n`);
       await appendFile(env.GITHUB_OUTPUT, `choice=${repairChoice(verified.fingerprint)}\n`);
