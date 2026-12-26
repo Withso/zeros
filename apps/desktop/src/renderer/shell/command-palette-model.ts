@@ -15,6 +15,7 @@ import {
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
 import { projectDisplayName } from "../state/project-identity";
+import { shortcutKeys } from "../state/shortcuts";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
@@ -252,7 +253,7 @@ const ACTIONS = [
     label: "Open Settings",
     group: "Navigation",
     icon: "settings",
-    shortcut: "⌘,",
+    shortcut: shortcutKeys("open-settings"),
   },
   {
     id: "customize",
@@ -267,14 +268,14 @@ const ACTIONS = [
     label: "Keyboard shortcuts",
     group: "Navigation",
     icon: "keyboard",
-    shortcut: "⌥⌘/",
+    shortcut: shortcutKeys("show-shortcuts"),
   },
   {
     id: "feedback",
     label: "Send feedback",
     group: "Navigation",
     icon: "feedback",
-    shortcut: "⌥⌘F",
+    shortcut: shortcutKeys("send-feedback"),
     when: "feedback",
   },
   {
@@ -297,7 +298,7 @@ const ACTIONS = [
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
-    shortcut: "⇧⌘O",
+    shortcut: shortcutKeys("open-folder"),
     when: "localNative",
     keywords: ["add project", "import", "repository"],
   },
@@ -391,7 +392,7 @@ const ACTIONS = [
     label: "Open browser",
     group: "Workspace actions",
     icon: "browser",
-    shortcut: "⇧⌘B",
+    shortcut: shortcutKeys("open-browser"),
     when: "browser",
   },
   {
@@ -528,7 +529,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
-    shortcut: "⌘B",
+    shortcut: shortcutKeys("toggle-sidebar"),
     when: "sidebar",
   },
   {
@@ -536,7 +537,7 @@ const ACTIONS = [
     label: "Toggle workbench",
     group: "View",
     icon: "workbench",
-    shortcut: "⌥⌘B",
+    shortcut: shortcutKeys("toggle-right-panel"),
     when: "workspace",
   },
   {
@@ -544,7 +545,7 @@ const ACTIONS = [
     label: "Toggle sidebar and right panel",
     group: "View",
     icon: "workbench",
-    shortcut: "⌘.",
+    shortcut: shortcutKeys("toggle-both-sides"),
     when: "workspace",
     keywords: ["both", "sides", "hide", "focus", "zen", "full width"],
   },

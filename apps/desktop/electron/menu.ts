@@ -1,6 +1,8 @@
 
 import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from "electron";
 import { setAppZoom, stepAppZoom } from "./app-zoom";
+import { shortcutAccelerator } from "../shared/shortcut-keys";
+import { shortcutById, type ShortcutId } from "../shared/shortcut-table";
 import { channel } from "../src/engine/runtime";
 import { fixtureWorkflowTarget, runDevWorkOSFixtureWorkflow } from "./dev-workos-fixture-workflow";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
@@ -122,7 +124,7 @@ export function installAppMenu(): void {
         label: "Open Folder…",
         // macOS menu accelerators run before webContents: leave plain Cmd+O for
         // the renderer's open-in-default-app shortcut.
-        accelerator: "CmdOrCtrl+Shift+O",
+        accelerator: acceleratorOf("open-folder"),
         // The renderer's shared flow registers the folder as a project, not just an engine root.
         click: () => {
           emitEvent("menu-open-project", {});
@@ -164,7 +166,7 @@ export function installAppMenu(): void {
     fileSubmenu.push(
       { type: "separator" },
       // ⌘W closes the workspace tab (renderer); the window takes ⇧⌘W.
-      { role: "close", label: "Close Window", accelerator: "Shift+CmdOrCtrl+W" },
+      { role: "close", label: "Close Window", accelerator: acceleratorOf("close-window") },
     );
 
     const template: MenuItemConstructorOptions[] = [
@@ -188,7 +190,7 @@ export function installAppMenu(): void {
             },
           },
           { type: "separator" },
-          appCommandItem("Settings…", "CmdOrCtrl+,", "settings"),
+          appCommandItem("Settings…", acceleratorOf("open-settings"), "settings"),
           { type: "separator" },
           { role: "services" },
           { type: "separator" },
@@ -225,9 +227,9 @@ export function installAppMenu(): void {
       {
         label: "View",
         submenu: [
-          appCommandItem("Toggle Sidebar", "CmdOrCtrl+B", "toggle-sidebar", { windowOwnsKey: true }),
-          appCommandItem("Toggle Right Panel", "Alt+CmdOrCtrl+B", "toggle-right-panel", { windowOwnsKey: true }),
-          appCommandItem("Toggle Sidebar and Right Panel", "CmdOrCtrl+.", "toggle-both-sides", { windowOwnsKey: true }),
+          appCommandItem("Toggle Sidebar", acceleratorOf("toggle-sidebar"), "toggle-sidebar", { windowOwnsKey: true }),
+          appCommandItem("Toggle Right Panel", acceleratorOf("toggle-right-panel"), "toggle-right-panel", { windowOwnsKey: true }),
+          appCommandItem("Toggle Sidebar and Right Panel", acceleratorOf("toggle-both-sides"), "toggle-both-sides", { windowOwnsKey: true }),
           { type: "separator" },
           {
             label: "Toggle Developer Tools",
@@ -281,14 +283,16 @@ export function installAppMenu(): void {
   }
 }
 
+const acceleratorOf = (id: ShortcutId) => shortcutAccelerator(shortcutById(id).keys[0]);
+
 function appZoomItems(): MenuItemConstructorOptions[] {
   const step = (direction: -1 | 0 | 1) => () => {
     const contents = getMainWindow()?.webContents;
     if (contents) setAppZoom(contents, app.getPath("userData"), stepAppZoom(contents.getZoomFactor(), direction));
   };
   return [
-    { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: step(0) },
-    { label: "Zoom In", accelerator: "CmdOrCtrl+=", click: step(1) },
-    { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: step(-1) },
+    { label: "Actual Size", accelerator: acceleratorOf("reset-zoom"), click: step(0) },
+    { label: "Zoom In", accelerator: acceleratorOf("zoom-in"), click: step(1) },
+    { label: "Zoom Out", accelerator: acceleratorOf("zoom-out"), click: step(-1) },
   ];
 }

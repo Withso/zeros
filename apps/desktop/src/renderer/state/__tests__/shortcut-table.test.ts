@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   SHORTCUT_CATEGORIES,
   shortcutSearchValue,
-} from "../shortcuts-catalog";
-import { PALETTE_ACTION_SHORTCUTS } from "../command-palette-model";
+} from "../../../../shared/shortcut-table";
+import { PALETTE_ACTION_SHORTCUTS } from "../../shell/command-palette-model";
 
 describe("SHORTCUT_CATEGORIES", () => {
   it("exposes the four review categories in order", () => {
