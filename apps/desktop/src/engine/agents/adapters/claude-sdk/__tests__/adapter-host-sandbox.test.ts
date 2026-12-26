@@ -5,8 +5,11 @@ import path from "node:path";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClaudeHostSandboxStatus } from "../host-sandbox";
+import { CLAUDE_HOST_TURN_RULE, type ClaudeHostSandboxStatus } from "../host-sandbox";
 import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
+
+/** Out of the checkout, or on by itself once the turn is over. */
+const CLOSED = ["EnterWorktree", "ExitWorktree", "Workflow", "Monitor", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList"];
 
 /** A local path as Claude Code's permission rules name it. */
 const rulePath = (file: string) => process.platform === "win32"
@@ -91,8 +94,9 @@ describe("Claude on a remote host", () => {
     expect(built.settings).not.toHaveProperty("pluginConfigs");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
+    expect((built.systemPrompt as { append?: string }).append).toContain(CLAUDE_HOST_TURN_RULE);
     expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, "^(Bash|PowerShell)$"]);
-    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
+    expect(built.disallowedTools).toEqual(CLOSED);
     expect(checks.count).toBe(1);
     expect(claudeSdkOptionProblems(built)).toEqual([]);
     expect(claudeFlagSettingsProblems(built.settings as Record<string, unknown>)).toEqual([]);
@@ -102,9 +106,11 @@ describe("Claude on a remote host", () => {
     const built = (await session("open", withoutOwnGitLogin())).options(), local = (await session(false)).options();
     expect([built.settingSources, built.sandbox, built.canUseTool, built.allowDangerouslySkipPermissions]).toEqual([local.settingSources, undefined, undefined, true]);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
-    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
+    expect(built.disallowedTools).toEqual(CLOSED);
     expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, "^AskUserQuestion$"]);
     expect((built.settings as { env?: object }).env).toEqual(withoutOwnGitLogin());
+    // Also there nothing starts it again. In Local it does, and is told nothing of this.
+    expect([built, local].map(options => (options.systemPrompt as { append?: string }).append?.includes(CLAUDE_HOST_TURN_RULE) ?? false)).toEqual([true, false]);
   });
 
   it("asks before a command outside the sandbox even where an allow rule matches, and only once", async () => {
@@ -131,7 +137,7 @@ describe("Claude on a remote host", () => {
     const built = options();
     expect(built.sandbox).toBeUndefined();
     expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, undefined]);
-    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
+    expect(built.disallowedTools).toEqual(CLOSED);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");

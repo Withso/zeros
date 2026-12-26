@@ -34,6 +34,12 @@ export function cloudRepositoryTargets(value: string): string[] {
   return cloudRepositoryLayout(key)?.repositories.map(entry => `${root}/${entry.folder}`) ?? [];
 }
 
+/** What a repository's own paths lack for a file of the project folder: that repository's folder, with its slash. Empty anywhere else. */
+export function cloudRepositoryFolder(workspaceId: string, path: string): string {
+  const folder = path.slice(0, path.indexOf("/") + 1);
+  return folder && cloudRepositoryTargets(workspaceId).some(target => `${target}/`.endsWith(`/${folder}`)) ? folder : "";
+}
+
 type Params = Record<string, unknown>;
 export type CloudRepositoryRoute =
   | { kind: "same" }
@@ -93,7 +99,9 @@ export function cloudRepositoryRoute(op: string, params: Params, layout: (target
     const entry = byFolder(folder);
     if (!entry && folder === ".context" && rest && PROJECT_READS.has(op)) return { kind: "one", params: { ...params, workspaceId, project: true } };
     if (!entry || !rest) throw new Error("Choose a file inside one of the workspace's repositories.");
-    return { kind: "one", params: { ...params, workspaceId, repository: entry.repository, path: rest } };
+    // The answer names the file as it was asked for: a viewer shows no other file's content.
+    return { kind: "each", requests: [{ folder, params: { ...params, workspaceId, repository: entry.repository, path: rest } }],
+      merge: ([result]) => result && typeof result === "object" && "path" in result ? { ...result, path: params.path } : result };
   }
   // A Git request about paths in the project folder: the repository that holds them, relative to it.
   const single = ["path", "filePath", "oldFilePath"].filter(field => typeof params[field] === "string");

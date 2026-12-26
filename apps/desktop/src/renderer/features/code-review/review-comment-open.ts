@@ -1,6 +1,6 @@
 import { openChangesAtRepositoryPath } from "@/renderer/shell/workbench/file-pill-navigation";
 import { requestReviewCommentReveal } from "./review-comment-reveal";
-import type { ReviewCommentReference } from "./review-comment-reference";
+import { githubPullRequestRepository, type ReviewCommentReference } from "./review-comment-reference";
 
 /** Line comments open at their line in Changes; a conversation comment has
  *  no line, so it opens in the preview instead. Returns false for that case,
@@ -12,7 +12,7 @@ export function revealReviewComment(
 ): boolean {
   if (!cwd || !reference.path || !reference.line) return false;
   // GitHub paths are repository-relative, not relative to the chat's folder.
-  const owner = openChangesAtRepositoryPath(cwd, reference.path);
+  const owner = openChangesAtRepositoryPath(cwd, reference.path, githubPullRequestRepository(reference.url));
   if (!owner) return false;
   requestReviewCommentReveal({
     owner,

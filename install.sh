@@ -7,6 +7,8 @@ zeros_install() {
   umask 077
   from=https://github.com/Withso/zeros/releases/download/zeros-alpha
   key=AAAAC3NzaC1lZDI1NTE5AAAAIElJ1+pbNxBP3OdQkhPUfgOUSOOcvF/j+Hdfk1JW1One # gitleaks:allow
+  # A second one that counts as well, for the day when the first one has to go. Alpha has none.
+  spare=
   fail() { printf '%s\n' "Zeros wasn't installed. $1" >&2; exit 1; }
   [ -n "$key" ] || fail 'There is no package yet.'
   case $(uname -s) in
@@ -28,23 +30,20 @@ zeros_install() {
   tmp=$(mktemp -d "$HOME/.install-zeros.XXXXXXXX") || fail 'Your home folder is full or not writable.'
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 1' HUP INT TERM
-  # GitHub sends each download on to its own file server, once.
+  # Each download may be sent on: what comes is checked against the key, whoever it comes from.
   load() {
     for wait in 1 4 0; do
-      at=$(curl -q -fsSL --proto =https --max-redirs 1 --max-time 600 --max-filesize "$3" -w '%{url_effective}' -o "$tmp/$2" "$from/$1" 2>/dev/null) && break
+      curl -q -fsSL --proto =https --max-redirs 5 --max-time 600 --max-filesize "$3" -o "$tmp/$2" "$from/$1" 2>/dev/null && break
       [ "$wait" != 0 ] || return 1
       sleep "$wait"
     done
-    case $at in https://*/*) ;; *) return 1 ;; esac
-    at=${at#https://}
-    case ${at%%/*} in github.com|*.githubusercontent.com) ;; *) return 1 ;; esac
     [ "$(wc -c < "$tmp/$2")" -le "$3" ]
   }
   printf '%s\n' "Loading Zeros Alpha for $os ${arch}…" >&2
   load "zeros-$os-$arch" list 32768 || fail 'Its packages could not be loaded. Check the connection and try again.'
   sed '/^-----BEGIN SSH SIGNATURE-----$/,$d' "$tmp/list" > "$tmp/index"
   sed -n '/^-----BEGIN SSH SIGNATURE-----$/,$p' "$tmp/list" > "$tmp/index.sig"
-  printf 'zeros ssh-ed25519 %s\n' "$key" > "$tmp/allowed"
+  for one in $key $spare; do printf 'zeros ssh-ed25519 %s\n' "$one"; done > "$tmp/allowed"
   ssh-keygen -Y verify -f "$tmp/allowed" -I zeros -n zeros-host-release -s "$tmp/index.sig" < "$tmp/index" >/dev/null 2>&1 ||
     fail 'Its signature does not match. Nothing was started. This needs OpenSSH 8.2 or newer.'
   {

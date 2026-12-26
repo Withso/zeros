@@ -126,7 +126,8 @@ function entryMatches(entry: PaletteEntry, query: string): ReadonlySet<number> {
         kind: "file",
       }) ?? [],
     );
-  return labelMatchIndexes(query, entry.label);
+  // A message match was found in its text, so its chat's name marks only whole words.
+  return labelMatchIndexes(query, entry.label, entry.wordsOnly || entry.matched);
 }
 
 function EntryIcon({ entry }: { entry: PaletteEntry }) {

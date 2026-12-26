@@ -1,0 +1,67 @@
+# Temporary. Remove with the Alpha test role workflow and both scripts in Z-11.
+name: Temporary Alpha test access
+on:
+  workflow_dispatch:
+    inputs:
+      change:
+        description: Give the fixed test accounts temporary Pro or withdraw it
+        required: true
+        type: choice
+        options: [take, give]
+        default: take
+      mode:
+        description: Only look, or apply
+        required: true
+        type: choice
+        options: [look, apply]
+        default: look
+      reason:
+        description: Approved audit sentence
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  pro:
+    name: ${{ inputs.mode }} ${{ inputs.change }}
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: alpha
+    # A lock of its own: in the releases' one, starting this would cancel a release that waits there.
+    concurrency:
+      group: alpha-test-pro
+      cancel-in-progress: false
+    env:
+      RELEASE_CHANNEL: alpha
+      RELEASE_SHA: ${{ github.sha }}
+      RELEASE_BRANCH: ${{ github.ref_name }}
+      PLANETSCALE_ORG: ${{ vars.PLANETSCALE_ORG }}
+      PLANETSCALE_DATABASE: ${{ vars.PLANETSCALE_DATABASE }}
+      PLANETSCALE_BRANCH: ${{ vars.PLANETSCALE_BRANCH }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --dir apps/control-plane install --frozen-lockfile --ignore-scripts
+      - name: Plan, optionally apply, and verify individual access
+        env:
+          PLANETSCALE_SERVICE_TOKEN_ID: ${{ secrets.PLANETSCALE_SERVICE_TOKEN_ID }}
+          PLANETSCALE_SERVICE_TOKEN: ${{ secrets.PLANETSCALE_SERVICE_TOKEN }}
+        run: pnpm exec tsx scripts/release/alpha-test-pro.ts
+      - name: Keep the record of the short database login
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: alpha-test-pro-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .context/release/alpha-test-pro.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 90

@@ -1,16 +1,27 @@
 // @vitest-environment jsdom
-import { createElement as h } from "react";
+import { act, createElement as h } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AsyncCacheSnapshot } from "../../../../shared/lib/keyed-async-cache";
 import { FileViewer } from "../file-viewer";
+import { createFilesTab } from "../../tab-model";
+import { WorkbenchTabFrame } from "../../tab-status";
+import { WORKBENCH_SILENT_RETRY_MS } from "../../tab-status-model";
 
 const read = vi.hoisted(() => ({
   snapshot: { data: undefined, loading: false, refreshing: false, error: null, updatedAt: 0 } as AsyncCacheSnapshot<unknown>,
   load: vi.fn(async () => undefined),
 }));
 
+vi.mock("../../../../state/workbench-availability", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../state/workbench-availability")>(),
+  useWorkbenchAvailability: () => ({ status: null, availability: { connection: "connected" }, visible: true }),
+}));
+vi.mock("../../../../features/remote-hosts/remote-computer-expired", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../features/remote-hosts/remote-computer-expired")>(),
+  useRemoteComputerOffline: () => false,
+}));
 vi.mock("../../../workspace-file-data-cache", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../workspace-file-data-cache")>(),
   useWorkspaceFileReadSnapshot: () => read.snapshot,
@@ -77,5 +88,42 @@ describe("the Files editor on a cold read", () => {
 
   it("shows the error, not a skeleton, when the read failed", () => {
     expect(show({ error: new Error("nope") })).toMatchObject({ busy: null, skeletonRows: 0 });
+  });
+});
+
+describe.each(["/repo", cloud, cloud.replace("cloud:", "remote:")])("a file tab in %s", (cwd) => {
+  const path = "gone.ts";
+  const missing = "file no longer exists on disk";
+
+  async function showInFrame(snapshot: Partial<AsyncCacheSnapshot<unknown>>) {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    read.load.mockClear();
+    read.snapshot = { data: undefined, loading: false, refreshing: false, error: null, updatedAt: 1, invalidationVersion: 0, ...snapshot };
+    const tab = createFilesTab(path);
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(h(WorkbenchTabFrame, {
+      tab, folder: cwd, active: true,
+      children: h(FileViewer, { tabId: tab.id, active: true, cwd, path, fileEditor: true, workspaceId: cwd, refreshKey: 0 }),
+    })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(WORKBENCH_SILENT_RETRY_MS + 1); });
+  }
+
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it("keeps a confirmed deletion visible without retrying the read", async () => {
+    await showInFrame({ data: { kind: "error", path, bytes: 0, error: missing } });
+    const body = document.querySelector("[data-testid='files-viewer-body']")!;
+    expect(body.textContent).toBe(missing);
+    expect(body.closest("[aria-hidden='true']")).toBeNull();
+    expect(document.querySelector("[data-workbench-banner]:not([hidden])")).toBeNull();
+    expect(read.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Retry for a read failure", async () => {
+    await showInFrame({ error: new Error("Permission denied") });
+    const banner = document.querySelector("[data-workbench-banner]:not([hidden])");
+    expect(banner?.textContent).toContain("Couldn't load this file.");
+    expect(banner?.querySelector('[aria-label="Retry loading this file"]')).not.toBeNull();
   });
 });

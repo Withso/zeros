@@ -49,6 +49,7 @@ const LINES = {
   changes: "Changes appear when the workspace is ready.",
   terminal: "Terminal appears when the workspace is ready.",
   review: "Review comments appear when the workspace is ready.",
+  design: "Design appears when the workspace is ready.",
 } as const;
 const NOT_READY: Partial<WorkspaceAvailability>[] = [
   { state: "setting_up" }, { state: "starting" }, { state: "waking" }, { state: "stopping" }, { state: "stopped" },

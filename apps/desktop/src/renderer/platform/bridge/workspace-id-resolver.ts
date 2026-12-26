@@ -1,6 +1,7 @@
 
 import type { Workspace } from "../git";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import { cloudRepositoryTargets } from "./cloud-repository-routing";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { runtimeExecutionKey, type RuntimeClient } from "./ws-client";
 import { requestWorkspaceList } from "./workspace-bridge";
@@ -64,7 +65,12 @@ export async function resolveBridgeWorkspaceIdForCwd(
 ): Promise<string | null> {
   if (isRemoteDestinationValue(cwd)) return null;
   const cloud = parseCloudWorkspaceKey(cwd);
-  if (cloud) return cloudWorkspaceKey(cloud);
+  if (cloud) {
+    // One repository of a workspace of several is a target of its own: without its folder, a path in it would be
+    // looked for in the project folder. Any other folder belongs to the workspace as a whole.
+    const workspace = cloudWorkspaceKey(cloud), folder = `${workspace}/${cloud.relativePath}`;
+    return cloudRepositoryTargets(workspace).includes(folder) ? folder : workspace;
+  }
   const cached = workspaceIdForCwd(cwd, lookupFor(bridge).rows);
   if (cached) return cached;
   const fresh = await refillBridgeWorkspaces(bridge);

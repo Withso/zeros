@@ -1,13 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import { getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles } from "../../git/state";
 import { hostServeSteps, serveHost } from "../serve";
 import {
-  cleanUpHostProcesses, connectController, createRequest, git, gitWorktrees, provisioned, remoteRequest, spawnHostProcess, stopAfterTest,
+  cleanUpHostProcesses, connectController, createRequest, git, gitWorktrees, KILLED, provisioned, remoteRequest, spawnHostProcess, stopAfterTest,
 } from "./host-process-fixtures";
-import { describeDirectHost } from "./profile-fixtures";
 
 const CHILD = path.join(__dirname, "fixtures", "host-crash-child.ts");
 
@@ -21,7 +20,7 @@ const POINTS = [
   { point: "restore-work-applied", folder: true }, { point: "last-note", folder: true, restores: true },
 ];
 
-describeDirectHost("a host killed while it archives a workspace or brings it back", () => {
+describe("a host killed while it archives a workspace or brings it back", () => {
   for (const { point, folder, restores = point.startsWith("restore") } of POINTS) it(`finishes a ${restores ? "restore" : "archive"} after SIGKILL at ${point}`, async () => {
     const world = provisioned({ capabilities: ["read", "create-workspace", "edit"] });
     const start = async () => {
@@ -59,7 +58,7 @@ describeDirectHost("a host killed while it archives a workspace or brings it bac
     const { client, principal } = await connectController(socketPath, world.identity, world.issued);
     const request = at(principal, restores ? "workspace.restore" : "workspace.archive");
     client.send({ type: "operate", id: "it", ...request });
-    expect(await host.exited).toBe("SIGKILL");
+    expect(await host.exited).toBe(KILLED);
     await client.done;
     expect(client.frames.find(frame => frame.type === "result")).toBeUndefined();
     expect(fs.existsSync(checkout)).toBe(folder);

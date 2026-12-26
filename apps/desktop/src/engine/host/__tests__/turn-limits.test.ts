@@ -10,7 +10,6 @@ import { RealHostEnginePort } from "../engine-port";
 import { HostHandouts } from "../handouts";
 import { hasRoom, hostTurnLimits, type OpenTurn } from "../turn-limits";
 import { peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const GB = 2 ** 30, LIMITS = { running: 8, open: 16 };
 vi.mock("../turn-limits", async load => ({ ...await load<object>(), hostTurnLimits: vi.fn(() => ({ running: 8, open: 16 })) }));
@@ -84,7 +83,7 @@ async function world() {
 }
 
 describe("agents that start on a busy computer", () => {
-  itDirectHost("begin once one of the eight waits for an answer, and once somebody else has none", async () => {
+  it("begin once one of the eight waits for an answer, and once somebody else has none", async () => {
     const w = await world();
     for (let n = 0; n < 8; n++) expect(await w.start("arun")).toBe("started");
     await vi.waitFor(() => expect(w.sessions).toHaveLength(8), wait);
@@ -108,7 +107,7 @@ describe("agents that start on a busy computer", () => {
     await vi.waitFor(() => expect(w.sessions).toHaveLength(11), wait);
   }, 60_000);
 
-  itDirectHost("begin while one of the eight waits for a yes for work on another computer", async () => {
+  it("begin while one of the eight waits for a yes for work on another computer", async () => {
     const w = await world(), asking = randomUUID();
     const asks = vi.spyOn(HostHandouts.prototype, "asks").mockImplementation(chatId => chatId === asking);
     cleanups.push(() => asks.mockRestore());

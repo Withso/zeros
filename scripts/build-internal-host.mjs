@@ -1,10 +1,11 @@
 import { build } from "esbuild";
 import { tmpdir } from "node:os";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
+import { hostLauncher } from "./internal-release/host-launcher.mjs";
 import { builtPlace } from "./internal-release/place.mjs";
 import { withoutClaudeLibrary } from "./packages/claude-library.mjs";
 import { sqliteForArm64Linux } from "./packages/native.mjs";
@@ -105,32 +106,12 @@ const inputs = Object.keys(built.metafile.inputs);
 // For a public package: what is in here, with the two libraries that lie beside the bundle (scripts/packages/build.mjs).
 if (process.env.ZEROS_BUNDLE_INPUTS) writeFileSync(process.env.ZEROS_BUNDLE_INPUTS, JSON.stringify([...inputs, relative(".", binding), relative(".", require.resolve("node-pty"))]), { flag: "wx" });
 if (inputs.some(file => /\/__tests__\/|\/remote-hosts\/driver\//.test(file))) throw Error("Unexpected test module");
-const runtimeFiles = ["claude", "codex"].map(name => internalHostRuntimeFile(name));
-const executables = [...runtimeFiles, cursorFiles.ripgrep, cursorFiles.sandbox];
+const executables = [...["claude", "codex"].map(name => internalHostRuntimeFile(name)), cursorFiles.ripgrep, cursorFiles.sandbox];
 const app = built.outputFiles[0].contents;
-const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 assets["host.cjs"] = app;
 // Every agent session's provider process starts under this supervisor; it imports only Node built-ins.
 assets["host-process-supervisor.mjs"] = readFileSync("apps/desktop/src/engine/agents/containment/host-process-supervisor.mjs");
-const message = JSON.stringify(["zeros.internal.host.v1", process.platform, process.arch, ...Object.values(assets).map(sha)]);
-const signature = sign(null, Buffer.from(message), privateKey).toString("base64");
-const launcher = `#!/usr/bin/env node
-const {join} = require("node:path");
-const {createHash, verify, createPublicKey} = require("node:crypto");
-const {lstatSync, readFileSync} = require("node:fs");
-function digest(name) {
-  const file = join(__dirname, name);
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) throw Error("Missing host file " + name);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > (${JSON.stringify(runtimeFiles)}.includes(name) ? 512 : 128) * 1024 * 1024) throw Error("Invalid host file");
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
-}
-const key = createPublicKey({format:"der",type:"spki",key: Buffer.from("${publicKey.export({ format: "der", type: "spki" }).toString("base64")}","base64")});
-const manifest = JSON.stringify(["zeros.internal.host.v1",process.platform,process.arch,...${JSON.stringify(Object.keys(assets))}.map(digest)]);
-if (process.versions.node.split(".")[0] !== "24" || !verify(null, Buffer.from(manifest), key, Buffer.from("${signature}", "base64")))
-  throw Error("Incompatible platform or damaged host");
-require("./host.cjs");
-`;
+const launcher = hostLauncher(process.platform, process.arch, Object.entries(assets).map(([name, bytes]) => [name, sha(bytes)]));
 mkdirSync(out, { mode: 0o700 });
 for (const [name, bytes] of Object.entries({ ...assets, "zeros.cjs": launcher })) {
   writeFileSync(join(out, name), bytes, { flag: "wx", mode: name === "zeros.cjs" || executables.includes(name) || name === "spawn-helper" ? 0o700 : 0o600 });

@@ -4,6 +4,8 @@ import { expect } from "@playwright/test";
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", WORKSPACE = "22222222-2222-4222-8222-222222222222", ME = "33333333-3333-4333-8333-333333333333";
 const CHATS = [["44444444-4444-4444-8444-444444444444", "Read the logs"], ["55555555-5555-4555-8555-555555555555", "Fix the login"]];
 
+const PICTURE = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAPklEQVR42u3VsQkAIAwAwczpTG4aSGetK9gEUhz8ANd9ZJ1RBRAQEBDQJ2jt2xoQEBAQEFA3yO2BgICAhvQADAd3YoluBF8AAAAASUVORK5CYII=", SHOWN = { attachmentId: "77777777-7777-4777-8777-777777777777", name: "login.png", mimeType: "image/png", size: 119 };
+
 /** The app's real window, started again and again, with a stand-in for main and for a computer that answers when the test says so. */
 export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   const errors = [], dir = process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR;
@@ -19,7 +21,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
       organizations: [{ id: ME.replace(/3/g, "6"), slug: "personal", name: "Personal", logo: null, role: "owner", isPersonal: true, isDefault: true, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }] } });
     return route.fulfill({ status: 404, headers, json: {} });
   });
-  await page.addInitScript(({ HOST, WORKSPACE, ME, CHATS }) => {
+  await page.addInitScript(({ HOST, WORKSPACE, ME, CHATS, PICTURE, SHOWN }) => {
     // How the next start goes: when the computer answers, if ever, and what this device kept of it.
     const plan = JSON.parse(globalThis.localStorage.getItem("test:plan") ?? '{"after":0,"kept":false}'), listeners = new Set();
     let connected = plan.after === 0, state = null, begun = false;
@@ -36,17 +38,32 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
     const chats = CHATS.map(([chatId, title], n) => ({ chatId, title, agentId: "codex", updatedAt: n + 1 }));
     const reads = {
       "workspace.list": () => ({ workspaces: [row] }), "workspace.get": () => row, "chats.list": () => ({ chats }),
-      "messages.window": ({ chatId }) => ({ chatId, entries: [], hasOlder: false }),
-      "session.operations": () => ({ operations: [...Object.keys(reads), "chats.upsert"].map(operation => ({ operation, revision: 1, state: "available" })) }),
+      "messages.window": ({ chatId }) => ({ chatId, entries: plan.files ? [{ seq: 1, turnId: ME, recordedAt: 1, kind: "user", text: "Why does the button jump?", sender: { accountId: null, controllerId: HOST, operationId: ME, name: null } }, { seq: 2, turnId: ME, recordedAt: 2, kind: "done", stopReason: "end_turn" }] : [], hasOlder: false }),
+      ...(plan.files && {
+        "chats.attachments": ({ operationIds }) => ({ messages: operationIds.includes(ME) ? [{ operationId: ME, files: [SHOWN] }] : [] }),
+        "chats.attachment": ({ attachmentId, offset, maxBytes }) => {
+          const letters = attachmentId === SHOWN.attachmentId ? PICTURE : there()[attachmentId]?.base64, bytes = letters === undefined ? null : globalThis.atob(letters);
+          return bytes && { attachmentId, digest: "d".repeat(64), size: bytes.length, offset, encoding: "base64", base64: globalThis.btoa(bytes.slice(offset, offset + maxBytes)) };
+        },
+      }),
+      "session.operations": () => ({ operations: [...Object.keys(reads), "chats.upsert", ...(plan.files ? ["chats.attach", "chats.detach"] : [])].map(operation => ({ operation, revision: 1, state: "available" })) }),
       "agents.list": () => ({ checkedAt: 1, agents: [{ provider: "claude", installed: { version: "2.1.0", supported: true }, runtime: { source: "installed", version: "2.1.0", supported: true }, signIn: "signed-in", allowed: true, unavailable: [],
         models: [{ id: "opus", name: "Claude Opus 5.6" }], permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] }] }),
+    };
+    // The files that came to the computer since.
+    const there = () => JSON.parse(globalThis.sessionStorage.getItem("test:there") ?? "{}");
+    const operate = ({ operation, params: { attachmentId, name, size, offset, base64 } }) => {
+      if (operation !== "chats.attach") return { ok: false, reason: "not-available" };
+      if (offset + globalThis.atob(base64).length < size) return ok({ attachmentId, state: "receiving", received: 0 });
+      globalThis.sessionStorage.setItem("test:there", JSON.stringify({ ...there(), [attachmentId]: { name, base64 } }));
+      return ok({ attachmentId, state: "attached" });
     };
     // What main keeps sealed.
     const sealed = JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}");
     const prompts = ({ chatId, action }) => {
-      if (action.do === "draft") return { text: sealed[chatId] ?? null };
+      if (action.do === "draft") return { text: sealed[chatId]?.text ?? null, ...(sealed[chatId]?.files && { files: sealed[chatId].files }) };
       if (action.do !== "keep-draft") return { prompts: [], failed: [], deviceId: WORKSPACE };
-      if (action.text) sealed[chatId] = action.text;
+      if (action.text || action.files) sealed[chatId] = { text: action.text, files: action.files };
       else delete sealed[chatId];
       globalThis.sessionStorage.setItem("test:sealed", JSON.stringify(sealed));
       return { text: null };
@@ -57,7 +74,12 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
     const commands = {
       remote_hosts_feature: ({ enabled }) => { if (enabled) globalThis.setTimeout(say); return { enabled }; }, remote_hosts_list: () => { if (!begun) begin(); return { enabled: true, hosts: hosts() }; }, remote_hosts_mac_access: () => null,
       remote_hosts_connect: () => ({ ok: connected }), remote_hosts_open_workspace: () => connected ? ok({ scope }) : { ok: false, reason: "not-connected" },
-      remote_hosts_read: ({ operation, params }) => !connected ? { ok: false, reason: "not-connected" } : reads[operation] ? ok(reads[operation](params)) : { ok: false, reason: "not-available" },
+      remote_hosts_read: ({ operation, params }) => {
+        if (!connected || !reads[operation]) return { ok: false, reason: connected ? "not-available" : "not-connected" };
+        const answer = reads[operation](params);
+        return answer ? ok(answer) : { ok: false, reason: "failed" };
+      },
+      remote_hosts_operate: operate,
       remote_hosts_history: ({ do: kind }) => kept[kind] && plan.kept ? ok(kept[kind]) : { ok: false, reason: "not-available" },
       remote_hosts_prompts: asked => ok(prompts(asked)), remote_hosts_pairings: () => ok({ pairings: [], pending: [] }), remote_hosts_resync: () => ok(), remote_hosts_pending: () => ok({ requests: [] }), remote_hosts_uncertain: () => ok({ sends: [], unreadable: 0, pairing: "a" }),
       keychain_get: () => null, app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
@@ -67,7 +89,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
       on: (name, listener) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
       invoke: async (name, args = {}) => { if (!commands[name]) throw new Error(`${name} is unavailable`); return globalThis.structuredClone(commands[name](args) ?? null); },
     };
-  }, { HOST, WORKSPACE, ME, CHATS });
+  }, { HOST, WORKSPACE, ME, CHATS, PICTURE, SHOWN });
   const plan = next => page.evaluate(plan => globalThis.localStorage.setItem("test:plan", JSON.stringify(plan)), next);
   const tab = page.locator("[data-title-bar] [role=tab]").first();
 
@@ -119,7 +141,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   await page.reload();
   await expect(header("Read the logs")).toBeVisible({ timeout: 20_000 });
   const box = page.getByRole("textbox", { name: "Message" }), text = "What fails there", first = "Look at the tests first";
-  const kept = () => page.evaluate(() => Object.values(JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}")).sort());
+  const kept = () => page.evaluate(() => Object.values(JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}")).map(({ text }) => text).sort());
   await box.click();
   await page.keyboard.type(text);
   await header("Read the logs").click();
@@ -148,6 +170,47 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   await expect(header("Read the logs")).toBeVisible({ timeout: 20_000 });
   await expect(box).toHaveText("");
   check("What was taken out of the box doesn't come back", true);
+
+  // Files: in a message that is there, and in the one that is being written.
+  await plan({ after: 0, kept: false, files: true });
+  await page.reload();
+  const thumb = page.getByRole("button", { name: "Preview login.png", exact: true });
+  await expect(thumb).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Open login.png" })).toBeVisible();
+  await expect(header("Add attachment")).toBeVisible();
+  await expect(tab).not.toHaveText(/Connecting|Offline/, { timeout: 20_000 });
+  await box.click();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.keyboard.press("Meta+U")]);
+  await chooser.setFiles([{ name: "plan.png", mimeType: "image/png", buffer: Buffer.from(PICTURE, "base64") }]);
+  const pill = box.locator("[data-attachment-pill]");
+  await expect(pill).toHaveText("plan.png");
+  await page.keyboard.type("Like this");
+  const written = () => page.evaluate(() => Object.values(JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}")).find(({ files }) => files));
+  await expect.poll(written).toMatchObject({ text: expect.stringContaining("Like this"), files: [{ name: "plan.png" }] });
+  await shot("files-before");
+  await page.reload();
+  await expect(pill).toHaveText("plan.png", { timeout: 20_000 });
+  await expect(pill).not.toHaveAttribute("aria-busy", "true");
+  await box.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await expect.poll(written).toMatchObject({ text: expect.stringContaining("Like this!"), files: [{ name: "plan.png" }] });
+  await page.reload();
+  await expect(pill).toHaveText("plan.png", { timeout: 20_000 });
+  await expect(box).toContainText("Like this!");
+  check("A file in the box is still there after the app was closed, one more letter, and closed again", true);
+  await thumb.click();
+  const picture = page.getByRole("dialog").getByRole("img");
+  await expect(picture).toBeVisible();
+  await shot("files-preview");
+  check("A picture that came with a message is shown in the chat, and opens large", await picture.evaluate(image => image.naturalWidth) === 48);
+  await page.keyboard.press("Escape");
+  await expect(picture).toHaveCount(0);
+  await pill.getByRole("button", { name: "Open plan.png" }).click();
+  const opened = page.getByRole("img", { name: "plan.png" });
+  await expect(opened).toBeVisible();
+  await shot("files-open");
+  check("A file in the box opens beside the chat, read from its computer", await opened.evaluate(image => image.naturalWidth) === 48);
   allowed = false;
   await page.reload();
   await expect(tab).not.toHaveText(/Connecting|Offline|Login/, { timeout: 20_000 });

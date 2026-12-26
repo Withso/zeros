@@ -46,7 +46,7 @@ import { CloudAgentHandovers } from "./agent-handovers.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
 import { readBotAgents } from "./bot-options.js";
-import { CloudProjects, migrateProjects } from "./projects.js";
+import { CloudProjects, prepareProjects } from "./projects.js";
 import { organizationCloneToken, organizationSubmoduleRepository } from "./organization-github.js";
 import { readSubmoduleLevel } from "./submodules.js";
 import { CloudGithubHttp, withGithubReadScope } from "./github-http.js";
@@ -1182,9 +1182,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       : (await lifecycleSource(workspace, "computer"))?.credential ?? creatorCheckout(workspace),
     logger: console,
   }) : null;
-  // Data only and idempotent, so it runs whether or not ready copies are on:
-  // projects exist by the time the setting is turned on.
-  if (roles.lifecycle) void migrateProjects(pool).catch(() => console.warn("[cloud-v2] projects migration will retry at the next start"));
+  if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
     ...(providerStop ? { providerStop } : {}),
     ...(recovery ? { recovery } : {}),

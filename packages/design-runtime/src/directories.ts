@@ -12,7 +12,7 @@ export const designDirectoryChangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("rename"), directory, name: z.string().max(4096) }).strict(),
   /** Every file stays; the folder leaves the list and another one becomes active. */
   z.object({ kind: z.literal("hide"), directory }).strict(),
-  /** Back in the list, with the ID it had. It does not become the active folder. */
+  /** Back in the list, with the ID it had, or a new one when another folder has that ID. It does not become the active folder. */
   z.object({ kind: z.literal("restore"), directory }).strict(),
 ]);
 export type DesignDirectoryChange = z.infer<typeof designDirectoryChangeSchema>;
@@ -25,7 +25,7 @@ export const designDirectoryChangeRequestSchema = z.object({
 /** Why nothing changed.
  * - `name`: no Design folder can be called this, or it would lie inside another one.
  * - `ignored`: Git would ignore the folder's files under this name.
- * - `taken`: something with this name is there already; for `restore`, a folder with the same ID.
+ * - `taken`: something with this name is there already.
  * - `gone`: the folder is no longer there, or no longer in the state the change starts from.
  * - `last`: the only Design folder left cannot be hidden.
  * - `busy`: an agent works in this workspace and would go on writing to the old place. */
@@ -35,7 +35,7 @@ export type DesignDirectoryRefusal = z.infer<typeof designDirectoryRefusalSchema
 /** The Design folders of one checkout, as `design.listDirectories` answers. */
 export const designDirectoryListingSchema = z.object({
   directories: z.array(z.string()),
-  /** Folders that were hidden, which `restore` brings back. */
+  /** Folders that `restore` brings back: they were hidden, or they are copies that still have the ID of another folder. */
   hidden: z.array(z.string()),
   directoryIds: z.record(z.string(), z.string()),
   pointer: z.string(),

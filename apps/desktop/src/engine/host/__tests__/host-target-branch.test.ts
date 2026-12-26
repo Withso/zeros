@@ -1,7 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { gitHost } from "./host-git-fixture";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -23,7 +22,7 @@ it("says what a workspace merges into, and changes only that", async () => {
   expect(branches()).toBe(before);
 });
 
-itDirectHost("doesn't say whether another person's own branch exists", async () => {
+it("doesn't say whether another person's own branch exists", async () => {
   const w = await peopleOnOneHost(["arun", "priya"], clean => cleanups.push(clean));
   const arun = await w.workspace("arun"), priya = await w.workspace("priya");
   git(w.checkout(priya), "branch", "hers");

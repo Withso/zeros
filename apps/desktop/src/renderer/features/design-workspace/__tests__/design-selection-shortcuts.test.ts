@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  designLayersShortcut,
   resolveDesignSelectionShortcut,
   type DesignSelectionShortcutEvent,
 } from "../design-selection-shortcuts";
@@ -93,5 +94,12 @@ describe("design selection shortcuts", () => {
         resolveDesignSelectionShortcut(shortcutEvent(overrides), false, true),
       ).toBeNull();
     }
+  });
+
+  it("knows the keys that need a layer, so they can wait for one", () => {
+    const key = (key: string, modifiers: Partial<KeyboardEvent> = {}, code = "") => designLayersShortcut({ ...shortcutEvent({ key, metaKey: false, ...modifiers }), code } as KeyboardEvent);
+    expect([key("d", { metaKey: true }), key("Backspace"), key("g", { metaKey: true }), key("G", { metaKey: true, shiftKey: true }),
+      key("©", { metaKey: true, altKey: true }, "KeyG"), key("A", { shiftKey: true }), key("]"), key("[")]).toEqual(Array(8).fill(true));
+    expect([key("a"), key("z", { metaKey: true }), key("ArrowLeft"), key("c", { metaKey: true }), key("Escape"), key("Backspace", { repeat: true })]).toEqual(Array(6).fill(false));
   });
 });

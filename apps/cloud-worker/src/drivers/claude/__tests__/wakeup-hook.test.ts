@@ -22,6 +22,8 @@ it.each(["loop_wakeup", "schedule_wakeup"] as const)("emits a root %s notice bef
   query.push(result(message.uuid, { uuid: "initial-result" })); await initial; await tick();
   const hook = query.args.options.hooks?.UserPromptSubmit?.[0].hooks[0];
   expect(hook).toBeTypeOf("function");
+  // Without an answer in time Claude would refuse the prompt, and a slow moment of the machine would lose finished work.
+  expect(query.args.options.hooks?.UserPromptSubmit?.[0].timeout).toBeGreaterThanOrEqual(600);
   expect(query.args.options.hooks?.Stop).toBeUndefined();
   const before = events.length;
   const wake = { hook_event_name: "UserPromptSubmit" as const, session_id: nativeId, transcript_path: "/fixture/transcript", cwd: input.cwd, prompt: "Check deployment", source, prompt_id: "native-wake" };

@@ -17,6 +17,7 @@ import { legacySelectedModel } from "../features/agent/legacy-default-models";
 import { samePersistedChat } from "./chat-reconciliation";
 import {
   loadCachedChatsForBoot,
+  readSavedChats,
   loadLegacyActiveChatId,
 } from "./chat-boot-cache";
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
@@ -47,6 +48,7 @@ import {
   loadPersistedUiState,
   schedulePersistUiState,
 } from "./persist-ui-state";
+import { savedCloudPlaces, withCloudPlaces } from "./saved-cloud-places";
 import {
   loadPersistedDrafts,
   persistDraftsNow,
@@ -374,7 +376,9 @@ export type Action =
     };
 
 // Type-guarded: a corrupt localStorage entry falls back to the defaults below.
-const persistedUiState = loadPersistedUiState();
+const savedChats = readSavedChats(), savedUiState = loadPersistedUiState();
+const cloudPlaces = savedCloudPlaces(savedChats, savedUiState, path => !!findProjectForFolder(path, loadProjects()));
+const persistedUiState = withCloudPlaces(savedUiState, cloudPlaces, savedChats);
 
 const persistedDrafts = loadPersistedDrafts();
 const bootChats = [...loadCachedChatsForBoot().map(chat => migratePersistedChat(chat)), ...restoredRemoteChats()];
@@ -584,7 +588,7 @@ const initialState: WorkspaceState = {
   projectGeneration: 0,
   chatComposerDrafts: persistedDrafts.chats,
   editComposerDrafts: persistedDrafts.edits,
-  workbenchByScope: loadScopes(),
+  workbenchByScope: moveRecordKeysMatching(loadScopes(), path => cloudPlaces.has(path), path => cloudPlaces.get(path)!.folder),
 };
 
 // Every surface resolves the active workspace through selectActiveFolder.
@@ -2555,6 +2559,13 @@ export function getTranscriptBenchmarkNavigationState(
     workspaceId: findWorkspaceForFolder(folder, workspaces)?.id ?? null,
     chatId: state.activeChatId,
   };
+}
+
+// The saved chats that told the paths apart leave this Mac's cache now, so what
+// they told is saved even when nothing is clicked before the app closes.
+if (cloudPlaces.size) {
+  schedulePersistUiState(useWorkspaceStore.getState());
+  saveScopes(useWorkspaceStore.getState().workbenchByScope);
 }
 
 // Start reading the boot chat's Local transcript copy before React renders, so

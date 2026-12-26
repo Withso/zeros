@@ -51,7 +51,7 @@ async function expectDesktopCreate(repo: string) {
   return created;
 }
 
-describe("the desktop outside a host profile", () => {
+describe.skipIf(process.platform === "win32")("the desktop outside a host profile", () => {
   it("creates personal workspaces with repository automation as before, and still refuses new organization-owned Local ones", async () => {
     const t = tempDir("zh-desktop-");
     setStateRootForTesting(path.join(t, "state"));

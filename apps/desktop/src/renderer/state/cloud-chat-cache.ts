@@ -1,7 +1,7 @@
 import { removeSetting, setSetting } from "../platform/settings";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { accountPresentationGeneration, CLOUD_CHATS_PRESENTATION_KEY, readAccountPresentation, writeAccountPresentation } from "../platform/account-presentation-cache";
-import { sanitizeCachedChats } from "./chat-boot-cache";
+import { isOwnChatRow, sanitizeCachedChats } from "./chat-boot-cache";
 import { isRemoteChatRow } from "./remote-destination";
 import type { ChatThread } from "./store";
 
@@ -51,7 +51,7 @@ export function persistWorkspaceChatCache(
   if (generation !== accountPresentationGeneration()) return;
   setSetting(
     key,
-    chats.filter((row) => !isCloudWorkspace(row.folder) && !isRemoteChatRow(row)),
+    chats.filter(isOwnChatRow),
   );
   if (owner && restored) {
     const cloud = chats.filter(row => isCloudWorkspace(row.folder) && !isRemoteChatRow(row));

@@ -50,7 +50,7 @@ export type UploadReceipt =
 export class HostCheckoutUploads {
   constructor(private readonly root: string, private readonly now: () => number = Date.now) {}
 
-  /** Null refuses the chunk: another controller's or workspace's id, a changed declaration, a gap, or no room. */
+  /** Null refuses the chunk: another controller's or workspace's id, a changed declaration, a gap, or too many uploads. A full disk throws. */
   receive(declared: UploadDeclaration, offset: number, bytes: Buffer): UploadReceipt | null {
     if (!this.ensureRoot()) return null;
     const sessions = this.sweep();
@@ -61,6 +61,7 @@ export class HostCheckoutUploads {
       if (JSON.stringify(Declared.parse(declared)) !== JSON.stringify(existing)) return null;
     } else {
       if (offset !== 0) return { state: "restart" };
+      if (!this.room(declared.size)) throw Object.assign(new Error("There is no space left for this upload."), { code: "ENOSPC" });
       if (this.crowded(sessions, declared)) return null;
       const temporary = meta + ".tmp";
       writeFileSync(temporary, JSON.stringify(Declared.parse(declared)), { flag: "wx", mode: 0o600 });

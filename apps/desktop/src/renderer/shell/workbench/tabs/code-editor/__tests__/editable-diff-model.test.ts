@@ -48,6 +48,13 @@ describe("editable diff baseline", () => {
       contents: "before\n",
     });
   });
+  it("finds a file of the project folder in a patch that names it from its repository", () => {
+    const patch = "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-before\n+after\n";
+    expect(editableDiffBase(patch, "web/src/app.ts", "after\n", false, "web/")).toEqual({ name: "web/src/app.ts", contents: "before\n" });
+    const renamed = "diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n";
+    expect(editableDiffBase(renamed, "web/new.ts", "same\n", false, "web/")).toEqual({ name: "web/old.ts", contents: "same\n" });
+    expect(() => editableDiffBase(patch, "api/src/other.ts", "after\n", false, "api/")).toThrow();
+  });
   it("refuses binary, deleted and unrelated comparisons", () => {
     expect(() =>
       editableDiffBase(

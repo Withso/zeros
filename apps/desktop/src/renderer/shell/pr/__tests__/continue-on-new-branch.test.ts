@@ -71,6 +71,12 @@ describe("pickContinueNoteChat", () => {
     expect(pickContinueNoteChat(chats, "other", root)).toBe("mine");
     expect(pickContinueNoteChat([], null, root)).toBeNull();
   });
+
+  it("finds the project's chat for one repository of a workspace of several", () => {
+    const project = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const chats = [chat({ id: "project", folder: project }), chat({ id: "other", folder: project.replace(/2$/, "3"), updatedAt: 9 })];
+    expect(pickContinueNoteChat(chats, null, `${project}/web`)).toBe("project");
+  });
 });
 
 describe("stageContinueNote", () => {
@@ -81,6 +87,15 @@ describe("stageContinueNote", () => {
     expect(deliver).toHaveBeenCalledWith("c1", expect.objectContaining({ sourceKey: "continue-note:w1", label: "On a-2" }));
     expect(stageContinueNote({ id: "w2", path: "/repo/.zeros/z" }, input, state)).toBe(false);
     expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the repository that moved in a workspace of several", () => {
+    const project = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const moved = { previousBranch: "zeros/a", branch: "zeros/a-2", baseBranch: "main", conflicts: [] };
+    const state = { chats: [chat({ id: "project", folder: project })], activeChatId: null };
+    const first = (path: string) => { deliver.mockClear(); stageContinueNote({ id: path, path }, moved, state); return deliver.mock.calls[0]![1].text.split("\n")[0]; };
+    expect(first(`${project}/web`)).toBe("The repository in `web/` moved to a new branch.");
+    expect(first(project)).toBe("This workspace moved to a new branch.");
   });
 });
 

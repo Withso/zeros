@@ -6,12 +6,16 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { inPowerShell } from "./internal-release/windows-program.mjs";
 
 const standalone = process.argv[2] === "--standalone";
 assert.equal(process.argv.length, standalone ? 3 : 2, "Expected only [--standalone]");
+// How the records are written, for the first version and for the ones after it: ZEROS_RELEASE_FORMS=2, or 1,2 for the change.
+const forms = (process.env.ZEROS_RELEASE_FORMS ?? "1").split(",");
+const contents = file => { const { payload } = JSON.parse(readFileSync(file, "utf8")); return JSON.parse(payload); };
 const windows = process.platform === "win32";
 const node = windows ? "node.exe" : "node";
-const command = windows ? "zeros.ps1" : "zeros";
+const command = windows ? "zeros.cmd" : "zeros";
 const start = windows ? ["zeros-start.exe"] : [];
 
 const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "host kit "));
@@ -32,7 +36,7 @@ function withDamagedFile(file, check) {
 }
 
 const clean = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, USERPROFILE: dir,
-  ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, ProgramFiles: process.env.ProgramFiles,
+  ...(windows && { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, ProgramFiles: process.env.ProgramFiles,
     ProgramW6432: process.env.ProgramW6432, "ProgramFiles(x86)": process.env["ProgramFiles(x86)"] }) };
 const consumer = standalone ? { ...clean, PATH: clean.PATH.split(delimiter)
   .filter(part => part && !existsSync(join(part, node))).join(delimiter) } : clean;
@@ -41,17 +45,15 @@ const build = (n, name, signer = approved) => {
   const args = ["scripts/build-internal-release.mjs", String(n), folder];
   if (standalone && n <= 2) args.push("--standalone");
   const child = spawnSync(process.execPath, args, {
-    input: signer, encoding: "utf8", timeout: 120_000, env: clean,
+    input: signer, encoding: "utf8", timeout: 120_000, env: { ...clean, ZEROS_RELEASE_FORM: forms[Math.min(n, forms.length) - 1] },
   });
   assert.equal(child.status, 0, "release build");
   return folder;
 };
-const commandLine = script => !standalone ? [process.execPath, "--no-global-search-paths", script]
-    : windows ? [join(clean.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-File", script]
-    : [script];
+const commandLine = (script, args) => !standalone ? [process.execPath, ["--no-global-search-paths", script, ...args]]
+  : windows ? inPowerShell(script, args) : [script, args];
 const invoke = (script, args, expectSuccess) => {
-  const [binary, ...argv] = commandLine(script);
-  const child = spawnSync(binary, [...argv, ...args], {
+  const child = spawnSync(...commandLine(script, args), {
     cwd: dir, env: consumer, encoding: "utf8", timeout: 120_000,
   });
   const action = args[0] === root ? "install" : args[0];
@@ -70,7 +72,7 @@ try {
       consumer.PATH = [tools, consumer.PATH].filter(Boolean).join(delimiter);
     }
     assert.equal(spawnSync("node", ["--version"], { cwd: dir, env: consumer }).error?.code, "ENOENT");
-    const install = join(a, windows ? "install.ps1" : "install");
+    const install = join(a, windows ? "install.cmd" : "install");
     for (const name of [node, "manager.cjs", "NODE-LICENSE", command, ...start]) {
       withDamagedFile(join(a, name), () => {
         const output = invoke(install, [root], false);
@@ -79,13 +81,14 @@ try {
       });
       assert.equal(existsSync(root), false, "Rejected invalid " + name + " before installation");
     }
-    const nextInstaller = join(b, windows ? "install.ps1" : "install");
+    const nextInstaller = join(b, windows ? "install.cmd" : "install");
     writeFileSync(nextInstaller, readFileSync(install));
     invoke(nextInstaller, [root], false);
     assert.equal(existsSync(root), false, "The trusted installer must pin this exact release");
     const receipt = join(a, "bootstrap.json"), record = readFileSync(receipt);
     const altered = JSON.parse(record);
-    altered.signature = (altered.signature.startsWith("a") ? "b" : "a") + altered.signature.slice(1);
+    const signed = altered.signatures?.[0] ?? altered;
+    signed.signature = (signed.signature.startsWith("a") ? "b" : "a") + signed.signature.slice(1);
     writeFileSync(receipt, JSON.stringify(altered));
     invoke(install, [root], false);
     assert.equal(existsSync(root), false);
@@ -149,10 +152,12 @@ try {
   invoke(installed, ["--help"], false);
   writeFileSync(live, saved);
   assert.match(run("--help"), /Zeros internal CLI/);
-  assert.match(run("update", "--automatic"), /disabled/);
+  // On Windows it goes on alone, without a window, and whoever started it hears nothing more.
+  const automatic = ["update", "--automatic", ...(windows ? ["--detached"] : [])];
+  assert.match(run(...automatic), /disabled/);
   const next = build(3, "automatic");
-  const assets = new Set(["update.json", "release.json",
-    ...JSON.parse(JSON.parse(readFileSync(join(next, "release.json"), "utf8")).payload)[4].map(file => file.name)]);
+  const [tag, said, , , listed] = contents(join(next, "release.json")), newer = tag.endsWith(".v2");
+  const assets = new Set(["release.json", ...(newer ? [] : ["update.json"]), ...(newer ? said.files : listed).map(file => file.name)]);
   const feed = createServer((request, response) => {
     const name = request.url.slice(1);
     if (!assets.has(name)) return response.writeHead(404).end();
@@ -162,9 +167,8 @@ try {
   const policy = join(root, "update-policy.json");
   try {
     writeFileSync(policy, JSON.stringify({ enabled: true, port: feed.address().port }), { flag: "wx", mode: 0o600 });
-    const [binary, ...argv] = commandLine(installed);
     const status = await new Promise((resolve, reject) => {
-      const child = spawn(binary, [...argv, "update", "--automatic"], { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
+      const child = spawn(...commandLine(installed, automatic), { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
       child.once("error", reject);
       child.once("close", resolve);
     });

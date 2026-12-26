@@ -185,7 +185,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
     return (await page.locator("[data-remote-create]").innerText()).replace(/\s*\n\s*/g, " | ");
   });
   await step("write the first message and create", async () => {
-    await page.getByRole("textbox", { name: "Prompt" }).fill(promptFor("allow"));
+    await page.locator("[data-remote-create]").getByRole("textbox").fill(promptFor("allow"));
     await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
     await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
     // As on this Mac, the workspace takes the name of its first chat, and the chat the words of its first message.
@@ -557,7 +557,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
 
 /** Create, when the connection ends right after the request left and before its answer. */
 async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "page" | "step" | "commands"> & { settings(): Promise<void> }) {
-  const create = page.locator("[data-remote-create]"), prompt = page.getByRole("textbox", { name: "Prompt" });
+  const create = page.locator("[data-remote-create]"), prompt = create.getByRole("textbox");
   const state = page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first();
   const machine = async (action: "Connect" | "Disconnect", then: string) => {
     await settings();
@@ -567,7 +567,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     await state.getByText(then, { exact: true }).waitFor({ timeout: 20_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click();
   };
-  const openCreate = async () => { if (!await create.or(prompt).first().isVisible()) await page.getByRole("button", { name: /^(Create|New workspace|Create workspace)/ }).first().click(); };
+  const openCreate = async () => { if (!await create.isVisible()) await page.getByRole("button", { name: /^(Create|New workspace|Create workspace)/ }).first().click(); };
   const workspaces = async () => {
     const { hosts } = await commands.remote_hosts_list!({} as never) as { hosts: { hostId: string }[] }, hostId = hosts[0]!.hostId;
     const reply = await commands.remote_hosts_read!({ hostId, operation: "workspace.list", params: {} } as never) as { result?: { workspaces: unknown[] } };
@@ -597,7 +597,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     };
     await create.getByRole("button", { name: "Create", exact: true }).click();
     await page.getByText(/^Waiting for .* It may have made the workspace\.$/).waitFor({ timeout: 20_000 });
-    if (await prompt.inputValue() !== TEXT) throw new Error("The text is gone");
+    if (await prompt.innerText() !== TEXT) throw new Error("The text is gone");
   });
   await step("see that an offline computer can't be chosen", async () => {
     await page.getByRole("button", { name: "Run on" }).click();
@@ -614,7 +614,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     const elsewhere = page.locator("main[aria-labelledby=create-workspace-title]:not([data-remote-create])");
     for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
       if (await elsewhere.isVisible()) throw new Error("Create is set to another place, without the text");
-      const empty = async () => await create.isVisible() && await prompt.inputValue({ timeout: 500 }).catch(() => TEXT) === "" && !await open.isVisible();
+      const empty = async () => await create.isVisible() && (await prompt.innerText({ timeout: 500 }).catch(() => TEXT)).trim() === "" && !await open.isVisible();
       // A toast takes a moment to be drawn.
       if (await empty() && (await page.waitForTimeout(400), await empty())) throw new Error("Create lost the text");
       if (Date.now() > end) throw new Error("It never went on");

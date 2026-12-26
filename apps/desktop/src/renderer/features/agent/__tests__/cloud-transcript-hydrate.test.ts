@@ -15,7 +15,7 @@ import { canApplyTranscriptRead, invalidateTranscriptRequest, isCurrentTranscrip
 import type { AgentMessage, AgentTextMessage } from "../use-agent-session";
 import * as caches from "../../../state/local-transcript-cache";
 import * as presentation from "../local-transcript-presentation";
-import { consumeFreshCloudChat } from "../fresh-cloud-chats";
+import { consumeFreshCloudChat, markFreshCloudChat } from "../fresh-cloud-chats";
 import { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
 import type { TurnInfo } from "@zeros/protocol/turns";
 import { groupMessagesIntoTurns } from "../turn-grouping";
@@ -61,7 +61,7 @@ function harness(backgroundAllowed = true) {
     "loadFlightAdoptOnlyRef", "prebindDirtySessionsRef", "prebindGoalSnapshotsRef", "sendQueueRef", "queueHeldRef",
     "flushBubbleRef", "authPromptsRef", "turnProducedOutputRef", "announcedDirsRef", "promptActivityRef"];
   const context: Record<string, unknown> = {
-    console: { warn: vi.fn() }, BLANK, parseCloudScopedId, isCloudWorkspace, cloudComputerV2: true, HYDRATE_WINDOW: 200,
+    console: { warn: vi.fn() }, BLANK, parseCloudScopedId, cloudWorkspaceKey, isCloudWorkspace, cloudComputerV2: true, HYDRATE_WINDOW: 200,
     cloudRetryAfterMs, retryableCloudRequest,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
     canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => backgroundAllowed,
@@ -146,6 +146,26 @@ describe("cloud transcript replacement", () => {
     await h.reconcile(id);
     expect(slot()?.messages.map(message => message.id)).toEqual(["after-undo"]);
     expect(slot()?.transcriptHistoryState?.revision).toBe(3);
+  });
+});
+
+// The message outbox publishes only into a slot of the message's own workspace (cloud-prompt-runtime.test.ts).
+describe("a cloud chat's first slot", () => {
+  it("names the workspace of a chat that was just created here, before its machine is ready", async () => {
+    markFreshCloudChat(id, folder);
+    const h = harness();
+    await h.hydrate(id);
+    expect(h.read).not.toHaveBeenCalled();
+    expect(slot()).toMatchObject({ cwd: folder, transcriptState: "resident", sessionId: null });
+  });
+  it.each([undefined, "cold" as const])("names it for a chat of an earlier run while its history is still read (slot: %s)", async state => {
+    if (state) useSessionsStore.getState().setSession(id, { ...BLANK, transcriptState: state });
+    void harness().hydrate(id);
+    expect(slot()).toMatchObject({ cwd: folder, transcriptState: "loading" });
+  });
+  it("leaves the folder of a Local chat to its session", async () => {
+    void harness().hydrate("local-chat");
+    expect(useSessionsStore.getState().sessions["local-chat"]?.cwd).toBeNull();
   });
 });
 

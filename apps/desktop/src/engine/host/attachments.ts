@@ -5,6 +5,7 @@ import {
 } from "../../../shared/remote-attachment-contract";
 import type { HostWorkspaceBindings } from "./bindings";
 import type { AttachedFile, AttachmentPlace, HostCheckoutAttachments } from "./checkout-attachments";
+import { noSpaceLeft } from "./file-problem";
 import { withImmediate } from "./host-db";
 import { sameSender, type HostSender } from "./prompt-queue";
 
@@ -50,8 +51,11 @@ export class HostAttachments {
     }
     const row = this.row(attachmentId)!;
     // Also a full disk, or a file taken away while it was written: nothing of it is left there.
-    const progress = await this.files.receive(at, sender.controllerId, fileOf(row), offset, Buffer.from(piece.base64, "base64"), authorize).catch(() => null);
+    let full: unknown;
+    const progress = await this.files.receive(at, sender.controllerId, fileOf(row), offset, Buffer.from(piece.base64, "base64"), authorize)
+      .catch((error: unknown) => { if (noSpaceLeft(error)) full = error; return null; });
     if (!progress && !known) this.forget(attachmentId);
+    if (full) throw full;
     if (progress?.state !== "attached") return progress;
     if (this.db.prepare("UPDATE host_attachments SET placed = 1 WHERE attachment_id = ?").run(attachmentId).changes) return progress;
     // Taken away while its last piece was on its way.

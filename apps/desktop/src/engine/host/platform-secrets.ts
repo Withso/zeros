@@ -164,7 +164,8 @@ export function dpapi(method: "Protect" | "Unprotect", data: Buffer): Buffer {
   const root = process.env.SystemRoot;
   if (process.platform !== "win32" || !root || !/^[a-z]:\\Windows$/i.test(root)) throw new Error("dpapi-unavailable");
   const bin = path.join(root, "System32");
-  const script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Security;" +
+  // Loaded without a command of PowerShell's own: see windows-profile.ts.
+  const script = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a');" +
     "$bytes=[Convert]::FromBase64String([Console]::In.ReadToEnd());" +
     "try { $result=[Security.Cryptography.ProtectedData]::" + method + "($bytes,$null,'CurrentUser') }" +
     // PowerShell wraps a method's exception, so look through the chain.

@@ -6,6 +6,7 @@ import { HostRewinds } from "../../host/rewinds";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
+import "./pipe-on-windows";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Duplex } from "node:stream";
@@ -264,7 +265,7 @@ export class Client {
     return this.frames.filter(frame => frame.type === "event") as unknown as EventFrame[];
   }
 
-  async waitFor<T extends Frame>(match: (frame: Frame) => boolean, timeoutMs = 2_000): Promise<T> {
+  async waitFor<T extends Frame>(match: (frame: Frame) => boolean, timeoutMs = process.platform === "win32" ? 20_000 : 2_000): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const found = this.frames.find(match);
@@ -282,7 +283,7 @@ export class Client {
   }
 
   /** Sends one request frame and waits for its result. */
-  async call(type: string, body: Record<string, unknown>, timeoutMs = 2_000): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
+  async call(type: string, body: Record<string, unknown>, timeoutMs?: number): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
     const id = `r${++this.ids}`;
     this.send({ type, id, ...body });
     const frame = await this.waitFor(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);

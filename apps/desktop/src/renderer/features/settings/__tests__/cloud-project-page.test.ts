@@ -84,4 +84,16 @@ describe("a cloud project's page", () => {
     expect(page).toContain("Clone to this Mac");
     expect(page).toContain("Local workspaces use one repository at a time.");
   });
+
+  it("never takes a Cloud workspace's address for a folder on this Mac", () => {
+    const url = "https://github.com/withso/zeros.git";
+    const cloud = { ...folder("cloud", url), repoRoot: "cloud://11111111-1111-4111-8111-111111111111/withso%2Fzeros" };
+    expect(macFolderFor([cloud], "withso/zeros")).toBeNull();
+    const only = render(project({ canEdit: false }), [cloud]);
+    expect(only).not.toContain("cloud://");
+    expect(only).not.toContain("Folder settings");
+    // The person's own folder shows even when the Cloud row is listed first.
+    expect(macFolderFor([cloud, folder("zeros", url)], "withso/zeros")?.id).toBe("zeros");
+    expect(render(project({ canEdit: false }), [cloud, folder("zeros", url)])).toContain("/Users/me/zeros");
+  });
 });

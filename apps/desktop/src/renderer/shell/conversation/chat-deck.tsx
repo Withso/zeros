@@ -15,6 +15,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { cn } from "../../shared/ui/cn";
 import {
+  type ChatThread,
   selectActiveFolder,
   useActivePage,
   useWorkspaceStore,
@@ -234,29 +235,16 @@ export function ChatDeck({
             )}
             aria-hidden={!isActive}
           >
-            <ChatView
-              chatId={chat.id}
-              surfaceActive={isActive}
+            <RetainedChat
+              chat={chat}
+              isActive={isActive}
               preparing={!readOnly && preparedChatId === chat.id && !isActive}
               readOnly={readOnly}
-              // An unfocused split pane's composer is its Ask pill.
               paneId={paneId}
-              composerReplacement={
-                historyWorkspace ? (
-                  <WorkspaceHistoryBar
-                    key={historyWorkspace.id}
-                    workspace={historyWorkspace}
-                    surfaceActive={isActive}
-                  />
-                ) : !historyWorkspace && isNoCreatorFolder(chat.folder) ? (
-                  // Archived wins; a workspace with no Creator comes before the read-only line (owner decision).
-                  <NoCreatorBar folder={chat.folder} surfaceActive={isActive} />
-                ) : reader ? (
-                  <TeamSharingReadOnlyBar folder={chat.folder} surfaceActive={isActive} />
-                ) : remote && remoteActive ? (
-                  <RemoteChatDock key={chat.id} chat={chat} surfaceActive={isActive} paneId={paneId} />
-                ) : null
-              }
+              historyWorkspace={historyWorkspace}
+              noCreator={!historyWorkspace && isNoCreatorFolder(chat.folder)}
+              reader={reader}
+              remoteDock={remote && remoteActive}
             />
           </div>
         );
@@ -265,3 +253,40 @@ export function ChatDeck({
     </>
   );
 }
+
+// Build replacement bars inside the memo boundary so an unrelated pane
+// selection also leaves remote and read-only transcripts alone.
+const RetainedChat = React.memo(function RetainedChat({
+  chat, isActive, preparing, readOnly, paneId, historyWorkspace, noCreator, reader, remoteDock,
+}: {
+  chat: ChatThread;
+  isActive: boolean;
+  preparing: boolean;
+  readOnly: boolean;
+  paneId: string;
+  historyWorkspace: Workspace | null | undefined;
+  noCreator: boolean;
+  reader: boolean;
+  remoteDock: boolean;
+}) {
+  return (
+    <ChatView
+      chatId={chat.id}
+      surfaceActive={isActive}
+      preparing={preparing}
+      readOnly={readOnly}
+      paneId={paneId}
+      composerReplacement={
+        historyWorkspace ? (
+          <WorkspaceHistoryBar key={historyWorkspace.id} workspace={historyWorkspace} surfaceActive={isActive} />
+        ) : noCreator ? (
+          <NoCreatorBar folder={chat.folder} surfaceActive={isActive} />
+        ) : reader ? (
+          <TeamSharingReadOnlyBar folder={chat.folder} surfaceActive={isActive} />
+        ) : remoteDock ? (
+          <RemoteChatDock key={chat.id} chat={chat} surfaceActive={isActive} paneId={paneId} />
+        ) : null
+      }
+    />
+  );
+});

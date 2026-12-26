@@ -15,7 +15,7 @@ import type { z } from "zod";
 import {
   RemoteAccessPauseSchema, RemoteMachineDetailSchema, RemoteMachineListSchema, type RemoteMachinePersonSchema, type RemoteMachineSettingsSchema,
 } from "@zeros/protocol/remote-machines";
-import { RemotePullRequestStateSchema, type RemotePullRequestAction, type RemotePullRequestLook } from "@zeros/protocol/remote-github";
+import { RemotePullRequestStateSchema, type RemotePullRequestAction, type RemoteGithubSourcesLook, type RemotePullRequestLook } from "@zeros/protocol/remote-github";
 import { getSession, type AuthUser } from "../auth/auth-store";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
 import { cloudRequestCensus } from "../../platform/cloud-request-census";
@@ -321,6 +321,8 @@ export const controlPlane = {
   setRemoteAccessPause: async (paused: boolean) => RemoteAccessPauseSchema.parse(await request<unknown>("PUT", "/v1/remote-hosts/pause", { paused, reason: null })),
   /** The pull request of one workspace's branch there, as this person sees it on GitHub. */
   remotePullRequest: async (look: RemotePullRequestLook) => RemotePullRequestStateSchema.parse(await request<unknown>("POST", "/v1/remote-hosts/pull-request", look)),
+  /** What a new workspace there can go on with, as this person sees it on GitHub. Its answer is Cloud's (cloud-source-direct.ts). */
+  remoteGithubSources: (look: RemoteGithubSourcesLook) => request<unknown>("POST", "/v1/remote-hosts/github-sources", look),
   /** Its answer is Cloud's for the same operation (cloud-github-pr.ts). */
   remotePullRequestAct: async (action: RemotePullRequestAction) => (await request<{ result: unknown }>("POST", "/v1/remote-hosts/pull-request/act", action)).result,
   setMachineRules: (machineId: string, change: z.input<typeof RemoteMachineSettingsSchema>) =>

@@ -211,6 +211,11 @@ export function filterSidebarWorkspaces(
 const finite = (value: number | null | undefined) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
+/** Since when a workspace exists. Another computer doesn't say; its last activity stands in. */
+export function workspaceCreatedAt(workspace: Workspace): number {
+  return finite(workspace.createdAt) || finite(workspace.lastActiveAt);
+}
+
 export function workspaceUpdatedAt(workspace: Workspace, activeAt?: number): number {
   return Math.max(finite(workspace.createdAt), finite(workspace.lastActiveAt), finite(activeAt));
 }
@@ -233,7 +238,7 @@ export function sidebarWorkspaceComparator(args: {
     }
     // Name reads A→Z by default; the direction flips it.
     if (sort === "name") return sign * label(a).localeCompare(label(b), undefined, { sensitivity: "base", numeric: true });
-    const at = (workspace: Workspace) => sort === "created" ? finite(workspace.createdAt) : workspaceUpdatedAt(workspace, activeAt(workspace));
+    const at = (workspace: Workspace) => sort === "created" ? workspaceCreatedAt(workspace) : workspaceUpdatedAt(workspace, activeAt(workspace));
     return sign * (at(b) - at(a));
   };
 }

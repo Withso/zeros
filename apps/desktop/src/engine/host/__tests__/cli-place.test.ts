@@ -105,7 +105,7 @@ it("signs somebody who may not connect computers out again, says so and keeps no
 
 it("asks for a login's phrase only while no key of it is stored", async () => {
   const { home, lines, run } = await signsIn(() => Response.json({ machines: [] }));
-  const { runCliAccount } = await import("../../../cli-account"), store = { platform: "linux" as const, exists: () => false }, phrase = "synthetic phrase for tests";
+  const { runCliAccount } = await import("../../../cli-account"), store = process.platform === "win32" ? { platform: "win32" as const, dpapi: (_: "Protect" | "Unprotect", data: Buffer) => Buffer.from(data.map(byte => byte ^ 0x5a)) } : { platform: "linux" as const, exists: () => false }, phrase = "synthetic phrase for tests";
   const secret = vi.fn(async () => phrase), key = (verb: string) => runCliAccount(["login", "unlock-key", verb, "--preview", "alpha"], { home, store, secret, out: () => {} });
   expect(await run("login")).toBe(0);
   expect(await key("store")).toBe(0);

@@ -204,8 +204,8 @@ export interface EditAgentContext {
   availableSubagents?: readonly AvailableSubagent[];
   cwd?: string | null;
   originUrl?: string | null;
-  /** As in the chat composer: what the chat's place doesn't take. */
-  without?: UseComposerEditorOpts["without"];
+  /** As in the chat composer, for a chat on another computer. */
+  box?: Pick<UseComposerEditorOpts, "without" | "stageIntoContextGraph" | "discoverSkills" | "onAttachmentsRemoved">;
 }
 
 export const TurnPromptHeader = memo(function TurnPromptHeader({
@@ -524,7 +524,7 @@ function TurnPromptEditor({
     originUrl: agentContext?.originUrl ?? null,
     availableCommands: agentContext?.availableCommands ?? [],
     availableSubagents: agentContext?.availableSubagents,
-    without: agentContext?.without,
+    ...agentContext?.box,
     placeholder: "Edit your message…",
     suggestionPlacement: "caret",
     onSubmit: () => submitRef.current(),
@@ -708,7 +708,7 @@ function TurnPromptEditor({
             className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
           >
             <PromptInputTools className="min-w-0 flex-nowrap gap-1">
-              {!agentContext?.without?.files && <IconButton
+              {!agentContext?.box?.without?.files && <IconButton
                 size="standard"
                 type="button"
                 onClick={() => fileInputRef.current?.click()}

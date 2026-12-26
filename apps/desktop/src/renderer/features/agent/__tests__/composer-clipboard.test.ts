@@ -4,6 +4,8 @@ import {
   prepareClipboardPaste,
   readComposerClipboardHtml,
 } from "../composer-editor/clipboard";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { attachmentOwner } from "../attachment-owner";
 import type { ComposerAttachment } from "../composer-attachments";
 const owner = { runtime: "local", cwd: "/repo" };
 const attachment: ComposerAttachment = {
@@ -146,6 +148,27 @@ it("uses plain full source paths across workspaces, including different remote h
     prepareClipboardPaste(remotePayload, owner)!.slice.content[0].content![1]
       .text,
   ).toContain("cloud:org:workspace");
+});
+
+it("keeps a file on another computer a file in its own workspace, and gives any other place its name alone", () => {
+  const uuid = (n: number) => `66666666-6666-4666-8666-${String(n).padStart(12, "0")}`, ownerOn = (host: number, workspace: number) => attachmentOwner(remoteWorkspaceKey({ hostId: uuid(host), workspaceId: uuid(workspace) }));
+  const computer = ownerOn(1, 1), id = "66666666-6666-4666-8666-000000000001";
+  const there: ComposerAttachment = { ...attachment, contextAttachmentId: id, diskPath: `.context/attachments/${id}/data.jsonl`, owner: computer };
+  const mention = { type: "mention", attrs: { path: "src/a.ts", token: "@src/a.ts", label: "a.ts" } }, [paragraph] = slice.content;
+  const document = { ...slice, content: [{ ...paragraph!, content: [...paragraph!.content, mention] }] };
+  const copied = clipboardPayload(document, () => there, computer);
+  expect(copied.text).toBe("read data.jsonl please@src/a.ts");
+  expect(prepareClipboardPaste(copied, computer)!.attachments).toMatchObject([{ contextAttachmentId: id, diskPath: there.diskPath }]);
+  const said = (payload: typeof copied, to: typeof owner) => {
+    const pasted = prepareClipboardPaste(payload, to)!;
+    expect([pasted.attachments, pasted.transfers]).toEqual([[], []]);
+    return pasted.slice.content[0].content!.map(node => (node as { text?: string }).text).join("");
+  };
+  for (const to of [owner, { runtime: "cloud:org:ws", cwd: "cloud://org/ws" }, ownerOn(2, 1), ownerOn(1, 2)]) expect(said(copied, to)).toBe("read data.jsonl please@src/a.ts");
+  // A pill from this computer doesn't say there where its file lies here. Pasted without formatting it does, as in any other app.
+  const here = clipboardPayload(document, () => attachment, owner);
+  expect(said(here, computer)).toBe("read data.jsonl please@src/a.ts");
+  expect(here.text).toContain(`${owner.cwd}/.context/`);
 });
 
 it("copies only selected metadata, preserves pending recovery, and excludes file bytes", () => {
