@@ -48,6 +48,8 @@ export type RemoteArchivedRow = Pick<RemoteWorkspaceListRow, "key" | "hostId" | 
 /** `asked`: what it offers, on this connection. A name that moves reads the rows again, not that. */
 interface Host {
   pairing: string; offers?: ReadonlySet<string>; asked?: boolean; rows?: Listed[]; archived?: Archived[]; reading?: Promise<void>; again?: boolean;
+  /** A message can precede the first list that includes its workspace, or arrive while that list is being read. */
+  pendingWork: Map<string, number>;
   /** Something was taken since this read began: it may still say what was before. */
   outdated?: boolean;
 }
@@ -131,6 +133,7 @@ export class RemoteWorkspaceRows {
   /** The host said who may see these changed. */
   access(hostId: string, removed: readonly string[]): void {
     const host = this.hosts.get(hostId);
+    for (const id of removed) host?.pendingWork.delete(id);
     if (host?.rows) host.rows = host.rows.filter(row => !removed.includes(row.workspaceId));
     if (host?.archived) host.archived = host.archived.filter(row => !removed.includes(row.workspaceId));
     const named = this.named.get(hostId);
@@ -198,13 +201,19 @@ export class RemoteWorkspaceRows {
     this.show();
   }
 
-  /** Someone works there now. */
   worked(hostId: string, workspaceId: string): void {
-    const rows = this.hosts.get(hostId)?.rows;
-    if (!rows) return;
-    if (!rows.some(row => row.workspaceId === workspaceId)) return void this.refresh(hostId);
-    const now = this.deps.now(), newest = rows.reduce((a, b) => b.updatedAt > a.updatedAt ? b : a);
-    this.hosts.get(hostId)!.rows = rows.map(row => row.workspaceId === workspaceId ? { ...row, updatedAt: now } : row);
+    const host = this.of(hostId);
+    if (!host) return;
+    const { rows = [], pendingWork } = host, now = this.deps.now();
+    const listed = rows.some(row => row.workspaceId === workspaceId);
+    if (!listed || host.reading) {
+      pendingWork.delete(workspaceId);
+      pendingWork.set(workspaceId, now);
+      if (pendingWork.size > NAMED_LIMIT) pendingWork.delete(pendingWork.keys().next().value!);
+    }
+    if (!listed) return void this.refresh(hostId);
+    const newest = rows.reduce((a, b) => b.updatedAt > a.updatedAt ? b : a);
+    host.rows = rows.map(row => row.workspaceId === workspaceId ? { ...row, updatedAt: now } : row);
     if (newest.workspaceId !== workspaceId) this.keep(hostId);
     this.show();
   }
@@ -261,6 +270,10 @@ export class RemoteWorkspaceRows {
       ...await asked.get(repository.repositoryId) ?? known.get(repository.repositoryId) ?? { github: null }, updatedAt: before.get(workspaceId)?.updatedAt ?? 0,
     })));
     if (host.outdated || this.hosts.get(hostId) !== host || !this.deps.connected(hostId)) return;
+    for (const row of rows) {
+      row.updatedAt = Math.max(row.updatedAt, host.pendingWork.get(row.workspaceId) ?? 0);
+      host.pendingWork.delete(row.workspaceId);
+    }
     host.rows = rows;
     if (gone) host.archived = gone;
     else if (!archives()) host.archived = undefined;
@@ -283,7 +296,7 @@ export class RemoteWorkspaceRows {
     if (known) return known;
     const pairing = [...this.deps.hosts()].find(host => host.hostId === hostId)?.pairing;
     if (pairing === undefined) return;
-    const host: Host = { pairing };
+    const host: Host = { pairing, pendingWork: new Map() };
     this.hosts.set(hostId, host);
     return host;
   }

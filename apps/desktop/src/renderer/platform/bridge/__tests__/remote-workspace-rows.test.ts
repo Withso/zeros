@@ -26,7 +26,7 @@ const named = (n: number, change: object = {}) =>
 const namedHost = (workspaces: object[], change: object = {}) => ({ hostId: HOST, organizationId: null, savedAt: 95, workspaces, ...change });
 
 function setup(options: { hosts?: RemoteHostView[]; saved?: object[]; names?: object[] } = {}) {
-  const keep = vi.fn();
+  const keep = vi.fn(), updatedAt = vi.fn((_host: string, id: string) => WS.indexOf(id) + 1);
   const state = { names: options.names ?? [], hosts: options.hosts ?? [host()], listed: [workspace(0), workspace(1)], saved: options.saved ?? [], now: 100, archived: [] as RemoteArchivedWorkspace[] };
   const access = { owner: { accountId: "me", name: "Arun" }, visibility: "private" as const };
   state.listed[1] = { ...state.listed[1]!, access };
@@ -34,14 +34,14 @@ function setup(options: { hosts?: RemoteHostView[]; saved?: object[]; names?: ob
   const offers = vi.fn(async () => new Set(["workspace.rename"]));
   const rows = new RemoteWorkspaceRows({
     hosts: () => state.hosts, connected: () => !!state.hosts[0]?.connected && !state.hosts[0].expired, list, source, offers,
-    updatedAt: (_host, id) => WS.indexOf(id) + 1, saved: async () => ({ chats: state.saved }), names: async () => ({ hosts: state.names }), keep, now: () => state.now,
+    updatedAt, saved: async () => ({ chats: state.saved }), names: async () => ({ hosts: state.names }), keep, now: () => state.now,
   });
   const titles = () => rows.view().map(row => row.title);
   const hosts = (change: Partial<RemoteHostView>) => {
     state.hosts = [host(change)];
     rows.hostsChanged([HOST]);
   };
-  return { state, rows, list, source, offers, titles, hosts, keep };
+  return { state, rows, list, source, offers, titles, hosts, keep, updatedAt };
 }
 
 it("reads each computer once for everyone who looks, and keeps its workspaces when it goes off", async () => {
@@ -209,6 +209,69 @@ it("moves a workspace up when someone works there, and reads the list again for 
   state.listed = [...state.listed, workspace(2)];
   rows.worked(HOST, WS[2]!);
   await vi.waitFor(() => expect(titles()).toEqual(["Work 0", "Work 2", "Work 1"]));
+});
+
+it("shows and keeps the first work since the snapshot at its event time, leaving an empty workspace at zero", async () => {
+  const { rows, state, updatedAt, keep } = setup();
+  updatedAt.mockImplementation((_, id) => id === WS[0] ? 50 : 0);
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(rows.view()).toHaveLength(2));
+  state.listed.push(workspace(2));
+  rows.worked(HOST, WS[2]!);
+  state.now = 150;
+  await vi.waitFor(() => expect(rows.view()).toHaveLength(3));
+  expect(rows.view().map(row => [row.title, row.updatedAt])).toEqual([["Work 2", 100], ["Work 0", 50], ["Work 1", 0]]);
+  expect(keep.mock.lastCall![1][0]).toMatchObject({ workspaceId: WS[2], updatedAt: 100 });
+});
+
+it("keeps work that arrives during the first list even when only the next list includes it", async () => {
+  const { rows, state, list, updatedAt, keep } = setup();
+  updatedAt.mockReturnValue(0);
+  let answer!: (listing: RemoteWorkspaceListing) => void;
+  list.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  rows.subscribe(() => {});
+  rows.worked(HOST, WS[2]!);
+  state.now = 150;
+  answer({ workspaces: state.listed });
+  state.listed = [...state.listed, workspace(2)];
+  await vi.waitFor(() => expect(rows.view()[0]).toMatchObject({ workspaceId: WS[2], updatedAt: 100 }));
+  expect(keep.mock.lastCall![1][0]).toMatchObject({ workspaceId: WS[2], updatedAt: 100 });
+});
+
+it("does not roll back work while the list is waiting for repository details", async () => {
+  const { rows, state, source, keep } = setup();
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(rows.view()).toHaveLength(2));
+  let answer!: (source: RemoteRepositorySource) => void;
+  source.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  const reading = rows.refresh(HOST);
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  rows.worked(HOST, WS[0]!);
+  state.now = 150;
+  answer({ github: "acme/web" });
+  await reading;
+  expect(rows.view()[0]).toMatchObject({ workspaceId: WS[0], updatedAt: 100 });
+  expect(keep.mock.lastCall![1][0]).toMatchObject({ workspaceId: WS[0], updatedAt: 100 });
+});
+
+it.each(["remove", "pair again", "lose access"])("forgets unlisted work after %s", async change => {
+  const { rows, state, list, updatedAt, hosts } = setup();
+  updatedAt.mockReturnValue(0);
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(rows.view()).toHaveLength(2));
+  let answer!: (listing: RemoteWorkspaceListing) => void;
+  list.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  rows.worked(HOST, WS[2]!);
+  if (change === "remove") {
+    state.hosts = [];
+    rows.hostsChanged([HOST]);
+  }
+  state.listed.push(workspace(2));
+  if (change === "lose access") rows.access(HOST, [WS[2]!]);
+  else hosts({ pairing: change === "remove" ? "first" : "second" });
+  answer({ workspaces: state.listed });
+  await vi.waitFor(() => expect(rows.view()).toHaveLength(3));
+  expect(rows.view().find(row => row.workspaceId === WS[2])?.updatedAt).toBe(0);
 });
 
 it("lists the workspaces of a computer set up on this Mac where those of the others stand", async () => {
