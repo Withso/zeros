@@ -33,7 +33,7 @@ struct SessionTitleMenu: View {
             }
         } label: {
             let words = Self.words(model)
-            SessionTitleLabel(title: words.title, place: words.place, detail: words.detail, status: model.status(of: model.key.chatID))
+            SessionTitleLabel(title: words.title, repository: words.place, detail: words.detail, status: model.status(of: model.key.chatID))
         }
         .menuOrder(.fixed)
         .accessibilityIdentifier("session-title")
@@ -67,7 +67,8 @@ private struct SessionTitleChats: View {
 /// Two lines in the bar. Bar items don't grow with the text size, so a long press shows them large.
 struct SessionTitleLabel: View {
     let title: String
-    let place: String
+    /// What leads the second line: the repository, or for a new chat its workspace.
+    let repository: String
     let detail: String
     let status: WorkspaceChatStatus
 
@@ -79,9 +80,9 @@ struct SessionTitleLabel: View {
                 Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary)
             }
             HStack(spacing: 5) {
-                if !place.isEmpty { Text(verbatim: place) }
+                if !repository.isEmpty { Text(verbatim: repository) }
                 // Drawn, not written: the contrast audit judges a written dot.
-                if !place.isEmpty, !detail.isEmpty { Circle().frame(width: 2.5, height: 2.5) }
+                if !repository.isEmpty, !detail.isEmpty { Circle().frame(width: 2.5, height: 2.5) }
                 if !detail.isEmpty { Text(verbatim: detail) }
             }
             .font(.footnote).foregroundStyle(ZerosColor.secondary)
@@ -97,7 +98,7 @@ struct SessionTitleLabel: View {
     }
 
     private var spoken: String {
-        [place, detail, SessionChatWords.word(status)].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
+        [repository, detail, SessionChatWords.word(status)].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 

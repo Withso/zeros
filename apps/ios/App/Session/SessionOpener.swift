@@ -84,7 +84,7 @@ struct SessionOpener: View {
         .toolbar {
             if quiet == nil {
                 ToolbarItem(placement: .principal) {
-                    SessionTitleLabel(title: name, place: row?.repository.repositoryName ?? "", detail: detailWords, status: .idle)
+                    SessionTitleLabel(title: name, repository: row?.repository.repositoryName ?? "", detail: detailWords, status: .idle)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { } label: { Label { Text("More") } icon: { Image("lucide-ellipsis") } }.disabled(true)

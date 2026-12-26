@@ -20,6 +20,8 @@ import SwiftUI
     var earlierFailed = false
     /// The newest place of the chat's end. Whether the chat is there is always read from this one.
     var end: SessionTimelineEnd?
+    /// The most room the chat had. The keyboard takes some for a while, which doesn't make a chat a long one.
+    var tallest: CGFloat = 0
     /// Looks once more whether the chat followed its end.
     var following: Task<Void, Never>?
     /// The repeated jumps that bring the chat to where it opens, while rows settle. A jump you ask for ends them.
