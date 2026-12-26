@@ -113,10 +113,9 @@ function commitStep(uncommittedCount: number | null, placement?: "local" | "clou
 }
 
 /** `gh pr create --body` ignores a template, so the agent fills it in. GitHub
- *  accepts these three folders, any letter case, `.md` or `.txt`, and a
- *  `PULL_REQUEST_TEMPLATE/` folder of several; the lookup finds them all. */
+ *  reads one from these three folders only; a copy elsewhere is not this repository's. */
 const TEMPLATE_STEP =
-  "- Look for a pull request template in the repository's root, `docs/` or `.github/` (`git ls-files ':(top,icase)*pull_request_template*'`). If there is one, base the description on it and fill in every section, or say that it does not apply. Tick only checklist items that are true, and leave out notes meant for the author. Of several, use the one that fits this change, else the default. The user's instructions and this repository's instructions for this action come first.";
+  "- Look for a pull request template in the repository's root, `docs/` or `.github/` (`git ls-files ':(top,icase)pull_request_template*' ':(top,icase)docs/pull_request_template*' ':(top,icase).github/pull_request_template*'`). If there is one, base the description on it and fill in every section truthfully. If a section does not apply or was not done, say so, or delete it if the template says to. Tick only checklist items that are true, and leave out notes meant for the author. Of several, use the one that fits this change, else the default. The user's instructions and this repository's instructions for this action come first.";
 
 /** Build the agent-facing PR-creation brief. Pure — no I/O — so it's unit
  *  tested directly. */

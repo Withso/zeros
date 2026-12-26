@@ -221,7 +221,8 @@ describe("the repository's pull request template", () => {
     "is filled in before the PR is created (placement=%s, draft=%s)", (placement, draft) => {
       const out = brief(placement, draft);
       expect(step(out)).toContain("root, `docs/` or `.github/`");
-      expect(step(out)).toContain("fill in every section");
+      expect(step(out)).toContain("fill in every section truthfully");
+      expect(step(out)).toContain("If a section does not apply or was not done, say so, or delete it if the template says to.");
       expect(step(out)).toContain("Tick only checklist items");
       expect(step(out)).toContain("leave out notes meant for the author");
       expect(out.indexOf(step(out))).toBeGreaterThan(out.indexOf("- Review the full PR diff"));
@@ -240,7 +241,7 @@ describe("the repository's pull request template", () => {
     expect(out.endsWith("This repository's instructions for this action:\nDon't use the template.")).toBe(true);
   });
 
-  it("is looked up in every place and spelling GitHub accepts", () => {
+  it("is looked up in every place and spelling GitHub accepts, and nowhere else", () => {
     const lookup = /`git (ls-files [^`]+)`/.exec(step(brief()))![1]!;
     const root = mkdtempSync(join(tmpdir(), "pr-template-"));
     try {
@@ -248,7 +249,10 @@ describe("the repository's pull request template", () => {
         ".github/PULL_REQUEST_TEMPLATE/release.md", ".github/pull_request_template.md", "PULL_REQUEST_TEMPLATE.txt",
         "docs/Pull_Request_Template.md",
       ];
-      for (const file of [...templates, ".github/ISSUE_TEMPLATE/bug.md", "src/app.ts"]) {
+      const others = [
+        ".github/ISSUE_TEMPLATE/bug.md", "third_party/lib/.github/PULL_REQUEST_TEMPLATE.md", "src/pull_request_template.ts",
+      ];
+      for (const file of [...templates, ...others]) {
         mkdirSync(dirname(join(root, file)), { recursive: true });
         writeFileSync(join(root, file), "");
       }
