@@ -148,6 +148,7 @@ describe("SHORTCUT_CATEGORIES", () => {
     // Each pair is told apart by where the keyboard is: a terminal takes ⌘T and
     // ⌘W, the composer takes the arrows. Add a pair only with such a place.
     expect(shared).toEqual({
+      "⌘K": ["command-palette", "clear-terminal"],
       "⌘T": ["new-chat", "new-terminal"],
       "⌘W": ["close-tab", "close-terminal"],
       "⌘←": ["previous-chat", "composer-line-boundary"],
