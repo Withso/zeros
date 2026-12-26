@@ -46,7 +46,6 @@ struct SessionCodeBlock: View {
                 isCopied = true
             } label: {
                 Image(isCopied ? "lucide-check" : "lucide-copy").font(.footnote).foregroundStyle(ZerosColor.quiet)
-                    .contentTransition(.opacity)
                     .frame(width: 44, height: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)

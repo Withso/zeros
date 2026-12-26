@@ -91,7 +91,7 @@ private struct SessionTextRuns {
         let font = intent.contains(.code) ? Font.custom("GeistMono-Regular", fixedSize: 15 * chipUnit)
             : Font.system(size: size, weight: intent.contains(.stronglyEmphasized) ? .semibold : weight)
         words.font = intent.contains(.emphasized) ? font.italic() : font
-        if intent.contains(.strikethrough) { words.swiftUI.strikethroughStyle = .single }
+        if intent.contains(.strikethrough) { words[AttributeScopes.SwiftUIAttributes.StrikethroughStyleAttribute.self] = .single }
         if link != nil { words.foregroundColor = Color("accent-text") }
         return words
     }

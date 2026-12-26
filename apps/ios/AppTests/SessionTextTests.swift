@@ -239,3 +239,43 @@ struct SessionWritingEndTests {
         #expect(SessionWritingEnd.tidied(AttributedString("a *") + half).runs.map(\.inlinePresentationIntent) == [nil, .stronglyEmphasized])
     }
 }
+
+struct SessionTableTests {
+    @Test func widthsOfColumns() {
+        #expect(SessionTableLayout.fitted([100, 50], to: nil) == [100, 50])
+        #expect(SessionTableLayout.fitted([100, 50], to: 200) == [125, 75])
+        #expect(SessionTableLayout.fitted([50, 400], to: 300) == [50, 250])
+        #expect(SessionTableLayout.fitted([200, 220], to: 350) == [140, 210])
+        #expect(SessionTableLayout.fitted([400, 50], to: 300) == [250, 50])
+        #expect(SessionTableLayout.fitted([200, 200, 200], to: 350) == [200, 200, 200])
+        #expect(SessionTableLayout.fitted([400], to: 300) == [300])
+        #expect(SessionTableLayout.fitted([], to: 300) == [])
+    }
+
+    @Test func aSharedTableHasTabsBetweenItsColumns() {
+        #expect(SessionTableText.tabbed([["A", "B"], ["one\ntwo", "3\t4"]]) == "A\tB\none two\t3 4")
+    }
+}
+
+struct SessionWritingFadeTests {
+    @Test func theNewestWordsAreFainter() {
+        func opacity(_ place: Double, faint: Double = 1) -> Double { SessionWritingRenderer.opacity(at: place, shown: 100, faint: faint) }
+        #expect(opacity(101) == 0)
+        #expect(abs(opacity(96) - 0.34) < 0.001)
+        #expect(opacity(85) > 0.5 && opacity(85) < 0.8)
+        #expect(opacity(78) == 1)
+        #expect(opacity(101, faint: 0) == 1 && opacity(96, faint: 0) == 1)
+    }
+}
+
+struct SessionTextSampleTests {
+    @Test func samplesHaveTheFramesParts() throws {
+        for (name, parts) in [("text-15", 7), ("code-16", 5), ("table-17", 2), ("writing-31", 3), ("largest-14", 2)] {
+            let sample = try #require(SessionSample.text(name))
+            let payload = try #require(sample.messages.last?.payload)
+            let row = SessionRow(id: "a", kind: "text", payload: payload, createdAt: nil)
+            guard case .string(let text) = row.fields["text"] else { Issue.record("no text"); continue }
+            #expect(SessionBlock.parse(text) { AttributedString($0) }.count == parts, "\(name)")
+        }
+    }
+}

@@ -47,7 +47,9 @@ struct SessionTableGrid: View {
         let isHead = row == 0
         let color = isHead || column > 0 ? ZerosColor.secondary : ZerosColor.ink
         return SessionText(rows[row][column], style: isHead ? .columnTitle : .cell, color: color)
-            .padding(.horizontal, 12).padding(.vertical, 9)
+            .padding(.vertical, 9).padding(.top, isHead ? 0 : 0.5)
+            // More columns than two stand further apart, so that they read as columns while they scroll.
+            .padding(.leading, 12).padding(.trailing, rows[row].count > 2 ? 34 : 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .overlay(alignment: .top) { if !isHead { ZerosColor.ink.opacity(0.08).frame(height: 0.5) } }
             .background(ZerosColor.ink.opacity(isHead ? 0.05 : 0))
