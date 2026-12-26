@@ -23,6 +23,7 @@ const MAX_MCP_SESSIONS = 8;
 const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_MCP_HEADER_BYTES = 16 * 1024;
 const MAX_CONCURRENT_REQUESTS = 4;
+const MAX_WAITING_TOOL_CALLS = 24;
 
 class McpBodyTooLargeError extends Error {}
 class McpInvalidJsonError extends Error {}
@@ -37,6 +38,9 @@ export interface DesignMcpToolHandler {
     input: unknown,
     signal: AbortSignal,
   ): Promise<CallToolResult>;
+  /** For tools whose call waits for a free place instead of being refused:
+   * what ends the wait, also when the client says nothing. */
+  waitForPlace?(name: string): AbortSignal | undefined;
 }
 
 const EMPTY_INPUT = {
@@ -272,6 +276,8 @@ export class DesignAgentMcpServer {
   private httpServer: http.Server | null = null;
   private activeRequests = 0;
   private activeToolCalls = 0;
+  /** Calls that wait for a place, in the order in which they came. */
+  private readonly waitingToolCalls: (() => void)[] = [];
   private readonly sessions = new Map<string, StreamableHTTPServerTransport>();
   private readonly initializing = new Set<StreamableHTTPServerTransport>();
   private listed = false;
@@ -391,12 +397,7 @@ export class DesignAgentMcpServer {
       return { tools };
     });
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      if (this.activeToolCalls >= MAX_CONCURRENT_REQUESTS) {
-        throw new Error(
-          "Design tool capacity reached; wait for an active request to settle.",
-        );
-      }
-      this.activeToolCalls += 1;
+      await this.takeToolPlace(request.params.name, extra.signal);
       try {
         this.assertActive();
         if (this.options.handler) {
@@ -523,10 +524,45 @@ export class DesignAgentMcpServer {
             throw new Error("Unknown Design tool.");
         }
       } finally {
-        this.activeToolCalls -= 1;
+        this.leaveToolPlace();
       }
     });
     return server;
+  }
+
+  private async takeToolPlace(name: string, signal: AbortSignal): Promise<void> {
+    if (this.activeToolCalls < MAX_CONCURRENT_REQUESTS) {
+      this.activeToolCalls += 1;
+      return;
+    }
+    const waiting = this.waitingToolCalls;
+    const ended = this.options.handler?.waitForPlace?.(name);
+    if (!ended || waiting.length >= MAX_WAITING_TOOL_CALLS) {
+      throw new Error(
+        "Design tool capacity reached; wait for an active request to settle.",
+      );
+    }
+    signal = AbortSignal.any([signal, ended]);
+    signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const take = () => {
+        signal.removeEventListener("abort", leave);
+        resolve();
+      };
+      const leave = () => {
+        waiting.splice(waiting.indexOf(take), 1);
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      waiting.push(take);
+    });
+  }
+
+  /** The place goes to the call that waits longest, before any new one. */
+  private leaveToolPlace(): void {
+    const next = this.waitingToolCalls.shift();
+    if (next) next();
+    else this.activeToolCalls -= 1;
   }
 
   private allowedRequest(
@@ -641,7 +677,7 @@ export class DesignAgentMcpServer {
       response.setHeader("Cache-Control", "no-store");
       response.end(JSON.stringify(result));
     } finally {
-      this.activeToolCalls -= 1;
+      this.leaveToolPlace();
       response.off("close", onClose);
     }
   }

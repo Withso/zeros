@@ -4,7 +4,7 @@ import { designChangeAnswerSchema, designPictureAnswerSchema, designToolErrorSch
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionTools } from "../../agents/session-tools";
 import { closeState, setStateRootForTesting, type Workspace } from "../../git";
 import { runGit } from "../../git/git-exec";
@@ -42,8 +42,8 @@ async function chat(conversationId: string, { workspaceId = "local-main", cwd = 
   const registration = tools.mcpServers[0]!;
   if (registration.transport !== "http") throw new Error("The Design server is not HTTP.");
   await client.connect(new StreamableHTTPClientTransport(new URL(registration.url), { requestInit: { headers: { Authorization: tools.env[DESIGN_AGENT_CAPABILITY_ENV]! } } }));
-  const call = async (name: string, input: object = {}) => {
-    const { content, isError } = await client.callTool({ name, arguments: { ...input } });
+  const call = async (name: string, input: object = {}, signal?: AbortSignal) => {
+    const { content, isError } = await client.callTool({ name, arguments: { ...input } }, undefined, { signal });
     const [first, ...rest] = content as { type: string; text: string; data: string; mimeType: string }[];
     return { isError, text: first!.text, pictures: rest };
   };
@@ -182,4 +182,64 @@ it("works from a folder below the checkout, also through a link, and still answe
   const { tools } = JSON.parse((await agent.call("design_capabilities")).text) as { tools: string[] };
   expect(tools).toEqual(expect.arrayContaining(FOUR));
   expect((await agent.call("design_document_list")).text).toContain("landing/home.html");
+});
+
+describe("when a chat asks for more at once than there are places", () => {
+  let begun: (string | undefined)[], finish: (() => void)[];
+  beforeEach(() => {
+    [begun, finish] = [[], []];
+    const look = vi.spyOn(workspaces.designAgents, "look").mockImplementation(async ({ target }) => {
+      begun.push(target);
+      await new Promise<void>(resolve => { finish.push(resolve); });
+      return `Seen ${target}`;
+    });
+    closing.push(async () => look.mockRestore());
+  });
+  const looks = (count: number) => Array.from({ length: count }, (_, at) => `look ${at}`);
+
+  it("lets its looks wait, and answers all of them", async () => {
+    const agent = await chat("one");
+    const answers = looks(12).map(target => agent.call("design_look", { target }));
+    await vi.waitFor(() => expect(begun).toHaveLength(4));
+    // The older tools have no place in the line.
+    await expect(agent.call("design_document_list")).rejects.toThrow("capacity");
+    for (let at = 0; at < 12; at++) {
+      await vi.waitFor(() => expect(finish.length).toBeGreaterThan(at));
+      expect(begun.length).toBeLessThanOrEqual(at + 4);
+      finish[at]!();
+    }
+    expect((await Promise.all(answers)).map(({ text }) => text)).toEqual(looks(12).map(target => `Seen ${target}`));
+    expect((await agent.call("design_document_list")).text).toContain("landing/home.html");
+  });
+
+  it("drops a look that is called off, or whose turn or chat has ended, before it began", async () => {
+    const agent = await chat("one"), off = new AbortController();
+    agent.tools.beginPrompt!();
+    const refused = (target: string, signal?: AbortSignal) => expect(agent.call("design_look", { target }, signal)).rejects.toThrow();
+    const running = looks(4).map(target => agent.call("design_look", { target }).catch(() => null));
+    await vi.waitFor(() => expect(begun).toHaveLength(4));
+
+    const calledOff = refused("called off", off.signal), ofThisTurn = refused("of this turn");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    off.abort("Stop");
+    await calledOff;
+    agent.tools.cancel!();
+    await ofThisTurn;
+    agent.tools.beginPrompt!();
+    const next = agent.call("design_look", { target: "of the next turn" });
+    await vi.waitFor(() => { finish.forEach(end => end()); expect(begun).toHaveLength(5); });
+    finish[4]!();
+    expect((await next).text).toBe("Seen of the next turn");
+    await Promise.all(running);
+
+    const last = looks(4).map(target => agent.call("design_look", { target }).catch(() => null));
+    await vi.waitFor(() => expect(begun).toHaveLength(9));
+    const ofThisChat = refused("of this chat");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    agent.tools.revoke();
+    await ofThisChat;
+    finish.forEach(end => end());
+    await Promise.all(last);
+    expect(begun).toEqual([...looks(4), "of the next turn", ...looks(4)]);
+  });
 });

@@ -304,6 +304,11 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     ];
   }
 
+  waitForPlace(name: string): AbortSignal | undefined {
+    if (this.options.agents && isDesignAgentTool(name))
+      return AbortSignal.any([this.abort.signal, this.turn.signal]);
+  }
+
   private codeTools(): Tool[] {
     return designCodeToolDefinitions(!!this.options.renderer).filter(
       (tool) => !deferred.has(tool.name),
