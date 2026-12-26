@@ -9,6 +9,9 @@ on:
       tests:
         description: "Only these tests and no release builds, for example: ZerosUITests/LaunchTests ZerosTests"
         type: string
+      share:
+        description: "With the share extension, which is off until project.yml switches it on"
+        type: boolean
   push:
     branches: [main]
     paths:
@@ -40,6 +43,8 @@ jobs:
       - if: ${{ !inputs.tests }}
         run: swift test
       - run: xcodegen generate
+        env:
+          ZEROS_SHARE: ${{ inputs.share && 'YES' || 'NO' }}
       - name: Test Alpha and build both release channels
         env:
           TESTS: ${{ inputs.tests }}

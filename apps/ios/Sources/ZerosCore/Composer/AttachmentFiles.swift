@@ -218,7 +218,7 @@ public actor AttachmentFiles {
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func contents(_ folder: URL) throws -> [URL] {
+    static func contents(_ folder: URL) throws -> [URL] {
         do {
             return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         } catch CocoaError.fileReadNoSuchFile {
