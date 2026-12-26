@@ -28,6 +28,21 @@ describe("remote Create drafts", () => {
     expect(drafts.size()).toBe(1);
   });
 
+  it("reads what an older version wrote, and writes what an older version reads", () => {
+    const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { disk.set(key, value); } };
+    const web = scope("a", "mac1", "web"), key = JSON.stringify(["a", "mac1", "web"]);
+    disk.set(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([[key, "Fix it"]]));
+    const drafts = new RemoteCreateDrafts(storage), choice = { agent: "codex", modelId: "deep", effort: "high" };
+    expect(drafts.get(web)).toEqual({ text: "Fix it" });
+    drafts.set(web, { text: "Fix it", choice });
+    drafts.flush();
+    // It takes the first four of a row: name, text, files, and since when they wait. The last one only as a number.
+    expect(JSON.parse(disk.get(REMOTE_CREATE_DRAFTS_KEY)!)).toEqual([[key, "Fix it", [], null, choice]]);
+    expect(new RemoteCreateDrafts(storage).get(web)).toEqual({ text: "Fix it", choice });
+    disk.set(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([[key, "Fix it", [], null, { agent: 3 }]]));
+    expect(new RemoteCreateDrafts(storage).get(web)).toEqual({ text: "Fix it" });
+  });
+
   it("has the text again after a restart, until its Mac is forgotten", () => {
     vi.useFakeTimers();
     const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: vi.fn((key: string, value: string) => { disk.set(key, value); }) };

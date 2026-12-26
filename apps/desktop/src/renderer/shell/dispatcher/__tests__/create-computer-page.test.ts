@@ -514,6 +514,55 @@ it("keeps the repository, model and mode picked when the person comes back to it
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
 });
 
+const withCodex = () => {
+  onTestFinished(() => { createDrafts.clear(); localStorage.clear(); });
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "bypass", name: "Bypass" }] }));
+};
+const pickDeep = async () => {
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await click("Model: Codex, Deep High");
+  await act(async () => document.querySelector<HTMLElement>("[data-model-fast-switch]")!.click());
+};
+/** The app starts again: what was picked is gone, and what is on the disk is left. */
+const appEnds = () => { createDrafts.flush(); retainCreates(new Set()); };
+
+it("keeps the model picked with a text after the app's end, without its mode, until the workspace is made", async () => {
+  withCodex();
+  const leave = await show();
+  await pickDeep();
+  await write("Plan it");
+  await click([...document.querySelectorAll("button")].find(element => /auto/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!);
+  leave();
+  appEnds();
+  expect(localStorage.getItem("zeros:remote-create-drafts:v1")).not.toContain("bypass");
+  expect(new RemoteCreateDrafts(localStorage).all()).toEqual([{ text: "Plan it", choice: { agent: "codex", modelId: "deep", effort: "high", speed: "fast" } }]);
+  const again = await show();
+  expect(button("Model: Codex, Deep High Fast")).toBeDefined();
+  await click("Create");
+  expect(c.saved).toMatchObject([{ text: "Plan it", modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).not.toMatchObject([{ modeId: "bypass" }]);
+  again();
+  await show();
+  expect([!!button("Model: OpenCode, Default model"), prompt().value]).toEqual([true, ""]);
+});
+
+it("goes to the default when the agent of a kept text can't start any more, or its model is gone", async () => {
+  withCodex();
+  const leave = await show();
+  await pickDeep();
+  await write("Plan it");
+  leave();
+  appEnds();
+  const codex = c.agents.at(-1)!;
+  for (const now of [{ ...codex, signIn: "signed-out" }, { ...codex, models: [{ id: "new", name: "New" }] }]) {
+    c.agents[c.agents.length - 1] = now;
+    const away = await show();
+    expect([!!button("Model: OpenCode, Default model"), prompt().value]).toEqual([true, "Plan it"]);
+    away();
+  }
+});
+
 it("creates with a model's effort and Fast as they are on the button", async () => {
   c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }] }));
   const leave = await show();
