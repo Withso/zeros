@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { createPrivateDirectory } from "./host/private-directory";
 import path from "node:path";
 import { runGitProbeSync } from "./host/git-exec";
@@ -72,10 +73,18 @@ export function designGitignoreSource(
 /** A rule outside the managed block still hides Design files from Git. */
 export class DesignFilesIgnoredError extends Error {}
 
-const visibilityChecks = new Map<string, string>();
+const visibilityChecks = new Map<string, { signature: string; outside: string[] }>();
+
+/** The rules Git reads besides `.gitignore` files: this repository's own and the account's. */
+function outsideIgnoreFiles(workspace: string): string[] {
+  const repository = runGitProbeSync(workspace, "rev_parse", ["rev-parse", "--git-path", "info/exclude"]).trim();
+  const account = runGitProbeSync(workspace, "check_ignore", ["config", "--path", "--get", "core.excludesFile"], { expectedExitCodes: [1] }).trim();
+  return [repository, account || path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "git", "ignore")]
+    .map((file) => path.resolve(workspace, file));
+}
 
 /** Root rules override global/local excludes, but a nested .gitignore has
- * higher priority. Check with Git itself and invalidate when an ancestor rule
+ * higher priority. Check with Git itself and invalidate when one of its rules
  * changes; warm document saves do not spawn a Git process. */
 export function assertDesignFilesNotIgnored(
   workspace: string,
@@ -118,23 +127,29 @@ export function assertDesignFilesNotIgnored(
       rmSync(temporary, { recursive: true, force: true });
     }
   }
-  const signature = [...ignores]
-    .map((file) => {
-      try {
-        const stat = lstatSync(path.join(workspace, file));
-        return `${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT")
-          return `${file}:missing`;
-        throw error;
-      }
-    })
-    .join("\0");
+  const version = (file: string, outside = false) => {
+    try {
+      // Git follows a link to its rules outside a checkout, never one that a checkout holds.
+      const stat = outside ? statSync(file) : lstatSync(file);
+      return `${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    } catch (error) {
+      // And it goes on without the rules outside that it can't open.
+      if (outside || (error as NodeJS.ErrnoException).code === "ENOENT") return `${file}:missing`;
+      throw error;
+    }
+  };
+  const signatureWith = (outside: string[]) => [
+    ...[...ignores].map((file) => version(path.join(workspace, file))),
+    ...outside.map((file) => version(file, true)),
+  ].join("\0");
   const key = `${workspace}\0${files.join("\0")}`;
-  if (visibilityChecks.get(key) === signature) return;
+  const remembered = visibilityChecks.get(key);
+  if (remembered && remembered.signature === signatureWith(remembered.outside)) return;
+  const outside = outsideIgnoreFiles(workspace);
+  const signature = signatureWith(outside);
   checkIgnored(workspace, files);
   visibilityChecks.delete(key);
-  visibilityChecks.set(key, signature);
+  visibilityChecks.set(key, { signature, outside });
   if (visibilityChecks.size > 512)
     visibilityChecks.delete(visibilityChecks.keys().next().value!);
 }

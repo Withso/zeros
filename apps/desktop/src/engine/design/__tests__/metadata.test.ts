@@ -306,6 +306,21 @@ describe("portable Design metadata", () => {
     expect(execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" })).toContain(`${directory}/design.toml`);
   });
 
+  it.each(["the repository's own", "the account's"])("notices when %s rules begin to hide a Design file", (owner) => {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const account = mkdtempSync(path.join(tmpdir(), "zeros-design-account-"));
+    try {
+      const linked = path.join(account, "linked");
+      writeFileSync(path.join(account, "rules"), "");
+      symlinkSync(path.join(account, "rules"), linked);
+      execFileSync("git", ["config", "core.excludesFile", linked], { cwd: root });
+      expect(commitDesignMetadata(root, directory, json)).not.toContain(".gitignore");
+      writeFileSync(owner === "the account's" ? path.join(account, "rules") : path.join(root, ".git/info/exclude"), "*.toml\n");
+      expect(commitDesignMetadata(root, directory, "{}")).toContain(".gitignore");
+      expect(read(".gitignore")).toMatch(/^# Zeros Design metadata/);
+    } finally { rmSync(account, { recursive: true, force: true }); }
+  });
+
   it("reports ignored manifests before modifying existing metadata", () => {
     execFileSync("git", ["init", "-q"], { cwd: root });
     commitDesignMetadata(root, directory, json);
