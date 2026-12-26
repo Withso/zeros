@@ -148,7 +148,7 @@ import { openNextChatNeedingYou } from "./next-chat-needs-you";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
-import { toggleSidebarCollapsed } from "./sidebar-collapsed";
+import { toggleSidebar, useSidebarOnPage } from "./sidebar-peek";
 import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
 import { addWorkbenchTerminal } from "./workbench/open-terminal";
@@ -268,6 +268,7 @@ function CommandPaletteSession({
   const activeChat = useWorkspaceStore((state) => chatToCopy(state) !== null);
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
   const chatSteps = useHasActiveChatSteps();
+  const sidebar = useSidebarOnPage();
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -389,6 +390,7 @@ function CommandPaletteSession({
     activeChat,
     feedback: isFeedbackConfigured(),
     chatSteps,
+    sidebar,
     gitShortcuts: gitShortcutsFor(gitTarget),
     canManage: !ownedActive || workspaceCanManage(ownedActive),
     archiveThere,
@@ -648,7 +650,7 @@ function CommandPaletteSession({
         requestUserSettingsSection("cloud-computer");
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
       case "toggle-sidebar":
-        return toggleSidebarCollapsed();
+        return toggleSidebar();
       case "toggle-workbench":
         return toggleWorkbench();
       case "toggle-all-steps":
