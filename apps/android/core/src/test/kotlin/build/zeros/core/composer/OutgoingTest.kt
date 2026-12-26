@@ -157,7 +157,7 @@ class OutgoingTest {
     @Test
     fun `long pasted text is a file, uploaded or carried by the message`() =
         runTest {
-            val pasted = TileContent.PastedText("a long text")
+            val pasted = TileContent.PastedText("a long text", "Pasted text.txt")
 
             assertEquals("Pasted text.txt" to "a long text", carried(pasted))
             val uploaded = outgoing(Words(), ready(pasted, ".context/attachments/u/Pasted_text.txt"))

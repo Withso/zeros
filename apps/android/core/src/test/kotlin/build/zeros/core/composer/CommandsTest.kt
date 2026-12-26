@@ -123,7 +123,7 @@ class CommandsTest {
         assertNull(act("/compact keep the plan"))
         assertNull(act("compact"))
         assertNull(act("/review"))
-        assertNull(act("/compact", tiles = listOf(Tile("a", TileContent.PastedText("x")))))
+        assertNull(act("/compact", tiles = listOf(Tile("a", TileContent.PastedText("x", "Pasted text.txt")))))
         assertEquals(
             CommandAct.Clear,
             Draft(Words("\uE000 ", mapOf('\uE000' to Pill.Command("clear")))).act("claude"),

@@ -2,7 +2,6 @@ package build.zeros.core.composer
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonPrimitive
 import java.time.LocalDateTime
 import java.util.Base64
 import java.util.UUID
@@ -134,8 +133,8 @@ public suspend fun Draft.outgoing(
 
                 is TileContent.PastedText -> {
                     val size = content.text.toByteArray().size
-                    path?.let { uploaded(PASTED_TEXT, PLAIN_TEXT, size.toLong(), it, checkoutPath) }
-                        ?: carried(PASTED_TEXT, content.text)
+                    path?.let { uploaded(content.name, PLAIN_TEXT, size.toLong(), it, checkoutPath) }
+                        ?: carried(content.name, content.text)
                 }
 
                 is TileContent.Quote -> {
@@ -192,23 +191,8 @@ private fun uploaded(
         }
     // The folder of the file is named after its upload.
     val id = path.substringBeforeLast('/', "").substringAfterLast('/')
-    return PromptPart.Text(fileReference(name, mimeType, place)) to
+    return PromptPart.Text(AttachmentPolicy.reference(name, mimeType, place)) to
         PromptAttachment(name, mimeType, kind, "reference", size, path, id)
-}
-
-/** The words with which every agent is told of a file, as the Mac and the workspace write them. */
-private fun fileReference(
-    name: String,
-    mimeType: String,
-    path: String,
-): String {
-    val instruction =
-        if (mimeType.startsWith("image/")) {
-            "Open this image with an image-reading tool before using it."
-        } else {
-            "Read this file with the appropriate tools; inspect the portions needed for the request."
-        }
-    return "Attached file: ${JsonPrimitive(name)} ($mimeType)\nPath: ${JsonPrimitive(path)}\n$instruction"
 }
 
 /** Its bytes name it, because the workspace refuses another text under a name it has. */
@@ -263,5 +247,4 @@ private fun Words.segments(): List<PromptSegment> {
 }
 
 private const val PLAIN_TEXT = "text/plain"
-private const val PASTED_TEXT = "Pasted text.txt"
 private const val MOST_SEGMENTS = 512

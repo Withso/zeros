@@ -1,36 +1,51 @@
 package build.zeros.core.composer
 
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.WireJson
 import build.zeros.core.home.PullRequestState
+import build.zeros.core.link.LinkState
+import build.zeros.core.link.WorkspaceLink
+import build.zeros.core.link.request
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /** How the lists reach a workspace. */
 public interface SuggestionSource {
     /** Only a workspace that is awake can name its files and skills, and no list wakes it. */
-    public val isAsleep: StateFlow<Boolean>
+    public val state: StateFlow<LinkState>
 
-    /**
-     * Sends a message of this [type] with [fields] over the live connection and waits for the answer to it, either the
-     * whole message or only its `result`. Throws when there is no answer.
-     */
+    /** An operation of the workspace over the live connection. Throws [CloudFailure]. */
     public suspend fun ask(
-        type: String,
-        fields: JsonObject,
+        operation: String,
+        parameters: JsonObject,
     ): JsonElement
 
     /** `POST /v1/cloud-v2/workspaces/{id}/github` with this body. It is answered while the workspace sleeps, too. */
     public suspend fun askGithub(body: JsonObject): JsonElement
+}
+
+/** The way an open session has. */
+public class LinkedSuggestions(
+    private val link: WorkspaceLink,
+    private val client: CloudClient,
+    private val workspaceId: String,
+) : SuggestionSource {
+    override val state: StateFlow<LinkState> get() = link.state
+
+    override suspend fun ask(
+        operation: String,
+        parameters: JsonObject,
+    ): JsonElement = link.request(operation, parameters)
+
+    override suspend fun askGithub(body: JsonObject): JsonElement = client.github(workspaceId, body)
 }
 
 /** The workspace the lists are about. */
@@ -109,20 +124,9 @@ private fun String.inside(root: String): String? =
     removePrefix(root.trimEnd('/') + "/").takeIf { it != this && it.isNotEmpty() }
 
 private suspend inline fun <reified T> SuggestionSource.request(
-    op: String,
-    crossinline params: JsonObjectBuilder.() -> Unit,
-): T {
-    val answer =
-        ask(
-            "WORKSPACE_REQUEST",
-            buildJsonObject {
-                put("op", op)
-                putJsonObject("params") { params() }
-            },
-        ).jsonObject
-    if (answer["type"]?.jsonPrimitive?.content == "WORKSPACE_ERROR") throw SerializationException("$op was refused")
-    return WireJson.decodeFromJsonElement(answer["result"] ?: answer)
-}
+    operation: String,
+    crossinline parameters: JsonObjectBuilder.() -> Unit,
+): T = WireJson.decodeFromJsonElement(ask(operation, buildJsonObject { parameters() }))
 
 @Serializable
 private class FilesResult(

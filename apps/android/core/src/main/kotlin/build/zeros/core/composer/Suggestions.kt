@@ -1,10 +1,13 @@
 package build.zeros.core.composer
 
+import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.Clock
 import java.time.Duration
@@ -88,7 +91,13 @@ public class Suggestions(
         }
 
     init {
-        scope.launch { source.isAsleep.drop(1).collect { ask() } }
+        scope.launch {
+            source.state
+                .map { it == LinkState.Asleep }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { ask() }
+        }
     }
 
     /** After every change of the words or the cursor. Nothing is asked before this opens a list. */
@@ -125,7 +134,7 @@ public class Suggestions(
         when {
             typed == null -> files.leave()
             typed.sign == Sign.Hash -> pullRequests.want(Unit)
-            source.isAsleep.value -> Unit
+            source.state.value == LinkState.Asleep -> Unit
             typed.sign == Sign.At -> files.want(typed.query.asPathQuery())
             agent.isNotEmpty() -> skills.want(agent)
         }
@@ -193,7 +202,7 @@ public class Suggestions(
     ): SuggestionList =
         when {
             best.isNotEmpty() -> SuggestionList.Rows(best.asReversed())
-            needsWorkspace && source.isAsleep.value -> SuggestionList.Asleep
+            needsWorkspace && source.state.value == LinkState.Asleep -> SuggestionList.Asleep
             answer.hasFailed -> SuggestionList.Unreachable
             answer.value != null -> SuggestionList.NothingFound
             else -> SuggestionList.Loading

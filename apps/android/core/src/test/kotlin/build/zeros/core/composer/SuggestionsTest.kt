@@ -1,7 +1,9 @@
 package build.zeros.core.composer
 
+import build.zeros.core.CloudFailure
 import build.zeros.core.WireJson
 import build.zeros.core.home.PullRequestState
+import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -12,7 +14,6 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import java.io.IOException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -33,7 +34,7 @@ class SuggestionsTest {
         private val test: TestScope,
         repositories: Map<String, String> = emptyMap(),
     ) : SuggestionSource {
-        override val isAsleep = MutableStateFlow(false)
+        override val state = MutableStateFlow(LinkState.Open)
         var now: Instant = Instant.ofEpochSecond(1_766_000_000)
         val asked = mutableListOf<String>()
 
@@ -63,11 +64,11 @@ class SuggestionsTest {
             )
 
         override suspend fun ask(
-            type: String,
-            fields: JsonObject,
+            operation: String,
+            parameters: JsonObject,
         ): JsonElement {
-            asked += "$type $fields"
-            val answer = if ("file.tree" in fields.toString()) files(fields.toString()) else skills
+            asked += "$operation $parameters"
+            val answer = if (operation == "file.tree") files(parameters.toString()) else skills
             return read(answer)
         }
 
@@ -79,7 +80,7 @@ class SuggestionsTest {
         private suspend fun read(answer: String?): JsonElement =
             WireJson.parseToJsonElement(
                 (answer ?: CompletableDeferred<String>().also(waiting::add).await()).also {
-                    if (it == "broken") throw IOException()
+                    if (it == "broken") throw CloudFailure(CloudFailure.Reason.Unreachable)
                 },
             )
 
@@ -132,17 +133,17 @@ class SuggestionsTest {
 
             assertEquals(
                 listOf(
-                    """WORKSPACE_REQUEST {"op":"file.tree","params":{"workspaceId":"$KEY",""" +
-                        """"limit":64,"includeIgnored":true,"query":"run-"}}""",
+                    """file.tree {"workspaceId":"$KEY",""" +
+                        """"limit":64,"includeIgnored":true,"query":"run-"}""",
                 ),
                 phone.asked,
             )
             phone.answer(
-                """{"type":"WORKSPACE_RESPONSE","requestId":"1","op":"file.tree","result":${filesAnswer(
+                filesAnswer(
                     "apps/desktop/loading/run-stream.tsx",
                     "docs/run-order.md",
                     "docs/pictures/run-stream/one.png",
-                )}}""",
+                ),
             )
 
             // The best one is the lowest.
@@ -255,7 +256,7 @@ class SuggestionsTest {
             phone.lists.tryAgain()
             runCurrent()
             assertEquals(SuggestionList.Loading, phone.list)
-            phone.answer("""{"type":"WORKSPACE_ERROR","requestId":"2","op":"file.tree","code":"X","message":"No"}""")
+            phone.answer("broken")
             assertEquals(SuggestionList.Unreachable, phone.list)
 
             phone.lists.tryAgain()
@@ -288,7 +289,7 @@ class SuggestionsTest {
     fun `a workspace that sleeps is not asked until it is awake`() =
         runTest {
             val phone = Phone(this)
-            phone.isAsleep.value = true
+            phone.state.value = LinkState.Asleep
             phone.lists.agent = "claude"
             runCurrent()
 
@@ -300,7 +301,7 @@ class SuggestionsTest {
 
             phone.type("@run")
             phone.files = { filesAnswer("run.ts") }
-            phone.isAsleep.value = false
+            phone.state.value = LinkState.Open
             runCurrent()
             assertEquals(listOf("run.ts"), phone.titles)
         }
@@ -360,7 +361,7 @@ class SuggestionsTest {
             assertEquals("/clear", phone.titles.last())
             assertEquals(
                 listOf(
-                    """WORKSPACE_REQUEST {"op":"skills.list","params":{"workspaceId":"$KEY","cwd":"$KEY","agentId":"claude"}}""",
+                    """skills.list {"workspaceId":"$KEY","cwd":"$KEY","agentId":"claude"}""",
                 ),
                 phone.asked,
             )

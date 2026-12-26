@@ -8,11 +8,15 @@ import build.zeros.core.chat.HistoryReply
 import build.zeros.core.chat.HistoryRequest
 import build.zeros.core.chat.MessageChanges
 import build.zeros.core.chat.MessagePage
+import build.zeros.core.composer.AgentOptions
 import build.zeros.core.link.LinkTicket
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.UUID
 
 /** Why a request about workspaces didn't go through. */
 public class CloudFailure internal constructor(
@@ -85,6 +89,22 @@ public class CloudClient(
         revision: Long,
     ): MessageChanges =
         history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer())
+
+    /** What a message to this workspace may name: agents, models, efforts and modes. It never starts the workspace. */
+    public suspend fun agentOptions(workspaceId: String): AgentOptions =
+        get("$workspaces/${encoded(workspaceId)}/agent-options", AgentOptions.serializer())
+
+    /** One operation about pull requests, such as `gh.prList`. It is answered while the workspace sleeps, too. */
+    internal suspend fun github(
+        workspaceId: String,
+        operation: JsonObject,
+    ): JsonElement {
+        val headers =
+            HEADERS + ("Content-Type" to "application/json") + ("Idempotency-Key" to UUID.randomUUID().toString())
+        val url = "$workspaces/${encoded(workspaceId)}/github"
+        val body = operation.toString().encodeToByteArray()
+        return ask(HttpRequest("POST", url, headers, body), JsonElement.serializer())
+    }
 
     /** A ticket for one connection to a workspace that runs. One that doesn't is refused, and not started. */
     internal suspend fun connect(workspaceId: String): LinkTicket {
