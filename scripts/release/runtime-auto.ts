@@ -53,15 +53,23 @@ export async function resolveRuntimeRelease(input: { channel: Channel; sourceSha
     if (!runtimeSourcePaths(files).length && !qualificationChanged(files) && await deps.published(current.release.qualification))
       return { action: "skip", reason: "current" };
   }
-  const { release, fingerprint } = await deps.alphaReceipt(input.sourceSha);
-  requireAlong(await deps.ancestor(release.sourceSha, input.sourceSha), "Alpha runtime is newer than or unrelated to this release");
-  const files = await deps.changes(release.sourceSha, input.sourceSha);
+  const { release, fingerprint } = await verifiedAlphaRuntime(input.sourceSha, deps);
+  const proof = release.qualification;
+  return { action: "promote", reason: "promotion", ...expected, runtime_sha256: release.sha256,
+    alpha_run_id: proof.runId, alpha_run_attempt: String(proof.runAttempt), alpha_receipt: fingerprint };
+}
+
+/** A repair can prove this candidate even while the destination is unreachable. */
+export async function verifiedAlphaRuntime(sourceSha: string, deps: RuntimeAutoDependencies) {
+  const { runtimeSourcePaths } = await import("../../apps/cloud-worker/scripts/package-runtime.mjs");
+  const { release, fingerprint } = await deps.alphaReceipt(sourceSha);
+  requireAlong(await deps.ancestor(release.sourceSha, sourceSha), "Alpha runtime is newer than or unrelated to this release");
+  const files = await deps.changes(release.sourceSha, sourceSha);
   requireAlong(!runtimeSourcePaths(files).length && !qualificationChanged(files),
     "Alpha runtime inputs or qualifying code differ from this release");
   const proof = release.qualification;
   requireAlong(await deps.published(proof), "Alpha publication has not succeeded for this release");
-  return { action: "promote", reason: "promotion", ...expected, runtime_sha256: release.sha256,
-    alpha_run_id: proof.runId, alpha_run_attempt: String(proof.runAttempt), alpha_receipt: fingerprint };
+  return { release, fingerprint };
 }
 
 export async function waitForRuntimeCI(config: Pick<RuntimeReleaseConfig, "repository" | "workflowSha" | "sourceSha">,

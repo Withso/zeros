@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runtimeReleaseIdentity } from "../../apps/control-plane/src/cloud/runtime-release";
 import { runtimeBuildDrainVersion } from "../../apps/control-plane/src/cloud/runtime-build-drain";
+import * as io from "./io";
 import * as receipts from "./runtime-receipt";
 import * as storage from "./runtime-storage";
 import { runtimeAutoMain } from "./runtime-auto-cli";
@@ -101,6 +102,55 @@ describe("runtime resolver workflow entry", () => {
         ? Response.json(String(input).includes("alpha") ? alpha : production) : answer(input));
       return { ...f, env, alpha, production };
     }
+    async function offline() {
+      const f = await ahead("desktop"), pin = f.alpha.worker!;
+      const publication = { manifest: { sha256: pin.sha256 } };
+      const selected = { release: { version: 1, ...pin }, publication, fingerprint: "c".repeat(64) };
+      const reader = vi.spyOn(receipts, "readAlphaReceipt").mockResolvedValue(selected as never);
+      vi.spyOn(storage, "runtimeStoreConfig").mockReturnValue({} as never);
+      vi.spyOn(storage, "runtimeReleaseStore").mockReturnValue({ qualification: async () => publication, close: vi.fn() } as never);
+      const archive = vi.spyOn(storage, "verifyAlphaArchive").mockResolvedValue(undefined);
+      const client = io.jsonClient;
+      vi.spyOn(io, "jsonClient").mockImplementation(fetch => client(fetch, async () => {}));
+      const warn = vi.spyOn(console, "log").mockImplementation(() => {});
+      for (let i = 0; i < 3; i++) f.options.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      return { ...f, reader, selected, archive, warn };
+    }
+    describe("when Production cannot answer", () => {
+      afterEach(() => { vi.restoreAllMocks(); });
+      it.each(["current", "promote"])("doesn't hold back a repair with verified evidence, then decides %s", async decision => {
+        const f = await offline();
+        await runtimeAutoMain(["--check"], f.env, f.options);
+        expect(f.reader).toHaveBeenCalledWith(expect.objectContaining({ sourceSha: f.source, verifyBuild: true }));
+        expect(f.archive).toHaveBeenCalledOnce();
+        expect(f.warn).toHaveBeenCalledWith(expect.stringMatching(/::warning::Production did not answer/));
+        expect(await readFile(f.env.GITHUB_STEP_SUMMARY!, "utf8")).toContain("Production did not answer");
+        const output = await readFile(f.env.GITHUB_OUTPUT!, "utf8");
+        expect(output).toMatch(/^choice=receipt-[a-f0-9]{64}\n$/);
+        const env = { ...f.env, RUNTIME_CHECKED_CHOICE: output.trim().slice(7) };
+        f.production.sourceSha = f.source;
+        if (decision === "promote") Object.assign(f.production, runtimeReleaseIdentity({ sha256: "e".repeat(64) }));
+        f.selected.fingerprint = "d".repeat(64);
+        await expect(runtimeAutoMain(["--resolve"], env, f.options)).rejects.toThrow(/changed/);
+        f.selected.fingerprint = "c".repeat(64);
+        const plan = await runtimeAutoMain(["--resolve"], env, f.options);
+        expect(plan).toMatchObject(decision === "current" ? { reason: "current" } : { action: "promote", alpha_receipt: f.selected.fingerprint });
+        expect(f.archive).toHaveBeenCalledOnce();
+        expect(f.reader).toHaveBeenCalledTimes(3);
+      });
+      it.each(["no receipt", "GitHub", "storage"])("stops before hosted changes without evidence (%s)", async failure => {
+        const f = await offline();
+        if (failure === "no receipt") {
+          f.reader.mockRestore();
+          f.options.fetch.mockResolvedValueOnce(Response.json({ total_count: 0, workflow_runs: [] }));
+        }
+        if (failure === "GitHub") f.reader.mockRejectedValueOnce(new Error("GitHub unavailable"));
+        if (failure === "storage") f.archive.mockRejectedValueOnce(new Error("storage unavailable"));
+        await expect(runtimeAutoMain(["--check"], f.env, f.options)).rejects.toThrow(failure === "no receipt"
+          ? /Production did not answer.*roll back at Railway.*main and Alpha/i : new RegExp(failure + " unavailable"));
+        await expect(readFile(f.env.GITHUB_OUTPUT!)).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    });
     it("fails closed before hosted changes on a missing receipt", async () => {
       const f = await ahead("cp");
       f.options.fetch.mockResolvedValueOnce(Response.json(f.production))

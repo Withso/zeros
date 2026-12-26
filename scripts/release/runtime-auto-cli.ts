@@ -3,11 +3,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloudWorkspaceChannelEnabled } from "../../apps/control-plane/src/cloud/channel-policy";
 import { PromotionError, releaseSource, requireCheck } from "./contracts";
-import { command, jsonClient, type Command } from "./io";
+import { command, jsonClient, ProviderUnavailableError, type Command } from "./io";
 import { runtimeBuildConfig, runtimeOrigin } from "./runtime-contracts";
 import { runtimeCaller } from "./runtime-caller";
 import { runtimeGithub } from "./runtime-github";
-import { resolveRuntimeRelease, waitForRuntimeCI } from "./runtime-auto";
+import { resolveRuntimeRelease, verifiedAlphaRuntime, waitForRuntimeCI, type RuntimeAutoDependencies } from "./runtime-auto";
 import { runtimeJson, runtimeJsonSha256, runtimePublicationAttempt } from "./runtime-proof";
 import { readAlphaReceipt } from "./runtime-receipt";
 import { runtimeReleaseStore, runtimeStoreConfig, verifyAlphaArchive } from "./runtime-storage";
@@ -36,13 +36,8 @@ export async function runtimeAutoMain(args = process.argv.slice(2), env = proces
   const read = (path: string) => json(`https://api.github.com/repos/${source.repository}${path}`, {
     headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
   });
-  let destinationWorker: unknown;
-  const plan = await resolveRuntimeRelease({ ...source, cloudEnabled, ahead }, {
-    identity: async channel => {
-      const identity = await json(`${runtimeOrigin(channel)}/v1/release-identity`, { cache: "no-store" });
-      destinationWorker = identity?.worker;
-      return identity;
-    },
+  const deps: RuntimeAutoDependencies = {
+    identity: channel => json(`${runtimeOrigin(channel)}/v1/release-identity`, { cache: "no-store" }),
     ancestor: async (before, after) => (await execute("git", ["merge-base", before, after])).trim() === before,
     changes: async (before, after) => (await execute("git", ["diff", "--name-only", "--no-renames", "-z", before, after, "--"])).split("\0").filter(Boolean),
     published: async proof => !!await runtimePublicationAttempt(source.repository, proof, read),
@@ -61,15 +56,43 @@ export async function runtimeAutoMain(args = process.argv.slice(2), env = proces
       }
       return result;
     },
-  });
-  if (source.channel === "production") {
+  };
+  const repairChoice = (fingerprint: string) => `receipt-${runtimeJsonSha256({ sourceSha: source.sourceSha, fingerprint })}`;
+  let destination: unknown;
+  if (cloudEnabled) {
+    try { destination = await deps.identity(source.channel); }
+    catch (error) {
+      // Only the destination read can be deferred. The receipt, GitHub and storage must all answer.
+      if (!ahead || source.channel !== "production" || !(error instanceof ProviderUnavailableError)) throw error;
+      const verified = await verifiedAlphaRuntime(source.sourceSha, deps).catch(failure => {
+        if (!(failure instanceof PromotionError)) throw failure;
+        throw new PromotionError(`Production did not answer. ${failure.message} If this repair has no Alpha receipt, roll back at Railway first or bring the repair through main and Alpha.`);
+      });
+      const message = "Production did not answer. The Alpha receipt and archive are verified. The new server will decide which worker to use.";
+      console.log(`::warning::${message}`);
+      await appendFile(env.GITHUB_STEP_SUMMARY, `${message}\n`);
+      await appendFile(env.GITHUB_OUTPUT, `choice=${repairChoice(verified.fingerprint)}\n`);
+      return;
+    }
+  }
+  const repair = !ahead && source.channel === "production" && cloudEnabled && env.RUNTIME_CHECKED_CHOICE?.startsWith("receipt-");
+  const changed = "The checked runtime choice changed after hosted promotion. Reconcile before retrying.";
+  if (repair) {
+    // Compare even if the recovered destination can now keep its own qualified worker.
+    const checked = await deps.alphaReceipt(source.sourceSha);
+    requireCheck(env.RUNTIME_CHECKED_CHOICE === repairChoice(checked.fingerprint), changed);
+    deps.alphaReceipt = async () => checked;
+  }
+  const plan = await resolveRuntimeRelease({ ...source, cloudEnabled, ahead }, { ...deps, identity: async () => destination });
+  if (source.channel === "production" && !repair) {
     // Hosted changes the server, never the destination worker. Bind even the current-pin skip.
-    const choice = runtimeJsonSha256({ sourceSha: source.sourceSha, plan, worker: destinationWorker });
+    const worker = (destination as { worker?: unknown } | undefined)?.worker;
+    const choice = runtimeJsonSha256({ sourceSha: source.sourceSha, plan, worker });
     if (ahead) {
       await appendFile(env.GITHUB_OUTPUT, `choice=${choice}\n`);
       return plan;
     }
-    requireCheck(env.RUNTIME_CHECKED_CHOICE === choice, "The checked runtime choice changed after hosted promotion. Reconcile before retrying.");
+    requireCheck(env.RUNTIME_CHECKED_CHOICE === choice, changed);
   }
   await appendFile(env.GITHUB_OUTPUT, Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join(""));
   await appendFile(env.GITHUB_STEP_SUMMARY, `Cloud runtime: ${plan.action} (${plan.reason}).\n`);
