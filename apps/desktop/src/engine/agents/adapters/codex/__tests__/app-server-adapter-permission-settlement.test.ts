@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import type {
   AgentAdapterContext,
   AgentFilesystemTerritory,
@@ -106,7 +107,7 @@ import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 
 const TEXT: ContentBlock[] = [{ type: "text", text: "go" } as never];
 
-function makeAdapter() {
+function makeAdapter(localRuntimeClocks?: LocalRuntimeClocks) {
   const emit = {
     onSessionUpdate: vi.fn(),
     onPermissionRequest: vi.fn(),
@@ -117,6 +118,7 @@ function makeAdapter() {
     onAgentExit: vi.fn(),
   };
   const ctx: AgentAdapterContext = {
+    localRuntimeClocks,
     projectRoot: "/tmp/proj",
     mcpServers: [],
     sessionDirRoot: "/tmp/sessions",
@@ -501,6 +503,37 @@ describe("codex permission settlement receipts", () => {
     const messages = emit.onSessionUpdate.mock.calls.reduce((current, [, event]) => applyUpdate(current, event), [] as AgentMessage[]);
     expect(messages.find((message) => message.kind === "tool" && message.toolKind === "question"))
       .toMatchObject({ rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true } } });
+  });
+
+  it("releases stopped questions and approvals while Local still awaits every interrupt", async () => {
+    const clocks = new LocalRuntimeClocks();
+    const { adapter, emit } = makeAdapter(clocks);
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const session = adapter["sessions"].get(sessionId)!;
+    const releases: Array<() => void> = [];
+    vi.spyOn(session.runtime, "interruptTurn").mockImplementation((_threadId, turnId) => {
+      rt.sent.push(`interrupt ${turnId}`);
+      return new Promise<void>(resolve => releases.push(resolve));
+    });
+    for (const handler of rt.notificationHandlers.get("turn/started") ?? []) {
+      handler({ threadId: session.threadId, turn: { id: "parent" } });
+      handler({ threadId: "child", turn: { id: "task" } });
+    }
+    raiseApproval("permission-stop");
+    raiseQuestion("question-stop");
+    const stopping = adapter.cancel({ sessionId });
+    expect(rt.sent).toEqual(["interrupt parent", "interrupt task", "release question-stop"]);
+    expect(rt.respondCalls).toEqual([{ permissionId: "permission-stop", response: { decision: "cancel" } }]);
+    expect(emit.onQuestionSettled).toHaveBeenCalledWith("codex", "question-stop", sessionId,
+      { outcome: "dismissed", stopped: true });
+    const changed = vi.spyOn(clocks, "changed");
+    releases[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.interruptFlights).toBe(1);
+    releases[1]!();
+    await stopping;
+    expect(session.interruptFlights).toBe(0);
+    expect(changed).toHaveBeenLastCalledWith(sessionId);
   });
 
   it("receipts normal responses too, exactly once", async () => {

@@ -1,3 +1,5 @@
+import { TURN_CONTINUATION_PREAMBLE } from "@zeros/protocol/turn-continuation";
+import { createHash } from "node:crypto";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CursorSdkAdapter, type CursorSdkSendOptions } from "../adapter";
@@ -284,6 +286,93 @@ describe("Local Cursor host retirement", () => {
     await send();
     return { ...fixture, dispose, checkpoint, idle, sessionId, send };
   }
+
+  it("does not use a previous execution's checkpoint for an unprompted load", async () => {
+    const { dispose, checkpoint, sessionId, clocks } = await finished();
+    await adapter.disposeSession(sessionId);
+    dispose.mockClear();
+    const arm = vi.spyOn(clocks, "arm");
+    await adapter.loadSession({ ...options, sessionId: "parent" });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(arm).not.toHaveBeenCalled();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it.each(["finished", "cancelled"])("times Stop from native %s settlement, including delayed cancellation", async status => {
+    const { dispose, send, sessionId, checkpoint } = await finished();
+    let finish!: () => void, release!: () => void;
+    const cancelling = new Promise<void>(resolve => { release = resolve; });
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    sdk.send.mockResolvedValueOnce({ ...run(), id: "stopped", cancel: () => cancelling,
+      wait: async () => { await done; return { status }; } });
+    const prompt = send();
+    await vi.advanceTimersByTimeAsync(0);
+    const cancel = adapter.cancel({ sessionId });
+    finish();
+    expect(await prompt).toMatchObject({ stopReason: "cancelled" });
+    await vi.advanceTimersByTimeAsync(1_830_000);
+    expect(dispose).not.toHaveBeenCalled();
+    release();
+    await cancel;
+    if (status === "cancelled") {
+      // A completed predecessor or an unreadable store cannot prove this Stop.
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      expect(dispose).not.toHaveBeenCalled();
+      checkpoint.mockResolvedValue("cancelled:" + createHash("sha256").update("Continue").digest("hex") + ":saved");
+    }
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(checkpoint).toHaveBeenLastCalledWith(options.cwd, "parent", "stopped");
+    if (status === "cancelled") sdk.resume.mockImplementationOnce(async () => {
+      checkpoint.mockResolvedValue("changed");
+      return { agentId: "parent", send: sdk.send, close: vi.fn() };
+    });
+    else checkpoint.mockResolvedValueOnce("changed");
+    await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(sdk.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["refused", "missing"])("never resends a restored Stop when native continuation is %s", async reason => {
+    const { dispose, send, sessionId, checkpoint } = await finished();
+    const resumeTurn = vi.fn().mockRejectedValue(Object.assign(new Error("unavailable"), { code: "resume_nothing_saved" }));
+    if (reason === "refused") {
+      adapter["sessions"].get(sessionId)!.agent.resumeTurn = resumeTurn;
+      sdk.resume.mockResolvedValueOnce({ agentId: "parent", send: sdk.send, resumeTurn });
+    }
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    sdk.send.mockResolvedValueOnce({ ...run(), id: "stopped", cancel: async () => finish(),
+      wait: async () => { await done; return { status: "cancelled" }; } });
+    const pending = send();
+    await vi.advanceTimersByTimeAsync(0);
+    await adapter.cancel({ sessionId });
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    checkpoint.mockResolvedValue("cancelled:" + createHash("sha256").update("Continue").digest("hex") + ":saved");
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).toHaveBeenCalledOnce();
+    await expect(adapter.prompt({ sessionId, prompt: [{ type: "text", text: TURN_CONTINUATION_PREAMBLE + "continue" }] }))
+      .rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(sdk.send).toHaveBeenCalledTimes(2);
+    expect(sdk.create).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a failed or unadmitted run alive until a new prompt settles", async () => {
+    const { dispose, send, sessionId } = await finished();
+    const pending = send();
+    await adapter.cancel({ sessionId });
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    expect(sdk.send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+    sdk.send.mockResolvedValueOnce(run("terminal failure"));
+    await expect(send()).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+  });
 
   it("retires a finished Local Cursor host at thirty minutes and resumes only on send", async () => {
     const { sessionId, dispose, send, checkpoint } = await finished();

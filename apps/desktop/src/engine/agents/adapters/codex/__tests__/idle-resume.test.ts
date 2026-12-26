@@ -7,11 +7,17 @@ import { expect, it, vi } from "vitest";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { CodexAppServerAdapter } from "../app-server-adapter";
 
-it.skipIf(process.platform === "win32" || process.env.CODEX_TEST === "0")(
-  "retires a saved turn in the bundled Codex and sends its answer back through the resumed thread", async () => {
+it.skipIf(process.platform === "win32" || process.env.CODEX_TEST === "0").each(
+  ["finished", "loaded", "stop", "stop after answer", "error"],
+)(
+  "checks durable Local retirement in the bundled Codex (%s)", async ending => {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-idle-codex-")));
     const cwd = path.join(root, "work"), home = path.join(root, "home"), codex = path.join(root, "codex");
     const history: boolean[] = [];
+    const stoppedInput = "interrupted-fixture-input";
+    const received: boolean[] = [];
+    let reached!: () => void;
+    const started = new Promise<void>(resolve => { reached = resolve; });
     const marker = "fixture-answer-from-first-runtime";
     const server = createServer((request, response) => {
       let body = "";
@@ -19,6 +25,13 @@ it.skipIf(process.platform === "win32" || process.env.CODEX_TEST === "0")(
         if (request.method !== "POST") { response.writeHead(404).end(); return; }
         const input = JSON.parse(body).input as { role?: string; content?: { text?: string }[] }[];
         history.push(input.some(entry => entry.role === "assistant" && entry.content?.some(part => part.text === marker)));
+        received.push(body.includes(stoppedInput));
+        if (body.includes(stoppedInput) && !body.includes("follow-up")) {
+          if (ending === "error") response.writeHead(400, { "content-type": "application/json" })
+            .end(JSON.stringify({ error: { message: "fixture failure", type: "invalid_request_error" } }));
+          reached();
+          return;
+        }
         const item = { type: "message", id: "msg_" + history.length, role: "assistant", status: "completed",
           content: [{ type: "output_text", text: history.length === 1 ? marker : "done", annotations: [] }] };
         const answer = { id: "resp_" + history.length, object: "response", status: "completed", output: [item],
@@ -55,26 +68,55 @@ env_key="FIXTURE"
 requires_openai_auth=false
 supports_websockets=false
 `);
-      const { session: { sessionId } } = await adapter.newSession({ cwd, env: {
+      const options = { cwd, env: {
         HOME: home, CODEX_HOME: codex, FIXTURE: "fixture", OPENAI_MODEL: "gpt-5.6-luna",
         ZEROS_PERMISSION_MODE: "read-only", LANG: "C", TMPDIR: tmpdir(),
-      } });
-      const send = () => adapter.prompt({ sessionId, prompt: [{ type: "text", text: "continue" }] });
-      const before = adapter["sessions"].get(sessionId)!;
+      } };
+      const { session: { sessionId } } = await adapter.newSession(options);
+      expect(arm).not.toHaveBeenCalled();
+      const send = (text: string) => adapter.prompt({ sessionId, prompt: [{ type: "text", text }] });
+      let before = adapter["sessions"].get(sessionId)!;
       expect(before.runtime.binarySource.source).toBe("bundled");
-      expect(await send()).toMatchObject({ stopReason: "end_turn" });
+      if (ending !== "stop") expect(await send("first")).toMatchObject({ stopReason: "end_turn" });
+      if (ending === "loaded") {
+        arm.mockClear();
+        await adapter.disposeSession(sessionId);
+        await adapter.loadSession({ ...options, sessionId: before.threadId, executionId: sessionId });
+        before = adapter["sessions"].get(sessionId)!;
+      } else if (ending.startsWith("stop")) {
+        arm.mockClear();
+        const pending = send(stoppedInput);
+        await started;
+        await adapter.cancel({ sessionId });
+        expect(await pending).toMatchObject({ stopReason: "cancelled" });
+        // The real orphan interrupt window remains active for a few seconds.
+        expect(before.postCancelInterruptUntil).toBeGreaterThan(0);
+      } else if (ending === "error") {
+        arm.mockClear();
+        await expect(send(stoppedInput)).rejects.toThrow();
+        await vi.waitFor(async () => expect(await before.runtime.request("thread/read",
+          { threadId: before.threadId, includeTurns: false })).toMatchObject({ thread: { status: { type: "systemError" } } }));
+        expect(arm).not.toHaveBeenCalled();
+        return;
+      }
+      expect(arm).toHaveBeenCalled();
       const [id, eligible, confirm, retire] = arm.mock.calls.at(-1)!;
-      await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
-      expect(await confirm()).toBe(true);
-      expect(eligible()).toBe(true);
+      const now = Date.now;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1_800_000);
+      try {
+        await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
+        expect(await confirm()).toBe(true);
+        expect(eligible()).toBe(true);
+      } finally { clock.mockRestore(); }
       clocks.cancel(id);
       retire();
       await before.idleStop;
-      expect(await send()).toMatchObject({ stopReason: "end_turn" });
+      expect(await send("follow-up")).toMatchObject({ stopReason: "end_turn" });
       const after = adapter["sessions"].get(sessionId)!;
       expect(after.runtime).not.toBe(before.runtime);
       expect(after.threadId).toBe(before.threadId);
-      expect(history).toEqual([false, true]);
+      expect(history).toEqual(ending === "stop after answer" ? [false, true, true] : [false, ending !== "stop"]);
+      expect(received.at(-1)).toBe(ending.startsWith("stop"));
     } finally {
       await adapter.dispose();
       server.close();

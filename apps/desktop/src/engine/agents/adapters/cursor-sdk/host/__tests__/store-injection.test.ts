@@ -229,7 +229,7 @@ describe("cursor host — local agent store injection", () => {
     const h = startHost();
     await h.ready();
     const checkpoint = (agentId: string) => h.req("store.checkpoint", { agentId, cwd: "/fixture", runId: "finished" });
-    for (const id of ["busy", "missing", "no-ref", "stale", "unchanged"]) expect(await checkpoint(id)).toBeNull();
+    for (const id of ["busy", "missing", "no-ref", "stale", "unchanged", "newer"]) expect(await checkpoint(id)).toBeNull();
     expect(await checkpoint("saved")).toBe("root");
   });
 

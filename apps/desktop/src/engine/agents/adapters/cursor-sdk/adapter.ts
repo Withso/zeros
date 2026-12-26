@@ -1182,7 +1182,9 @@ function usedUnder(
 
 interface Session {
   hostState?: CursorSessionRuntime["hostState"];
-  completedRunId?: string;
+  idleRun?: { id: string; stopped?: boolean; inputHash?: string };
+  cancellations?: number;
+  resumedStop?: boolean;
   unfinishedChildren?: Set<string>;
   sleeping?: { stop: Promise<void>; runId: string; checkpoint: string };
   /** Zeros-owned live execution route; deliberately not the SDK agent id. */
@@ -2697,6 +2699,8 @@ export class CursorSdkAdapter implements AgentAdapter {
         throw this.classify(createErr, "loadSession");
       }
     }
+    // Agent.resume supplies no last run id. Without a run to match against
+    // the store, an inherited checkpoint cannot prove this execution idle.
     this.sessions.set(executionId, {
       zerosSessionId: executionId,
       cwd: opts.cwd,
@@ -2780,23 +2784,27 @@ export class CursorSdkAdapter implements AgentAdapter {
   }
 
   private armIdle(session: Session): void {
-    const { zerosSessionId: id, completedRunId: runId, hostState, disposeRuntime } = session;
-    if (!runId || !hostState || !disposeRuntime || this.ctx.onHost || !this.ctx.localRuntimeIdle ||
+    const { zerosSessionId: id, idleRun, hostState, disposeRuntime } = session;
+    if (!idleRun || !hostState || !disposeRuntime || this.ctx.onHost || !this.ctx.localRuntimeIdle ||
         this.sessions.get(id) !== session || session.sleeping || session.disposing) return;
+    const { id: runId } = idleRun;
     const agentId = session.agent.agentId;
     let checkpoint: string | null;
     this.ctx.localRuntimeClocks?.arm(id, () =>
       this.sessions.get(id) === session && !session.disposing && !session.sleeping &&
       !session.promptsInFlight && !session.activeRun && !session.preparingPrompt && !session.configurationRefresh &&
-      !session.compacting && !session.cancelRequested && !session.interruptedTurn &&
+      !session.compacting && !session.cancellations &&
+      (idleRun.stopped || (!session.cancelRequested && !session.interruptedTurn)) &&
       !session.unfinishedChildren?.size && !session.pendingSteers?.size && !session.mcpSignIns?.size && !session.pendingToolApprovals?.size &&
-      !session.backgroundShells?.tasks.length && session.completedRunId === runId &&
+      !session.backgroundShells?.tasks.length && session.idleRun === idleRun &&
       session.agent.agentId === agentId && hostState.idle() && !!this.ctx.localRuntimeIdle?.(id, agentId),
     async () => {
       await session.backgroundShells?.look();
       if (session.backgroundShells && !session.backgroundShells.confirmedIdle) return false;
       checkpoint = await hostState.checkpoint(session.cwd, agentId, runId);
-      return !!checkpoint;
+      return !!checkpoint && (idleRun.inputHash
+        ? checkpoint.startsWith(`cancelled:${idleRun.inputHash}:`)
+        : !checkpoint.startsWith("cancelled:"));
     }, () => {
       // A late scan can start while the host is reading its checkpoint.
       if (session.backgroundShells && !session.backgroundShells.confirmedIdle) {
@@ -2823,7 +2831,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     const session = this.sessions.get(opts.sessionId);
     if (!session) return this.runPrompt(opts);
     this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
-    session.completedRunId = undefined;
+    session.idleRun = undefined;
     session.promptsInFlight++;
     if (session.backgroundShells?.tasks.length) this.emitBackgroundTasks(opts.sessionId);
     try {
@@ -2879,8 +2887,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     const message = buildUserMessage(opts.prompt);
     // Retry after a Cursor turn that stopped part-way continues that saved
     // turn (SDK 1.5.4 resumeTurn) instead of resending the request.
-    const continuing = session.interruptedTurn === true && isTurnContinuation(message.text) &&
-      typeof session.agent.resumeTurn === "function";
+    const wantsContinuation = session.interruptedTurn === true && isTurnContinuation(message.text);
     const instructing = onCursorHost(session.env) && !session.instructed;
     if (instructing) message.text = `${cursorHostInstructions(session.cwd)}\n\n${message.text}`;
     session.cancelRequested = false;
@@ -2904,6 +2911,13 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (preparation.signal.aborted || session.disposing || this.sessions.get(opts.sessionId) !== session) {
       return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
     }
+    const continuing = wantsContinuation && typeof session.agent.resumeTurn === "function";
+    // A refused continuation after retirement must never fall through to
+    // send(), including the model selection retry loop.
+    const restoringTurn = wantsContinuation && session.resumedStop;
+    if (restoringTurn && !continuing) throw new AgentFailureError({
+      kind: "protocol-error", stage: "prompt", agentId: AGENT_ID, message: "Cursor session is no longer live.",
+    });
     session.billing ??= new CursorUsageReconciler(
       () => readCursorAgentUsage(session.agent),
       (turnId, usage) => {
@@ -2926,7 +2940,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     // fallback. A refusal before any model output moves to the next bounded
     // attempt (nextAttemptAfterRefusal): the account's other advertised
     // settings for a registry model, then the catalog's curated fallbacks.
-    const MAX_ATTEMPTS = requiresExactModel(session.env) ? 1 : CURSOR_MAX_TURN_ATTEMPTS;
+    const MAX_ATTEMPTS = restoringTurn || requiresExactModel(session.env) ? 1 : CURSOR_MAX_TURN_ATTEMPTS;
     const tried = new Set<string>();
     let planned: {
       modelId: string;
@@ -3146,6 +3160,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         run = continuing && attempt === 1
           ? await this.continueTurn(session, message, sendOptions, native)
           : await session.agent.send(message, sendOptions, ...native);
+        session.resumedStop = false;
         session.interruptedTurn = true;
         if (instructing) session.instructed = true;
       } catch (err) {
@@ -3269,6 +3284,13 @@ export class CursorSdkAdapter implements AgentAdapter {
         runStatus === "cancelled" ||
         translator.stopReason === "cancelled"
       ) {
+        // Only a settled native run can survive Stop. Errors, a lost wait
+        // and a continuation without its own input cannot prove a saved step.
+        if (this.ctx.localRuntimeIdle && session.cancelRequested && run.id && !streamError && !waitResult?.error && !waitResult?.errorCode && !translator.sawError) {
+          if (runStatus === "finished") session.idleRun = { id: run.id, stopped: true };
+          else if (runStatus === "cancelled" && !continuing && !message.images?.length && message.text)
+            session.idleRun = { id: run.id, stopped: true, inputHash: createHash("sha256").update(message.text).digest("hex") };
+        }
         const stopReason: StopReason = "cancelled";
         return {
           stopReason,
@@ -3321,7 +3343,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         translator.recoverFinalAnswer(waitResult?.result);
         const stopReason = translator.stopReason;
         session.interruptedTurn = false;
-        if (stopReason === "end_turn") session.completedRunId = run.id;
+        if (stopReason === "end_turn") session.idleRun = run.id ? { id: run.id } : undefined;
         return {
           stopReason,
           response: {
@@ -3478,7 +3500,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       throw new Error("Cursor is busy. Wait for the current run to finish before compacting context.");
     }
     this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
-    session.completedRunId = undefined;
+    session.idleRun = undefined;
     let agent = session.agent;
     session.cancelRequested = false;
     let run: SdkRun | undefined;
@@ -3520,7 +3542,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       if (result?.status?.toLowerCase() !== "finished" && !translator.sawTerminal) {
         throw new Error("Cursor disconnected before confirming that context compaction finished.");
       }
-      session.completedRunId = run.id;
+      session.idleRun = run.id ? { id: run.id } : undefined;
     } catch (error) {
       await run?.cancel().catch(() => {});
       if (ownsSession() && !session.cancelRequested) throw this.classifyPrompt(session, error);
@@ -3538,6 +3560,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   async cancel(opts: { sessionId: string }): Promise<void> {
     const session = this.sessions.get(opts.sessionId);
     if (session) {
+      session.cancellations = (session.cancellations ?? 0) + 1;
       session.cancelRequested = true;
       // Release the prompts waiting now. A fresh signal keeps this Stop from
       // cancelling prompts sent while the stopped summary unwinds.
@@ -3556,6 +3579,11 @@ export class CursorSdkAdapter implements AgentAdapter {
       /* best effort */
     } finally {
       for (const settle of pending) settle("interrupted");
+      if (session?.cancellations) {
+        session.cancellations--;
+        if (this.sessions.get(opts.sessionId) === session && !session.promptsInFlight)
+          this.ctx.localRuntimeClocks?.changed(opts.sessionId);
+      }
     }
   }
 
@@ -3662,10 +3690,14 @@ export class CursorSdkAdapter implements AgentAdapter {
           agent.close?.();
           return;
         }
-        if (sleeping && agent.agentId !== previous.agentId) {
+        const stopped = sleeping?.checkpoint.startsWith("cancelled:");
+        if (sleeping && (agent.agentId !== previous.agentId ||
+            (stopped && await session.hostState?.checkpoint(session.cwd, agent.agentId, sleeping.runId) !== sleeping.checkpoint) ||
+            session.disposing || this.sessions.get(session.zerosSessionId) !== session)) {
           agent.close?.();
           throw new Error("Cursor session is no longer live.");
         }
+        if (stopped) session.resumedStop = true;
         session.sleeping = undefined;
         // The host proxy owns an individual native handle, not just agentId;
         // releasing the old executor cannot close the replacement conversation.
@@ -3937,9 +3969,8 @@ export class CursorSdkAdapter implements AgentAdapter {
     return classifyCursorSdkError(err, stage);
   }
 
-  /** Continue the interrupted turn. Cursor refuses when it saved nothing
-   *  resumable (or the turn predates 1.5.4); the request is then sent as
-   *  usual. A run still closing after Stop gets one short wait. */
+  /** A run still closing after Stop gets one short wait. Only a live
+   *  execution without a promised checkpoint can fall back to send. */
   private async continueTurn(
     session: Session,
     message: ReturnType<typeof buildUserMessage>,
@@ -3956,6 +3987,8 @@ export class CursorSdkAdapter implements AgentAdapter {
           await new Promise((resolve) => setTimeout(resolve, CURSOR_RESUME_BUSY_WAIT_MS));
           continue;
         }
+        if (session.resumedStop) throw new AgentFailureError({ kind: "protocol-error", stage: "prompt",
+          agentId: AGENT_ID, message: err instanceof Error ? err.message : String(err) });
         if (typeof code === "string" && CURSOR_RESUME_FALLBACK_CODES.has(code)) {
           this.ctx.emit.onAgentStderr(AGENT_ID, `[cursor-sdk] resumeTurn refused (${code}); sending the request instead.`);
           return session.agent.send(message, options, ...native);
