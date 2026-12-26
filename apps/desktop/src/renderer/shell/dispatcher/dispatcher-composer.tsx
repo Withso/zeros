@@ -147,6 +147,11 @@ interface DispatcherComposerProps {
   onAttachmentsChange?: (attachments: ComposerAttachment[]) => void;
   /** Registry snapshot — null while loading. */
   agents: BridgeRegistryAgent[] | null;
+  /** They couldn't be read; opening the model menu asks again. */
+  agentsFailed?: boolean;
+  /** Nothing is being read: this place has no agents to offer. */
+  agentsAbsent?: boolean;
+  onModelMenuOpen?: () => void;
   /** Selected project root — the @-file picker reads files from here, and it's
    *  the cwd the "Link workspaces" picker excludes. */
   cwd: string | null;
@@ -167,6 +172,8 @@ interface DispatcherComposerProps {
   permissionModes?: boolean;
 }
 
+const NO_AGENTS: BridgeRegistryAgent[] = [];
+
 export function DispatcherComposer({
   active = true,
   focusOnReady = false,
@@ -178,6 +185,9 @@ export function DispatcherComposer({
   onOpenAttachment,
   onAttachmentsChange,
   agents,
+  agentsFailed,
+  agentsAbsent = false,
+  onModelMenuOpen,
   cwd,
   localModelDiscovery,
   originUrl,
@@ -581,7 +591,9 @@ export function DispatcherComposer({
       ) : undefined}
       pills={<>
         <AgentModelPicker
-          agents={agents}
+          agents={agents ?? (agentsAbsent ? NO_AGENTS : null)}
+          agentsFailed={agentsFailed}
+          onOpen={onModelMenuOpen}
           discoveryCwd={localModelDiscovery && active ? cwd : undefined}
           value={selection}
           effort={effort}
