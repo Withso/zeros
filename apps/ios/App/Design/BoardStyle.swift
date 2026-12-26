@@ -392,13 +392,19 @@ struct QuietScreen<Control: View>: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
-                control().buttonStyle(.glass)
+                control().buttonStyle(.glass(glass))
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
             // Measured from the top of the screen or sheet; higher where large text needs the room.
             .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : place) - space.safeAreaInsets.top))
         }
+    }
+
+    /// The board's grey. iOS 26 makes the plain glass darker than what it lies on, so the button would be only an edge;
+    /// iOS 27 gives it the grey by itself and would multiply a tint into it.
+    private var glass: Glass {
+        if #available(iOS 27, *) { .regular } else { .regular.tint(Color(red: 48 / 255, green: 48 / 255, blue: 50 / 255).opacity(0.62)) }
     }
 }
 
