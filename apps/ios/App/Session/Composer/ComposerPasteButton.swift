@@ -41,9 +41,31 @@ struct ComposerPasteButton: UIViewRepresentable {
 }
 
 extension ComposerPasteOffer {
+    /// The clipboard can keep you waiting, for example while it asks your Mac. So it gets a thread of its own.
+    private nonisolated static let clipboard = DispatchQueue(label: "composer-clipboard", qos: .userInitiated)
+
+    #if DEBUG
+    /// Takes away what an earlier test copied.
+    nonisolated static func forget() async {
+        await withCheckedContinuation { done in
+            clipboard.async {
+                UIPasteboard.general.items = []
+                done.resume()
+            }
+        }
+    }
+    #endif
+
     /// For what you copy anywhere on this iPhone.
     convenience init() {
-        self.init(copies: { UIPasteboard.general.changeCount }, hasPicture: { UIPasteboard.general.hasImages })
+        self.init(read: {
+            await withCheckedContinuation { answer in
+                Self.clipboard.async {
+                    let board = UIPasteboard.general
+                    answer.resume(returning: Copied(count: board.changeCount, isPicture: board.hasImages))
+                }
+            }
+        })
     }
 }
 

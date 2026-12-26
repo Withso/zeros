@@ -903,10 +903,9 @@ nonisolated extension SessionAsksSample {
 
     /// The row of the call that changes three files: Codex puts the lines only there.
     private static var changes: String {
-        let lead = patch(["style: waiting ? .stream : .agent,", "side: 20"],
-                         ["style: on ? .stream : .agent,", "side: side,", "since: since", ")", ".accessibilityHidden(true)",
-                          ".padding(.trailing, 2)"],
-                         after: "seed: seed, working: on,", at: 58)
+        let lead = ["@@ -58,5 +58,9 @@", " seed: seed, working: on,", "-style: waiting ? .stream : .agent,", "+style: on ? .stream : .agent,",
+                    " since: since,", "-side: 20", "+side: side,", "+pace: pace", " )", "+.accessibilityHidden(true)",
+                    "+.padding(.trailing, 2)", "+.animation(nil, value: on)"].joined(separator: "\n")
         let glyph = patch((1...4).map { "case .agent\($0): 0" }, (1...9).map { "case .stream\($0): \($0 * 120)" },
                           after: "switch frame {", at: 112)
         let vectors = patch((1...96).map { #"{"at": \#($0 * 125), "tiles": [0, 2]},"# },

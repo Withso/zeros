@@ -105,7 +105,9 @@ struct SessionComposer: View {
         HStack(spacing: 10) {
             addMenu(ComposerSize.closedButton)
             Button { model.fieldFocused = true } label: {
-                closedWords.lineLimit(1).frame(maxWidth: .infinity, minHeight: ComposerSize.closedHeight, alignment: .leading)
+                // At the largest text sizes the hint gets smaller rather than lose its end.
+                closedWords.lineLimit(1).minimumScaleFactor(composer.text.isBlank ? 0.5 : 1)
+                    .frame(maxWidth: .infinity, minHeight: ComposerSize.closedHeight, alignment: .leading)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
