@@ -44,7 +44,8 @@ final class ChatStore {
     @ObservationIgnored private(set) var summaryLookup: Task<Void, Never>?
     var metadata: CloudChatSummary? { lookup(key) }
     private let cache: any AppCache
-    private let transport: any ShellTransport
+    /// For the few reads that only the open session makes, such as who wrote a message.
+    let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let now: () -> Date
