@@ -783,6 +783,75 @@ it("takes what is typed along to another repository, unless something waits ther
   expect(prompt().value).toBe("Fix the menu");
 });
 
+const at = (repositoryId: string | null) => createDrafts.get({ account: "me", hostId: HOST, repositoryId })?.text;
+/** The computer's owner takes a project away while its words stand in the box. */
+async function chooseProject(name: string) {
+  const item = (await menu("Choose project")).find(row => nameOf(row) === name)!;
+  await act(async () => item.click());
+  await closed("Choose project");
+}
+async function onTools(...left: string[]) {
+  createDrafts.clear();
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING, ...(left.includes("api") && { api: EVERYTHING }) };
+  const page = await show();
+  await chooseProject("tools");
+  await write("Plan it");
+  c.host.grant.repositories = Object.fromEntries(left.map(id => [id, EVERYTHING]));
+  return page;
+}
+
+it("takes the words along when their project is taken away, after a text that waits in the next one", async () => {
+  const leave = await onTools("web");
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+  leave();
+  await onTools("web");
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "web" }, { text: "Fix the menu" });
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Fix the menu\n\nPlan it", "Fix the menu\n\nPlan it", undefined]);
+});
+
+it("keeps the words on screen until another project is chosen where several are left", async () => {
+  await onTools("web", "api");
+  await c.connect(true);
+  expect([prompt().value, at("tools")]).toEqual(["Plan it", undefined]);
+  await chooseProject("api");
+  expect([prompt().value, at("api"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it("puts words that were written before a project was known after a text that waits in it", async () => {
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Plan it" });
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
+  await show();
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them\n\nPlan it", "Sharpen them\n\nPlan it", undefined]);
+});
+
+it("takes the words along when their project was taken away while Create was closed", async () => {
+  const leave = await onTools("web");
+  leave();
+  await show();
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it("moves no words of a message that is on its way", async () => {
+  await onTools("web");
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING };
+  c.answers["workspace.create"] = () => new Promise(() => {}) as never;
+  await click("Create");
+  expect(c.sent()).toContain("workspace.create");
+  c.host.grant.repositories = { web: EVERYTHING };
+  await c.connect(true);
+  expect([at("web"), at("tools")]).toEqual([undefined, "Plan it"]);
+});
+
+it("moves no words while the computer is offline", async () => {
+  await onTools("web");
+  await c.connect(false);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", undefined, "Plan it"]);
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
 it("creates only when somebody presses Create or Enter, not when another button of the box sends the form", async () => {
   await show();
   await act(async () => document.querySelector("form")!.requestSubmit());

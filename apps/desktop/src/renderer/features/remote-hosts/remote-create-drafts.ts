@@ -141,6 +141,15 @@ export class RemoteCreateDrafts {
     this.emit();
   }
 
+  /** The words of `from` go to another repository of the same computer, after a text that waits there. */
+  moveInto(from: RemoteDraftScope, to: RemoteDraftScope): boolean {
+    const words = this.get(from), own = this.get(to);
+    if (!words || from.account !== to.account || from.hostId !== to.hostId || from.repositoryId === to.repositoryId) return false;
+    this.set(to, own ? { text: [own.text, words.text].filter(text => text.trim()).join("\n\n"), files: [...own.files ?? [], ...words.files ?? []], choice: words.choice ?? own.choice } : words);
+    this.delete(from);
+    return true;
+  }
+
   delete(scope: RemoteDraftScope): void {
     if (this.drafts.delete(remoteDraftKey(scope))) this.emit();
   }

@@ -15,6 +15,9 @@ const s = vi.hoisted(() => ({
   project: null as null | { id: string; name: string; repositories: { repository: string }[] },
   picker: null as never as { value: { agentId: string; model: string | null } | null; effort: string; speed: string; onChange(next: object): void; onConfigure(next: object): void },
   unread: false,
+  /** The last read of the list failed, or it is an older copy. */
+  stale: false,
+  organization: "11111111-1111-4111-8111-111111111111",
   mode: null as string | null,
   dispatch: vi.fn(),
   createCloud: vi.fn(),
@@ -55,9 +58,9 @@ vi.mock("../cloud-computer-source", () => ({ CloudComputerSourcePicker: () => nu
 vi.mock("../cloud-create", () => ({
   useCloudCreate: (_active: boolean, _source: unknown, _preferred: unknown, _intent: unknown, placement?: "local" | "cloud") => {
     const computerMode = placement === "cloud", row = s.project ? { id: s.project.repositories[0]!.repository, owner: "acme", name: "web", defaultBranch: "main" } : s.repositories?.[0] ?? null;
-    return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: JSON.stringify(["member", ORG]),
+    return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: JSON.stringify(["member", s.organization]),
       repository: computerMode && row ? { owner: row.owner, repo: row.name } : null, baseBranch: null, computerRepository: computerMode ? row : null, rememberedRepositoryId: null,
-      computerRepositories: s.repositories ?? undefined, selectComputerRepository: () => {}, projects: null, project: computerMode ? s.project : null, projectBases: {},
+      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: () => {}, projects: null, project: computerMode ? s.project : null, projectBases: {},
       githubLevels: { key: "levels", connections: s.unread ? undefined : null, projects: undefined, refresh: () => {} }, sourceOwner: computerMode && row ? "owner" : null, computerBase: null, defaultBranch: "main",
       refreshComputer: () => {}, recoverComputerError: () => null, isCurrentComputerSource: () => true, warm: () => {}, warmAccess: () => {}, warmRepositoryAccess: () => {},
       computerRequired: false, computerReason: null, canManageComputer: false, warmComputer: () => {} };
@@ -103,7 +106,7 @@ beforeEach(async () => {
   localStorage.clear();
   s.settings.clear();
   s.settings.set("create:placement:v1", "local");
-  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, unread: false });
+  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, unread: false, stale: false, organization: ORG });
   s.createCloud.mockReset();
   s.createLocal.mockClear();
   container = document.body.appendChild(document.createElement("div"));
@@ -263,4 +266,91 @@ it("shows the typed text from the first moment on, though the cloud's projects c
     expect([text(), box() === before]).toEqual([`For ${project.name}, now`, true]);
     leave();
   }
+});
+
+const shop = { id: "88888888-8888-4888-8888-888888888881", name: "Shop", repositories: [{ repository: "acme/shop" }, { repository: "acme/api" }] };
+const shopAlone = { ...shop, repositories: shop.repositories.slice(0, 1) };
+/** The cloud's list after its project was removed: only acme/web is left. */
+const withoutShop = { project: null, repositories: [web], unread: false, stale: false };
+const texts = () => app.createComposerDrafts.drafts().map(draft => draft.text);
+/** Create was last used for Shop, then the app started again and doesn't know the list yet. */
+async function onShop(removed: typeof shop, before?: string) {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { project: removed, repositories: [web], unread: false });
+  await show(null);
+  if (before) await write(before);
+  await restart();
+  Object.assign(s, { project: null, repositories: null, unread: true });
+  await show(null);
+}
+
+for (const [name, removed] of Object.entries({ "several repositories": shop, "one repository": shopAlone }))
+  for (const when of ["before the restart", "before the list arrives"])
+    it(`takes words typed ${when} along from a removed project of ${name}`, async () => {
+      await onShop(removed, when === "before the restart" ? "Plan it" : undefined);
+      if (when !== "before the restart") await write("Plan it");
+      const picked = await choose("codex");
+      box().focus();
+      Object.assign(s, withoutShop);
+      await show(null);
+      expect([text(), chosen(), texts()]).toEqual(["Plan it", picked, ["Plan it"]]);
+      expect(box().contains(document.activeElement)).toBe(true);
+      // Moved, not copied: the project that comes back has no text, and the words stand once.
+      await restart();
+      await show(null);
+      expect([text(), chosen(), texts()]).toEqual(["Plan it", picked, ["Plan it"]]);
+      Object.assign(s, { project: removed });
+      leave();
+      await show(null);
+      expect(text()).toBe("");
+    });
+
+it("puts the words after the text of the project that opens", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  await show(null);
+  await write("Fix the menu");
+  leave();
+  await onShop(shop, "Plan it");
+  Object.assign(s, withoutShop);
+  await show(null);
+  const both = ["Fix the menu\n\nPlan it"];
+  expect([text(), texts()]).toEqual(["Fix the menu\n\n\n\nPlan it", both]);
+  await restart();
+  await show(null);
+  expect(texts()).toEqual(both);
+});
+
+it("keeps the words where they are while the list can't be read, or is an older copy", async () => {
+  await onShop(shop, "Plan it");
+  Object.assign(s, withoutShop, { stale: true });
+  await show(null);
+  await write("Plan it well");
+  expect([text(), texts()]).toEqual(["Plan it well", ["Plan it well"]]);
+  // It was there all the time.
+  Object.assign(s, { project: shop, repositories: [web], stale: false });
+  await show(null);
+  expect([text(), texts()]).toEqual(["Plan it well", ["Plan it well"]]);
+  leave();
+  Object.assign(s, { project: { ...shop, id: shop.id.replace(/1$/, "2"), name: "Web" } });
+  s.dispatch.mockClear();
+  await show("cloud-project:x:project:" + s.project!.id);
+  expect(text()).toBe("");
+  expect(texts()).toEqual(["Plan it well"]);
+});
+
+it("keeps the words on screen while no other project can take them", async () => {
+  await onShop(shop, "Plan it");
+  Object.assign(s, withoutShop, { repositories: [] });
+  await show(null);
+  expect([text(), texts()]).toEqual(["Plan it", ["Plan it"]]);
+});
+
+it("never takes words from one organization to another", async () => {
+  await onShop(shop, "Plan it");
+  Object.assign(s, withoutShop, { organization: "11111111-1111-4111-8111-111111111112" });
+  await show(null);
+  expect([text(), texts()]).toEqual(["", ["Plan it"]]);
+  Object.assign(s, { organization: ORG, project: shop, repositories: [] });
+  await show(null);
+  expect(text()).toBe("Plan it");
 });
