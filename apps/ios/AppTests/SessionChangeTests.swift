@@ -5,8 +5,9 @@ import ZerosCore
 
 /// A message that the agent has already is changed: the workspace takes it and what followed away, once.
 @MainActor struct SessionChangeTests {
-    private func open(_ answers: [String: CloudJSONValue]) async throws -> SessionModel {
+    private func open(_ answers: [String: CloudJSONValue], live: AccountStreamLiveState = .idle) async throws -> SessionModel {
         var sample = SessionSample(messages: SessionSample.finished)
+        sample.live = live
         sample.answers = answers
         let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
                                   cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
@@ -16,6 +17,7 @@ import ZerosCore
         let workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
         await scope.workspaces.openWorkspace(workspace)
         let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)))
+        for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
         await store.sender.load()
         return SessionModel(store: store, scope: scope, select: { _ in })
     }
@@ -45,6 +47,15 @@ import ZerosCore
         model.dismissSaid()
         try await model.startAgain(from: "yours")
         #expect(model.said == nil)
+    }
+
+    @Test func anAgentAtWorkIsStoppedFirst() async throws {
+        let done: CloudJSONValue = ["applied": [], "conflicts": [], "skipped": []]
+        let model = try await open(["turns.reset": done], live: .working)
+        #expect(model.store.sender.canStop)
+        try await model.startAgain(from: "yours")
+        #expect(model.store.sender.queue.stops?.count == 1 && model.store.sender.stop == .idle)
+        #expect(model.chat.change.cut == "yours")
     }
 
     @Test func aRefusalKeepsTheChatAndYourWords() async throws {

@@ -156,7 +156,7 @@ extension SessionModel {
                 try await self.store.sender.change(id, to: content, options: self.store.picked == nil ? nil : options)
             } else {
                 if case .sent(let id) = self.editing?.message { try await self.startAgain(from: id) }
-                try await self.store.sender.send(content, options: options)
+                try await self.store.sender.send(content, options: options, first: self.changesSent)
                 if let shared = self.shared { self.scope.shared?.sent(to: shared) }
             }
             self.endEditing()

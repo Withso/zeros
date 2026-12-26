@@ -30,6 +30,12 @@ extension SessionModel {
         let filesToo = chat.change.putsFilesBack
         do {
             if isAsleep { guard try await workspaces.start(workspace) else { throw WorkspaceRequestFailure.asleep } }
+            // The workspace would end the turn too, but then this iPhone took it for a Stop from somewhere else, and what is
+            // sent next would wait for Resume.
+            if store.sender.canStop {
+                await store.sender.stopTurn()
+                guard store.sender.stop == .idle else { throw WorkspaceRequestFailure.noAnswer(mayHaveRun: false) }
+            }
             let answer = try await requests.request("turns.reset", [
                 "chatId": .string(key.chatID), "turnId": .string(id), "mode": filesToo ? "filesAndTranscript" : "transcriptOnly",
             ], timeout: .seconds(120))
