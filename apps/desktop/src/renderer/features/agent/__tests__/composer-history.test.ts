@@ -10,6 +10,7 @@ import { toMessageSegments } from "../composer-editor/serialize";
 import type { SuggestionStore } from "../composer-editor/suggestion";
 import { clearMentionFilesCache } from "../mention-files-cache";
 import { listWorkspaceMentionPaths } from "../../../platform/git";
+import { attachIssue } from "../../../shell/dispatcher/create-issue";
 
 vi.mock("@/renderer/state/workspace-store", () => ({ useBrowserPickerSelection: () => null }));
 vi.mock("../composer-editor/suggestion-popup", () => ({
@@ -240,7 +241,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
 
   it("puts a file and its words in place of the words, and takes both back in one step", async () => {
     await render(cwd);
-    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "issue-1.md", text: "x", after: "Work on issue #1" }, { insteadOf: "none.md" }); });
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "issue-1.md", text: "x", after: "Work on issue #1" }, { insteadOf: () => false }); });
     const { doc, selection } = api.editor!.state;
     expect([doc.childCount, api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name), selection.empty, selection.to]).toEqual([1, "Work on issue #1", ["issue-1.md"], true, doc.content.size - 1]);
     act(() => { api.editor!.commands.undo(); });
@@ -251,22 +252,26 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     await render(cwd);
     act(() => { api.clear(); });
     for (const name of ["notes.md", "issue-1.md", "log.txt"]) act(() => { api.insertTextAttachment({ sourceKey: name, name, text: "x", ...(name === "issue-1.md" && { after: "Work on issue #1" }) }, { atEnd: true }); });
-    act(() => { api.insertTextAttachment({ sourceKey: "issue-2.md", name: "issue-2.md", text: "y", after: "Work on issue #2" }, { insteadOf: "issue-1.md" }); });
+    act(() => { api.insertTextAttachment({ sourceKey: "issue-2.md", name: "issue-2.md", text: "y", after: "Work on issue #2" }, { insteadOf: key => key === "issue-1.md" }); });
     expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name)]).toEqual(["Work on issue #2", ["notes.md", "log.txt", "issue-2.md"]]);
   });
 
-  it("keeps a file of the person's own with the name of the one that is replaced", async () => {
+  it("takes away only the file of the issue picked before, not the person's own of the same name", async () => {
     await render(cwd);
     act(() => { api.clear(); });
     await act(async () => { await api.insertFiles([new File(["own"], "issue-1.md", { type: "text/markdown" })]); });
-    const place = (number: number, before?: number) => act(() => { api.insertTextAttachment({ sourceKey: `issue:${number}`, name: `issue-${number}.md`, text: "x", after: `Work on issue #${number}` },
-      before ? { insteadOf: `issue-${before}.md` } : { atEnd: true }); });
-    const names = () => api.serialize()!.attachments.map(({ name }) => name);
-    place(1);
-    place(1, 1);
-    expect(names()).toEqual(["issue-1.md", "issue-1.md"]);
-    place(2, 1);
-    expect([names(), api.serialize()!.displayText.trim(), api.serialize()!.attachments[0]!.sourceKey]).toEqual([["issue-1.md", "issue-2.md"], "Work on issue #2", undefined]);
+    const pick = (number: number) => act(() => attachIssue(api, { number, title: "Slow", url: `https://github.com/acme/atlas/issues/${number}`, state: "open", author: "mira",
+      createdAt: "2026-12-20T10:00:00Z", labels: [], body: "It is slow.", comments: [], omittedComments: 0 }));
+    const now = () => { const { displayText, attachments } = api.serialize()!; return [displayText.trim(), attachments.map(({ name }) => name), attachments[0]!.sourceKey]; };
+    pick(1);
+    pick(1);
+    expect(now()).toEqual(["Work on issue #1", ["issue-1.md", "issue-1.md"], undefined]);
+    pick(2);
+    expect(now()).toEqual(["Work on issue #2", ["issue-1.md", "issue-2.md"], undefined]);
+    pick(1);
+    act(() => { api.removeAttachmentBySourceKey("github-issue:acme/atlas#1"); });
+    pick(2);
+    expect(now()).toEqual(["Work on issue #2", ["issue-1.md", "issue-2.md"], undefined]);
   });
 
   it("swaps the file under its key without a moment in which neither is there", async () => {

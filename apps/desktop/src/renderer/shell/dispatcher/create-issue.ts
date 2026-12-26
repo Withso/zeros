@@ -2,9 +2,8 @@
 // and an empty message says what to work on. Nothing is sent before Create.
 import type { GithubIssue, GithubIssueRow } from "@zeros/protocol/github-issues";
 import type { ComposerEditorApi } from "../../features/agent/composer-editor";
+import { ISSUE_SOURCE } from "../../platform/github-issues";
 import { roomToRead, shownOnGithub, withoutUnseen } from "./shown-on-github";
-
-const fileOf = (number: number | string) => `issue-${number}.md`;
 
 /** The rows a search shows: those loaded that match as it is typed, then what GitHub found, the typed number first. */
 export function searchIssues(loaded: readonly GithubIssueRow[], found: readonly GithubIssueRow[], query: string): GithubIssueRow[] {
@@ -50,8 +49,8 @@ export function attachIssue(composer: Pick<ComposerEditorApi, "serialize" | "ins
   if (!written) return;
   const text = written.displayText.trim(), before = /^Work on issue #(\d+)$/.exec(text)?.[1];
   composer.insertTextAttachment({
-    sourceKey: `github-issue:${repositoryOf(issue)}#${issue.number}`, name: fileOf(issue.number), text: issueFile(issue),
+    sourceKey: `${ISSUE_SOURCE}${repositoryOf(issue)}#${issue.number}`, name: `issue-${issue.number}.md`, text: issueFile(issue),
     ...(!text || before ? { after: `Work on issue #${issue.number}` } : {}),
-    // Nothing but the sentence of the issue picked before: this one takes its place.
-  }, before ? { insteadOf: fileOf(before) } : { atEnd: true });
+    // Nothing but the sentence of the issue picked before: this one takes its place, and that of its file. A person's own file can have the same name.
+  }, before ? { insteadOf: key => key.startsWith(ISSUE_SOURCE) && key.endsWith(`#${before}`) } : { atEnd: true });
 }

@@ -257,8 +257,8 @@ export interface ComposerEditorApi {
      *  attachment is excluded at send, and a caller that ignores it ships a chip for
      *  a file the agent never receives. */
   }, options?: { focus?: boolean; atEnd?: boolean;
-    /** At the end, and takes the place of all words and of the file with this name. */
-    insteadOf?: string }) => AttachmentValidation | null;
+    /** At the end, and takes the place of all words and of the last file with such a sourceKey. */
+    insteadOf?: (sourceKey: string) => boolean }) => AttachmentValidation | null;
   /** Remove whatever is staged under `sourceKey`. No-op when absent. */
   removeAttachmentBySourceKey: (sourceKey: string) => void;
   /** The sourceKeys in the document, recomputed on every change, so transcript
@@ -1236,7 +1236,7 @@ export function useComposerEditor(
       reference?: unknown;
       after?: string;
       managedHandoff?: boolean;
-    }, options?: { focus?: boolean; atEnd?: boolean; insteadOf?: string }): AttachmentValidation | null => {
+    }, options?: { focus?: boolean; atEnd?: boolean; insteadOf?: (sourceKey: string) => boolean }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
       // would throw into a torn-down view and report a successful read as failed.
@@ -1269,17 +1269,14 @@ export function useComposerEditor(
       // one step: drawing the new chip flushes React, and a page that mirrors
       // this box would put the half-done text back.
       const transaction = ed.chain().command(({ tr, commands }) => {
-        const hits = findAttachmentsBySourceKey(tr.doc, input.sourceKey), insteadOf = options?.insteadOf;
-        for (const hit of hits) tr.delete(hit.from, hit.to);
-        const words: { from: number; to: number }[] = [], files: ((typeof words)[number] & { placed: boolean })[] = [];
+        for (const hit of findAttachmentsBySourceKey(tr.doc, input.sourceKey)) tr.delete(hit.from, hit.to);
+        const insteadOf = options?.insteadOf, words: { from: number; to: number }[] = [], files: typeof words = [];
         if (insteadOf) tr.doc.descendants((node, from) => {
-          const to = from + node.nodeSize;
-          if (node.type.name !== "attachment") { if (node.isText && node.text!.trim()) words.push({ from, to }); }
-          else if (node.attrs.name === insteadOf) files.push({ from, to, placed: !!node.attrs.sourceKey });
+          const at = { from, to: from + node.nodeSize };
+          if (node.type.name === "attachment") { if (node.attrs.sourceKey && insteadOf(node.attrs.sourceKey)) files.push(at); }
+          else if (node.isText && node.text!.trim()) words.push(at);
         });
-        // A file of the person's own can have the same name. A restored draft no longer says which one was placed here.
-        const file = files.filter(({ placed }) => placed).at(-1) ?? (hits.length && input.name === insteadOf ? undefined : files.at(-1));
-        for (const { from, to } of [...words, ...file ? [file] : []].sort((a, b) => b.from - a.from)) tr.delete(from, to);
+        for (const { from, to } of [...words, ...files.slice(-1)].sort((a, b) => b.from - a.from)) tr.delete(from, to);
         // At the end, a delivery from outside the editor never replaces text the
         // user had selected in it before looking away.
         return options?.atEnd || insteadOf

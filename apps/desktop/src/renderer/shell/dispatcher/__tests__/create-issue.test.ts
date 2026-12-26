@@ -81,7 +81,9 @@ describe("an issue in the message", () => {
     for (const words of ["Fix this first", "Work on issue #7 and more"]) expect(put(composer(words))).toEqual([file, { atEnd: true }]);
   });
   it("takes the place of the issue picked before while nothing was added", () => {
-    expect(put(composer("Work on issue #7"))).toEqual([{ ...file, after: "Work on issue #28" }, { insteadOf: "issue-7.md" }]);
+    const [input, options] = put(composer("Work on issue #7")) as [unknown, { insteadOf: (sourceKey: string) => boolean }];
+    expect(input).toEqual({ ...file, after: "Work on issue #28" });
+    expect(["github-issue:acme/web#7", "github-issue:acme/web#17", "github-issue:acme/web#28", "plan:7", "x#7"].map(options.insteadOf)).toEqual([true, false, false, false, false]);
   });
   it("does nothing without a message box", () => {
     const none = { ...composer(""), serialize: () => null };

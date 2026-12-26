@@ -5,6 +5,9 @@ import { CLOUD_COPY, sourceError, sourceErrorCode } from "./cloud-source-direct"
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { ghIssueGet, ghIssueList, isGitErrorShape } from "./git";
 
+/** Begins the sourceKey of a file made from an issue: `github-issue:<owner>/<name>#<number>`. */
+export const ISSUE_SOURCE = "github-issue:";
+
 export interface IssueReads {
   list(key: string, search: string): Promise<GithubIssueList>;
   read(key: string, number: number): Promise<GithubIssue>;

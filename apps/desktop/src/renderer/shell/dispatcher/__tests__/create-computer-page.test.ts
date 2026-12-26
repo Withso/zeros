@@ -1170,6 +1170,23 @@ it("puts an issue into the first message as a file, and begins where it would wi
   expect([...c.files.there.values()][0]).toContain("# GitHub issue #28\n\nAcme/Web, open. Opened by mira");
 });
 
+it("swaps an issue after the person was away, and leaves their own file of the same name", async () => {
+  withFiles();
+  withIssues();
+  const leave = await show();
+  await pick(file("issue-12.md", "own", "text/markdown"));
+  await openIssues();
+  await choose("#12 · Slow list");
+  leave();
+  await show();
+  expect([pills(), prompt().value.trim()]).toEqual([["issue-12.md", "issue-12.md"], "Work on issue #12"]);
+  await openIssues();
+  await choose("#28 · Login fails");
+  const from: string[] = [];
+  box().editor.state.doc.descendants(({ type, attrs }) => { if (type.name === "attachment") from.push(attrs.sourceKey); });
+  expect([pills(), prompt().value.trim(), from]).toEqual([["issue-12.md", "issue-28.md"], "Work on issue #28", ["", "github-issue:Acme/Web#28"]]);
+});
+
 it("offers no issues where the computer takes no files", async () => {
   withIssues();
   await show();
