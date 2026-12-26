@@ -61,7 +61,7 @@ struct SessionSetupLine: SessionDockCard {
                 Image("lucide-chevron-right").boardFont(12, relativeTo: .footnote).foregroundStyle(ZerosColor.secondary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 16).padding(.vertical, 14)
+            .padding(.horizontal, 16).padding(.vertical, 15)
         }
         .buttonStyle(SessionPillStyle(radius: 25))
         .accessibilityHint("Shows what the setup prints")

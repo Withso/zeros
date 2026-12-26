@@ -128,6 +128,8 @@ struct WorkspaceShell: View {
                 scope.chats.connectivity(online: false)
                 return
             }
+            // The phone's own network would bring an offline sample back at once.
+            if SessionSample.chosen?.online == false { return }
             #endif
             for await online in networkPathUpdates() {
                 let back = online && !scope.chats.online
