@@ -111,6 +111,18 @@ export function ClaudeRuntimeUiFixture({ ctx, connected, openProviderSettings }:
             message: "Amazon Bedrock: ExpiredTokenException: The security token included in the request is expired" },
         })!} onReconnect={openProviderSettings} onRetry={() => setRetries(count => count + 1)} />
       </section>
+      {([
+        ["sign-in", "auth-required", "Google Cloud credentials expired or invalid · API Error: 401 Request had invalid authentication credentials."],
+        ["refusal", "protocol-error", "Google Cloud authentication failed · check GCP IAM permissions and Vertex AI model access · API Error: 403 This model requires data sharing to be enabled for your project."],
+        ["model", "protocol-error", "The model claude-opus-5-6 is not available on your vertex deployment. Try --model to switch to claude-opus-5."],
+      ] as const).map(([id, kind, message]) => (
+        <section id={`claude-vertex-${id}`} key={id} aria-label={`Google Cloud ${id}`}>
+          <TurnFailureCard failure={turnFailureForCard({
+            events: [], turnId: "vertex-prompt", provider: "claude", status: "failed",
+            fallback: { kind, stage: "prompt", agentId: "claude", message: `Google Cloud Vertex AI: ${message}` },
+          })!} onReconnect={openProviderSettings} onChooseModel={() => {}} onRetry={() => setRetries(count => count + 1)} />
+        </section>
+      ))}
       <section className="flex flex-col gap-3" aria-label="Background task runs">
         <h2 className="text-fg1 text-sm font-medium">Background task runs</h2>
         <div className="grid gap-4 md:grid-cols-2">

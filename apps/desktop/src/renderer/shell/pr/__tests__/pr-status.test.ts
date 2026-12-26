@@ -181,6 +181,50 @@ describe("derivePrIslandState — open PR readiness (needs GitHub metadata)", ()
     });
   });
 
+  describe("with a check list the GitHub token can't read in full", () => {
+    const rows = (...checks: Array<[name: string, conclusion: string | null]>) => ({
+      total: checks.length,
+      failed: checks.filter(([, conclusion]) => conclusion === "failure").length,
+      pending: checks.filter(([, conclusion]) => conclusion === null).length,
+      checks: checks.map(([name, conclusion]) => ({ name, status: conclusion ? "completed" : "in_progress", conclusion, required: false })),
+    });
+    const partial = (checks: ReturnType<typeof rows>, unseen: string[] = []) => ({ ...checks, partial: { unseen } });
+    const seen = rows(["build", "success"]);
+
+    it("keeps Merge, and says so when GitHub knows of a check that hasn't passed", () => {
+      const clean = derivePrIslandState(base({ pr: readyPr("clean"), checks: partial(seen) }));
+      expect(clean).toMatchObject({ kind: "ready-to-merge", actions: [{ kind: "merge" }] });
+      expect(clean).not.toHaveProperty("note");
+      expect(derivePrIslandState(base({ pr: readyPr("clean"), checks: partial(rows()) })).kind).toBe("ready-to-merge");
+      expect(derivePrIslandState(base({ pr: readyPr("unstable"), checks: partial(seen) }))).toMatchObject({
+        kind: "ready-to-merge", note: "a check hasn't passed", actions: [{ kind: "merge" }],
+      });
+      expect(derivePrIslandState(base({ pr: readyPr("unstable"), checks: partial(rows(["lint", "failure"])) })))
+        .toMatchObject({ kind: "ready-to-merge", note: "1 optional check failed · some checks may be missing" });
+    });
+
+    it("names the required checks it can't see while GitHub blocks Merge, and still offers auto-merge", () => {
+      const pr = { ...readyPr("blocked"), canEnableAutoMerge: true };
+      const checks = partial(seen, ["ci-ok", "e2e", "preview"]);
+      expect(derivePrIslandState(base({ pr, checks }))).toMatchObject({ kind: "blocked", note: "ci-ok, e2e +1 not shown", actions: [] });
+      expect(derivePrIslandState(base({ pr, checks }), { autoMerge: true }).actions.map((a) => a.kind)).toEqual(["merge-when-ready"]);
+      expect(derivePrIslandState(base({ pr, checks: partial(seen) }), { autoMerge: true })).toMatchObject({ kind: "blocked", actions: [] });
+    });
+
+    it("lets GitHub's verdict hold Merge when every check must pass", () => {
+      const options = { waitForAllChecks: true, autoMerge: true };
+      expect(derivePrIslandState(base({ pr: readyPr("clean"), checks: partial(seen) }), options).kind).toBe("ready-to-merge");
+      expect(derivePrIslandState(base({ pr: readyPr("unstable"), checks: partial(seen) }), options)).toMatchObject({
+        kind: "checks-unseen", label: "A check hasn't passed", tone: "neutral", actions: [{ kind: "show-checks" }],
+      });
+      expect(derivePrIslandState(base({ pr: readyPr("unstable"), checks: partial(rows(["lint", "failure"])) }), options))
+        .toMatchObject({ kind: "unable-to-merge", label: "1/1 check failed" });
+      // An optional check it can't see may still run, and auto-merge would not wait for it.
+      const blocked = { ...readyPr("blocked"), canEnableAutoMerge: true };
+      expect(derivePrIslandState(base({ pr: blocked, checks: partial(seen, ["ci-ok"]) }), options).actions).toEqual([]);
+    });
+  });
+
   describe("with Wait for every check", () => {
     const optionalFailed = { pending: 0, failed: 1, total: 2, checks: [
       { name: "build", status: "completed", conclusion: "success", required: true },

@@ -28,7 +28,8 @@ async function fake(failure, deadline = 1000) {
         if (++count === 6 && failure === "throw") throw new Error("private app failure");
         if (count === 6 && failure === "hang") return new Promise(() => {});
         signal.throwIfAborted();
-        return { startMs: count, openMs: count, switchMs: count, idleMiB: turn.round ? count : undefined,
+        return { startMs: count, openMs: count, firstShortMs: count, returnShortMs: count, returnLongMs: count,
+          legacyOpenMs: count, legacySwitchMs: count, idleMiB: turn.round ? count : undefined,
           fiveMinuteMiB: turn.idleMs === 300_000 ? count : undefined };
       },
       async close() { rmSync(folder, { recursive: true }); },

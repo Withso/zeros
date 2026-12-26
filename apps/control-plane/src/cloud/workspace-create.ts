@@ -63,8 +63,8 @@ type CreateOptions = {
 } & ({ parent(input: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]): Promise<Record<string, unknown>>;
   key?: never } | {
   parent?: never;
-  receiptDocument(workspace: CloudV2Workspace): Record<string, unknown>;
-  document(workspace: CloudV2Workspace): Promise<Record<string, unknown>> | Record<string, unknown>;
+  receiptDocument(workspace: CloudV2Workspace, repositories?: string[]): Record<string, unknown>;
+  document(workspace: CloudV2Workspace, repositories?: string[]): Promise<Record<string, unknown>> | Record<string, unknown>;
 });
 
 /** No base yet, and none queued for this create to wait on: being prepared behind another build, or failed (Zeros
@@ -141,6 +141,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     const record = async (create: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]) => {
       await options.authorize?.();
       if (options.parent) return { status: 201 as const, response: await options.parent(create) };
+      const repositories = create.repositories && create.repositories.length > 1 ? create.repositories.map(entry => entry.repository) : undefined;
       // The one message naming submodules this create skipped; a replayed receipt says it again.
       const notice = workspaceSubmoduleNotice(create.submodules ?? []);
       const noticed = (document: Record<string, unknown>) => notice ? { ...document, submoduleNotice: notice } : document;
@@ -150,13 +151,13 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       if (options.createdBySessionId) create = { ...create, createdBySessionId: options.createdBySessionId };
       if (options.env) create = { ...create, env: options.env };
       if (key) {
-        const receipt = await deps.store.createWorkspaceOnce(create, key, hash, workspace => noticed(options.receiptDocument(workspace)));
+        const receipt = await deps.store.createWorkspaceOnce(create, key, hash, workspace => noticed(options.receiptDocument(workspace, repositories)));
         // Another request may have committed this key after our initial read.
         await authorizeReceipt(receipt.response, userId, input.organizationId);
         return receipt;
       }
       const workspace = await deps.store.createWorkspace(create);
-      return { status: 201 as const, response: noticed(await options.document(workspace)) };
+      return { status: 201 as const, response: noticed(await options.document(workspace, repositories)) };
     };
     if (input.projectId === undefined && input.repository === undefined) {
       // Only the internal parent transaction can create without a source. Public create schemas still require one.

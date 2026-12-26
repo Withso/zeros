@@ -1,0 +1,724 @@
+package build.zeros.core.rooms
+
+import build.zeros.core.AgentId
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
+import build.zeros.core.OrderedSaves
+import build.zeros.core.SavedReadChange
+import build.zeros.core.SavedReadOwner
+import build.zeros.core.SavedReads
+import build.zeros.core.ServerValue
+import build.zeros.core.WireJson
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceAddress
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatList
+import build.zeros.core.chat.ChatSummary
+import build.zeros.core.chat.Transcript
+import build.zeros.core.live.LiveNotice
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonPrimitive
+import java.time.Clock
+import java.time.Instant
+import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The sessions of one workspace, as far as this phone knows them, and which one is on screen. It keeps one state for
+ * whoever shows it, so everything here runs on one thread, the one of [scope]. Each function can be called from any.
+ */
+public class WorkspaceRooms internal constructor(
+    private val account: AccountKey,
+    private val address: WorkspaceAddress,
+    private val client: CloudClient,
+    private val saved: SavedReads,
+    private val viewerId: String,
+    /** As it is now. Null while it isn't known. */
+    private val workspace: Flow<Workspace?>,
+    /** What the agents are at, by session. One that is missing is idle, or not heard of. */
+    private val agents: Flow<Map<String, LiveState>>,
+    private val unread: RoomUnread,
+    private val scope: CoroutineScope,
+    private val clock: Clock = Clock.systemUTC(),
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val owner = SavedReadOwner.Workspace(address)
+    private val saves = OrderedSaves(account, saved, scope, clock)
+    private var saving: Job? = null
+
+    /** Null while neither the server nor a copy said anything. */
+    private var chats: Map<String, ChatSummary>? = null
+    private var readAt: Instant? = null
+    private var isFresh = false
+    private var failure: CloudFailure? = null
+
+    private val drafts = mutableMapOf<String, RoomDraft>()
+
+    /** The server took their first message, but no list has them yet. */
+    private val sent = mutableMapOf<String, ChatSummary>()
+
+    /** Sessions the server spoke of, although its list doesn't have them. */
+    private val unlisted = mutableSetOf<String>()
+
+    private val edits = RoomEdits(client, address, ::publish)
+    private val lines = RoomLines(client, address, scope, { currentId }, ::lineChanged)
+    private val names = RoomNames(client)
+
+    private var isRestored = false
+    private var isShown = false
+    private var currentId: String? = null
+
+    /** The one that was on screen last is at the end. */
+    private val seen = linkedSetOf<String>()
+    private val live = MutableStateFlow<Map<String, LiveState>>(emptyMap())
+    private var rights = RoomRights()
+
+    private var question: String? = null
+    private var refusal: RoomRefusal? = null
+    private var justClosed: Closing? = null
+
+    /** Sessions this phone heard of before a list had them. */
+    private val unheard = mutableSetOf<String>()
+
+    /** The one that was on screen when the app was closed. */
+    private var lastId: String? = null
+
+    private val reading = RoomReading(scope, { isShown }, ::publish, ::read)
+
+    /** A session that was closed just now, and the one that is shown instead. */
+    private class Closing(
+        val room: ClosedRoom,
+        val wasCurrent: Boolean,
+        val nextId: String?,
+        val draft: RoomDraft?,
+    )
+
+    private val mutableState = MutableStateFlow(RoomsState())
+    public val state: StateFlow<RoomsState> = mutableState.asStateFlow()
+
+    init {
+        scope.launch {
+            live.value = agents.first()
+            rights = rightsIn(workspace.first())
+            unread.restored()
+            restore()
+            isRestored = true
+            publish()
+            launch { agents.collect(::hear) }
+            launch { unread.rooms.collect { publish() } }
+            workspace.collect {
+                rights = rightsIn(it)
+                publish()
+            }
+        }
+    }
+
+    // What is on screen.
+
+    /** The workspace is on screen, for the first time or again. What changed in between came without a notice. */
+    public fun appear() {
+        scope.launch {
+            isShown = true
+            currentId?.let { unread.show(address.workspaceId, it) }
+            publish()
+            reading.soon(after = Duration.ZERO)
+        }
+    }
+
+    public fun leave() {
+        scope.launch {
+            isShown = false
+            // Nobody sees any more that it can be undone.
+            justClosed = null
+            unread.show(address.workspaceId, null)
+            publish()
+        }
+    }
+
+    /** Puts a session on screen. */
+    public fun show(id: String) {
+        scope.launch { present(id) }
+    }
+
+    /** Puts a new, empty session on screen. The server hears of it with its first message. */
+    public fun start(): String {
+        val id = newId()
+        scope.launch { if (rights.canStart || !isRestored) begin(id) }
+        return id
+    }
+
+    private fun begin(id: String) {
+        drafts[id] = RoomDraft(clock.millis())
+        present(id)
+    }
+
+    private fun present(id: String) {
+        val last = currentId
+        currentId = id
+        seen -= id
+        seen += id
+        if (last != null && last != id && drafts[last]?.hasWords == false) forgetDraft(last)
+        if (isShown) unread.show(address.workspaceId, id)
+        publish()
+        saveSoon()
+    }
+
+    private fun newDraft(): String = newId().also { drafts[it] = RoomDraft(clock.millis()) }
+
+    private fun forgetDraft(id: String) {
+        drafts -= id
+        seen -= id
+    }
+
+    /**
+     * Whether words wait in the field of a session, or are on their way to the server. A new one that has none is gone
+     * once another one is shown.
+     */
+    public fun keep(
+        id: String,
+        hasWords: Boolean,
+    ) {
+        scope.launch {
+            val draft = drafts[id] ?: return@launch
+            if (draft.hasWords == hasWords) return@launch
+            if (hasWords || id == currentId) drafts[id] = draft.copy(hasWords = hasWords) else forgetDraft(id)
+            publish()
+            saveSoon()
+        }
+    }
+
+    // What the server says.
+
+    /** Reads the list once more. False when that failed. */
+    public suspend fun refresh(): Boolean = scope.async { reading.fromNow() }.await()
+
+    /** What the live connection said. Anything that isn't about this workspace is ignored. */
+    public fun heard(notice: LiveNotice) {
+        scope.launch {
+            when (notice) {
+                is LiveNotice.Everything -> reading.soon()
+                is LiveNotice.ChatsChanged -> if (notice.workspaceId.isThis) moved(notice.revisions)
+                is LiveNotice.WorkspaceChanged, is LiveNotice.WorkspaceRemoved -> Unit
+            }
+        }
+    }
+
+    private val String.isThis: Boolean get() = equals(address.workspaceId, ignoreCase = true)
+
+    private fun moved(revisions: Map<String, Long>?) {
+        if (revisions == null) return reading.soon()
+        lines.moved(revisions)
+        hearOf(revisions.keys)
+        // Another device may have named it. Nothing says so.
+        if (revisions.keys.any(::isUnnamed)) reading.calmly()
+        publish()
+    }
+
+    private fun isUnnamed(id: String): Boolean = (sent[id] ?: chats?.get(id))?.let { titleOf(it) == null } == true
+
+    private fun hear(next: Map<String, LiveState>) {
+        val ended = live.value.keys - next.keys
+        live.value = next
+        hearOf(next.keys)
+        if (ended.isNotEmpty()) reading.calmly()
+        publish()
+    }
+
+    private fun hearOf(ids: Set<String>) {
+        val known = chats ?: return
+        if (ids.any { it !in known && it !in sent && it !in unlisted }) {
+            unheard += ids
+            reading.soon()
+        }
+    }
+
+    private suspend fun read(): Boolean {
+        val request = edits.nextRequest()
+        val asked = unheard.toSet()
+        try {
+            val list = client.chats(address)
+            failure = null
+            take(list, request, asked)
+        } catch (failed: CloudFailure) {
+            failure = failed
+            if (failed.reason == CloudFailure.Reason.Refused && failed.status in ENDED) forgetAll()
+            return failed.reason != CloudFailure.Reason.Unreachable
+        }
+        return true
+    }
+
+    private fun take(
+        list: ChatList,
+        request: Int,
+        asked: Set<String>,
+    ) {
+        val deleted = list.deleted.toSet()
+        val next = list.chats.filter { it.id !in deleted }.associateBy { it.id }
+        val gone = deleted + chats.orEmpty().keys - next.keys - sent.keys + sent.keys.filter { it in deleted }
+        chats = next
+        readAt = clock.instant()
+        isFresh = true
+        sent -= next.keys + deleted
+        drafts -= deleted
+        unheard -= asked
+        unlisted += asked - next.keys
+        unlisted -= next.keys
+        edits.listed(request)
+        lines.forget(gone)
+        lines.announce(list.chats.mapNotNull { chat -> chat.size?.let { chat.id to it } }.toMap())
+        for (id in deleted) unread.forget(address.workspaceId, id)
+        seen -= gone
+        if (currentId in gone) currentId = null
+        saveSoon()
+    }
+
+    /** The access to the workspace ended, so its sessions go from this phone too. */
+    private fun forgetAll() {
+        chats = null
+        readAt = null
+        isFresh = false
+        saving?.cancel()
+        saves.save(owner, NAME, null)
+    }
+
+    // The lines.
+
+    /** Keeps the line of a session current until it is cancelled. For a row that is on screen. */
+    public suspend fun follow(id: String) {
+        val following = scope.launch { lines.follow(id) }
+        try {
+            following.join()
+        } finally {
+            following.cancel()
+        }
+    }
+
+    /** The messages of an opened session are here already, so its line takes no request. */
+    public fun know(
+        id: String,
+        transcript: Transcript,
+    ) {
+        scope.launch { lines.know(id, transcript) }
+    }
+
+    private fun lineChanged() {
+        publish()
+        saveSoon()
+    }
+
+    // What the person does.
+
+    /**
+     * The server took a message. The first one of a new session makes it a real one and gives it its name, because no
+     * server does that.
+     */
+    public fun accepted(
+        chatId: String,
+        messageId: String,
+        words: String,
+    ) {
+        scope.launch {
+            val draft = drafts.remove(chatId)
+            val known = chats?.get(chatId)
+            val isFirst = draft != null || (chatId !in sent && known?.isUntouched != false)
+            if (known == null && chatId !in sent) {
+                val now = clock.millis()
+                sent[chatId] = ChatSummary(chatId, title = "", size = null, createdAt = now, updatedAt = now)
+            }
+            lines.said(chatId, words, clock.instant())
+            publish()
+            saveSoon()
+            reading.soon()
+            if (draft?.title != null) {
+                change(RoomEdit.Rename, chatId, edits.rename(chatId, draft.title, isPatient = true))
+            } else if (isFirst && rights.canEdit) {
+                name(chatId, messageId, words)
+            }
+        }
+    }
+
+    private val ChatSummary.isUntouched: Boolean get() = titleOf(this) == null && (size?.messageCount ?: 0) == 0
+
+    private suspend fun name(
+        id: String,
+        messageId: String,
+        words: String,
+    ) {
+        val name = names.name(id, messageId, words) ?: return
+        try {
+            // Someone may have named it in the meantime, here or on another device.
+            patiently { if (!reading.fromNow()) throw CloudFailure(CloudFailure.Reason.Unreachable) }
+        } catch (_: CloudFailure) {
+            return
+        }
+        val chat = chats?.get(id) ?: sent[id] ?: return
+        // It keeps its first words as its line, so a name that couldn't be saved needs no words of its own.
+        if (rights.canEdit && titleOf(chat) == null) edits.rename(id, name, isPatient = true)
+    }
+
+    /** Nothing happens for a name that is empty, too long or the one it has. */
+    public fun rename(
+        id: String,
+        name: String,
+    ) {
+        val title = name.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+        if (title.length !in 1..MAX_TITLE) return
+        scope.launch {
+            if (!rights.canEdit || title == state.value.room(id)?.title) return@launch
+            val draft = drafts[id]
+            if (draft == null) {
+                change(RoomEdit.Rename, id, edits.rename(id, title))
+            } else {
+                drafts[id] = draft.copy(title = title)
+                publish()
+                saveSoon()
+            }
+        }
+    }
+
+    /** Closes it at once. Where that would end the work of its agent, the state has a question first. */
+    public fun close(id: String) {
+        scope.launch {
+            val room = state.value.room(id)?.takeUnless { it.isClosed } ?: return@launch
+            if (room.isNew) {
+                drop(room)
+            } else if (rights.canEdit && room.isAtWork) {
+                question = id
+                publish()
+            } else if (rights.canEdit) {
+                close(room, stopsAgent = false)
+            }
+        }
+    }
+
+    /** The answer to [RoomsState.question]. */
+    public fun answer(closes: Boolean) {
+        scope.launch {
+            val room = question?.let { state.value.room(it) }
+            question = null
+            publish()
+            if (closes && room != null && rights.canEdit) close(room, stopsAgent = true)
+        }
+    }
+
+    /** The server never heard of it. Without words in it there is nothing to tell, and nothing to bring back. */
+    private fun drop(room: Room) {
+        val draft = drafts[room.id]
+        val closing = closing(room, draft)
+        forgetDraft(room.id)
+        if (draft?.hasWords == true) justClosed = closing
+        showAfter(closing)
+    }
+
+    private fun close(
+        room: Room,
+        stopsAgent: Boolean,
+    ) {
+        val closing = closing(room)
+        unread.forget(address.workspaceId, room.id)
+        justClosed = closing
+        scope.launch {
+            val failed = edits.close(room.id, stopsAgent) { untilIdle(room.id) }
+            if (failed != null) isStillOpen(closing, failed, wasStopped = stopsAgent)
+            saveSoon()
+        }
+        showAfter(closing)
+    }
+
+    private fun isStillOpen(
+        closing: Closing,
+        failed: CloudFailure,
+        wasStopped: Boolean,
+    ) {
+        val id = closing.room.id
+        if (justClosed === closing) justClosed = null
+        if (closing.wasCurrent && currentId == closing.nextId) present(id)
+        // The server knows of a turn that this phone hasn't heard of.
+        if (failed.code == RoomEdits.BUSY && !wasStopped) question = id else refuse(RoomEdit.Close, id, failed)
+        publish()
+    }
+
+    private fun closing(
+        room: Room,
+        draft: RoomDraft? = null,
+    ): Closing {
+        val wasCurrent = room.id == currentId
+        val next = if (wasCurrent) nextTo(room.id) ?: newDraft() else null
+        return Closing(ClosedRoom(room.id, room.title.takeUnless { wasCurrent }), wasCurrent, next, draft)
+    }
+
+    private fun showAfter(closing: Closing) {
+        if (closing.nextId != null) present(closing.nextId) else publish()
+        saveSoon()
+    }
+
+    /** The server ends a turn soon after it was told to. What the phone hears of it can be late, or missing. */
+    private suspend fun untilIdle(id: String) {
+        withTimeoutOrNull(LOOK_AGAIN) {
+            delay(STOP_TAKES)
+            live.first { id !in it }
+        }
+    }
+
+    /** The one that was on screen before, else the one below it in the list, else the one above. */
+    private fun nextTo(id: String): String? {
+        val open = state.value.open.orEmpty()
+        val others = open.filter { it.id != id }.map { it.id }
+        val place = open.indexOfFirst { it.id == id }
+        return seen.lastOrNull { it != id && it in others } ?: open.getOrNull(place + 1)?.id ?: others.lastOrNull()
+    }
+
+    /** Brings back what was closed just now, on screen too if it was there. */
+    public fun undo() {
+        scope.launch {
+            val closing = justClosed ?: return@launch
+            val id = closing.room.id
+            justClosed = null
+            if (closing.draft != null) drafts[id] = closing.draft
+            if (closing.wasCurrent) present(id) else publish()
+            if (closing.draft == null) change(RoomEdit.Reopen, id, edits.reopen(id))
+        }
+    }
+
+    /** Opens a closed session again, as writing in it does. False when the server didn't, which the state says too. */
+    public suspend fun reopen(id: String): Boolean =
+        scope
+            .async {
+                if (state.value.room(id)?.isClosed != true) return@async true
+                if (!rights.canEdit) return@async false
+                if (justClosed?.room?.id == id) justClosed = null
+                change(RoomEdit.Reopen, id, edits.reopen(id))
+            }.await()
+
+    /** It stays unread until it leaves the screen and is shown again. */
+    public fun markUnread(id: String) {
+        scope.launch {
+            val room = state.value.room(id) ?: return@launch
+            if (rights.canEdit && !room.isClosed && !room.isNew) unread.mark(address.workspaceId, id)
+        }
+    }
+
+    /** The person saw what [RoomsState.refusal] says. */
+    public fun forgetRefusal() {
+        scope.launch {
+            refusal = null
+            publish()
+        }
+    }
+
+    private fun change(
+        edit: RoomEdit,
+        id: String,
+        failed: CloudFailure?,
+    ): Boolean {
+        if (failed != null) {
+            refuse(edit, id, failed)
+            publish()
+        }
+        saveSoon()
+        return failed == null
+    }
+
+    /** The app shows by itself that the sign-in ended. */
+    private fun refuse(
+        edit: RoomEdit,
+        id: String,
+        failed: CloudFailure,
+    ) {
+        if (failed.reason != CloudFailure.Reason.SignIn) refusal = RoomRefusal(edit, id, failed)
+    }
+
+    /** The time for [undo] is over. A session that was closed since stays. */
+    public fun forgetClosed(closed: ClosedRoom) {
+        scope.launch {
+            if (justClosed?.room != closed) return@launch
+            justClosed = null
+            publish()
+        }
+    }
+
+    // The state.
+
+    private fun rightsIn(workspace: Workspace?): RoomRights {
+        val rights = workspace?.let { SessionRights.of(it, viewerId) } ?: return RoomRights()
+        return RoomRights(canStart = rights.mayWrite, canEdit = rights.mayEditChats)
+    }
+
+    private fun publish() {
+        if (!isRestored) return
+        if (currentId == null) choose()
+        val rooms = rooms()
+        mutableState.value =
+            RoomsState(
+                open = rooms?.filter { !it.isClosed },
+                closed = rooms.orEmpty().filter { it.isClosed },
+                current = currentId?.let { id -> rooms?.firstOrNull { it.id == id } ?: single(id) },
+                rights = rights,
+                readAt = readAt,
+                isLoading = reading.isLoading,
+                failure = failure,
+                question = question?.let { id -> rooms?.firstOrNull { it.id == id && !it.isClosed } },
+                justClosed = justClosed?.room,
+                refusal = refusal,
+            )
+        if (isShown) lines.fill(toFill(rooms.orEmpty()))
+    }
+
+    private fun rooms(): List<Room>? {
+        val listed = chats ?: return null
+        val written = (listed + sent).values.filter { it.kind !in OTHER_KINDS }.map(::room)
+        val new = drafts.filter { (id, draft) -> id !in listed && id !in sent && (draft.hasWords || id == currentId) }
+        return (written + new.map { (id, draft) -> room(id, draft) }).sortedWith(ORDER)
+    }
+
+    /** One that is on screen although no list has it, such as a new one before the first list is here. */
+    private fun single(id: String): Room? =
+        (sent[id] ?: chats?.get(id))?.let(::room) ?: drafts[id]?.let { room(id, it) }
+
+    private fun room(
+        id: String,
+        draft: RoomDraft,
+    ) = Room(id, draft.title, at = Instant.ofEpochMilli(draft.startedAt), isNew = true)
+
+    private fun room(chat: ChatSummary): Room {
+        val isClosed = edits.isClosed(chat.id) ?: (chat.archived == true)
+        val isUnread = !isClosed && chat.id in unread.rooms.value[address.workspaceId.lowercase()].orEmpty()
+        val state = RoomState.of(live.value[chat.id], isUnread)
+        val line = lines[chat.id]
+        val isAtWork = state == RoomState.Working || state == RoomState.NeedsYou
+        return Room(
+            id = chat.id,
+            title = titleOf(chat),
+            line = if (isAtWork) line?.live else line?.settled,
+            // The server's own time stays the same when messages come.
+            at = listOfNotNull(chat.updatedAt ?: chat.createdAt, line?.at).maxOrNull()?.let(Instant::ofEpochMilli),
+            state = state,
+            isClosed = isClosed,
+            agent = chat.agentId?.let { WireJson.decodeFromJsonElement(AGENT, JsonPrimitive(it)) },
+        )
+    }
+
+    private fun titleOf(chat: ChatSummary): String? =
+        (edits.title(chat.id) ?: chat.title)?.trim()?.takeIf { it !in UNNAMED }
+
+    /**
+     * The first one to show: one that needs the person, one that finished, the one from last time, or the first one.
+     * Where all are closed there is a new one, as after closing the last.
+     */
+    private fun choose() {
+        val rooms = rooms() ?: return
+        val open = rooms.filter { !it.isClosed }
+        val room =
+            open.firstOrNull { it.state == RoomState.NeedsYou }
+                ?: open.firstOrNull { it.state == RoomState.Done }
+                ?: open.firstOrNull { it.id == lastId }
+                ?: open.firstOrNull()
+        val id =
+            when {
+                room != null -> room.id
+
+                // The copy may be from before there were any.
+                rights.canStart -> if (isFresh) newDraft() else return
+
+                else -> rooms.firstOrNull()?.id ?: return
+            }
+        currentId = id
+        seen += id
+        if (isShown) unread.show(address.workspaceId, id)
+    }
+
+    /** An agent at work is active now, and its line would change all the time. */
+    private fun toFill(rooms: List<Room>): List<String> {
+        val (closed, open) = rooms.filter { !it.isAtWork && !it.isNew }.partition { it.isClosed }
+        return (open + closed).take(MOST_FILLED).map { it.id }
+    }
+
+    // The copy for the next start.
+
+    private suspend fun restore() {
+        val read = saved.read(account, owner, NAME) ?: return
+        val copy = decoded(read.value) ?: return
+        if (chats == null) {
+            chats = copy.chats.associateBy { it.id }
+            readAt = read.savedAt
+        }
+        lines.restore(copy.lines)
+        lines.announce(copy.chats.mapNotNull { chat -> chat.size?.let { chat.id to it } }.toMap())
+        drafts += copy.drafts
+        lastId = copy.currentId
+    }
+
+    private fun saveSoon() {
+        if (saving?.isActive == true) return
+        saving =
+            scope.launch {
+                delay(SAVE_AFTER)
+                saving = null
+                save()
+            }
+    }
+
+    private fun save() {
+        val listed = chats ?: return
+        val newest = rooms().orEmpty().mapNotNull { listed[it.id] ?: sent[it.id] }.take(MAX_SAVED)
+        val shown =
+            newest.map { it.copy(title = titleOf(it).orEmpty(), archived = edits.isClosed(it.id) ?: it.archived) }
+        val copy =
+            RoomCopy(
+                chats = shown,
+                lines = lines.saved(shown.map { it.id }),
+                drafts = drafts.filterValues { it.hasWords },
+                currentId = currentId?.takeIf { id -> shown.any { it.id == id } },
+            )
+        val change = SavedReadChange(owner, NAME, WireJson.encodeToString(copy))
+        // One line that was read alone doesn't make the list newer.
+        saves.save(listOf(change), readAt ?: clock.instant())
+    }
+
+    private fun decoded(value: String): RoomCopy? =
+        try {
+            WireJson.decodeFromString<RoomCopy>(value)
+        } catch (_: SerializationException) {
+            null
+        }
+
+    public companion object {
+        /** Of a name, in UTF-16 units. */
+        public const val MAX_TITLE: Int = 120
+
+        private const val NAME = "rooms"
+        private const val MAX_SAVED = 200
+        private const val MOST_FILLED = 40
+        private val ENDED = setOf(403, 404)
+        private val OTHER_KINDS = setOf("terminal", "side")
+        private val UNNAMED = setOf("", "Untitled", "New chat")
+        private val AGENT = ServerValue.serializer(AgentId.serializer())
+
+        private val STOP_TAKES = 500.milliseconds
+        private val LOOK_AGAIN = 1_500.milliseconds
+        private val SAVE_AFTER = 1.seconds
+
+        /** The ones at work stay where they are among each other, although each of their messages is newer. */
+        private val ORDER =
+            compareByDescending<Room> { it.state == RoomState.Working }
+                .thenByDescending { it.at.takeIf { _ -> it.state != RoomState.Working } ?: Instant.MIN }
+                .thenBy { it.id }
+    }
+}

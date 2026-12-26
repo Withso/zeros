@@ -7,19 +7,15 @@ import { useCloudFolderSharedDocument, useWorkspacePinned } from "../../state/cl
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
 import { setCloudWorkspaceSharingFlag, setWorkspacePinned } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
-import { NOT_CONNECTED, setRemoteWorkspaceStatus, useRemoteChange } from "../../state/use-remote-change";
+import { NOT_CONNECTED, useRemoteChange } from "../../state/use-remote-change";
+import { setWorkspaceStatus, useMaySetWorkspaceStatus } from "../../state/workspace-status-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import {
   copyCloudWorkspaceLink,
   useCanCopyCloudWorkspaceLink,
 } from "../../state/cloud-workspace-link-actions";
 
-import {
-  workspaceSetStatus,
-  type Workspace,
-  type WorkspaceStatus,
-} from "@/renderer/platform/git";
-import { notifyWorkspacesChanged } from "@/renderer/state/use-projects";
+import type { Workspace } from "@/renderer/platform/git";
 import { LIFECYCLE_STATUSES } from "@/renderer/shared/lib/workspace-status";
 import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
@@ -110,7 +106,7 @@ export function WorkspaceContextMenu({
   const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
   const remote = workspace.placement === "remote";
-  const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus"), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
+  const statusChange = useMaySetWorkspaceStatus(workspace), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
   const archiveInert = archiveDisabled || archiving;
   // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator).
   const shared = useCloudFolderSharedDocument(workspace.path);
@@ -126,17 +122,6 @@ export function WorkspaceContextMenu({
   const togglePinned = (value: boolean) =>
     void setWorkspacePinned(workspace, value)
       .catch(() => toast.error(value ? "Couldn't pin workspace" : "Couldn't unpin workspace", { description: "Try again." }));
-  const setStatus = (status: WorkspaceStatus) => {
-    if (status === workspace.status) return;
-    void (remote
-      ? setRemoteWorkspaceStatus(workspace.path, status)
-      : workspaceSetStatus({ workspaceId: workspace.id, status }).then(() => notifyWorkspacesChanged(workspace.repoSlug)))
-      .catch((err: unknown) => {
-        toast.error(
-          err instanceof Error ? err.message : "Couldn't update status",
-        );
-      });
-  };
 
   // Timestamp of the most recent menu close, used to eat the phantom click above.
   const menuClosedAtRef = useRef(0);
@@ -213,13 +198,13 @@ export function WorkspaceContextMenu({
             <span>Rename…</span>
           </ContextMenuItem>
         )}
-        {remoteStatus === "not-connected" && (
+        {statusChange === "not-connected" && (
           <ContextMenuItem disabledReason={NOT_CONNECTED}>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
           </ContextMenuItem>
         )}
-        {!folderWorkspace && (!remote || remoteStatus === "yes") && !reader && <ContextMenuSub>
+        {statusChange === "yes" && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
@@ -228,7 +213,7 @@ export function WorkspaceContextMenu({
             {LIFECYCLE_STATUSES.map((s) => (
               <ContextMenuItem
                 key={s.value}
-                onSelect={() => setStatus(s.value)}
+                onSelect={() => setWorkspaceStatus(workspace, s.value)}
               >
                 <StatusIcon status={s.value} className="size-3.5" />
                 <span>{s.label}</span>

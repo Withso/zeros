@@ -102,8 +102,8 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 }
 
 /** What sits above the composer, in priority order: one surface at a time.
- * A paused Bot refuses new sends, so nothing may cover its Resume: a message
- * a blocker kept joins the queue card, whose action is Resume. */
+ * A paused Bot and a lost machine refuse new sends, so nothing may cover
+ * Resume or Recover: a message a blocker kept joins that card instead. */
 export type DockKind = "restore" | "blocker" | "recovery" | "queue" | "paused" | null;
 
 export function dockKind(state: {
@@ -114,8 +114,8 @@ export function dockKind(state: {
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
-  if (state.blocked) return "blocker";
   if (state.recovery) return "recovery";
+  if (state.blocked) return "blocker";
   if (state.queueLength > 0) return "queue";
   return null;
 }
@@ -214,6 +214,31 @@ export function changeModel(options: BotOptions, choice: ModelChoice, model: str
 }
 
 export const AGENT_LABEL: Record<ModelChoice["agent"], string> = { claude: "Claude", cursor: "Cursor" };
+
+const BOT_AGENTS = Object.keys(AGENT_LABEL) as ModelChoice["agent"][];
+type AgentConnection = { provider: string; connected: boolean };
+const isConnected = (connections: readonly AgentConnection[], provider: string) =>
+  connections.some((entry) => entry.provider === provider && entry.connected);
+
+/** The models were read before a connection a Bot runs on came or went. */
+export function modelsDiffer(options: BotOptions, connections: readonly AgentConnection[]): boolean {
+  return BOT_AGENTS.some((id) => isConnected(connections, id) !== options.agents.some((entry) => entry.id === id));
+}
+
+/** Why New Bot has no model, from the owner's own connections: none that a Bot
+ * runs on. Null when one is connected, so the cause is something else. */
+export function missingBotAgent(connections: readonly AgentConnection[]): "codex-only" | "none" | null {
+  if (BOT_AGENTS.some((id) => isConnected(connections, id))) return null;
+  return isConnected(connections, "codex") ? "codex-only" : "none";
+}
+
+/** `organization` is null in Personal, which isn't named. */
+export function missingBotAgentText(missing: "codex-only" | "none", organization: string | null): string {
+  const where = organization ? ` in ${organization}` : "";
+  return missing === "codex-only"
+    ? `You have only Codex connected${where}, and Bots don’t run on it.`
+    : `You have no agent connected${where} yet.`;
+}
 
 export function modelLabel(options: BotOptions | undefined, agent: string, model: string): string {
   return modelOf(options, agent, model)?.label ?? model;

@@ -206,6 +206,14 @@ describe("zeros cloud", () => {
   });
 });
 
+it.each([{}, { repositories: ["example/project", "example/docs"] }])("preserves workspace creation fields from older and current servers (%j)", async fields => {
+  const workspace = { id: WORKSPACE, name: "Trial", state: "creating", branch: "work", repository: "example/project", ...fields };
+  const api = await fakeApi({ "POST /api/v0/workspaces": () => ({ status: 201, body: { workspace } }) });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_SESSION_ID: "caller" });
+  expect(await run(["cloud", "tools", "workspace.create", "--input", JSON.stringify({ repository: "11111111-1111-4111-8111-111111111111" }), "--request-id", "trial", "--json"], t.io)).toBe(0);
+  expect(JSON.parse(t.out()).data).toStrictEqual({ workspaceId: WORKSPACE, name: "Trial", state: "creating", link: null, branch: "work", ...fields });
+});
+
 it("runs the shared worker catalog against the authenticated session API with stable retry IDs", async () => {
   const api = await fakeApi({
     "POST /api/v0/sessions": ({ body }) => ({ body: { session: { id: (body as { sessionId: string }).sessionId, workspaceId: WORKSPACE, name: "Job", agent: "codex" }, message: { id: (body as { messageId: string }).messageId } } }),
