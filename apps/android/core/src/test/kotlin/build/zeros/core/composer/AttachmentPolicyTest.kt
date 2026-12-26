@@ -9,19 +9,18 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AttachmentPolicyTest {
-    private val repository = File("../../..")
-    private val source = repository.resolve("packages/protocol/src/attachment-policy.ts").readText()
+    private val rules = System.getProperty("zeros.attachmentRules").split(File.pathSeparator).map(::File)
+    private val source = rule("attachment-policy.ts")
 
     @Test
     fun `the limits are those of the workspace and the Mac`() {
         assertEquals(AttachmentPolicy.MAX_BYTES, number(source, "MAX_ATTACHMENT_BYTES"))
         assertEquals(AttachmentPolicy.CHUNK_BYTES.toLong(), number(source, "ATTACHMENT_CHUNK_BYTES"))
 
-        val prompts = repository.resolve("packages/protocol/src/cloud-v2-prompts.ts").readText()
-        assertContains(prompts, "attachments: z.array(attachment).max(${AttachmentPolicy.MAX_COUNT})")
+        val count = "attachments: z.array(attachment).max(${AttachmentPolicy.MAX_COUNT})"
+        assertContains(rule("cloud-v2-prompts.ts"), count)
 
-        val paste = "apps/desktop/src/renderer/features/agent/composer-editor/long-paste.ts"
-        val limit = number(repository.resolve(paste).readText(), "LONG_PASTE_CHARACTER_LIMIT")
+        val limit = number(rule("long-paste.ts"), "LONG_PASTE_CHARACTER_LIMIT")
         assertEquals(AttachmentPolicy.MAX_PASTED_CHARACTERS.toLong(), limit)
     }
 
@@ -118,6 +117,8 @@ class AttachmentPolicyTest {
         assertContains(source, "`Attached file: \${JSON.stringify(input.name)} (\${input.mimeType})`")
         assertContains(source, "`Path: \${JSON.stringify(input.path)}`")
     }
+
+    private fun rule(name: String) = rules.single { it.name == name }.readText()
 
     private fun number(
         text: String,
