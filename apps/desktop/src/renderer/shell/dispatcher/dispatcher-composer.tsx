@@ -253,7 +253,8 @@ export function DispatcherComposer({
   // CREATES a chat, so it relaxes down the same tiers rather than refusing.
   // The strict picker returns null once every runnable agent is disabled, which
   // left this surface with a dead Create button and no explanation.
-  useEffect(() => {
+  // Before paint: an open model menu gets the models and their options at once.
+  useLayoutEffect(() => {
     if (!agents) return;
     // One that was kept from before the agents were known.
     const gone = uncheckedRef.current && !!choiceRef.current && !choiceIsOffered(agents, choiceRef.current);
